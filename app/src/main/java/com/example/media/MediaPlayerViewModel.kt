@@ -35,7 +35,8 @@ enum class AppTab {
     VIDEOS,
     MUSIC,
     PLAYLISTS,
-    DOWNLOADER
+        DOWNLOADER,
+    SETTINGS
 }
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
