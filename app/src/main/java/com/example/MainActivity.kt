@@ -768,15 +768,10 @@ fun MainAppContent(
                                         headerNotice = topNoticeBanner
                                     )
                                     AppTab.DOWNLOADER -> DownloaderScreen(
-
                                         viewModel = viewModel,
-
                                         onRequestNotificationPermission = requestNotificationsIfNeeded,
-
                                         isBatteryProtected = isBatteryProtected,
-
                                         onOpenBackgroundShield = { showBackgroundShieldDialog = true },
-
                                         headerNotice = topNoticeBanner
                                     )
 
@@ -785,8 +780,6 @@ fun MainAppContent(
                             }
 
                             UpdateCheckHost()
-
-
                             if (useNavigationRail && currentItem != null) {
                                 Box(
                                     modifier = Modifier
