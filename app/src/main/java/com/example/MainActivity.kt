@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Icon
@@ -93,11 +94,13 @@ import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
 import com.example.ui.components.BackgroundShieldDialog
 import com.example.ui.components.GeometricBackground
+import com.example.ui.components.UpdateCheckHost
 import com.example.ui.screens.BottomMiniPlayer
 import com.example.ui.screens.DownloaderScreen
 import com.example.ui.screens.FullScreenAudioPlayer
 import com.example.ui.screens.MusicScreen
 import com.example.ui.screens.PlaylistsScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -513,6 +516,26 @@ fun MainAppContent(
                                         ),
                                         modifier = Modifier.testTag("nav_downloader_tab")
                                     )
+                                    NavigationBarItem(
+                                        selected = currentTab == AppTab.SETTINGS,
+                                        onClick = { viewModel.setTab(AppTab.SETTINGS) },
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                                        label = {
+                                            Text(
+                                                text = "الإعدادات",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (currentTab == AppTab.SETTINGS) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("nav_settings_tab")
+                                    )
                                     NavigationBarItem(selected = false, onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://apps-showcase.pages.dev")).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }) }, icon = { Icon(Icons.Default.Apps, contentDescription = "تطبيقاتنا") }, label = { Text("تطبيقاتنا", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.testTag("nav_our_apps_tab"))
                                 }
                             }
@@ -593,6 +616,20 @@ fun MainAppContent(
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     ),
                                     modifier = Modifier.testTag("nav_downloader_tab")
+                                )
+                                NavigationRailItem(
+                                    selected = currentTab == AppTab.SETTINGS,
+                                    onClick = { viewModel.setTab(AppTab.SETTINGS) },
+                                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                                    label = { Text("الإعدادات", style = MaterialTheme.typography.labelSmall) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("nav_settings_tab")
                                 )
                                 NavigationRailItem(selected = false, onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://apps-showcase.pages.dev")).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }) }, icon = { Icon(Icons.Default.Apps, contentDescription = "تطبيقاتنا") }, label = { Text("تطبيقاتنا", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.testTag("nav_our_apps_rail_tab"))
 
@@ -731,14 +768,24 @@ fun MainAppContent(
                                         headerNotice = topNoticeBanner
                                     )
                                     AppTab.DOWNLOADER -> DownloaderScreen(
+
                                         viewModel = viewModel,
+
                                         onRequestNotificationPermission = requestNotificationsIfNeeded,
+
                                         isBatteryProtected = isBatteryProtected,
+
                                         onOpenBackgroundShield = { showBackgroundShieldDialog = true },
+
                                         headerNotice = topNoticeBanner
                                     )
+
+                                    AppTab.SETTINGS -> SettingsScreen(headerNotice = topNoticeBanner)
                                 }
                             }
+
+                            UpdateCheckHost()
+
 
                             if (useNavigationRail && currentItem != null) {
                                 Box(
