@@ -32,12 +32,14 @@ private sealed interface UpdateSectionState {
     data object Idle : UpdateSectionState
     data object Checking : UpdateSectionState
     data object UpToDate : UpdateSectionState
+    data object CheckFailed : UpdateSectionState
     data class Available(val update: UpdateChecker.UpdateInfo) : UpdateSectionState
 }
 
 /**
  * قسم «التحديثات» في شاشة الإعدادات: يعرض الإصدار الحالي وزر التحقق اليدوي
- * مع حالة التحميل، ثم «إصدارك هو الأحدث» أو «يوجد تحديث جديد X» مع زر «تحديث».
+ * مع حالة التحميل، ثم «إصدارك هو الأحدث» أو «يوجد تحديث جديد X» مع زر «تحديث» —
+ * أو «تعذّر التحقق» بوضوح إن لم يكن هناك اتصال، فلا يُدّعى أن الإصدار هو الأحدث.
  */
 @Composable
 fun UpdateSection(modifier: Modifier = Modifier) {
@@ -69,11 +71,13 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                     onClick = {
                         scope.launch {
                             state = UpdateSectionState.Checking
-                            val latest = UpdateChecker.fetchLatestUpdate(context)
-                            state = if (latest == null) {
-                                UpdateSectionState.UpToDate
-                            } else {
-                                UpdateSectionState.Available(latest)
+                            state = when (val result = UpdateChecker.fetchLatestUpdate(context)) {
+                                is UpdateChecker.LatestCheckResult.Available ->
+                                    UpdateSectionState.Available(result.update)
+                                UpdateChecker.LatestCheckResult.UpToDate ->
+                                    UpdateSectionState.UpToDate
+                                UpdateChecker.LatestCheckResult.Unreachable ->
+                                    UpdateSectionState.CheckFailed
                             }
                         }
                     },
@@ -121,6 +125,14 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
                             text = "إصدارك هو الأحدث",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.testTag("update_status_text")
+                        )
+                    }
+                    is UpdateSectionState.CheckFailed -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "تعذّر التحقق من التحديث — تحقق من اتصالك بالإنترنت ثم حاول مجدداً",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.testTag("update_status_text")
                         )
