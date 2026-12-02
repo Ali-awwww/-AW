@@ -88,6 +88,7 @@ import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
@@ -246,6 +247,9 @@ fun VideosScreen(
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                // مسح الجهاز عبر MediaStore (البند 89).
+                                                MediaStoreScanSection(viewModel = viewModel)
+                                                
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setSearchQuery(it) },
