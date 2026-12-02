@@ -36,7 +36,8 @@ import com.example.util.UpdateChecker
 
 /**
  * الفحص الصامت عند فتح التطبيق (مرة واحدة في اليوم كحد أقصى) ويعرض
- * بطاقة «يوجد تحديث جديد X» عند توفر إصدار أحدث.
+ * بطاقة «يوجد تحديث جديد X» عند توفر إصدار أحدث — ما لم يكن المستخدم
+ * قد ضغط «لا تذكرني اليوم» لهذا الإصدار اليوم (isDismissedToday).
  */
 @Composable
 fun UpdateCheckHost() {
@@ -44,7 +45,12 @@ fun UpdateCheckHost() {
     var update by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
-        update = UpdateChecker.checkUpdateForLaunch(context)
+        val found = UpdateChecker.checkUpdateForLaunch(context)
+        update = if (found != null && UpdateChecker.isDismissedToday(context, found.version)) {
+            null
+        } else {
+            found
+        }
     }
 
     val availableUpdate = update
