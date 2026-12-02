@@ -48,6 +48,11 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
+      # Unit tests run before any APK build and fail the job when they fail
+      # (no continue-on-error): a red test must never ship a release.
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
