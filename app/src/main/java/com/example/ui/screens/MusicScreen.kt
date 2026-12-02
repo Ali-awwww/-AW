@@ -83,6 +83,7 @@ import com.example.media.SleepTimerMode
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
@@ -311,6 +312,9 @@ fun MusicScreen(
                                 Text("إضافة رابط صوت", style = MaterialTheme.typography.labelLarge)
                             }
                         }
+
+                                                // مسح الجهاز عبر MediaStore (البند 89).
+                                                                        MediaStoreScanSection(viewModel = viewModel)
 
                         OutlinedTextField(
                             value = searchQuery,
