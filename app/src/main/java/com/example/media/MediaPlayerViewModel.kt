@@ -85,6 +85,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val sleepTimerSeconds: StateFlow<Int> = SleepTimerManager.remainingSeconds
     val isFadeOutEnabled: StateFlow<Boolean> = SleepTimerManager.fadeOutEnabled
 
+        // MediaStore Scan (البند 89) — حالة المسح التي تعرضها شاشتا الموسيقى 
+        // والفيديوهات (زر «مسح الجهاز» + تقدّم + نتيجة). المسح نفسه في
+        // MediaStoreScanner.kt، والدمج الإضافي فقط في mergeScannedTracks.
+        private val _mediaStoreScanState =
+            MutableStateFlow<MediaStoreScanState>(MediaStoreScanState.Idle)
+                val mediaStoreScanState: StateFlow<MediaStoreScanState> =
+            _mediaStoreScanState.asStateFlow()
+            
     // Downloader State
     private val _activeDownloads = MutableStateFlow<List<DownloadItem>>(emptyList())
     val activeDownloads: StateFlow<List<DownloadItem>> = _activeDownloads.asStateFlow()
@@ -700,6 +708,91 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         folderPlaylists.forEach { syncFolderPlaylist(it.id) }
     }
 
+        /**
+             * يمسح الجهاز عبر MediaStore (البند 89) ويدمج النتائج في المكتبة.
+                 *
+                     * - بلا إذن وسائط: الحالة PermissionDenied (الواجهة تطلب الإذن أولاً؛
+                         *   هذه الدالة لا تطلب الإذن بنفسها لأن طلب الإذن عمل واجهة).
+                             * - مسحٌ جارٍ: الطلب الثاني يُتجاهل — مسح واحد في المرة.
+                                 * - الدمج إضافي فقط (mergeScannedTracks): لا حذف ولا تعديل لعناصر
+                                     *   موجودة، والمسح الثاني يضيف 0.
+                                         * - الدمج يُحسب على Main بالقوائم الحالية لحظة الكتابة (F1):
+                                             *   الاستعلام وحده على IO؛ أما الدمج فبعد عودته، لأن لقطة
+                                                 *   من وقت بدء المسح لا ترى ملفاً أُضيف أثناءه فتعيده مكرراً.
+                                                     * - المنح الجزئي (F4): يُمسح النوع الممنوح فقط؛ الرفض الكامل
+                                                         *   وحده يمنع المسح، وتخبر النتيجة أي نوع لم يُمسح.
+                                                             * - العناصر الجديدة تُلحَق في آخر كل قائمة وتُحفَظ فوراً عبر
+                                                                 *   LibraryPersistence نفسها (saveVideos/saveAudios).
+                                                                     */
+                                                                         fun runMediaStoreScan(context: Context) {
+                                                                                     if (_mediaStoreScanState.value == MediaStoreScanState.Scanning) return
+                                                                                     val (audioGranted, videoGranted) = mediaStoreGrantedKinds(context)
+                                                                                             if (!audioGranted && !videoGranted) {
+                                                                                                             _mediaStoreScanState.value = MediaStoreScanState.PermissionDenied
+                                                                                                             return
+                                                                                             }
+                                                                                                     _mediaStoreScanState.value = MediaStoreScanState.Scanning
+                                                                                     viewModelScope.launch(Dispatchers.IO) {
+                                                                                                     try {
+                                                                                                                         val outcome = scanMediaStore(
+                                                                                                                                                 context,
+                                                                                                                                                 includeAudio = audioGranted,
+                                                                                                                                                 includeVideo = videoGranted
+                                                                                                                                             )
+                                                                                                                                         val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
+                                                                                                                                                         val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }
+                                                                                                                                                                         withContext(Dispatchers.Main) {
+                                                                                                                                                                                                 // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
+                                                                                                                                                                                                 // لحظة الكتابة، فيرى أي تعديل جرى أثناء الاستعلام
+                                                                                                                                                                                                 // (قلب مفضلة، استيراد، إضافة بث) فلا يكرره ولا
+                                                                                                                                                                                                 // يشوّه عدّادات النتيجة. الإسناد والحفظ في الكتلة
+                                                                                                                                                                                                 // نفسها بلا تعليق، فلا يتخللها كاتب آخر على Main.
+                                                                                                                                                                                                 val audioMerge = mergeScannedTracks(
+                                                                                                                                                                                                                             _allAudios.value, audios, outcome.dataPaths
+                                                                                                                                                                                                                         )
+                                                                                                                                                                                                                     val videoMerge = mergeScannedTracks(
+                                                                                                                                                                                                                                                 _allVideos.value, videos, outcome.dataPaths
+                                                                                                                                                                                                                                             )
+                                                                                                                                                                                                                                         if (audioMerge.newItems.isNotEmpty()) {
+                                                                                                                                                                                                                                                                     _allAudios.value = _allAudios.value + audioMerge.newItems
+                                                                                                                                                                                                                                                                     persistAudios()
+                                                                                                                                                                                                                                                                                         }
+                                                                                                                                                                                                                                                             if (videoMerge.newItems.isNotEmpty()) {
+                                                                                                                                                                                                                                                                                         _allVideos.value = _allVideos.value + videoMerge.newItems
+                                                                                                                                                                                                                                                                                         persistVideos()
+                                                                                                                                                                                                                                                                                                             }
+                                                                                                                                                                                                                                                                                 _mediaStoreScanState.value = MediaStoreScanState.Done(
+                                                                                                                                                                                                                                                                                                             addedAudios = audioMerge.newItems.size,
+                                                                                                                                                                                                                                                                                                             addedVideos = videoMerge.newItems.size,
+                                                                                                                                                                                                                                                                                                             scannedTotal = outcome.scannedTotal,
+                                                                                                                                                                                                                                                                                                             alreadyPresent = audioMerge.alreadyPresentCount +
+                                                                                                                                                                                                                                                                                                                     videoMerge.alreadyPresentCount,
+                                                                                                                                                                                                                                                                                                             audioScanned = audioGranted,
+                                                                                                                                                                                                                                                                                                             videoScanned = videoGranted
+                                                                                                                                                                                                                                                                                                         )
+                                                                                                                                                                                                                                                                                                 }
+                                                                                                     } catch (e: Exception) {
+                                                                                                                         withContext(Dispatchers.Main) {
+                                                                                                                                                 _mediaStoreScanState.value = MediaStoreScanState.Failed(
+                                                                                                                                                                             e.message ?: e.javaClass.simpleName
+                                                                                                                                                                         )
+                                                                                                                         }
+                                                                                                     }
+                                                                                     }
+                                                                         }
+
+                                                                             /** سجّل رفض المستخدم لإذن الوسائط حتى تعرض الواجهة التفسير الصحيح. */
+                                                                                 fun onMediaStorePermissionDenied() {
+                                                                                             _mediaStoreScanState.value = MediaStoreScanState.PermissionDenied
+                                                                                 }
+
+                                                                                     /** يُخفي سطر نتيجة المسح (لا يعمل أثناء مسح جارٍ). */
+                                                                                         fun clearMediaStoreScanResult() {
+                                                                                                     if (_mediaStoreScanState.value != MediaStoreScanState.Scanning) {
+                                                                                                                     _mediaStoreScanState.value = MediaStoreScanState.Idle
+                                                                                                     }
+                                                                                         }
+                                                                                         
     fun importMultipleFilesAsPlaylist(uris: List<Uri>, context: Context, customName: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val items = mutableListOf<MediaItemData>()
