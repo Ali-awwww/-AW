@@ -1,0 +1,253 @@
+package com.example.ui.components
+
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.media.MediaPlayerViewModel
+import com.example.media.MediaStoreScanState
+import com.example.media.hasAnyMediaStorePermission
+import com.example.media.mediaStorePermissionsForSdk
+
+/**
+ * قسم «مسح الجهاز» (البند 89) — يُعرض في أعلى شاشتي الموسيقى
+ * والفيديوهات: زر المسح + تقدّم أثناء المسح + سطر النتيجة.
+ *
+ * تدفّق الإذن على نمط إذن الإشعارات في MainActivity:
+ * rememberLauncherForActivityResult مع RequestMultiplePermissions؛
+ * وفور منح الإذن يعمل المسح تلقائياً مرة واحدة (لا ينتظر المستخدم
+ * ضغطة ثانية — الإذن نفسه كان طلبَ مسحٍ ضمنياً).
+ *
+ * حدود صادقة مكتوبة تحت الزر دائماً (لا تُخفى بعد أول مسح):
+ * المسح يعرض ما فهرسه ماسح النظام فقط؛ ملفات مجلدات ‎.nomedia‎
+ * وصيغ لا يتعرّف عليها النظام لن تظهر، والاستيراد اليدوي
+ * («استيراد من الهاتف») يبقى البديل لتلك الملفات.
+ */
+@Composable
+fun MediaStoreScanSection(
+    viewModel: MediaPlayerViewModel,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scanState by viewModel.mediaStoreScanState.collectAsState()
+    val isScanning = scanState == MediaStoreScanState.Scanning
+
+    // طلب أذونات الوسائط: دقيقان في API 33+، والواسع القديم قبلها.
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.any { it }) {
+            // مُنح إذن واحد على الأقل: امسح النوع الممنوح فقط (F4) —
+            // المنح الجزئي لم يعد رفضاً كاملاً.
+            viewModel.runMediaStoreScan(context)
+        } else {
+            viewModel.onMediaStorePermissionDenied()
+        }
+    }
+
+    val onScanClick = {
+        if (isScanning) {
+            // مسح جارٍ — تجاهل الضغطات المكررة.
+        } else if (hasAnyMediaStorePermission(context)) {
+            // إذن ممنوح (ولو جزئياً): امسح ما مُنح، ولا تطلب الإذن مجدداً.
+            viewModel.runMediaStoreScan(context)
+        } else {
+            permissionLauncher.launch(
+                mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
+            )
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("media_store_scan_section")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "مسح الجهاز",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "ابحث عن الصوت والفيديو في جهازك وأضفها للمكتبة",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onScanClick,
+                    enabled = !isScanning,
+                    modifier = Modifier.testTag("media_store_scan_button")
+                ) {
+                    if (isScanning) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("جارٍ المسح…", style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Text("مسح", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
+            when (val state = scanState) {
+                is MediaStoreScanState.Done -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (state.addedAudios + state.addedVideos > 0) {
+                                "أُضيف ${state.addedAudios + state.addedVideos} جديداً " +
+                                    "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
+                                    "من أصل ${state.scannedTotal} ملفاً ممسوحاً"
+                            } else {
+                                "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
+                                    "(${state.scannedTotal} ملفاً ممسوحاً)"
+                            },
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("media_store_scan_result")
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearMediaStoreScanResult() },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "إخفاء النتيجة",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    // منح جزئي (F4): وضّح النوع الذي لم يُمسح، واعرض منح إذنه.
+                    if (!state.audioScanned || !state.videoScanned) {
+                        val deniedKinds = listOfNotNull(
+                            "الصوت".takeIf { !state.audioScanned },
+                            "الفيديو".takeIf { !state.videoScanned }
+                        ).joinToString(" و")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "لم يُمسح $deniedKinds — الإذن غير ممنوح؛ " +
+                                    "امنح الإذن ثم امسح مجدداً.",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
+                                    )
+                                }
+                            ) {
+                                Text("منح الإذن", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                MediaStoreScanState.PermissionDenied -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "يلزم إذن الوصول إلى ملفات الوسائط لمسح الجهاز — " +
+                                "بدونه لا يرى التطبيق أي ملف.",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onScanClick) {
+                            Text("منح الإذن", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                is MediaStoreScanState.Failed -> {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "تعذّر المسح — حاول مرة أخرى.",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                else -> {
+                    // Idle / Scanning: لا سطر نتيجة.
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "ملاحظة: المسح يعرض ما فهرسه النظام فقط — ملفات مجلدات ‎.nomedia‎ " +
+                    "أو صيغ لا يتعرّف عليها النظام قد لا تظهر؛ والمسح يضيف من الصوت " +
+                    "الموسيقى فقط — نغمات الرنين والمنبّهات والتسجيلات لا تُضاف، " +
+                    "استخدم «استيراد من الهاتف» لتلك الملفات؛ وإن أعاد النظام " +
+                    "فهرسة الوسائط فقد يتكرر ملف ممسوح سابقاً بمعرّف جديد.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
+}
