@@ -3,6 +3,7 @@ package com.example.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -135,7 +136,8 @@ object UpdateChecker {
         )
     }
 
-    private fun saveCachedUpdate(context: Context, update: UpdateInfo) {
+    @VisibleForTesting
+    internal fun saveCachedUpdate(context: Context, update: UpdateInfo) {
         prefs(context).edit()
             .putString(KEY_CACHED_VERSION, update.version)
             .putString(KEY_CACHED_TAG, update.tag)
@@ -157,16 +159,25 @@ object UpdateChecker {
      * يعيد التحديث المخزّن فقط إن كان ما يزال أحدث من النسخة الحالية فعلاً؛
      * وإن ثُبّت التحديث صار المخزّن قديماً فيُمسح حتى لا تعود بطاقته
      * في اليوم نفسه.
+     *
+     * داخلية (internal) ليُختبَر مباشرةً — انظر UpdateCheckerTest.
      */
-    private fun validCachedUpdate(context: Context): UpdateInfo? {
+    @VisibleForTesting
+    internal fun validCachedUpdate(context: Context): UpdateInfo? {
         val cached = getCachedUpdate(context) ?: return null
         if (isNewerVersion(cached.version, CURRENT_VERSION)) return cached
         clearCachedUpdate(context)
         return null
     }
 
-    /** يبحث في الرد عن العنصر الذي فيه repo == "-AW" ويأخذ tag وapkUrl وbody منه. */
-    private fun parseLatestUpdate(jsonText: String): LatestCheckResult {
+    /** يبحث في الرد عن العنصر الذي فيه repo == "-AW" ويأخذ tag وapkUrl وbody منه.
+     *
+     * داخلية (internal) ليُختبَر تعيين LatestCheckResult مباشرةً — انظر
+     * UpdateCheckerTest. أي رد غير صالح أو بلا إنترنت يعيد Unreachable،
+     * ولا يعيد UpToDate كاذبة أبداً.
+     */
+    @VisibleForTesting
+    internal fun parseLatestUpdate(jsonText: String): LatestCheckResult {
         return try {
             val root = JSONObject(jsonText)
             val apps = root.optJSONArray("apps") ?: return LatestCheckResult.Unreachable
