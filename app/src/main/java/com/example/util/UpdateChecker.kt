@@ -3,6 +3,7 @@ package com.example.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -23,8 +24,11 @@ object UpdateChecker {
     private const val LATEST_URL = "https://apps-showcase.pages.dev/api/latest"
     private const val REPO_SLUG = "-AW"
 
-    // يجب رفعه مع كل إصدار جديد (ومعه versionName في app/build.gradle.kts).
-    const val CURRENT_VERSION = "1.0.3"
+    // يقرأ نسخة التطبيق الحقيقية من BuildConfig — لا ثابت يدوي ينسى رفعه
+    // مع كل إصدار (كان "1.0.3" مكتوباً يدوياً، فظهرت بطاقة تحديث كاذبة
+    // للأبد بعد نشر إصدار جديد إن نُسي رفع الثابت).
+    val CURRENT_VERSION: String
+        get() = BuildConfig.VERSION_NAME
 
     // مهلة الجلب 30 ثانية للفحص اليدوي والتلقائي معاً — اتصال بطيء 2G + VPN
     // (مهلة 8 ثوانٍ كانت تفشل في تطبيق آخر).
@@ -45,6 +49,17 @@ object UpdateChecker {
         val apkUrl: String,
         val body: String
     )
+
+    /**
+     * نتيجة فحص التحديث — تميّز تعذّر الوصول إلى المعرض عن «لا يوجد تحديث»،
+     * حتى لا يدّعي الفحص اليدوي دون إنترنت أن «إصدارك هو الأحدث».
+     */
+    sealed interface LatestCheckResult {
+        data class Available(val update: UpdateInfo) : LatestCheckResult
+        data object UpToDate : LatestCheckResult
+        /** تعذّر الوصول إلى المعرض (بلا إنترنت، خطأ شبكة، رد غير صالح). */
+        data object Unreachable : LatestCheckResult
+    }
 
     /**
      * يقسّم رقم الإصدار إلى أجزاء رقمية بعد تجاهل 'v' في البداية
@@ -129,18 +144,39 @@ object UpdateChecker {
             .apply()
     }
 
+    private fun clearCachedUpdate(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_CACHED_VERSION)
+            .remove(KEY_CACHED_TAG)
+            .remove(KEY_CACHED_APK_URL)
+            .remove(KEY_CACHED_BODY)
+            .apply()
+    }
+
+    /**
+     * يعيد التحديث المخزّن فقط إن كان ما يزال أحدث من النسخة الحالية فعلاً؛
+     * وإن ثُبّت التحديث صار المخزّن قديماً فيُمسح حتى لا تعود بطاقته
+     * في اليوم نفسه.
+     */
+    private fun validCachedUpdate(context: Context): UpdateInfo? {
+        val cached = getCachedUpdate(context) ?: return null
+        if (isNewerVersion(cached.version, CURRENT_VERSION)) return cached
+        clearCachedUpdate(context)
+        return null
+    }
+
     /** يبحث في الرد عن العنصر الذي فيه repo == "-AW" ويأخذ tag وapkUrl وbody منه. */
-    private fun parseLatestUpdate(jsonText: String): UpdateInfo? {
+    private fun parseLatestUpdate(jsonText: String): LatestCheckResult {
         return try {
             val root = JSONObject(jsonText)
-            val apps = root.optJSONArray("apps") ?: return null
+            val apps = root.optJSONArray("apps") ?: return LatestCheckResult.Unreachable
             for (index in 0 until apps.length()) {
                 val app = apps.optJSONObject(index) ?: continue
                 if (app.optString("repo") == REPO_SLUG) {
                     val tag = app.optString("tag")
                     val apkUrl = app.optString("apkUrl")
                     val version = tag.removePrefix("v").removePrefix("V")
-                    if (tag.isBlank() || apkUrl.isBlank()) return null
+                    if (tag.isBlank() || apkUrl.isBlank()) return LatestCheckResult.Unreachable
                     val update = UpdateInfo(
                         version = version,
                         tag = tag,
@@ -148,21 +184,26 @@ object UpdateChecker {
                         body = app.optString("body")
                     )
                     // يعيد التحديث فقط إن كان أحدث من الإصدار الحالي.
-                    return if (isNewerVersion(update.version, CURRENT_VERSION)) update else null
+                    return if (isNewerVersion(update.version, CURRENT_VERSION)) {
+                        LatestCheckResult.Available(update)
+                    } else {
+                        LatestCheckResult.UpToDate
+                    }
                 }
             }
-            null
+            LatestCheckResult.Unreachable
         } catch (e: Exception) {
-            null
+            LatestCheckResult.Unreachable
         }
     }
 
     /**
      * يجلب أحدث إصدار من الواجهة بمهلة 30 ثانية.
-     * أي خطأ (بلا إنترنت أو غيره) يعيد null بصمت دون إيقاف التشغيل.
+     * يعيد Unreachable عند أي خطأ (بلا إنترنت أو غيره) بدل null،
+     * حتى لا يُفسَّر الفشل على أنه «لا يوجد تحديث».
      */
-    suspend fun fetchLatestUpdate(context: Context): UpdateInfo? {
-        val fetched = try {
+    suspend fun fetchLatestUpdate(context: Context): LatestCheckResult {
+        val result = try {
             withContext(Dispatchers.IO) {
                 val connection = URL(LATEST_URL).openConnection() as HttpURLConnection
                 connection.requestMethod = "GET"
@@ -170,7 +211,9 @@ object UpdateChecker {
                 connection.readTimeout = FETCH_TIMEOUT_MS
                 connection.setRequestProperty("Accept", "application/json")
                 try {
-                    if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
+                    if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                        return@withContext LatestCheckResult.Unreachable
+                    }
                     val text = BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
                         reader.readText()
                     }
@@ -180,25 +223,27 @@ object UpdateChecker {
                 }
             }
         } catch (e: Exception) {
-            null
+            LatestCheckResult.Unreachable
         }
-        if (fetched != null) saveCachedUpdate(context, fetched)
-        return fetched
+        if (result is LatestCheckResult.Available) saveCachedUpdate(context, result.update)
+        return result
     }
 
     /**
      * الفحص الصامت عند فتح التطبيق: مرة واحدة في اليوم كحد أقصى.
      * يعيد التحديث المخزّن عند الفشل حتى يبقى التنبيه ظاهراً
-     * ما دام التحديث غير مثبّت.
+     * ما دام التحديث غير مثبّت — لكن بعد إعادة مقارنته بالنسخة
+     * الحالية، فالمخزّن الذي ثُبّت يُمسح ولا تعود بطاقته.
      */
     suspend fun checkUpdateForLaunch(context: Context): UpdateInfo? {
         val lastCheckDate = prefs(context).getString(KEY_LAST_CHECK_DATE, null)
-        val cached = getCachedUpdate(context)
+        val cached = validCachedUpdate(context)
         if (lastCheckDate == today()) return cached
         prefs(context).edit().putString(KEY_LAST_CHECK_DATE, today()).apply()
-        val fetched = fetchLatestUpdate(context)
-        if (fetched != null) return fetched
-        return cached
+        return when (val result = fetchLatestUpdate(context)) {
+            is LatestCheckResult.Available -> result.update
+            else -> cached
+        }
     }
 
     /** يفتح رابط APK في المتصفح لتنزيل التحديث. */
