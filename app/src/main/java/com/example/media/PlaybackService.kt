@@ -15,10 +15,22 @@ import com.example.MainActivity
 import com.example.R
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+
+    /**
+     * نطاق خدمة التشغيل: يعيش فيه العدّ التنازلي لمؤقّت النوم (البند 80).
+     * سحب الواجهة من قائمة التطبيقات لا يقتل هذه الخدمة الأمامية ما دام
+     * الصوت يعمل (انظر onTaskRemoved)، فيبقى المؤقّت يعدّ ويوقف التشغيل
+     * عند انتهاء الوقت حتى بعد موت الـ ViewModel.
+     */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     companion object {
         const val MEDIA_CHANNEL_ID = "media_playback_channel"
@@ -41,6 +53,19 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         val player = PlaybackManager.getOrCreatePlayer(applicationContext) ?: return
+
+        // مؤقّت النوم يعيش هنا لا في الواجهة (البند 80): العدّاد في نطاق
+        // الخدمة، ومؤقّت «نهاية المقطع» يُسمَع هنا أيضاً.
+        SleepTimerManager.attach(serviceScope)
+        PlaybackManager.onTrackEndedListener = {
+            if (SleepTimerManager.mode.value == SleepTimerMode.END_OF_TRACK) {
+                SleepTimerManager.cancel()
+                PlaybackManager.getPlayer()?.pause()
+                true
+            } else {
+                false
+            }
+        }
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -119,6 +144,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        // موت الخدمة يوقف مؤقّت النوم معها (وإلا بقي عدّاد بلا تشغيل).
+        SleepTimerManager.detach()
+        serviceScope.cancel()
         mediaSession?.run {
             release()
             mediaSession = null

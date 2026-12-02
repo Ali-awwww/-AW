@@ -3,7 +3,6 @@ package com.example.media
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -79,15 +78,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _selectedAudioCategory = MutableStateFlow("All")
     val selectedAudioCategory: StateFlow<String> = _selectedAudioCategory.asStateFlow()
 
-    // Sleep Timer
-    private val _sleepTimerMode = MutableStateFlow(SleepTimerMode.OFF)
-    val sleepTimerMode: StateFlow<SleepTimerMode> = _sleepTimerMode.asStateFlow()
-
-    private val _sleepTimerSeconds = MutableStateFlow(0)
-    val sleepTimerSeconds: StateFlow<Int> = _sleepTimerSeconds.asStateFlow()
-
-    private val _isFadeOutEnabled = MutableStateFlow(true)
-    val isFadeOutEnabled: StateFlow<Boolean> = _isFadeOutEnabled.asStateFlow()
+    // Sleep Timer — الحالة والعدّاد يعيشان في SleepTimerManager (خدمة التشغيل)
+    // حتى لا يموت المؤقّت بسحب الواجهة من قائمة التطبيقات (البند 80).
+    // الـ ViewModel يمرّر فقط؛ الواجهة تقرأ هذه التدفقات نفسها كما قبل.
+    val sleepTimerMode: StateFlow<SleepTimerMode> = SleepTimerManager.mode
+    val sleepTimerSeconds: StateFlow<Int> = SleepTimerManager.remainingSeconds
+    val isFadeOutEnabled: StateFlow<Boolean> = SleepTimerManager.fadeOutEnabled
 
     // Downloader State
     private val _activeDownloads = MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -102,7 +98,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _linkInspection = MutableStateFlow<LinkInspectionResult?>(null)
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
 
-    private var sleepTimerJob: Job? = null
     private var inspectJob: Job? = null
     private val activeWorkJobs = mutableMapOf<String, Job>()
 
@@ -112,15 +107,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         } catch (e: Exception) {
             android.util.Log.e("MediaPlayer", "Playback engine initialization failed", e)
         }
-        PlaybackManager.onTrackEndedListener = {
-            if (_sleepTimerMode.value == SleepTimerMode.END_OF_TRACK) {
-                cancelSleepTimer()
-                playback.getPlayer()?.pause()
-                true
-            } else {
-                false
-            }
-        }
+        // مستمع «نهاية المقطع» يعيش في PlaybackService (مع المؤقّت) لا هنا،
+        // حتى يعمل مؤقّت نهاية المقطع أيضاً بعد سحب الواجهة (البند 80).
         loadPersistedLibrary()
         observePlaybackForCheckpointsAndHistory()
         syncAllFolderPlaylistsInBackground()
@@ -590,61 +578,69 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * يمسح مجلداً مستورداً بشكل متكرّر (البند 81) ويقبل الصيغ الجديدة (البند 82).
+     * المنطق النقي (التنقّل والتصنيف والحدود) في FolderScan.kt ليسهل اختباره؛
+     * هنا فقط محوّل SAF النحيف: يقرأ أبناء كل مجلد عبر ContentResolver.
+     * السلوك المحفوظ من النسخة القديمة: اسم المجلد من آخر مقطع، ترتيب
+     * النتائج بالعنوان، ومعرّف العنصر `tree_<hash>` نفسه.
+     */
     private fun scanTreeFolderItems(treeUri: Uri, context: Context): Pair<String, List<MediaItemData>> {
         val docId = DocumentsContract.getTreeDocumentId(treeUri)
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
         val items = mutableListOf<MediaItemData>()
         var folderName = "مجلد الهاتف"
 
         try {
-            val cursor: Cursor? = context.contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE
-                ),
-                null,
-                null,
-                null
-            )
-
-            cursor?.use {
-                val idCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-
-                while (it.moveToNext()) {
-                    val fileDocId = it.getString(idCol)
-                    val name = it.getString(nameCol) ?: "Media"
-                    val mime = it.getString(mimeCol) ?: ""
-
-                    val isAudio = mime.startsWith("audio/") ||
-                        name.endsWith(".mp3", true) || name.endsWith(".m4a", true) ||
-                        name.endsWith(".wav", true) || name.endsWith(".aac", true) ||
-                        name.endsWith(".flac", true) || name.endsWith(".ogg", true)
-                    val isVideo = mime.startsWith("video/") ||
-                        name.endsWith(".mp4", true) || name.endsWith(".mkv", true) ||
-                        name.endsWith(".mov", true) || name.endsWith(".webm", true)
-
-                    if (isAudio || isVideo) {
-                        val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, fileDocId)
-                        val type = if (isVideo) MediaType.VIDEO else MediaType.AUDIO
-                        items.add(
-                            MediaItemData(
-                                id = "tree_${fileUri.toString().hashCode()}",
-                                title = name,
-                                artistOrDesc = if (isVideo) "فيديو من المجلد" else "صوت من المجلد",
-                                mediaUri = fileUri.toString(),
-                                artworkUri = "",
-                                durationMs = 0L,
-                                mediaType = type,
-                                category = "مجلدات محلية",
-                                isLocal = true
+            val docs = collectFolderMediaDocs(docId) { parentDocId ->
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                val entries = mutableListOf<FolderDocEntry>()
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (cursor.moveToNext()) {
+                        val childDocId = cursor.getString(idCol) ?: continue
+                        val name = cursor.getString(nameCol) ?: "Media"
+                        val mime = cursor.getString(mimeCol) ?: ""
+                        entries.add(
+                            FolderDocEntry(
+                                docId = childDocId,
+                                name = name,
+                                mimeType = mime,
+                                isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR
                             )
                         )
                     }
                 }
+                entries
+            }
+
+            for (doc in docs) {
+                val type = classifyFolderMedia(doc.name, doc.mimeType) ?: continue
+                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.docId)
+                items.add(
+                    MediaItemData(
+                        id = "tree_${fileUri.toString().hashCode()}",
+                        title = doc.name,
+                        artistOrDesc = if (type == MediaType.VIDEO) "فيديو من المجلد" else "صوت من المجلد",
+                        mediaUri = fileUri.toString(),
+                        artworkUri = "",
+                        durationMs = 0L,
+                        mediaType = type,
+                        category = "مجلدات محلية",
+                        isLocal = true
+                    )
+                )
             }
             folderName = treeUri.lastPathSegment?.substringAfterLast(":") ?: "مجلد الهاتف"
         } catch (_: Exception) {
@@ -830,56 +826,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistPlaylists()
     }
 
-    // Sleep Timer
-    fun setSleepTimerDuration(minutes: Int, fadeOut: Boolean = _isFadeOutEnabled.value) {
-        cancelSleepTimer()
-        if (minutes <= 0) return
-
-        _sleepTimerMode.value = SleepTimerMode.DURATION
-        _sleepTimerSeconds.value = minutes * 60
-        _isFadeOutEnabled.value = fadeOut
-
-        sleepTimerJob = viewModelScope.launch {
-            while (_sleepTimerSeconds.value > 0) {
-                delay(1000)
-                _sleepTimerSeconds.value -= 1
-
-                if (_isFadeOutEnabled.value && _sleepTimerSeconds.value in 1..20) {
-                    val fadeRatio = _sleepTimerSeconds.value / 20f
-                    playback.setVolume(fadeRatio)
-                }
-            }
-
-            playback.getPlayer()?.pause()
-            playback.setVolume(1.0f)
-            _sleepTimerMode.value = SleepTimerMode.OFF
-            _sleepTimerSeconds.value = 0
-        }
+    // Sleep Timer — يمرّر إلى SleepTimerManager الذي يعيش في خدمة التشغيل
+    // (البند 80). واجهة هذه الدوال لم تتغيّر، فشاشة المشغّل تعمل كما هي.
+    fun setSleepTimerDuration(minutes: Int, fadeOut: Boolean = SleepTimerManager.fadeOutEnabled.value) {
+        SleepTimerManager.start(minutes, fadeOut)
     }
 
     fun setSleepTimerEndOfTrack() {
-        cancelSleepTimer()
-        _sleepTimerMode.value = SleepTimerMode.END_OF_TRACK
-        _sleepTimerSeconds.value = 0
+        SleepTimerManager.setEndOfTrack()
     }
 
     fun cancelSleepTimer() {
-        sleepTimerJob?.cancel()
-        sleepTimerJob = null
-        playback.setVolume(1.0f)
-        _sleepTimerMode.value = SleepTimerMode.OFF
-        _sleepTimerSeconds.value = 0
+        SleepTimerManager.cancel()
     }
 
     fun addFiveMinutes() {
-        if (_sleepTimerMode.value == SleepTimerMode.DURATION) {
-            _sleepTimerSeconds.value += 300
-            playback.setVolume(1.0f)
-        }
+        SleepTimerManager.addFiveMinutes()
     }
 
     fun toggleFadeOut() {
-        _isFadeOutEnabled.value = !_isFadeOutEnabled.value
+        SleepTimerManager.setFadeOutEnabled(!SleepTimerManager.fadeOutEnabled.value)
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -1314,7 +1280,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         super.onCleared()
-        sleepTimerJob?.cancel()
         inspectJob?.cancel()
         activeWorkJobs.values.forEach { it.cancel() }
     }

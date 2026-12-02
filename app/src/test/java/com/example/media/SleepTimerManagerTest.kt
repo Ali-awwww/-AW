@@ -1,0 +1,147 @@
+package com.example.media
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * اختبارات مؤقّت النوم في خدمة التشغيل (البند 80).
+ * اختبار JVM عادٍ (لا Robolectric): ردّا الإيقاف وخفض الصوت يُحقَنان
+ * عبر attach()‎ فيسجَّلان دون مشغّل حقيقي، والوقت افتراضي عبر TestScope.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SleepTimerManagerTest {
+
+    private val testScope = TestScope(StandardTestDispatcher())
+    private val volumes = mutableListOf<Float>()
+    private var expireCount = 0
+
+    @Before
+    fun setup() {
+        volumes.clear()
+        expireCount = 0
+        SleepTimerManager.attach(
+            scope = testScope,
+            onExpire = { expireCount++ },
+            onFadeVolume = { volumes.add(it) }
+        )
+    }
+
+    @After
+    fun tearDown() {
+        // فكّ الربط يوقف أي عدّاد جارٍ ويصفّر الحالة للاختبار التالي.
+        SleepTimerManager.detach()
+        testScope.cancel()
+    }
+
+    @Test
+    fun `start sets duration mode and remaining seconds immediately`() {
+        SleepTimerManager.start(15, fadeOut = true)
+        assertEquals(SleepTimerMode.DURATION, SleepTimerManager.mode.value)
+        assertEquals(15 * 60, SleepTimerManager.remainingSeconds.value)
+        assertTrue(SleepTimerManager.fadeOutEnabled.value)
+    }
+
+    @Test
+    fun `timer expires after the duration and stops playback`() {
+        SleepTimerManager.start(1, fadeOut = false)
+        testScope.advanceTimeBy(30_000)
+        testScope.runCurrent()
+        assertEquals(30, SleepTimerManager.remainingSeconds.value)
+        assertEquals(0, expireCount)
+
+        testScope.advanceTimeBy(31_000)
+        testScope.runCurrent()
+        assertEquals(1, expireCount)
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+    }
+
+    @Test
+    fun `timer fades volume in the last 20 seconds`() {
+        SleepTimerManager.start(1, fadeOut = true)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        assertEquals(1, expireCount)
+        // خفض تدريجي في آخر 20 ثانية: 19/20 ثم 18/20 ... حتى 1/20.
+        assertTrue(volumes.contains(19 / 20f))
+        assertTrue(volumes.contains(1 / 20f))
+        assertTrue(volumes.all { it in 0f..1f })
+    }
+
+    @Test
+    fun `timer does not fade when fade out is disabled`() {
+        SleepTimerManager.start(1, fadeOut = false)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        assertEquals(1, expireCount)
+        // الصوت الوحيد المسجَّل هو إعادة الصوت كاملاً عند الإلغاء/البدء.
+        assertTrue(volumes.all { it == 1.0f })
+    }
+
+    @Test
+    fun `cancel stops the countdown and never expires`() {
+        SleepTimerManager.start(5, fadeOut = false)
+        testScope.advanceTimeBy(10_000)
+        testScope.runCurrent()
+        assertEquals(5 * 60 - 10, SleepTimerManager.remainingSeconds.value)
+
+        SleepTimerManager.cancel()
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+
+        testScope.advanceTimeBy(600_000)
+        testScope.runCurrent()
+        assertEquals(0, expireCount)
+    }
+
+    @Test
+    fun `add five minutes only extends a duration timer`() {
+        SleepTimerManager.start(10, fadeOut = false)
+        SleepTimerManager.addFiveMinutes()
+        assertEquals(10 * 60 + 300, SleepTimerManager.remainingSeconds.value)
+
+        SleepTimerManager.setEndOfTrack()
+        SleepTimerManager.addFiveMinutes()
+        assertEquals(SleepTimerMode.END_OF_TRACK, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+    }
+
+    @Test
+    fun `end of track cancels a running duration timer`() {
+        SleepTimerManager.start(10, fadeOut = false)
+        SleepTimerManager.setEndOfTrack()
+        assertEquals(SleepTimerMode.END_OF_TRACK, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+
+        testScope.advanceTimeBy(600_000)
+        testScope.runCurrent()
+        assertEquals(0, expireCount)
+    }
+
+    @Test
+    fun `start with zero minutes does not start a timer`() {
+        SleepTimerManager.start(0, fadeOut = false)
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+    }
+
+    @Test
+    fun `starting a new timer replaces the previous one`() {
+        SleepTimerManager.start(10, fadeOut = false)
+        SleepTimerManager.start(5, fadeOut = false)
+        assertEquals(5 * 60, SleepTimerManager.remainingSeconds.value)
+
+        testScope.advanceTimeBy(5 * 60_000L + 1_000)
+        testScope.runCurrent()
+        assertEquals(1, expireCount)
+    }
+}

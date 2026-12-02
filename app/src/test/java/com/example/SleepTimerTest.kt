@@ -23,6 +23,9 @@ class SleepTimerTest {
     fun setup() {
         app = ApplicationProvider.getApplicationContext()
         viewModel = MediaPlayerViewModel(app)
+        // المؤقّت وحيد (singleton) في SleepTimerManager، فيعيش عبر نسخ
+        // الـ ViewModel؛ ألغِ أي مؤقّت متبقٍّ من اختبار سابق قبل كل اختبار.
+        viewModel.cancelSleepTimer()
     }
 
     @Test
@@ -58,6 +61,26 @@ class SleepTimerTest {
     fun `test cancel sleep timer resets state`() {
         viewModel.setSleepTimerDuration(30)
         viewModel.cancelSleepTimer()
+        assertEquals(SleepTimerMode.OFF, viewModel.sleepTimerMode.value)
+        assertEquals(0, viewModel.sleepTimerSeconds.value)
+    }
+
+    @Test
+    fun `test timer state survives viewmodel recreation`() {
+        // البند 80: إعادة فتح التطبيق تنشئ ViewModel جديداً، لكن المؤقّت
+        // يعيش في خدمة التشغيل، فيجب أن يرى الجديد الوقت المتبقي نفسه.
+        viewModel.setSleepTimerDuration(15, fadeOut = false)
+        val reopenedViewModel = MediaPlayerViewModel(app)
+        assertEquals(SleepTimerMode.DURATION, reopenedViewModel.sleepTimerMode.value)
+        assertEquals(15 * 60, reopenedViewModel.sleepTimerSeconds.value)
+        reopenedViewModel.cancelSleepTimer()
+    }
+
+    @Test
+    fun `test cancel from a reopened viewmodel stops the timer`() {
+        viewModel.setSleepTimerDuration(10, fadeOut = false)
+        val reopenedViewModel = MediaPlayerViewModel(app)
+        reopenedViewModel.cancelSleepTimer()
         assertEquals(SleepTimerMode.OFF, viewModel.sleepTimerMode.value)
         assertEquals(0, viewModel.sleepTimerSeconds.value)
     }
