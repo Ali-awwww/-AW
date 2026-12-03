@@ -12,8 +12,8 @@ import androidx.room.Transaction
 
 /**
  * مخزن مكتبة Room (البند 84، v1.0.7) — بديل قاعدة JSON الهشة في
- * SharedPreferences. الإصدار 1، بلا تصدير مخطط (exportSchema=false)
- * لأن قاعدة جديدة كلياً بلا ترحيلات مخطط بعد.
+ * SharedPreferences. الإصدار 1، مع تصدير مخطط (exportSchema=true،
+ * البند 139، v1.0.8) — انظر سياسة الترحيل عند تعريف القاعدة أدناه.
  *
  * لماذا Room: ملف JSON الواحد بلا إصدار مخطط وبلا نسخة احتياطية،
  * وعنصر واحد تالف كان يمسح القائمة كلها (`catch → emptyList()`).
@@ -152,10 +152,25 @@ interface DownloadTaskDao {
     }
 }
 
+/**
+ * سياسة ترحيل Room (البند 139، v1.0.8) — تُقرأ قبل أي تغيير مخطط:
+ *
+ * 1. كل تغيير مخطط يأتي مع Migration مكتوب: رفع `version` هنا +
+ *    كائن `Migration(قديم، جديد)` يُسجَّل بـ `addMigrations(...)`
+ *    في بناء القاعدة (`LibraryPersistence`)، واختبار ترحيل يثبت
+ *    أن مكتبة مستخدم قائم تنتقل دون فقدان.
+ * 2. لا يُضاف `fallbackToDestructiveMigration()` أبداً — فهو يمحو
+ *    مكتبة المستخدم (قوائمه وسجله وتنزيلاته) عند أول ترقية مخطط.
+ * 3. `exportSchema = true`: ملف مخطط JSON يُصدَّر عند البناء
+ *    ويُثبَّت في المستودع (`app/schemas/...`)، فيبقى تاريخ المخطط
+ *    مرئياً وقابلاً للمراجعة. ملاحظة: ملف المخطط نفسه لا يولَّد
+ *    إلا ببناء Room/KSP (CI)، فبعد أول بناء على هذا الإصدار يُؤخَذ
+ *    الملف المولَّد ويُثبَّت في المستودع — انظر تقرير البناء.
+ */
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {
     abstract fun mediaItemDao(): MediaItemDao
