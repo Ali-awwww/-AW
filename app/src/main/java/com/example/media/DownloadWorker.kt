@@ -27,6 +27,36 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+/**
+ * قرار ما بعد توقف التحميل (البند 86) — درز نقي قابل للاختبار:
+ * الملف الجزئي (.part) يُحفَظ دائماً عند التوقف أو الخطأ، ليستأنف
+ * التحميل من حيث توقف (Range من `existingBytes`)؛ الإيقاف المؤقت
+ * الصريح وحده يعيد "PAUSED". الإلغاء الصريح من المستخدم هو مسار
+ * الحذف الوحيد لمحتوى لم يكتمل، ويعيش في
+ * `MediaPlayerViewModel.removeDownload` لا هنا — فلا حذف لأي .part
+ * في مسارات التوقف/الخطأ داخل هذا العامل إطلاقاً. (الاستثناء
+ * الوحيد: بعد نجاح الحفظ يُحذف الجزئي لأن محتواه صار في الملف
+ * النهائي — استهلاك لا فقدان تقدّم.)
+ */
+enum class DownloadStopOutcome {
+    PAUSED,
+    /** توقف بلا علم إيقاف مؤقت (فقدان شبكة/بطارية أوقف العامل): يُحفَظ الجزئي. */
+    KEEP_RESUMABLE,
+    /** استثناء أثناء التحميل: يُحفَظ الجزئي، ورسالة الخطأ تبقى رسالة الاستثناء. */
+    KEEP_ON_ERROR
+}
+
+fun resolveDownloadStopOutcome(
+    isPaused: Boolean,
+    isStopped: Boolean,
+    error: Throwable?
+): DownloadStopOutcome = when {
+    isPaused -> DownloadStopOutcome.PAUSED
+    isStopped -> DownloadStopOutcome.KEEP_RESUMABLE
+    error != null -> DownloadStopOutcome.KEEP_ON_ERROR
+    else -> DownloadStopOutcome.KEEP_ON_ERROR
+}
+
 class DownloadWorker(
     context: Context,
     workerParams: WorkerParameters
@@ -98,14 +128,24 @@ class DownloadWorker(
                 notificationId = notificationId
             )
             val isPaused = prefs.getBoolean("$PAUSED_FLAG_PREFIX$downloadId", false)
-            if (isStopped && isPaused) {
-                notificationManager.cancel(notificationId)
-                return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "PAUSED"))
-            }
-            if (isStopped) {
-                notificationManager.cancel(notificationId)
-                deletePartFile(downloadId)
-                return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "تم إلغاء التحميل"))
+            when (resolveDownloadStopOutcome(isPaused, isStopped, null)) {
+                DownloadStopOutcome.PAUSED -> {
+                    notificationManager.cancel(notificationId)
+                    return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "PAUSED"))
+                }
+                DownloadStopOutcome.KEEP_RESUMABLE -> {
+                    // البند 86: التوقف بلا علم إيقاف مؤقت يُبقي الملف
+                    // الجزئي — يستأنفه المستخدم من حيث توقف، والمراقب
+                    // يحوّل FAILED إلى حالة FAILED قابلة للاستئناف.
+                    notificationManager.cancel(notificationId)
+                    return Result.failure(
+                        workDataOf(KEY_ERROR_MESSAGE to "توقف التحميل — يمكنك استئنافه")
+                    )
+                }
+                DownloadStopOutcome.KEEP_ON_ERROR -> {
+                    // لا توقف ولا خطأ هنا (التنزيل اكتمل): لا نفعل شيئاً،
+                    // ويكمل التنفيذ إلى نجاح الإكمال أدناه.
+                }
             }
 
             notificationManager.cancel(notificationId)
@@ -123,10 +163,12 @@ class DownloadWorker(
         } catch (e: Exception) {
             val isPaused = prefs.getBoolean("$PAUSED_FLAG_PREFIX$downloadId", false)
             notificationManager.cancel(notificationId)
-            if (isPaused) {
+            if (resolveDownloadStopOutcome(isPaused, isStopped, e) == DownloadStopOutcome.PAUSED) {
                 Result.failure(workDataOf(KEY_ERROR_MESSAGE to "PAUSED"))
             } else {
-                deletePartFile(downloadId)
+                // البند 86: الخطأ أثناء التحميل يُبقي الملف الجزئي —
+                // الاستئناف لاحقاً يكمل من `existingBytes`؛ ورسالة
+                // الخطأ تبقى رسالة الاستثناء نفسه.
                 val msg = e.localizedMessage ?: "تعذر تحميل الملف"
                 showFailureNotification(notificationId + 5000, fileName, msg)
                 Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
@@ -412,13 +454,6 @@ class DownloadWorker(
         }
     }
 
-    private fun deletePartFile(downloadId: String) {
-        try {
-            File(applicationContext.cacheDir, "partial_downloads/$downloadId.part").delete()
-        } catch (_: Exception) {
-        }
-    }
-
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val progressChannel = NotificationChannel(
@@ -461,7 +496,7 @@ class DownloadWorker(
     }
 
     private fun sanitizeFileName(name: String): String {
-        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+        val cleaned = name.replace(Regex("[\\/:*?\"<>|]"), "_").trim()
         return cleaned.ifBlank { "media_${System.currentTimeMillis()}.mp4" }
     }
 
