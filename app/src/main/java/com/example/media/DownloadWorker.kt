@@ -496,9 +496,9 @@ class DownloadWorker(
     }
 
     private fun sanitizeFileName(name: String): String {
-        val cleaned = name.replace(Regex("[\\\\\\/:*?\"<>|]"), "_").trim()
+        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
         return cleaned.ifBlank { "media_${System.currentTimeMillis()}.mp4" }
-            }
+    }
 
     private fun formatBytes(bytes: Long): String {
         if (bytes < 1024) return "$bytes B"
