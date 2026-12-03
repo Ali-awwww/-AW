@@ -721,7 +721,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         folderPlaylists.forEach { syncFolderPlaylist(it.id) }
     }
 
-
     /**
      * يمسح الجهاز عبر MediaStore (البند 89) ويدمج النتائج في المكتبة.
      *
