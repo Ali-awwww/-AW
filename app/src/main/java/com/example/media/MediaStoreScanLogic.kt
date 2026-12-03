@@ -11,8 +11,12 @@ package com.example.media
  * VLC وMusicolet وBlackPlayer يمسحون تلقائياً.
  */
 
-/** حدّ أمان لعدد الصفوف التي يجمعها مسح واحد، حتى لا ينفجر في مكتبة ضخمة. */
-const val MAX_MEDIASTORE_SCAN_ITEMS = 10000
+/** حدّ أمان لعدد الصفوف التي يجمعها استعلام واحد لنوع واحد (صوت أو
+ *  فيديو)، حتى لا ينفجر في مكتبة ضخمة — الحدّ لكل نوع، لا لكل مسح:
+ *  المسح الواحد يجمع حتى 20,000 (10,000 صوت + 10,000 فيديو) بالتصميم،
+ *  لأن حدّاً إجمالياً واحداً كان سيقتطع الفيديو إلى 0 في المكتبات
+ *  الكبيرة. (F3: الاسم والتعليق القديم «مسح واحد» كانا مضلّلين.) */
+const val MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND = 10000
 
 /**
  * فلتر استعلام الصوت: موسيقى فقط (عمود IS_MUSIC = 1) — يستبعد نغمات
@@ -69,22 +73,16 @@ fun contentUriFor(mediaType: MediaType, mediaId: Long): String {
  *   لا من اسم الملف.
  * - المعرّف `mediastore_<audio|video>_<id>` ثابت عبر المسحات، فإعادة
  *   المسح تنتج العنصر نفسه لا نسخة جديدة.
- * - `artistOrDesc`: الفنّان، وإن وُجد ألبوم مختلف عنه يُلحَق به
- *   («فنّان — ألبوم»)؛ الاحتياط «صوت من الجهاز» / «فيديو من الجهاز»
- *   على نمط الاستيراد اليدوي.
+ * - `artistOrDesc`: القاعدة المشتركة [formatArtistAlbumDesc] — الفنّان،
+ *   وإن وُجد ألبوم مختلف عنه يُلحَق به («فنّان — ألبوم»)؛ والألبوم
+ *   وحده يُعرض وحده إن غاب الفنّان (البند 4)؛ الاحتياط
+ *   «صوت من الجهاز» / «فيديو من الجهاز» على نمط الاستيراد اليدوي.
  */
 fun MediaStoreRow.toMediaItem(): MediaItemData {
     val kind = if (mediaType == MediaType.VIDEO) "video" else "audio"
     val resolvedTitle = title?.trim().takeUnless { it.isNullOrBlank() }
         ?: displayName.trim().ifBlank { "ملف وسائط" }
-    val artistText = artist?.trim().orEmpty()
-    val albumText = album?.trim().orEmpty()
-    val desc = when {
-        artistText.isNotEmpty() && albumText.isNotEmpty() && albumText != artistText ->
-            "$artistText — $albumText"
-        artistText.isNotEmpty() -> artistText
-        else -> if (mediaType == MediaType.VIDEO) "فيديو من الجهاز" else "صوت من الجهاز"
-    }
+    val desc = formatArtistAlbumDesc(artist, album, mediaType == MediaType.VIDEO)
     return MediaItemData(
         id = "mediastore_${kind}_$mediaId",
         title = resolvedTitle,
@@ -98,7 +96,60 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
     )
 }
 
-/** نتيجة دمج عناصر ممسوحة في المكتبة الموجودة. */
+/**
+ * قاعدة الوصف المشتركة (البند 83 + البند 4): فنّان وألبوم معاً ومختلفان
+ * → «فنّان — ألبوم»؛ فنّان وحده → الفنّان؛ ألبوم وحده → الألبوم
+ * (لا يُسقَط الألبوم لغياب الفنّان)؛ لا هذا ولا ذاك → الاحتياط
+ * «صوت من الجهاز» / «فيديو من الجهاز». بيت واحد للقاعدة يستخدمه
+ * مسح MediaStore والاستيراد اليدوي معاً.
+ */
+fun formatArtistAlbumDesc(artist: String?, album: String?, isVideo: Boolean): String {
+    val artistText = artist?.trim().orEmpty()
+    val albumText = album?.trim().orEmpty()
+    return when {
+        artistText.isNotEmpty() && albumText.isNotEmpty() && albumText != artistText ->
+            "$artistText — $albumText"
+        artistText.isNotEmpty() -> artistText
+        albumText.isNotEmpty() -> albumText
+        else -> if (isVideo) "فيديو من الجهاز" else "صوت من الجهاز"
+    }
+}
+
+/**
+ * يُسقط الصفوف البالية (F8) — صفّاً يشير إلى ملف لم يعد موجوداً —
+ * فقط عندما يكون الحذف قابلاً للإثبات: مسار DATA غير فارغ، والمجلد
+ * الأب قابل للسرد (فإن لم يكن قابلاً للسرد فلا نعرف شيئاً عن الملف
+ * ونُبقي الصف)، والملف غير موجود فعلاً. على أجهزة التخزين المقيّد
+ * (scoped storage) يكون الأب عادةً غير قابل للسرد، فيبقى كل شيء —
+ * الدالة لا تحذف أبداً عند الشك. `fileExists` و`parentListable`
+ * محقونان كدالتين ليُختبَرا بملفات مؤقتة حقيقية؛ الماسح الحقيقي
+ * يمرّر `File(path).exists()` و`File(parent).list() != null`.
+ */
+/**
+ * غلاف تخزين مؤقت لـ parentListable (F1 — قياس فاحص الجودة):
+ * سرد المجلد مكلف — `File.list()` يسرد المجلد كاملاً في كل
+ * استدعاء — فتمريره خاماً إلى [dropStaleRows] كان O(صفوف × ملفات
+ * المجلد): 10k صف في مجلد فيه 5,000 ملف أخذ 33.9 / 52.8 ثانية.
+ * هنا كل أب مميّز يُسرَد مرة واحدة فقط مهما كثرت صفوفه؛ والقيمة
+ * نفسها لنفس الأب، فلا تغيير في السلوك إطلاقاً.
+ */
+fun memoizedParentListable(listDir: (String) -> Boolean): (String) -> Boolean {
+    val cache = mutableMapOf<String, Boolean>()
+    return { parent -> cache.getOrPut(parent) { listDir(parent) } }
+}
+
+fun dropStaleRows(
+    rows: List<MediaStoreRow>,
+    fileExists: (String) -> Boolean,
+    parentListable: (String) -> Boolean
+): List<MediaStoreRow> {
+    return rows.filter { row ->
+        val path = row.dataPath?.trim()?.takeIf { it.isNotBlank() } ?: return@filter true
+        val parent = java.io.File(path).parent ?: return@filter true
+        if (!parentListable(parent)) return@filter true
+        fileExists(path)
+    }
+}
 data class MediaStoreMergeResult(
     /** العناصر الجديدة فعلاً — تُلحَق بالمكتبة. */
     val newItems: List<MediaItemData>,
@@ -228,14 +279,19 @@ sealed interface MediaStoreScanState {
 
     /** انتهى المسح: كم أُضيف جديداً من كل نوع، وكم فُحص أصلاً.
      *  `audioScanned` / `videoScanned` للمنح الجزئي (F4): النوع الذي
-     *  لم يُمنح إذنه لم يُمسح أصلاً، فعدّاده 0 لا لعدم وجود ملفات. */
+     *  لم يُمنح إذنه لم يُمسح أصلاً، فعدّاده 0 لا لعدم وجود ملفات.
+     *  `scannedTotal` = الصفوف التي تحوّلت إلى عناصر (بعد فلتر
+     *  الموسيقى وبعد إسقاط الصفوف البالية)؛ أما `rawScannedTotal`
+     *  فهو الصفوف التي قرأها الاستعلام أصلاً قبل الفلتر والإسقاط —
+     *  وهو ما يعرضه سطر النتيجة («من أصل X ملفاً»). */
     data class Done(
         val addedAudios: Int,
         val addedVideos: Int,
         val scannedTotal: Int,
         val alreadyPresent: Int,
         val audioScanned: Boolean = true,
-        val videoScanned: Boolean = true
+        val videoScanned: Boolean = true,
+        val rawScannedTotal: Int = scannedTotal
     ) : MediaStoreScanState
 
     /** رفض المستخدم إذن الوسائط — لا يمكن المسح بدونه. */
