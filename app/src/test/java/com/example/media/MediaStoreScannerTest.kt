@@ -1,5 +1,6 @@
 package com.example.media
 
+import android.provider.MediaStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -318,6 +319,7 @@ class MediaStoreScannerTest {
 
     @Test
     fun `api 33 and above needs granular media permissions`() {
+
         assertEquals(
             listOf(
                 "android.permission.READ_MEDIA_AUDIO",
@@ -344,5 +346,298 @@ class MediaStoreScannerTest {
             listOf("android.permission.READ_EXTERNAL_STORAGE"),
             mediaStorePermissionsForSdk(24).toList()
         )
+    }
+
+    // --- البند 1: قاعدة الوصف المشتركة (فنّان/ألبوم) ---
+
+    @Test
+    fun `desc rule artist plus different album`() {
+        assertEquals("فنّان — ألبوم", formatArtistAlbumDesc("فنّان", "ألبوم", false))
+    }
+
+    @Test
+    fun `desc rule artist only`() {
+        assertEquals("فنّان", formatArtistAlbumDesc("فنّان", null, false))
+        assertEquals("فنّان", formatArtistAlbumDesc("فنّان", "   ", true))
+    }
+
+    @Test
+    fun `desc rule album only shows the album`() {
+        assertEquals("ألبوم X", formatArtistAlbumDesc(null, "ألبوم X", false))
+        assertEquals("ألبوم X", formatArtistAlbumDesc("  ", "ألبوم X", true))
+    }
+
+    @Test
+    fun `desc rule neither falls back to device label`() {
+        assertEquals("صوت من الجهاز", formatArtistAlbumDesc(null, null, false))
+        assertEquals("فيديو من الجهاز", formatArtistAlbumDesc("  ", "  ", true))
+    }
+
+    @Test
+    fun `desc rule same artist and album is not repeated`() {
+        assertEquals("فنّان", formatArtistAlbumDesc("فنّان", "فنّان", false))
+    }
+
+    @Test
+    fun `applyImportMetadata prefers tags and falls back to file name`() {
+        val (title, desc, duration) = applyImportMetadata(
+            "track01.mp3",
+            ImportMetadata(title = "أغنية", artist = "فنّان", album = "ألبوم", durationMs = 200_000L),
+            isVideo = false
+        )
+        assertEquals("أغنية", title)
+        assertEquals("فنّان — ألبوم", desc)
+        assertEquals(200_000L, duration)
+
+        val fallback = applyImportMetadata("track02.mp3", null, isVideo = true)
+        assertEquals("track02.mp3", fallback.first)
+        assertEquals("فيديو من الجهاز", fallback.second)
+        assertEquals(0L, fallback.third)
+
+        val blankTitle = applyImportMetadata(
+            "track03.mp3",
+            ImportMetadata(title = "   ", artist = null, album = "ألبوم X", durationMs = -5L),
+            isVideo = false
+        )
+        assertEquals("track03.mp3", blankTitle.first)
+        assertEquals("ألبوم X", blankTitle.second)
+        assertEquals(0L, blankTitle.third)
+    }
+
+    // --- البند 4: الألبوم لا يُسقَط عند غياب الفنّان ---
+
+    @Test
+    fun `album only row keeps the album name`() {
+        val item = audioRow(artist = null, album = "ألبوم X").toMediaItem()
+        assertTrue(item.artistOrDesc.contains("ألبوم X"))
+        assertEquals("ألبوم X", item.artistOrDesc)
+    }
+
+    @Test
+    fun `video album only row keeps the album name`() {
+        val item = videoRow().copy(artist = null, album = "ألبوم Y").toMediaItem()
+        assertEquals("ألبوم Y", item.artistOrDesc)
+    }
+
+    // --- البند 5: الاسم نفسه لا يعني التكرار — المفتاح الرابط/المسار ---
+
+    @Test
+    fun `same display name different media id keeps both`() {
+        val first = audioRow(id = 1L, displayName = "song.mp3").toMediaItem()
+        val second = audioRow(id = 2L, displayName = "song.mp3").toMediaItem()
+        val result = mergeScannedTracks(emptyList(), listOf(first, second))
+        assertEquals(2, result.newItems.size)
+        assertEquals(0, result.alreadyPresentCount)
+    }
+
+    // --- البند 9: إسقاط الصفوف البالية (F8) — فقط عند الإثبات ---
+
+    @Test
+    fun `dropStaleRows keeps a present file`() {
+        val dir = java.nio.file.Files.createTempDirectory("aw-stale-keep").toFile()
+        try {
+            val present = java.io.File(dir, "song.mp3").apply { writeText("x") }
+            val row = audioRow(dataPath = present.absolutePath)
+            val kept = dropStaleRows(
+                listOf(row),
+                fileExists = { java.io.File(it).exists() },
+                parentListable = { java.io.File(it).list() != null }
+            )
+            assertEquals(1, kept.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dropStaleRows drops an absent file in a listable parent`() {
+        val dir = java.nio.file.Files.createTempDirectory("aw-stale-drop").toFile()
+        try {
+            val missing = java.io.File(dir, "gone.mp3")
+            val row = audioRow(dataPath = missing.absolutePath)
+            val kept = dropStaleRows(
+                listOf(row),
+                fileExists = { java.io.File(it).exists() },
+                parentListable = { java.io.File(it).list() != null }
+            )
+            assertTrue(kept.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dropStaleRows keeps an absent file when parent is not listable`() {
+        val row = audioRow(dataPath = "/storage/emulated/0/Music/gone.mp3")
+        val kept = dropStaleRows(
+            listOf(row),
+            fileExists = { false },
+            parentListable = { false }
+        )
+        assertEquals(1, kept.size)
+    }
+
+    @Test
+    fun `dropStaleRows keeps rows with null or blank data path`() {
+        val rows = listOf(audioRow(dataPath = null), audioRow(dataPath = "   "))
+        val kept = dropStaleRows(
+            listOf(rows[0], rows[1]),
+            fileExists = { false },
+            parentListable = { true }
+        )
+        assertEquals(2, kept.size)
+    }
+
+    // --- البند 86: قرار التوقف يُبقي الجزئي دائماً (عدا الإيقاف المؤقت) ---
+
+    @Test
+    fun `resolveDownloadStopOutcome keeps part on interruption`() {
+        assertEquals(
+            DownloadStopOutcome.KEEP_RESUMABLE,
+            resolveDownloadStopOutcome(isPaused = false, isStopped = true, error = null)
+        )
+    }
+
+    @Test
+    fun `resolveDownloadStopOutcome keeps part on error`() {
+        assertEquals(
+            DownloadStopOutcome.KEEP_ON_ERROR,
+            resolveDownloadStopOutcome(
+                isPaused = false,
+                isStopped = false,
+                error = RuntimeException("network dropped")
+            )
+        )
+    }
+
+    @Test
+    fun `resolveDownloadStopOutcome paused stays paused`() {
+        assertEquals(
+            DownloadStopOutcome.PAUSED,
+            resolveDownloadStopOutcome(isPaused = true, isStopped = true, error = null)
+        )
+    }
+
+    @Test
+    fun `resolveDownloadStopOutcome pause flag wins over stop`() {
+        assertEquals(
+            DownloadStopOutcome.PAUSED,
+            resolveDownloadStopOutcome(isPaused = true, isStopped = false, error = null)
+        )
+    }
+
+    // --- البند 84 / F7: التحليل المتحمّل — عنصر تالف لا يمسح القائمة ---
+
+    @Test
+    fun `tolerant media parse skips one corrupt item and keeps the rest`() {
+        val raw = """[
+            {"id":"a","title":"One","artistOrDesc":"A","mediaUri":"u1","artworkUri":"","durationMs":1000,"mediaType":"AUDIO","category":"General","isFavorite":false,"isLocal":true,"subtitleUri":""},
+            "not-an-object",
+            {"id":"b","title":"Two","artistOrDesc":"B","mediaUri":"u2","artworkUri":"","durationMs":2000,"mediaType":"VIDEO","category":"General","isFavorite":false,"isLocal":true,"subtitleUri":""}
+        ]"""
+        val (items, skipped) = parseMediaItemJsonArray(raw)
+        assertEquals(2, items.size)
+        assertEquals(1, skipped)
+        assertEquals(listOf("a", "b"), items.map { it.id })
+    }
+
+    @Test
+    fun `fully unparseable top level array yields empty list`() {
+        val (items, skipped) = parseMediaItemJsonArray("this is not json")
+        assertTrue(items.isEmpty())
+        assertEquals(0, skipped)
+    }
+
+    @Test
+    fun `tolerant playlist parse skips a corrupt playlist`() {
+        val raw = """[
+            {"id":"p1","name":"Good","description":"","items":[],"checkpoint":null,"sourceTreeUri":""},
+            42,
+            {"id":"p2","name":"Also good","description":"","items":[],"checkpoint":null,"sourceTreeUri":""}
+        ]"""
+        val (playlists, skipped) = parsePlaylistJsonArray(raw)
+        assertEquals(2, playlists.size)
+        assertEquals(1, skipped)
+    }
+
+    @Test
+    fun `tolerant history parse skips an entry without item`() {
+        val raw = """[
+            {"item":{"id":"h1","title":"T","artistOrDesc":"A","mediaUri":"u","artworkUri":"","durationMs":0,"mediaType":"AUDIO","category":"General","isFavorite":false,"isLocal":false,"subtitleUri":""},"lastPositionMs":10,"durationMs":100,"playedAt":5},
+            {"lastPositionMs":10,"durationMs":100,"playedAt":5}
+        ]"""
+        val (entries, skipped) = parseHistoryJsonArray(raw)
+        assertEquals(1, entries.size)
+        assertEquals(1, skipped)
+        assertEquals("h1", entries.first().item.id)
+    }
+
+    @Test
+    fun `tolerant download parse restores in-flight status as paused`() {
+        val raw = """[
+            {"id":"d1","url":"https://x/v.mp4","fileName":"v.mp4","progress":0.5,"bytesDownloaded":5,"totalBytes":10,"status":"DOWNLOADING","mediaType":"VIDEO","savedUri":"","errorMessage":"","supportsResume":true,"timestamp":1},
+            "junk"
+        ]"""
+        val (items, skipped) = parseDownloadJsonArray(raw)
+        assertEquals(1, items.size)
+        assertEquals(1, skipped)
+        assertEquals(DownloadStatus.PAUSED, items.first().status)
+    }
+
+    // --- البند 8: الحدّ 10,000 لكل نوع (F3) ---
+
+    @Test
+    fun `per-kind scan cap is ten thousand`() {
+        assertEquals(10000, MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND)
+    }
+
+    // --- البند 7ب: rawScannedTotal افتراضياً يساوي scannedTotal ---
+
+    @Test
+    fun `done rawScannedTotal defaults to scannedTotal`() {
+        val done = MediaStoreScanState.Done(
+            addedAudios = 1,
+            addedVideos = 0,
+            scannedTotal = 5,
+            alreadyPresent = 4
+        )
+        assertEquals(5, done.rawScannedTotal)
+    }
+
+    // --- البند 7ج (إصلاح جولة المراجعة): تثبيت أسماء الأعمدة الحقيقية ---
+    // اختبار منفَّذ فعلاً (JVM عادي) يقرأ القيم من android.jar نفسه،
+    // فأي انحراف في الذاكرة عن الاسم الحقيقي يفشل هنا فوراً —
+    // وهو ما لم يفعله اختبار Robolectric القديم (مؤشرات الظل كانت
+    // تحمل الاسم الخاطئ نفسه، فمرّت وهي مكسورة).
+
+    @Test
+    fun `mediastore column names are the real sdk values`() {
+        assertEquals("_id", MediaStore.MediaColumns._ID)
+        assertEquals("_display_name", MediaStore.MediaColumns.DISPLAY_NAME)
+        assertEquals("title", MediaStore.MediaColumns.TITLE)
+        assertEquals("artist", MediaStore.MediaColumns.ARTIST)
+        assertEquals("album", MediaStore.MediaColumns.ALBUM)
+        assertEquals("duration", MediaStore.MediaColumns.DURATION)
+        assertEquals("_size", MediaStore.MediaColumns.SIZE)
+        assertEquals("date_added", MediaStore.MediaColumns.DATE_ADDED)
+        assertEquals("_data", MediaStore.MediaColumns.DATA)
+        assertEquals("mime_type", MediaStore.MediaColumns.MIME_TYPE)
+        assertEquals("is_music", MediaStore.Audio.Media.IS_MUSIC)
+    }
+
+    // --- F1 (إصلاح جولة المراجعة): سرد الأب مرة واحدة لكل مجلد ---
+
+    @Test
+    fun `memoized parent listable lists each distinct parent once`() {
+        var listCalls = 0
+        val counting = memoizedParentListable { _: String -> listCalls++; true }
+        // 5 صفوف في أب واحد + 3 في أب آخر: بلا تخزين مؤقت كان
+        // الاستدعاء 8 مرات؛ معه مرتان فقط (مرة لكل أب مميّز).
+        val rows = (1..5).map { audioRow(id = it.toLong(), dataPath = "/music/song$it.mp3") } +
+            (1..3).map { audioRow(id = (10 + it).toLong(), dataPath = "/clips/clip$it.mp4") }
+        val kept = dropStaleRows(rows, fileExists = { true }, parentListable = counting)
+        assertEquals(2, listCalls)
+        // والسلوك نفسه: كل الصفوف تُبقى (الأب قابل للسرد والملفات موجودة).
+        assertEquals(8, kept.size)
     }
 }
