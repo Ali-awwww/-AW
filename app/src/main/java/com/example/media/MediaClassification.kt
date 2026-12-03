@@ -37,6 +37,8 @@ val MEDIA_VIDEO_EXTENSIONS: Set<String> = setOf(
  * نوع MIME لكل امتداد معروف. هذه الخريطة هي المرجع الوحيد الذي
  * يستخدمه `DownloadWorker` عند تسجيل ملف منزَّل في MediaStore.
  * لا توجد خريطة ثانية في أي مكان آخر.
+ * النطاق هنا خريطة التصنيف (امتداد ← نوع MIME) فقط؛ أما تسمية الملف
+ * من نوع MIME في `extractFileName` فمنطق منفصل ما زال قائماً.
  */
 val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
     // صوت
