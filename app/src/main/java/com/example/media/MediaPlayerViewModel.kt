@@ -998,7 +998,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setDownloadUrl(url: String) {
         _downloadUrl.value = url
         inspectJob?.cancel()
-        
+
         val trimmed = url.trim()
         if (trimmed.isBlank()) {
             _isInspectingLink.value = false
