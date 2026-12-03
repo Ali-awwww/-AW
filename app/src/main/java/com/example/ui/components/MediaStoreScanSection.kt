@@ -1,6 +1,12 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -33,10 +39,44 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaStoreScanState
 import com.example.media.hasAnyMediaStorePermission
 import com.example.media.mediaStorePermissionsForSdk
+
+/**
+ * هل رُفض الإذن نهائياً ("لا تسأل مجدداً")؟ الإذن ما زال غير ممنوح
+ * و`shouldShowRequestPermissionRationale` يعيد false — وهذا الفحص
+ * ذو معنى فقط بعد رفض، والزرّان اللذان يستخدمانه لا يظهران إلا بعد
+ * رفض. بلا Activity متاح (سياق غير نشاط) نعود إلى إعادة الطلب.
+ */
+internal fun isPermanentlyDenied(context: Context, permission: String): Boolean {
+    if (ContextCompat.checkSelfPermission(context, permission) ==
+        PackageManager.PERMISSION_GRANTED
+    ) return false
+    val activity = context as? Activity ?: return false
+    return !activity.shouldShowRequestPermissionRationale(permission)
+}
+
+/** إذن الصوت / الفيديو حسب إصدار النظام (لزر المنح الجزئي F4). */
+private fun permissionForKind(sdkInt: Int, isAudio: Boolean): String {
+    return if (sdkInt >= 33) {
+        if (isAudio) "android.permission.READ_MEDIA_AUDIO"
+        else "android.permission.READ_MEDIA_VIDEO"
+    } else {
+        "android.permission.READ_EXTERNAL_STORAGE"
+    }
+}
+
+/** يفتح صفحة إعدادات التطبيق في النظام (لرفض نهائي). */
+internal fun openAppSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+}
 
 /**
  * قسم «مسح الجهاز» (البند 89) — يُعرض في أعلى شاشتي الموسيقى
@@ -155,10 +195,10 @@ fun MediaStoreScanSection(
                             text = if (state.addedAudios + state.addedVideos > 0) {
                                 "أُضيف ${state.addedAudios + state.addedVideos} جديداً " +
                                     "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
-                                    "من أصل ${state.scannedTotal} ملفاً ممسوحاً"
+                                    "من أصل ${state.rawScannedTotal} ملفاً ممسوحاً"
                             } else {
                                 "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
-                                    "(${state.scannedTotal} ملفاً ممسوحاً)"
+                                    "(${state.rawScannedTotal} ملفاً ممسوحاً)"
                             },
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodySmall,
@@ -183,6 +223,17 @@ fun MediaStoreScanSection(
                             "الصوت".takeIf { !state.audioScanned },
                             "الفيديو".takeIf { !state.videoScanned }
                         ).joinToString(" و")
+                        // الرفض النهائي: الإذن المرفوض نهائياً لا يعمل معه
+                        // إعادة الطلب (النظام يتجاهلها بصمت)، فيُفتح
+                        // الإعدادات بدلاً منه.
+                        val deniedPerms = listOfNotNull(
+                            permissionForKind(Build.VERSION.SDK_INT, true)
+                                .takeIf { !state.audioScanned },
+                            permissionForKind(Build.VERSION.SDK_INT, false)
+                                .takeIf { !state.videoScanned }
+                        )
+                        val permanentlyDenied =
+                            deniedPerms.all { isPermanentlyDenied(context, it) }
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -197,12 +248,20 @@ fun MediaStoreScanSection(
                             )
                             TextButton(
                                 onClick = {
-                                    permissionLauncher.launch(
-                                        mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
-                                    )
+                                    if (permanentlyDenied) {
+                                        openAppSettings(context)
+                                    } else {
+                                        permissionLauncher.launch(
+                                            mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
+                                        )
+                                    }
                                 }
                             ) {
-                                Text("منح الإذن", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (permanentlyDenied) "فتح إعدادات التطبيق"
+                                    else "منح الإذن",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -220,8 +279,25 @@ fun MediaStoreScanSection(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = onScanClick) {
-                            Text("منح الإذن", fontWeight = FontWeight.Bold)
+                        // الرفض النهائي لكل الأذونات: إعادة الطلب لا تعمل
+                        // (النظام يتجاهلها بصمت)، فيُفتح الإعدادات بدلاً
+                        // منه؛ وإلا يُعاد الطلب كالمعتاد.
+                        val permanentlyDenied = mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
+                            .all { isPermanentlyDenied(context, it) }
+                        TextButton(
+                            onClick = {
+                                if (permanentlyDenied) {
+                                    openAppSettings(context)
+                                } else {
+                                    onScanClick()
+                                }
+                            }
+                        ) {
+                            Text(
+                                if (permanentlyDenied) "فتح إعدادات التطبيق"
+                                else "منح الإذن",
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
