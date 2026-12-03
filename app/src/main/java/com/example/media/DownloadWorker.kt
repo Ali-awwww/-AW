@@ -477,22 +477,15 @@ class DownloadWorker(
         }
     }
 
+    // البند 132 (v1.0.8): تفويض إلى المصدر الواحد
+    // (resolveMimeTypeForFile في MediaClassification.kt) — الخريطة
+    // الكاملة للامتدادات/الأنواع تعيش هناك، فلا تنحرف نسختان أبداً.
+    // السلوك نفسه: نوع الخادم أولاً، ثم نوع الامتداد، ثم احتياطي
+    // حسب نوع الوسائط. التوقيع بقي كما هو لأن الاستدعاء يمرّر
+    // mediaType سلسلة نصية (MediaType.AUDIO.name).
     private fun resolveMimeType(serverMime: String?, fileName: String, mediaType: String): String {
-        if (!serverMime.isNullOrBlank() && serverMime != "application/octet-stream") {
-            return serverMime
-        }
-        return when {
-            fileName.endsWith(".mp3", true) -> "audio/mpeg"
-            fileName.endsWith(".m4a", true) -> "audio/mp4"
-            fileName.endsWith(".aac", true) -> "audio/aac"
-            fileName.endsWith(".wav", true) -> "audio/wav"
-            fileName.endsWith(".ogg", true) -> "audio/ogg"
-            fileName.endsWith(".mkv", true) -> "video/x-matroska"
-            fileName.endsWith(".webm", true) -> "video/webm"
-            fileName.endsWith(".mp4", true) -> "video/mp4"
-            mediaType == MediaType.AUDIO.name -> "audio/mpeg"
-            else -> "video/mp4"
-        }
+        val type = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO)
+        return resolveMimeTypeForFile(fileName, serverMime, type)
     }
 
     private fun sanitizeFileName(name: String): String {
@@ -510,3 +503,8 @@ class DownloadWorker(
         return String.format(Locale.US, "%.2f GB", gb)
     }
 }
+
+
+
+
+
