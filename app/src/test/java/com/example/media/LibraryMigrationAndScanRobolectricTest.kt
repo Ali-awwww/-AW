@@ -1,7 +1,11 @@
 package com.example.media
 
 import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.room.Room
@@ -14,9 +18,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.fakes.RoboCursor
+import org.robolectric.shadows.ShadowContentResolver
 
 /**
  * اختبارات Robolectric لـ v1.0.7 — تحتاج Android حقيقياً (أو ظله):
@@ -165,11 +168,75 @@ class LibraryMigrationAndScanRobolectricTest {
 
     // --- البند 8: الحدّ 10,000 لكل نوع + البند 7ب: العدّاد الخام ---
 
-    // RoboCursor (لا MatrixCursor): ShadowContentResolver.setCursor في
-    // Robolectric 4.16 يقبل BaseCursor فقط، وMatrixCursor ليس منه —
-    // تحقّقنا من توقيعه في shadows-framework-4.16.1.jar نفسه.
-    // أسماء الأعمدة من MediaStore.MediaColumns نفسها — مصدر واحد
-    // للحقيقة مع MediaStoreScanner.kt: مؤشرات الظل تطابق المزوّد
+    // كيف تُزرَع صفوف MediaStore هنا (إصلاح hotfix3، CI run #78):
+    // `shadowOf(resolver).setCursor(uri, RoboCursor)` لا يصل إلى
+    // الاستعلام إطلاقاً في Robolectric 4.16: مزوّد FakeMediaProvider
+    // المدمج يجيب عن مرجع «media» فيعترض query() قبل أن يُنظَر في
+    // مؤشر الظل، فيعيد مؤشر SQLite فارغاً (0 صفوف) — وبهذا فشلت
+    // اختبارات المسح الثلاثة كلها بـ 0 بدل القيم المتوقعة، رغم أن
+    // RoboCursor نفسه وتوقيع setCursor سليمان. وFakeMediaProvider
+    // نفسه لا يصلح بديلاً: جدول `files` واحد بلا تمييز بين الصوت
+    // والفيديو (استعلام الفيديو يعيد صفوف الصوت أيضاً)، وinsert()
+    // يرفض أي قيمة _data ويملأ العنوان الفارغ باسم الملف.
+    // فالزرع هنا عبر مزوّد اختبار مسجَّل على مرجع «media» نفسه
+    // (ShadowContentResolver.registerProviderInternal) يخدم كل نوع
+    // صفوفه من MatrixCursor، بلا تطبيق selection: الـ selection
+    // (is_music = 1) شغل المزوّد الحقيقي على الجهاز، أما هنا فموضوع
+    // الاختبار هو منطق التطبيق نفسه بعد وصول الصفوف — شبكة أمان
+    // filterMusicRows والحدّ لكل نوع والعدّادان — فيُختبَر كما صُمم.
+    // (Robolectric يصفّر خريطة المزوّدين بين الاختبارات، فيسجَّل
+    // المزوّد من جديد في كل اختبار عبر seedMediaStore.)
+    private class FixedMediaStoreProvider(
+        private val audioRows: List<Array<Any?>>,
+        private val videoRows: List<Array<Any?>>,
+        private val audioColumns: List<String>,
+        private val videoColumns: List<String>
+    ) : ContentProvider() {
+        override fun onCreate(): Boolean = true
+        override fun query(
+            uri: Uri,
+            projection: Array<String>?,
+            selection: String?,
+            selectionArgs: Array<String>?,
+            sortOrder: String?
+        ): Cursor? {
+            val isAudio = uri == MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            // الأعمدة من قوائم الاختبار نفسها لا من projection: الصفوف
+            // مبنية بترتيب قوائم الاختبار (DISPLAY_NAME ثانياً)، بينما
+            // يطلب الماسح الـ projection بترتيب آخر (DISPLAY_NAME
+            // أخيراً) — وبناء المؤشر على الـ projection كان يزيح كل
+            // عمود عن قيمته (duration تقرأ "Album" فيرمي
+            // NumberFormatException فيبتلعه catch في queryOne فتصير
+            // صفوف الصوت []). queryOne يقرأ بالاسم عبر
+            // getColumnIndex فالترتيب نفسه لا يهم، والمجموعة نفسها
+            // في الطرفين؛ المهم تطابق الأعمدة مع الصفوف.
+            val columns = (if (isAudio) audioColumns else videoColumns).toTypedArray()
+            val cursor = MatrixCursor(columns)
+            val rows = if (isAudio) audioRows else videoRows
+            rows.forEach { cursor.addRow(it) }
+            return cursor
+        }
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
+        override fun update(
+            uri: Uri,
+            values: ContentValues?,
+            selection: String?,
+            selectionArgs: Array<String>?
+        ): Int = 0
+    }
+
+    private fun seedMediaStore(audioRows: List<Array<Any?>>, videoRows: List<Array<Any?>>) {
+        ShadowContentResolver.registerProviderInternal(
+            "media",
+            FixedMediaStoreProvider(audioRows, videoRows, audioColumnNames(), videoColumnNames())
+        )
+    }
+
+// أسماء الأعمدة من MediaStore.MediaColumns نفسها — مصدر واحد
+    // للحقيقة مع MediaStoreScanner.kt: مؤشرات الاختبار تطابق المزوّد
     // الحقيقي حرفاً بحرف، فلا يمرّ اسم عمود خاطئ من الاختبار.
     // (إصلاح جولة المراجعة: النسخة الأولى كتبت "display_name" /
     // "size" حرفياً هنا وفي الماسح — والصحيح "_display_name" /
@@ -201,43 +268,27 @@ class LibraryMigrationAndScanRobolectricTest {
         MediaStore.MediaColumns.MIME_TYPE
     )
 
-    private fun audioCursor(rowCount: Int, isMusic: Int = 1, dataPath: String? = null): RoboCursor {
-        val cursor = RoboCursor()
-        cursor.setColumnNames(audioColumnNames())
-        cursor.setResults(
-            Array(rowCount) { i ->
-                arrayOf<Any?>(
-                    i.toLong(), "song$i.mp3", "Song $i", "Artist", "Album",
-                    180_000L, 4_000_000L, 1_700_000_000L, dataPath, "audio/mpeg", isMusic
-                )
-            }
-        )
-        return cursor
+    private fun audioRows(rowCount: Int, isMusic: Int = 1, dataPath: String? = null): List<Array<Any?>> {
+        return Array(rowCount) { i ->
+            arrayOf<Any?>(
+                i.toLong(), "song$i.mp3", "Song $i", "Artist", "Album",
+                180_000L, 4_000_000L, 1_700_000_000L, dataPath, "audio/mpeg", isMusic
+            )
+        }.toList()
     }
 
-    private fun videoCursor(rowCount: Int, dataPath: String? = null): RoboCursor {
-        val cursor = RoboCursor()
-        cursor.setColumnNames(videoColumnNames())
-        cursor.setResults(
-            Array(rowCount) { i ->
-                arrayOf<Any?>(
-                    i.toLong(), "clip$i.mp4", "Clip $i", null, null,
-                    60_000L, 20_000_000L, 1_700_000_000L, dataPath, "video/mp4"
-                )
-            }
-        )
-        return cursor
+    private fun videoRows(rowCount: Int, dataPath: String? = null): List<Array<Any?>> {
+        return Array(rowCount) { i ->
+            arrayOf<Any?>(
+                i.toLong(), "clip$i.mp4", "Clip $i", null, null,
+                60_000L, 20_000_000L, 1_700_000_000L, dataPath, "video/mp4"
+            )
+        }.toList()
     }
 
     @Test
     fun `per-kind cap ten thousand audio while video still collects its own`() {
-        val resolver = app.contentResolver
-        shadowOf(resolver).setCursor(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audioCursor(10_005)
-        )
-        shadowOf(resolver).setCursor(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(3)
-        )
+        seedMediaStore(audioRows(10_005), videoRows(3))
         val outcome = scanMediaStore(app)
         // 10,000 صوت (الحدّ لكل نوع) + 3 فيديو؛ والخام 10,005 + 3.
         assertEquals(10_003, outcome.items.size)
@@ -254,19 +305,13 @@ class LibraryMigrationAndScanRobolectricTest {
             val present1 = java.io.File(dir, "keep1.mp3").apply { writeText("x") }
             val present2 = java.io.File(dir, "keep2.mp3").apply { writeText("x") }
             val missing = java.io.File(dir, "gone.mp3") // غير موجود، والأب قابل للسرد → يُسقَط
-            val audio = RoboCursor()
-            audio.setColumnNames(audioColumnNames())
-            audio.setResults(
-                arrayOf(
-                    arrayOf<Any?>(1L, "keep1.mp3", "Keep 1", "A", "Al", 1000L, 1L, 1L, present1.absolutePath, "audio/mpeg", 1),
-                    arrayOf<Any?>(2L, "keep2.mp3", "Keep 2", "A", "Al", 1000L, 1L, 1L, present2.absolutePath, "audio/mpeg", 1),
-                    arrayOf<Any?>(3L, "gone.mp3", "Gone", "A", "Al", 1000L, 1L, 1L, missing.absolutePath, "audio/mpeg", 1),
-                    arrayOf<Any?>(4L, "ring.mp3", "Ring", "A", "Al", 1000L, 1L, 1L, null, "audio/mpeg", 0)
-                )
+            val audio = listOf(
+                arrayOf<Any?>(1L, "keep1.mp3", "Keep 1", "A", "Al", 1000L, 1L, 1L, present1.absolutePath, "audio/mpeg", 1),
+                arrayOf<Any?>(2L, "keep2.mp3", "Keep 2", "A", "Al", 1000L, 1L, 1L, present2.absolutePath, "audio/mpeg", 1),
+                arrayOf<Any?>(3L, "gone.mp3", "Gone", "A", "Al", 1000L, 1L, 1L, missing.absolutePath, "audio/mpeg", 1),
+                arrayOf<Any?>(4L, "ring.mp3", "Ring", "A", "Al", 1000L, 1L, 1L, null, "audio/mpeg", 0)
             )
-            val resolver = app.contentResolver
-            shadowOf(resolver).setCursor(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audio)
-            shadowOf(resolver).setCursor(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(1))
+            seedMediaStore(audio, videoRows(1))
             val outcome = scanMediaStore(app)
             assertEquals(5, outcome.rawScannedTotal)
             assertEquals(3, outcome.scannedTotal)
@@ -288,19 +333,13 @@ class LibraryMigrationAndScanRobolectricTest {
 
     @Test
     fun `title null row falls back to display name read through real column names`() {
-        val audio = RoboCursor()
-        audio.setColumnNames(audioColumnNames())
-        audio.setResults(
-            arrayOf(
-                arrayOf<Any?>(
-                    1L, "mystery-song.mp3", null, "Artist", "Album",
-                    123_456L, 7_890_123L, 1_700_000_000L, null, "audio/mpeg", 1
-                )
+        val audio = listOf(
+            arrayOf<Any?>(
+                1L, "mystery-song.mp3", null, "Artist", "Album",
+                123_456L, 7_890_123L, 1_700_000_000L, null, "audio/mpeg", 1
             )
         )
-        val resolver = app.contentResolver
-        shadowOf(resolver).setCursor(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audio)
-        shadowOf(resolver).setCursor(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(0))
+        seedMediaStore(audio, videoRows(0))
         val outcome = scanMediaStore(app)
         assertEquals(1, outcome.items.size)
         val item = outcome.items.first()
