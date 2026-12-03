@@ -17,37 +17,35 @@ const val MAX_FOLDER_SCAN_FILES = 5000
  * امتدادات الصوت المقبولة في مسح المجلدات (البند 82).
  * القائمة القديمة: mp3/m4a/wav/aac/flac/ogg.
  * أُضيفت: opus/mka/wma/aiff.
+ *
+ * البند 132 (v1.0.8): القائمة الحقيقية الوحيدة تعيش الآن في
+ * `MediaClassification.kt` ([MEDIA_AUDIO_EXTENSIONS])، وهذه القيمة
+ * مجرد اسم قديم يشير إليها — لا قائمة ثانية.
  */
-val FOLDER_AUDIO_EXTENSIONS: Set<String> = setOf(
-    "mp3", "m4a", "wav", "aac", "flac", "ogg",
-    "opus", "mka", "wma", "aiff"
-)
+val FOLDER_AUDIO_EXTENSIONS: Set<String> = MEDIA_AUDIO_EXTENSIONS
 
 /**
  * امتدادات الفيديو المقبولة في مسح المجلدات (البند 82).
  * القائمة القديمة: mp4/mkv/mov/webm.
  * أُضيفت: avi/flv/3gp.
+ *
+ * البند 132 (v1.0.8): القائمة الحقيقية الوحيدة تعيش الآن في
+ * `MediaClassification.kt` ([MEDIA_VIDEO_EXTENSIONS])، وهذه القيمة
+ * مجرد اسم قديم يشير إليها — لا قائمة ثانية.
  */
-val FOLDER_VIDEO_EXTENSIONS: Set<String> = setOf(
-    "mp4", "mkv", "mov", "webm",
-    "avi", "flv", "3gp"
-)
+val FOLDER_VIDEO_EXTENSIONS: Set<String> = MEDIA_VIDEO_EXTENSIONS
 
 /**
  * يصنّف ملفاً من اسمه ونوع MIME. نوع MIME أولاً (أدق عند توفّره)،
  * والامتداد احتياط عند غيابه أو عموميته (مثل application/octet-stream).
  * يعيد null لغير ملفات الوسائط. الامتداد يُقارَن دون حساسية لحالة الأحرف.
+ *
+ * البند 132 (v1.0.8): التفويض إلى [classifyMedia] في
+ * `MediaClassification.kt` — المصدر الواحد للتصنيف. البند 146:
+ * مقارنة نوع MIME غير حساسة لحالة الأحرف (`AUDIO/MPEG` تُصنَّف صوتاً).
  */
-fun classifyFolderMedia(fileName: String, mimeType: String): MediaType? {
-    if (mimeType.startsWith("audio/")) return MediaType.AUDIO
-    if (mimeType.startsWith("video/")) return MediaType.VIDEO
-    val extension = fileName.substringAfterLast('.', "").lowercase()
-    return when (extension) {
-        in FOLDER_AUDIO_EXTENSIONS -> MediaType.AUDIO
-        in FOLDER_VIDEO_EXTENSIONS -> MediaType.VIDEO
-        else -> null
-    }
-}
+fun classifyFolderMedia(fileName: String, mimeType: String): MediaType? =
+    classifyMedia(fileName, mimeType)
 
 /** مجلد مخفي/نظام: اسمه يبدأ بنقطة (مثل ‎.nomedia‎ أو ‎.thumbnails‎) — يُتخطّى. */
 fun isHiddenFolderName(name: String): Boolean = name.startsWith(".")
