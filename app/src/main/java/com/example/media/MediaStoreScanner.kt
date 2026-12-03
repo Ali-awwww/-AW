@@ -53,11 +53,17 @@ fun hasAnyMediaStorePermission(context: Context): Boolean {
     return audioGranted || videoGranted
 }
 
-/** نتيجة مسح واحد: العناصر المعيّنة + عدد الصفوف التي قرأها المسح أصلاً
- *  + خريطة رابط المحتوى ← مسار DATA (لإزالة التكرار مع عناصر SAF). */
+/**
+ * نتيجة مسح واحد: العناصر المعيّنة + عدد الصفوف التي تحوّلت إلى عناصر
+ * (`scannedTotal`: بعد فلتر الموسيقى وبعد إسقاط الصفوف البالية)
+ * + عدد الصفوف التي قرأها الاستعلام أصلاً قبل الفلتر والإسقاط
+ * (`rawScannedTotal` — ما يعرضه سطر النتيجة «من أصل X ملفاً»)
+ * + خريطة رابط المحتوى ← مسار DATA (لإزالة التكرار مع عناصر SAF).
+ */
 data class MediaStoreScanOutcome(
     val items: List<MediaItemData>,
     val scannedTotal: Int,
+    val rawScannedTotal: Int = scannedTotal,
     val dataPaths: Map<String, String> = emptyMap()
 )
 
@@ -79,33 +85,43 @@ fun scanMediaStore(
     includeVideo: Boolean = true
 ): MediaStoreScanOutcome {
     val items = mutableListOf<MediaItemData>()
-    var scannedTotal = 0
     val resolver = context.contentResolver
 
+    // أسماء أعمدة من ثوابت SDK نفسها (§7c: كانت ثوابت Audio تُستخدم
+    // حتى لاستعلام الفيديو — القيم النصية نفسها، لكنها مضلّلة).
+    // لا نصوص حرفية هنا: كل الأعمدة المشتركة من
+    // MediaStore.MediaColumns (القاعدة المشتركة للصوت والفيديو)،
+    // فيستحيل أن ينحرف اسم عمود عن القيمة الحقيقية في SDK —
+    // الخطأ الذي كسر المسح في النسخة الأولى (‏"display_name" /
+    // ‏"size"‏ بدل ‏"_display_name" / "_size"‏) لا يمكن أن يتكرر.
+    // الاستثناء الوحيد: IS_MUSIC عمود صوتي فقط (لا مقابل له في
+    // MediaColumns)، فيبقى MediaStore.Audio.Media.IS_MUSIC.
     val audioColumns = arrayOf(
-        MediaStore.Audio.Media._ID,
-        MediaStore.Audio.Media.DISPLAY_NAME,
-        MediaStore.Audio.Media.TITLE,
-        MediaStore.Audio.Media.ARTIST,
-        MediaStore.Audio.Media.ALBUM,
-        MediaStore.Audio.Media.DURATION,
-        MediaStore.Audio.Media.SIZE,
-        MediaStore.Audio.Media.DATE_ADDED,
-        MediaStore.Audio.Media.DATA,
-        MediaStore.Audio.Media.MIME_TYPE,
-        MediaStore.Audio.Media.IS_MUSIC
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.TITLE,
+        MediaStore.MediaColumns.ARTIST,
+        MediaStore.MediaColumns.ALBUM,
+        MediaStore.MediaColumns.DURATION,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATA,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.Audio.Media.IS_MUSIC,
+        MediaStore.MediaColumns.DISPLAY_NAME
     )
+    // ملاحظة: ترتيب الأعمدة هنا لا يهم — queryOne يقرأ بالاسم عبر
+    // getColumnIndex، لا بالموضع.
     val videoColumns = arrayOf(
-        MediaStore.Video.Media._ID,
-        MediaStore.Video.Media.DISPLAY_NAME,
-        MediaStore.Video.Media.TITLE,
-        MediaStore.Video.Media.ARTIST,
-        MediaStore.Video.Media.ALBUM,
-        MediaStore.Video.Media.DURATION,
-        MediaStore.Video.Media.SIZE,
-        MediaStore.Video.Media.DATE_ADDED,
-        MediaStore.Video.Media.DATA,
-        MediaStore.Video.Media.MIME_TYPE
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.TITLE,
+        MediaStore.MediaColumns.ARTIST,
+        MediaStore.MediaColumns.ALBUM,
+        MediaStore.MediaColumns.DURATION,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATA,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.MediaColumns.DISPLAY_NAME
     )
 
     fun queryOne(
@@ -122,20 +138,20 @@ fun scanMediaStore(
                 columns,
                 selection,
                 selectionArgs,
-                MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC"
+                MediaStore.MediaColumns.TITLE + " COLLATE NOCASE ASC"
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-                val nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
-                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
-                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
-                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
-                val sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
-                val addedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-                val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                val mimeCol = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val titleCol = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE)
+                val artistCol = cursor.getColumnIndex(MediaStore.MediaColumns.ARTIST)
+                val albumCol = cursor.getColumnIndex(MediaStore.MediaColumns.ALBUM)
+                val durCol = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val addedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val musicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
-                while (cursor.moveToNext() && rows.size < MAX_MEDIASTORE_SCAN_ITEMS) {
+                while (cursor.moveToNext() && rows.size < MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) {
                     if (idCol < 0) continue
                     val id = cursor.getLong(idCol)
                     rows.add(
@@ -166,19 +182,17 @@ fun scanMediaStore(
         return rows
     }
 
-    val audioRows = if (includeAudio) {
-        filterMusicRows(
-            queryOne(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                audioColumns,
-                MediaType.AUDIO,
-                selection = AUDIO_MUSIC_ONLY_SELECTION
-            )
+    val audioRowsRaw = if (includeAudio) {
+        queryOne(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            audioColumns,
+            MediaType.AUDIO,
+            selection = AUDIO_MUSIC_ONLY_SELECTION
         )
     } else {
         emptyList()
     }
-    val videoRows = if (includeVideo) {
+    val videoRowsRaw = if (includeVideo) {
         queryOne(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             videoColumns,
@@ -187,7 +201,19 @@ fun scanMediaStore(
     } else {
         emptyList()
     }
-    scannedTotal = audioRows.size + videoRows.size
+    // الصفوف المقروءة أصلاً قبل أي فلتر (§7b) — ما يعرضه سطر النتيجة.
+    val rawScannedTotal = audioRowsRaw.size + videoRowsRaw.size
+    // فلتر الموسيقى ثم إسقاط الصفوف البالية (F8: فقط عندما يكون
+    // الحذف قابلاً للإثبات — الأب قابل للسرد والملف غير موجود)،
+    // قبل التحويل إلى عناصر.
+    val fileExists: (String) -> Boolean = { path -> java.io.File(path).exists() }
+    // F1: سرد الأب مكلف (File.list()‎ يسرد المجلد كاملاً) — يُخزَّن
+    // مؤقتاً لكل أب مميّز (انظر memoizedParentListable)، فلا يُسرَد
+    // المجلد نفسه مرة لكل صف.
+    val parentListable = memoizedParentListable { parent -> java.io.File(parent).list() != null }
+    val audioRows = dropStaleRows(filterMusicRows(audioRowsRaw), fileExists, parentListable)
+    val videoRows = dropStaleRows(videoRowsRaw, fileExists, parentListable)
+    val scannedTotal = audioRows.size + videoRows.size
     val dataPaths = (audioRows + videoRows)
         .mapNotNull { row ->
             row.dataPath?.trim()?.takeIf { it.isNotBlank() }
@@ -198,6 +224,7 @@ fun scanMediaStore(
     return MediaStoreScanOutcome(
         items = items,
         scannedTotal = scannedTotal,
+        rawScannedTotal = rawScannedTotal,
         dataPaths = dataPaths
     )
 }
