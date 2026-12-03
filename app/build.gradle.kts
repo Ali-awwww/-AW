@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.awplayer.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 7
-    versionName = "1.0.7"
+    versionCode = 8
+    versionName = "1.0.8"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -72,6 +72,13 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+}
+
+// v1.0.8 (item 139): Room schema export location — with exportSchema=true in
+// LibraryDatabase, KSP writes the v1 schema JSON to app/schemas/ on every
+// build; commit it so every future schema change ships with a Migration.
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
