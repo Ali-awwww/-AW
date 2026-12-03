@@ -319,7 +319,6 @@ class MediaStoreScannerTest {
 
     @Test
     fun `api 33 and above needs granular media permissions`() {
-
         assertEquals(
             listOf(
                 "android.permission.READ_MEDIA_AUDIO",
