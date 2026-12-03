@@ -140,6 +140,13 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  // إصلاح hotfix3 (CI run #78): اختبارات التحليل المتحمّل في
+  // MediaStoreScannerTest تستدعي org.json مباشرة، وandroid.jar
+  // في اختبارات الوحدة العادية لا يحمل إلا جذاذات (stub) ترمي
+  // RuntimeException — فيفشل التحليل كله بصمت (قائمة فارغة) رغم
+  // صحة منطق الإنتاج (يعمل على الجهاز وتحت Robolectric حيث
+  // org.json حقيقي). هذا الاعتماد للاختبار فقط، ولا يمسّ الإنتاج.
+  testImplementation("org.json:json:20240303")
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
