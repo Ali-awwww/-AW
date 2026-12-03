@@ -1,250 +1,473 @@
 package com.example.media
 
 import android.content.Context
+import androidx.room.Room
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 
-class LibraryPersistence(context: Context) {
+/**
+ * تحويل JSON → كائن، عنصراً واحداً، مع تحمّل الفساد: أي حقل مفقود
+ * يأخذ قيمته الافتراضية، ونوع وسائط غير معروف يقع على AUDIO.
+ */
+internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
+    id = optString("id"),
+    title = optString("title"),
+    artistOrDesc = optString("artistOrDesc"),
+    mediaUri = optString("mediaUri"),
+    artworkUri = optString("artworkUri"),
+    durationMs = optLong("durationMs", 0L),
+    mediaType = runCatching { MediaType.valueOf(optString("mediaType")) }.getOrDefault(MediaType.AUDIO),
+    category = optString("category", "General"),
+    isFavorite = optBoolean("isFavorite", false),
+    isLocal = optBoolean("isLocal", false),
+    subtitleUri = optString("subtitleUri").takeIf { it.isNotBlank() }
+)
 
-    private val prefs = context.getSharedPreferences("media_player_storage", Context.MODE_PRIVATE)
+internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
+    put("id", id)
+    put("title", title)
+    put("artistOrDesc", artistOrDesc)
+    put("mediaUri", mediaUri)
+    put("artworkUri", artworkUri)
+    put("durationMs", durationMs)
+    put("mediaType", mediaType.name)
+    put("category", category)
+    put("isFavorite", isFavorite)
+    put("isLocal", isLocal)
+    put("subtitleUri", subtitleUri ?: "")
+}
+
+/**
+ * تحليل متحمّل (F7): مصفوفة JSON إلى عناصر + عدد المتخطّى. عنصر
+ * تالف واحد يُتخطّى ويُعَدّ، والباقي يُحفَظ — لا `catch → emptyList()`
+ * على القائمة كلها بعد اليوم. مصفوفة عليا غير قابلة للتحليل أصلاً
+ * (ليست JSON صالحاً) تعيد قائمة فارغة ومتخطّى 0 — موثّقة هنا.
+ */
+fun parseMediaItemJsonArray(raw: String): Pair<List<MediaItemData>, Int> {
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList<MediaItemData>() to 0
+    val items = mutableListOf<MediaItemData>()
+    var skipped = 0
+    for (i in 0 until arr.length()) {
+        try {
+            items.add(arr.getJSONObject(i).toMediaItemData())
+        } catch (_: Exception) {
+            skipped++
+        }
+    }
+    return items to skipped
+}
+
+fun parsePlaylistJsonArray(raw: String): Pair<List<Playlist>, Int> {
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList<Playlist>() to 0
+    val playlists = mutableListOf<Playlist>()
+    var skipped = 0
+    for (i in 0 until arr.length()) {
+        try {
+            val obj = arr.getJSONObject(i)
+            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            val items = mutableListOf<MediaItemData>()
+            for (j in 0 until itemsArr.length()) {
+                try {
+                    items.add(itemsArr.getJSONObject(j).toMediaItemData())
+                } catch (_: Exception) {
+                    // عنصر تالف داخل قائمة يُتخطّى وحده، والقائمة تبقى.
+                }
+            }
+            val cpObj = obj.optJSONObject("checkpoint")
+            val checkpoint = cpObj?.let {
+                PlaylistCheckpoint(
+                    playlistId = it.optString("playlistId"),
+                    trackId = it.optString("trackId"),
+                    trackTitle = it.optString("trackTitle"),
+                    positionMs = it.optLong("positionMs", 0L),
+                    durationMs = it.optLong("durationMs", 0L),
+                    updatedAt = it.optLong("updatedAt", 0L)
+                )
+            }
+            playlists.add(
+                Playlist(
+                    id = obj.optString("id"),
+                    name = obj.optString("name"),
+                    description = obj.optString("description", ""),
+                    items = items,
+                    checkpoint = checkpoint,
+                    sourceTreeUri = obj.optString("sourceTreeUri").takeIf { it.isNotBlank() }
+                )
+            )
+        } catch (_: Exception) {
+            skipped++
+        }
+    }
+    return playlists to skipped
+}
+
+fun parseHistoryJsonArray(raw: String): Pair<List<PlaybackHistoryEntry>, Int> {
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList<PlaybackHistoryEntry>() to 0
+    val entries = mutableListOf<PlaybackHistoryEntry>()
+    var skipped = 0
+    for (i in 0 until arr.length()) {
+        try {
+            val obj = arr.getJSONObject(i)
+            val itemObj = obj.getJSONObject("item")
+            entries.add(
+                PlaybackHistoryEntry(
+                    item = itemObj.toMediaItemData(),
+                    lastPositionMs = obj.optLong("lastPositionMs", 0L),
+                    durationMs = obj.optLong("durationMs", 0L),
+                    playedAt = obj.optLong("playedAt", 0L)
+                )
+            )
+        } catch (_: Exception) {
+            skipped++
+        }
+    }
+    return entries to skipped
+}
+
+fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
+    val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList<DownloadItem>() to 0
+    val items = mutableListOf<DownloadItem>()
+    var skipped = 0
+    for (i in 0 until arr.length()) {
+        try {
+            val obj = arr.getJSONObject(i)
+            val savedStatus = runCatching {
+                DownloadStatus.valueOf(obj.optString("status"))
+            }.getOrDefault(DownloadStatus.FAILED)
+            // استعادة مهام متوقفة نظيفاً كـ PAUSED بعد موت العملية.
+            val restoredStatus = when (savedStatus) {
+                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
+                else -> savedStatus
+            }
+            items.add(
+                DownloadItem(
+                    id = obj.optString("id"),
+                    url = obj.optString("url"),
+                    fileName = obj.optString("fileName"),
+                    progress = obj.optDouble("progress", 0.0).toFloat(),
+                    bytesDownloaded = obj.optLong("bytesDownloaded", 0L),
+                    totalBytes = obj.optLong("totalBytes", -1L),
+                    speedBytesPerSec = 0L,
+                    status = restoredStatus,
+                    mediaType = runCatching {
+                        MediaType.valueOf(obj.optString("mediaType"))
+                    }.getOrDefault(MediaType.VIDEO),
+                    savedUri = obj.optString("savedUri").takeIf { it.isNotBlank() },
+                    errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
+                    supportsResume = obj.optBoolean("supportsResume", true),
+                    timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                )
+            )
+        } catch (_: Exception) {
+            skipped++
+        }
+    }
+    return items to skipped
+}
+
+/**
+ * استمرارية المكتبة (البند 84، v1.0.7): الواجهة العامة نفسها تماماً
+ * كما في v1.0.6 (load/save الستة)، فلا يتغير أي متصل؛ والخلفية
+ * Room بدل JSON في SharedPreferences.
+ *
+ * - الترحيل لمرة واحدة [migrateFromJsonIfNeeded]: عند أول وصول إلى
+ *   Room، تُنسخ سلاسل JSON الست الخام تحت مفاتيح `<key>.bak_v1`
+ *   أولاً (قبل أي كتابة Room)، ثم تُحلَّل بالمحللات المتحملة وتُدرج،
+ *   ثم يُرفع علم `room_migrated_v1`. مفاتيح JSON القديمة تبقى على
+ *   القرص بعدها دون مساس — نسخة طوارئ؛ لا تُحذف في v1.0.7.
+ * - الواجهة متزامنة كما كانت، عبر `runBlocking(Dispatchers.IO)`
+ *   داخل كل دالة: المكتبة صغيرة (مئات الصفوف)، والتحميلات عند
+ *   البدء/بعد المسح. TODO: الانتقال إلى suspend/Flow في إصدار لاحق.
+ * - `databaseOverride` درز اختبار فقط (قاعدة في الذاكرة في اختبارات
+ *   Robolectric)؛ الإنتاج يبني قاعدة الملف دائماً.
+ */
+class LibraryPersistence(
+    context: Context,
+    databaseOverride: AWLibraryDatabase? = null
+) {
+
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("media_player_storage", Context.MODE_PRIVATE)
+
+    private val db: AWLibraryDatabase by lazy {
+        databaseOverride ?: Room.databaseBuilder(
+            appContext,
+            AWLibraryDatabase::class.java,
+            DATABASE_NAME
+        ).build()
+    }
 
     companion object {
+        private const val DATABASE_NAME = "aw_library.db"
         private const val KEY_HISTORY = "playback_history_json"
         private const val KEY_DOWNLOADED_ITEMS = "downloaded_media_json"
         private const val KEY_VIDEOS = "library_videos_json"
         private const val KEY_AUDIOS = "library_audios_json"
         private const val KEY_PLAYLISTS = "playlists_json"
         private const val KEY_DOWNLOAD_TASKS = "download_tasks_json"
+        private const val KEY_MIGRATED = "room_migrated_v1"
         private const val MAX_HISTORY = 30
+        private const val MAX_DOWNLOADS = 50
+
+        private const val LIST_AUDIOS = "audios"
+        private const val LIST_VIDEOS = "videos"
+        private const val LIST_DOWNLOADED = "downloaded"
     }
 
-    fun loadHistory(): List<PlaybackHistoryEntry> {
-        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val itemObj = obj.getJSONObject("item")
-                    add(
-                        PlaybackHistoryEntry(
-                            item = itemObj.toMediaItem(),
-                            lastPositionMs = obj.optLong("lastPositionMs", 0L),
-                            durationMs = obj.optLong("durationMs", 0L),
-                            playedAt = obj.optLong("playedAt", 0L)
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
+    @Volatile
+    private var migrationAttempted = false
+
+    /**
+     * ترحيل لمرة واحدة من JSON إلى Room. آمن لإعادة التشغيل: الجداول
+     * تُمسح قبل الإدراج، فإعادة التشغيل بعد فشل جزئي لا تكرر صفوفاً؛
+     * ومفاتيح JSON الخام لا تُمسّ أبداً، فإعادة كتابة `.bak_v1` تعيد
+     * القيم نفسها. تُستدعى من داخل `runBlocking(Dispatchers.IO)`
+     * فقط — لا تستدعِها من الخيط الرئيسي.
+     */
+    @Synchronized
+    fun migrateFromJsonIfNeeded() {
+        if (migrationAttempted) return
+        migrationAttempted = true
+        if (prefs.getBoolean(KEY_MIGRATED, false)) return
+
+        val rawByKey = mapOf(
+            KEY_HISTORY to prefs.getString(KEY_HISTORY, null),
+            KEY_DOWNLOADED_ITEMS to prefs.getString(KEY_DOWNLOADED_ITEMS, null),
+            KEY_VIDEOS to prefs.getString(KEY_VIDEOS, null),
+            KEY_AUDIOS to prefs.getString(KEY_AUDIOS, null),
+            KEY_PLAYLISTS to prefs.getString(KEY_PLAYLISTS, null),
+            KEY_DOWNLOAD_TASKS to prefs.getString(KEY_DOWNLOAD_TASKS, null)
+        )
+        if (rawByKey.values.all { it == null }) {
+            prefs.edit().putBoolean(KEY_MIGRATED, true).commit()
+            return
         }
-    }
 
-    fun saveHistory(entries: List<PlaybackHistoryEntry>) {
-        val arr = JSONArray()
-        entries.take(MAX_HISTORY).forEach { entry ->
-            val obj = JSONObject().apply {
-                put("item", entry.item.toJson())
-                put("lastPositionMs", entry.lastPositionMs)
-                put("durationMs", entry.durationMs)
-                put("playedAt", entry.playedAt)
-            }
-            arr.put(obj)
+        // 1. النسخة الاحتياطية أولاً — قبل أي كتابة Room.
+        val backupEdit = prefs.edit()
+        rawByKey.forEach { (key, raw) ->
+            if (raw != null) backupEdit.putString("$key.bak_v1", raw)
         }
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        backupEdit.commit()
+
+        // 2. تحليل متحمّل + إدراج (الجداول تُمسح أولاً لإعادة آمنة).
+        val (history, _) = rawByKey[KEY_HISTORY]?.let { parseHistoryJsonArray(it) }
+            ?: (emptyList<PlaybackHistoryEntry>() to 0)
+        val (downloaded, _) = rawByKey[KEY_DOWNLOADED_ITEMS]?.let { parseMediaItemJsonArray(it) }
+            ?: (emptyList<MediaItemData>() to 0)
+        val (videos, _) = rawByKey[KEY_VIDEOS]?.let { parseMediaItemJsonArray(it) }
+            ?: (emptyList<MediaItemData>() to 0)
+        val (audios, _) = rawByKey[KEY_AUDIOS]?.let { parseMediaItemJsonArray(it) }
+            ?: (emptyList<MediaItemData>() to 0)
+        val (playlists, _) = rawByKey[KEY_PLAYLISTS]?.let { parsePlaylistJsonArray(it) }
+            ?: (emptyList<Playlist>() to 0)
+        val (downloads, _) = rawByKey[KEY_DOWNLOAD_TASKS]?.let { parseDownloadJsonArray(it) }
+            ?: (emptyList<DownloadItem>() to 0)
+
+        db.historyDao().replaceAll(history.map { it.toEntity() })
+        db.mediaItemDao().replaceList(LIST_DOWNLOADED, downloaded.map { it.toEntity(LIST_DOWNLOADED) })
+        db.mediaItemDao().replaceList(LIST_VIDEOS, videos.map { it.toEntity(LIST_VIDEOS) })
+        db.mediaItemDao().replaceList(LIST_AUDIOS, audios.map { it.toEntity(LIST_AUDIOS) })
+        db.playlistDao().replaceAll(playlists.map { it.toEntity() })
+        db.downloadTaskDao().replaceAll(downloads.map { it.toEntity() })
+
+        // 3. العلم — إعادة التشغيل بعدها لا تفعل شيئاً.
+        prefs.edit().putBoolean(KEY_MIGRATED, true).commit()
     }
 
-    fun loadDownloadedMedia(): List<MediaItemData> = loadMediaList(KEY_DOWNLOADED_ITEMS)
+    private fun ensureMigrated() = migrateFromJsonIfNeeded()
 
-    fun saveDownloadedMedia(items: List<MediaItemData>) = saveMediaList(KEY_DOWNLOADED_ITEMS, items)
-
-    fun loadVideos(): List<MediaItemData> = loadMediaList(KEY_VIDEOS)
-
-    fun saveVideos(items: List<MediaItemData>) = saveMediaList(KEY_VIDEOS, items)
-
-    fun loadAudios(): List<MediaItemData> = loadMediaList(KEY_AUDIOS)
-
-    fun saveAudios(items: List<MediaItemData>) = saveMediaList(KEY_AUDIOS, items)
-
-    fun loadPlaylists(): List<Playlist> {
-        val raw = prefs.getString(KEY_PLAYLISTS, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val itemsArr = obj.optJSONArray("items") ?: JSONArray()
-                    val items = buildList {
-                        for (j in 0 until itemsArr.length()) {
-                            add(itemsArr.getJSONObject(j).toMediaItem())
-                        }
-                    }
-                    val cpObj = obj.optJSONObject("checkpoint")
-                    val checkpoint = cpObj?.let {
-                        PlaylistCheckpoint(
-                            playlistId = it.optString("playlistId"),
-                            trackId = it.optString("trackId"),
-                            trackTitle = it.optString("trackTitle"),
-                            positionMs = it.optLong("positionMs", 0L),
-                            durationMs = it.optLong("durationMs", 0L),
-                            updatedAt = it.optLong("updatedAt", 0L)
-                        )
-                    }
-                    add(
-                        Playlist(
-                            id = obj.optString("id"),
-                            name = obj.optString("name"),
-                            description = obj.optString("description", ""),
-                            items = items,
-                            checkpoint = checkpoint,
-                            sourceTreeUri = obj.optString("sourceTreeUri").takeIf { it.isNotBlank() }
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+    fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.historyDao().getAll().map { it.toEntry() }
     }
 
-    fun savePlaylists(playlists: List<Playlist>) {
-        val arr = JSONArray()
-        playlists.forEach { pl ->
-            val itemsArr = JSONArray().apply {
-                pl.items.forEach { put(it.toJson()) }
-            }
-            val cpObj = pl.checkpoint?.let { cp ->
-                JSONObject().apply {
-                    put("playlistId", cp.playlistId)
-                    put("trackId", cp.trackId)
-                    put("trackTitle", cp.trackTitle)
-                    put("positionMs", cp.positionMs)
-                    put("durationMs", cp.durationMs)
-                    put("updatedAt", cp.updatedAt)
-                }
-            }
-            val plObj = JSONObject().apply {
-                put("id", pl.id)
-                put("name", pl.name)
-                put("description", pl.description)
-                put("items", itemsArr)
-                put("checkpoint", cpObj)
-                put("sourceTreeUri", pl.sourceTreeUri ?: "")
-            }
-            arr.put(plObj)
-        }
-        prefs.edit().putString(KEY_PLAYLISTS, arr.toString()).apply()
+    fun saveHistory(entries: List<PlaybackHistoryEntry>) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
     }
 
-    fun loadDownloads(): List<DownloadItem> {
-        val raw = prefs.getString(KEY_DOWNLOAD_TASKS, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val savedStatus = runCatching {
-                        DownloadStatus.valueOf(obj.optString("status"))
-                    }.getOrDefault(DownloadStatus.FAILED)
-                    // Recover interrupted in-flight tasks cleanly as PAUSED after process kill
-                    val restoredStatus = when (savedStatus) {
-                        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
-                        else -> savedStatus
-                    }
-                    add(
-                        DownloadItem(
-                            id = obj.optString("id"),
-                            url = obj.optString("url"),
-                            fileName = obj.optString("fileName"),
-                            progress = obj.optDouble("progress", 0.0).toFloat(),
-                            bytesDownloaded = obj.optLong("bytesDownloaded", 0L),
-                            totalBytes = obj.optLong("totalBytes", -1L),
-                            speedBytesPerSec = 0L,
-                            status = restoredStatus,
-                            mediaType = runCatching {
-                                MediaType.valueOf(obj.optString("mediaType"))
-                            }.getOrDefault(MediaType.VIDEO),
-                            savedUri = obj.optString("savedUri").takeIf { it.isNotBlank() },
-                            errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
-                            supportsResume = obj.optBoolean("supportsResume", true),
-                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+    fun loadDownloadedMedia(): List<MediaItemData> = loadMediaList(LIST_DOWNLOADED)
+
+    fun saveDownloadedMedia(items: List<MediaItemData>) = saveMediaList(LIST_DOWNLOADED, items)
+
+    fun loadVideos(): List<MediaItemData> = loadMediaList(LIST_VIDEOS)
+
+    fun saveVideos(items: List<MediaItemData>) = saveMediaList(LIST_VIDEOS, items)
+
+    fun loadAudios(): List<MediaItemData> = loadMediaList(LIST_AUDIOS)
+
+    fun saveAudios(items: List<MediaItemData>) = saveMediaList(LIST_AUDIOS, items)
+
+    fun loadPlaylists(): List<Playlist> = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.playlistDao().getAll().map { it.toPlaylist() }
     }
 
-    fun saveDownloads(items: List<DownloadItem>) {
-        val arr = JSONArray()
-        items.take(50).forEach { dl ->
-            val obj = JSONObject().apply {
-                put("id", dl.id)
-                put("url", dl.url)
-                put("fileName", dl.fileName)
-                put("progress", dl.progress.toDouble())
-                put("bytesDownloaded", dl.bytesDownloaded)
-                put("totalBytes", dl.totalBytes)
-                put("status", dl.status.name)
-                put("mediaType", dl.mediaType.name)
-                put("savedUri", dl.savedUri ?: "")
-                put("errorMessage", dl.errorMessage ?: "")
-                put("supportsResume", dl.supportsResume)
-                put("timestamp", dl.timestamp)
-            }
-            arr.put(obj)
-        }
-        prefs.edit().putString(KEY_DOWNLOAD_TASKS, arr.toString()).apply()
+    fun savePlaylists(playlists: List<Playlist>) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.playlistDao().replaceAll(playlists.map { it.toEntity() })
     }
 
-    private fun loadMediaList(key: String): List<MediaItemData> {
-        val raw = prefs.getString(key, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    add(arr.getJSONObject(i).toMediaItem())
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+    fun loadDownloads(): List<DownloadItem> = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.downloadTaskDao().getAll().map { it.toDownloadItem() }
     }
 
-    private fun saveMediaList(key: String, items: List<MediaItemData>) {
-        val arr = JSONArray()
-        items.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString(key, arr.toString()).apply()
+    fun saveDownloads(items: List<DownloadItem>) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.downloadTaskDao().replaceAll(items.take(MAX_DOWNLOADS).map { it.toEntity() })
     }
 
-    private fun MediaItemData.toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("title", title)
-        put("artistOrDesc", artistOrDesc)
-        put("mediaUri", mediaUri)
-        put("artworkUri", artworkUri)
-        put("durationMs", durationMs)
-        put("mediaType", mediaType.name)
-        put("category", category)
-        put("isFavorite", isFavorite)
-        put("isLocal", isLocal)
-        put("subtitleUri", subtitleUri ?: "")
+    private fun loadMediaList(list: String): List<MediaItemData> = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.mediaItemDao().getByList(list).map { it.toMediaItem() }
     }
 
-    private fun JSONObject.toMediaItem(): MediaItemData = MediaItemData(
-        id = optString("id"),
-        title = optString("title"),
-        artistOrDesc = optString("artistOrDesc"),
-        mediaUri = optString("mediaUri"),
-        artworkUri = optString("artworkUri"),
-        durationMs = optLong("durationMs", 0L),
-        mediaType = runCatching { MediaType.valueOf(optString("mediaType")) }.getOrDefault(MediaType.AUDIO),
-        category = optString("category", "General"),
-        isFavorite = optBoolean("isFavorite", false),
-        isLocal = optBoolean("isLocal", false),
-        subtitleUri = optString("subtitleUri").takeIf { it.isNotBlank() }
+    private fun saveMediaList(list: String, items: List<MediaItemData>) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.mediaItemDao().replaceList(list, items.map { it.toEntity(list) })
+    }
+
+    // --- تحويلات كيان ↔ نموذج ---
+
+    private fun MediaItemData.toEntity(list: String) = MediaItemEntity(
+        id = id,
+        title = title,
+        artistOrDesc = artistOrDesc,
+        mediaUri = mediaUri,
+        artworkUri = artworkUri,
+        durationMs = durationMs,
+        mediaType = mediaType.name,
+        category = category,
+        isFavorite = isFavorite,
+        isLocal = isLocal,
+        subtitleUri = subtitleUri,
+        list = list
     )
+
+    private fun MediaItemEntity.toMediaItem() = MediaItemData(
+        id = id,
+        title = title,
+        artistOrDesc = artistOrDesc,
+        mediaUri = mediaUri,
+        artworkUri = artworkUri,
+        durationMs = durationMs,
+        mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO),
+        category = category,
+        isFavorite = isFavorite,
+        isLocal = isLocal,
+        subtitleUri = subtitleUri
+    )
+
+    private fun Playlist.toEntity(): PlaylistEntity {
+        val itemsArr = JSONArray().apply { items.forEach { put(it.toJsonObject()) } }
+        val checkpointJson = checkpoint?.let { cp ->
+            JSONObject().apply {
+                put("playlistId", cp.playlistId)
+                put("trackId", cp.trackId)
+                put("trackTitle", cp.trackTitle)
+                put("positionMs", cp.positionMs)
+                put("durationMs", cp.durationMs)
+                put("updatedAt", cp.updatedAt)
+            }.toString()
+        }
+        return PlaylistEntity(
+            id = id,
+            name = name,
+            description = description,
+            itemsJson = itemsArr.toString(),
+            checkpointJson = checkpointJson,
+            sourceTreeUri = sourceTreeUri
+        )
+    }
+
+    private fun PlaylistEntity.toPlaylist(): Playlist {
+        val (items, _) = parseMediaItemJsonArray(itemsJson)
+        val checkpoint = checkpointJson?.let { raw ->
+            runCatching {
+                val cpObj = JSONObject(raw)
+                PlaylistCheckpoint(
+                    playlistId = cpObj.optString("playlistId"),
+                    trackId = cpObj.optString("trackId"),
+                    trackTitle = cpObj.optString("trackTitle"),
+                    positionMs = cpObj.optLong("positionMs", 0L),
+                    durationMs = cpObj.optLong("durationMs", 0L),
+                    updatedAt = cpObj.optLong("updatedAt", 0L)
+                )
+            }.getOrNull()
+        }
+        return Playlist(
+            id = id,
+            name = name,
+            description = description,
+            items = items,
+            checkpoint = checkpoint,
+            sourceTreeUri = sourceTreeUri
+        )
+    }
+
+    private fun PlaybackHistoryEntry.toEntity() = HistoryEntity(
+        itemJson = item.toJsonObject().toString(),
+        lastPositionMs = lastPositionMs,
+        durationMs = durationMs,
+        playedAt = playedAt
+    )
+
+    private fun HistoryEntity.toEntry(): PlaybackHistoryEntry {
+        val item = runCatching { JSONObject(itemJson).toMediaItemData() }.getOrNull()
+            ?: MediaItemData(
+                id = "",
+                title = "",
+                artistOrDesc = "",
+                mediaUri = "",
+                artworkUri = ""
+            )
+        return PlaybackHistoryEntry(
+            item = item,
+            lastPositionMs = lastPositionMs,
+            durationMs = durationMs,
+            playedAt = playedAt
+        )
+    }
+
+    private fun DownloadItem.toEntity() = DownloadTaskEntity(
+        id = id,
+        url = url,
+        fileName = fileName,
+        progress = progress,
+        bytesDownloaded = bytesDownloaded,
+        totalBytes = totalBytes,
+        status = status.name,
+        mediaType = mediaType.name,
+        savedUri = savedUri,
+        errorMessage = errorMessage,
+        supportsResume = supportsResume,
+        timestamp = timestamp
+    )
+
+    private fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
+        val savedStatus = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.FAILED)
+        val restoredStatus = when (savedStatus) {
+            DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
+            else -> savedStatus
+        }
+        return DownloadItem(
+            id = id,
+            url = url,
+            fileName = fileName,
+            progress = progress,
+            bytesDownloaded = bytesDownloaded,
+            totalBytes = totalBytes,
+            speedBytesPerSec = 0L,
+            status = restoredStatus,
+            mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO),
+            savedUri = savedUri,
+            errorMessage = errorMessage,
+            supportsResume = supportsResume,
+            timestamp = timestamp
+        )
+    }
 }
