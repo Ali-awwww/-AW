@@ -503,8 +503,3 @@ class DownloadWorker(
         return String.format(Locale.US, "%.2f GB", gb)
     }
 }
-
-
-
-
-
