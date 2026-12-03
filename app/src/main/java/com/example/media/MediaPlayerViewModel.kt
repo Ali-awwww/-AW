@@ -837,9 +837,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     fileName = uri.lastPathSegment ?: "ملف وسائط"
                 }
 
-                val isVideo = mimeType?.startsWith("video/") == true ||
-                    fileName.endsWith(".mp4", true) || fileName.endsWith(".mkv", true) ||
-                    fileName.endsWith(".webm", true)
+                // البند 132 (v1.0.8): كشف الفيديو من المصدر الواحد
+                // (isVideoFile) — الامتدادات الكاملة لا الثلاثة القديمة،
+                // فـ .mov/.avi/.flv/.3gp فيديو لا صوت.
+                val isVideo = isVideoFile(fileName, mimeType)
                 val type = if (isVideo) MediaType.VIDEO else MediaType.AUDIO
 
                 // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
@@ -997,7 +998,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun setDownloadUrl(url: String) {
         _downloadUrl.value = url
         inspectJob?.cancel()
-
+        
         val trimmed = url.trim()
         if (trimmed.isBlank()) {
             _isInspectingLink.value = false
@@ -1033,17 +1034,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun detectExternalPlatform(url: String): String? {
-        val lower = url.lowercase()
-        return when {
-            lower.contains("youtube.com") || lower.contains("youtu.be") -> "YouTube"
-            lower.contains("instagram.com") -> "Instagram"
-            lower.contains("tiktok.com") -> "TikTok"
-            lower.contains("facebook.com") || lower.contains("fb.watch") -> "Facebook"
-            lower.contains("twitter.com") || lower.contains("x.com") -> "X / Twitter"
-            else -> null
-        }
-    }
+    // البند 131 (v1.0.8): كشف المنصات الخارجية يعيش الآن في
+    // `MediaClassification.kt` (detectExternalPlatform) — مطابقة
+    // المضيف لا السلسلة النصية، فيُختبَر دون Android. تستدعيه
+    // inspectLink وstartDownload أدناه مباشرةً.
 
     private suspend fun inspectDirectUrl(url: String) {
         _isInspectingLink.value = true
@@ -1086,10 +1080,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
                 val isHtml = mime?.startsWith("text/html", true) == true
                 val fileName = extractFileName(url, disposition, mime)
-                val isAudio = mime?.startsWith("audio/", true) == true ||
-                    fileName.endsWith(".mp3", true) || fileName.endsWith(".m4a", true) ||
-                    fileName.endsWith(".aac", true) || fileName.endsWith(".wav", true) ||
-                    fileName.endsWith(".ogg", true)
+                val isAudio = classifyMedia(fileName, mime ?: "") == MediaType.AUDIO
 
                 LinkInspectionResult(
                     url = url,
@@ -1104,7 +1095,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             } catch (_: Exception) {
                 val fallbackName = extractFileName(url, null, null)
-                val isAudio = fallbackName.endsWith(".mp3", true) || fallbackName.endsWith(".m4a", true)
+                val isAudio = classifyMediaByExtension(fallbackName) == MediaType.AUDIO
                 LinkInspectionResult(
                     url = url,
                     isSupportedPlatformPage = false,
@@ -1145,7 +1136,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun startDownload(url: String, mediaType: MediaType, customFileName: String? = null) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
-        if (detectExternalPlatform(cleanUrl) != null) return
+        // البند 131 (v1.0.8): لا عودة صامتة عند رفض رابط منصة خارجية —
+        // تُملأ نتيجة الفحص ببطاقة المنصة نفسها التي تعرضها شاشة
+        // التنزيل (رابط منصة خارجية + سبب المنع + زر فتح في المتصفح)،
+        // فيرى المستخدم لماذا لم يبدأ التحميل بدل أن يبدو الزر ميتاً.
+        val rejectedPlatform = detectExternalPlatform(cleanUrl)
+        if (rejectedPlatform != null) {
+            _linkInspection.value = LinkInspectionResult(
+                url = cleanUrl,
+                isSupportedPlatformPage = true,
+                platformName = rejectedPlatform,
+                suggestedFileName = "",
+                mimeType = null,
+                contentLengthBytes = -1L,
+                supportsRange = false,
+                detectedMediaType = mediaType
+            )
+            return
+        }
 
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
         val defaultExt = if (mediaType == MediaType.VIDEO) "mp4" else "mp3"
