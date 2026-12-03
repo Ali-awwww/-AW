@@ -1398,4 +1398,3 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         inspectJob?.cancel()
         activeWorkJobs.values.forEach { it.cancel() }
     }
-}
