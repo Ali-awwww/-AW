@@ -235,7 +235,7 @@ class LibraryMigrationAndScanRobolectricTest {
         )
     }
 
-// أسماء الأعمدة من MediaStore.MediaColumns نفسها — مصدر واحد
+    // أسماء الأعمدة من MediaStore.MediaColumns نفسها — مصدر واحد
     // للحقيقة مع MediaStoreScanner.kt: مؤشرات الاختبار تطابق المزوّد
     // الحقيقي حرفاً بحرف، فلا يمرّ اسم عمود خاطئ من الاختبار.
     // (إصلاح جولة المراجعة: النسخة الأولى كتبت "display_name" /
