@@ -723,7 +723,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
 
     /**
-    * يمسح الجهاز عبر MediaStore (البند 89) ويدمج النتائج في المكتبة.
+     * يمسح الجهاز عبر MediaStore (البند 89) ويدمج النتائج في المكتبة.
      *
      * - بلا إذن وسائط: الحالة PermissionDenied (الواجهة تطلب الإذن أولاً؛
      *   هذه الدالة لا تطلب الإذن بنفسها لأن طلب الإذن عمل واجهة).
