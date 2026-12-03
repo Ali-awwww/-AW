@@ -1,0 +1,311 @@
+package com.example.media
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.fakes.RoboCursor
+
+/**
+ * اختبارات Robolectric لـ v1.0.7 — تحتاج Android حقيقياً (أو ظله):
+ * ترحيل Room من JSON، واحتياط المستخرج، والحدّ لكل نوع، وعدّادات
+ * المسح الخام مقابل المفلترة. كلها `@Config(sdk = [35])` — SDK 36
+ * مكسور على CI هذا المستودع (تثبيت إصلاح v1.0.5).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class LibraryMigrationAndScanRobolectricTest {
+
+    private lateinit var app: Application
+
+    @Before
+    fun setup() {
+        app = ApplicationProvider.getApplicationContext()
+        app.getSharedPreferences("media_player_storage", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+    }
+
+    private fun prefs() =
+        app.getSharedPreferences("media_player_storage", Context.MODE_PRIVATE)
+
+    private fun mediaItemJson(
+        id: String,
+        title: String,
+        mediaType: String = "AUDIO"
+    ): String = """{"id":"$id","title":"$title","artistOrDesc":"A","mediaUri":"u-$id","artworkUri":"","durationMs":1000,"mediaType":"$mediaType","category":"General","isFavorite":false,"isLocal":true,"subtitleUri":""}"""
+
+    private fun inMemoryPersistence(): LibraryPersistence {
+        val db = Room.inMemoryDatabaseBuilder(app, AWLibraryDatabase::class.java).build()
+        return LibraryPersistence(app, db)
+    }
+
+    // --- البند 84: الترحيل من JSON إلى Room ---
+
+    @Test
+    fun `migration moves all six collections into room`() {
+        prefs().edit()
+            .putString(
+                "library_audios_json",
+                "[${mediaItemJson("a1", "Song One")},${mediaItemJson("a2", "Song Two")}]"
+            )
+            .putString(
+                "library_videos_json",
+                "[${mediaItemJson("v1", "Clip One", "VIDEO")}]"
+            )
+            .putString("downloaded_media_json", "[${mediaItemJson("d1", "DL One")}]")
+            .putString(
+                "playback_history_json",
+                """[{"item":${mediaItemJson("h1", "Heard")},"lastPositionMs":5000,"durationMs":60000,"playedAt":123}]"""
+            )
+            .putString(
+                "playlists_json",
+                """[{"id":"p1","name":"My list","description":"","items":[${mediaItemJson("a1", "Song One")}],"checkpoint":{"playlistId":"p1","trackId":"a1","trackTitle":"Song One","positionMs":12000,"durationMs":60000,"updatedAt":9},"sourceTreeUri":""}]"""
+            )
+            .putString(
+                "download_tasks_json",
+                """[{"id":"dl1","url":"https://x/v.mp4","fileName":"v.mp4","progress":0.5,"bytesDownloaded":5,"totalBytes":10,"status":"DOWNLOADING","mediaType":"VIDEO","savedUri":"","errorMessage":"","supportsResume":true,"timestamp":1}]"""
+            )
+            .commit()
+
+        val storage = inMemoryPersistence()
+        assertEquals(listOf("Song One", "Song Two"), storage.loadAudios().map { it.title })
+        assertEquals(listOf("Clip One"), storage.loadVideos().map { it.title })
+        assertEquals(listOf("DL One"), storage.loadDownloadedMedia().map { it.title })
+        assertEquals(1, storage.loadHistory().size)
+        assertEquals("Heard", storage.loadHistory().first().item.title)
+        val playlists = storage.loadPlaylists()
+        assertEquals(1, playlists.size)
+        assertEquals("My list", playlists.first().name)
+        assertEquals(1, playlists.first().items.size)
+        assertEquals(12000L, playlists.first().checkpoint?.positionMs)
+        val downloads = storage.loadDownloads()
+        assertEquals(1, downloads.size)
+        assertEquals(DownloadStatus.PAUSED, downloads.first().status)
+
+        // العلم مرفوع، والنسخ الاحتياطية موجودة، والخام لم يُمسّ.
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+        for (key in listOf(
+            "library_audios_json", "library_videos_json", "downloaded_media_json",
+            "playback_history_json", "playlists_json", "download_tasks_json"
+        )) {
+            assertNotNull(prefs().getString("$key.bak_v1", null))
+            assertNotNull(prefs().getString(key, null))
+        }
+    }
+
+    @Test
+    fun `migration rerun adds no duplicates`() {
+        prefs().edit()
+            .putString("library_audios_json", "[${mediaItemJson("a1", "Song One")}]")
+            .commit()
+        val storage = inMemoryPersistence()
+        assertEquals(1, storage.loadAudios().size)
+        storage.migrateFromJsonIfNeeded()
+        assertEquals(1, storage.loadAudios().size)
+        storage.migrateFromJsonIfNeeded()
+        assertEquals(1, storage.loadAudios().size)
+    }
+
+    @Test
+    fun `corrupt item migrates without it and flag is still set`() {
+        prefs().edit()
+            .putString(
+                "library_audios_json",
+                "[${mediaItemJson("a1", "Good One")},\"junk\",${mediaItemJson("a2", "Good Two")}]"
+            )
+            .commit()
+        val storage = inMemoryPersistence()
+        val audios = storage.loadAudios()
+        assertEquals(listOf("Good One", "Good Two"), audios.map { it.title })
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+        assertNotNull(prefs().getString("library_audios_json.bak_v1", null))
+    }
+
+    @Test
+    fun `empty library migrates to nothing and sets the flag`() {
+        val storage = inMemoryPersistence()
+        assertTrue(storage.loadAudios().isEmpty())
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+    }
+
+    @Test
+    fun `room round trip preserves a playlist with subtitle uri`() {
+        val storage = inMemoryPersistence()
+        val track = MediaItemData(
+            id = "t1", title = "Track", artistOrDesc = "A",
+            mediaUri = "u1", artworkUri = "", durationMs = 1000L,
+            mediaType = MediaType.AUDIO, subtitleUri = "content://subs/t.srt"
+        )
+        storage.savePlaylists(listOf(Playlist(id = "p1", name = "P", items = listOf(track))))
+        val restored = storage.loadPlaylists().first()
+        assertEquals("content://subs/t.srt", restored.items.first().subtitleUri)
+        storage.saveAudios(listOf(track))
+        assertEquals("content://subs/t.srt", storage.loadAudios().first().subtitleUri)
+    }
+
+    // --- البند 83: احتياط المستخرج ---
+
+    @Test
+    fun `extractor returns null for an invalid uri`() {
+        assertNull(extractImportMetadata(app, Uri.parse("content://invalid.example/nope.mp3")))
+        assertNull(extractImportMetadata(app, Uri.parse("file:///definitely/not/a/real/file.mp3")))
+    }
+
+    // --- البند 8: الحدّ 10,000 لكل نوع + البند 7ب: العدّاد الخام ---
+
+    // RoboCursor (لا MatrixCursor): ShadowContentResolver.setCursor في
+    // Robolectric 4.16 يقبل BaseCursor فقط، وMatrixCursor ليس منه —
+    // تحقّقنا من توقيعه في shadows-framework-4.16.1.jar نفسه.
+    // أسماء الأعمدة من MediaStore.MediaColumns نفسها — مصدر واحد
+    // للحقيقة مع MediaStoreScanner.kt: مؤشرات الظل تطابق المزوّد
+    // الحقيقي حرفاً بحرف، فلا يمرّ اسم عمود خاطئ من الاختبار.
+    // (إصلاح جولة المراجعة: النسخة الأولى كتبت "display_name" /
+    // "size" حرفياً هنا وفي الماسح — والصحيح "_display_name" /
+    // "_size" — فمرّر الاختبار بينما كان المسح الحقيقي يفشل.)
+    private fun audioColumnNames() = listOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.TITLE,
+        MediaStore.MediaColumns.ARTIST,
+        MediaStore.MediaColumns.ALBUM,
+        MediaStore.MediaColumns.DURATION,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATA,
+        MediaStore.MediaColumns.MIME_TYPE,
+        MediaStore.Audio.Media.IS_MUSIC
+    )
+
+    private fun videoColumnNames() = listOf(
+        MediaStore.MediaColumns._ID,
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        MediaStore.MediaColumns.TITLE,
+        MediaStore.MediaColumns.ARTIST,
+        MediaStore.MediaColumns.ALBUM,
+        MediaStore.MediaColumns.DURATION,
+        MediaStore.MediaColumns.SIZE,
+        MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.DATA,
+        MediaStore.MediaColumns.MIME_TYPE
+    )
+
+    private fun audioCursor(rowCount: Int, isMusic: Int = 1, dataPath: String? = null): RoboCursor {
+        val cursor = RoboCursor()
+        cursor.setColumnNames(audioColumnNames())
+        cursor.setResults(
+            Array(rowCount) { i ->
+                arrayOf<Any?>(
+                    i.toLong(), "song$i.mp3", "Song $i", "Artist", "Album",
+                    180_000L, 4_000_000L, 1_700_000_000L, dataPath, "audio/mpeg", isMusic
+                )
+            }
+        )
+        return cursor
+    }
+
+    private fun videoCursor(rowCount: Int, dataPath: String? = null): RoboCursor {
+        val cursor = RoboCursor()
+        cursor.setColumnNames(videoColumnNames())
+        cursor.setResults(
+            Array(rowCount) { i ->
+                arrayOf<Any?>(
+                    i.toLong(), "clip$i.mp4", "Clip $i", null, null,
+                    60_000L, 20_000_000L, 1_700_000_000L, dataPath, "video/mp4"
+                )
+            }
+        )
+        return cursor
+    }
+
+    @Test
+    fun `per-kind cap ten thousand audio while video still collects its own`() {
+        val resolver = app.contentResolver
+        shadowOf(resolver).setCursor(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audioCursor(10_005)
+        )
+        shadowOf(resolver).setCursor(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(3)
+        )
+        val outcome = scanMediaStore(app)
+        // 10,000 صوت (الحدّ لكل نوع) + 3 فيديو؛ والخام 10,005 + 3.
+        assertEquals(10_003, outcome.items.size)
+        assertEquals(10_000, outcome.items.count { it.mediaType == MediaType.AUDIO })
+        assertEquals(3, outcome.items.count { it.mediaType == MediaType.VIDEO })
+        assertEquals(10_003, outcome.scannedTotal)
+        assertEquals(10_008, outcome.rawScannedTotal)
+    }
+
+    @Test
+    fun `raw total counts filtered and stale rows while scanned total excludes them`() {
+        val dir = java.nio.file.Files.createTempDirectory("aw-scan-raw").toFile()
+        try {
+            val present1 = java.io.File(dir, "keep1.mp3").apply { writeText("x") }
+            val present2 = java.io.File(dir, "keep2.mp3").apply { writeText("x") }
+            val missing = java.io.File(dir, "gone.mp3") // غير موجود، والأب قابل للسرد → يُسقَط
+            val audio = RoboCursor()
+            audio.setColumnNames(audioColumnNames())
+            audio.setResults(
+                arrayOf(
+                    arrayOf<Any?>(1L, "keep1.mp3", "Keep 1", "A", "Al", 1000L, 1L, 1L, present1.absolutePath, "audio/mpeg", 1),
+                    arrayOf<Any?>(2L, "keep2.mp3", "Keep 2", "A", "Al", 1000L, 1L, 1L, present2.absolutePath, "audio/mpeg", 1),
+                    arrayOf<Any?>(3L, "gone.mp3", "Gone", "A", "Al", 1000L, 1L, 1L, missing.absolutePath, "audio/mpeg", 1),
+                    arrayOf<Any?>(4L, "ring.mp3", "Ring", "A", "Al", 1000L, 1L, 1L, null, "audio/mpeg", 0)
+                )
+            )
+            val resolver = app.contentResolver
+            shadowOf(resolver).setCursor(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audio)
+            shadowOf(resolver).setCursor(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(1))
+            val outcome = scanMediaStore(app)
+            assertEquals(5, outcome.rawScannedTotal)
+            assertEquals(3, outcome.scannedTotal)
+            assertEquals(3, outcome.items.size)
+            assertEquals(listOf("Keep 1", "Keep 2", "Clip 0"), outcome.items.map { it.title })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // --- البند 7ج (إصلاح جولة المراجعة): اختبار انحدار لأسماء الأعمدة ---
+    // صف بلا عنوان (title = null) وله اسم ملف: العنوان الممسوح يجب
+    // أن يكون اسم الملف نفسه. مع الاسم الحرفي الخاطئ "display_name"
+    // كان getColumnIndex يعيد -1 فيُقرأ "" فيصير العنوان "ملف وسائط"
+    // فيفشل هذا الاختبار — ومع الثابت الصحيح "_display_name" ينجح.
+    // (الحجم sizeBytes يُقرأ في queryOne لكن MediaItemData لا يحمل
+    // حقل حجم، فلا يُؤكَّد عبر العنصر؛ قيمة "_size" نفسها مثبّتة
+    // بالاختبار المنفَّذ في MediaStoreScannerTest.)
+
+    @Test
+    fun `title null row falls back to display name read through real column names`() {
+        val audio = RoboCursor()
+        audio.setColumnNames(audioColumnNames())
+        audio.setResults(
+            arrayOf(
+                arrayOf<Any?>(
+                    1L, "mystery-song.mp3", null, "Artist", "Album",
+                    123_456L, 7_890_123L, 1_700_000_000L, null, "audio/mpeg", 1
+                )
+            )
+        )
+        val resolver = app.contentResolver
+        shadowOf(resolver).setCursor(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audio)
+        shadowOf(resolver).setCursor(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoCursor(0))
+        val outcome = scanMediaStore(app)
+        assertEquals(1, outcome.items.size)
+        val item = outcome.items.first()
+        assertEquals("mystery-song.mp3", item.title)
+        assertEquals(123_456L, item.durationMs)
+        assertEquals(1, outcome.rawScannedTotal)
+    }
+}
