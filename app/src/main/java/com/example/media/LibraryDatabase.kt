@@ -1,0 +1,165 @@
+package com.example.media
+
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import androidx.room.Transaction
+
+/**
+ * مخزن مكتبة Room (البند 84، v1.0.7) — بديل قاعدة JSON الهشة في
+ * SharedPreferences. الإصدار 1، بلا تصدير مخطط (exportSchema=false)
+ * لأن قاعدة جديدة كلياً بلا ترحيلات مخطط بعد.
+ *
+ * لماذا Room: ملف JSON الواحد بلا إصدار مخطط وبلا نسخة احتياطية،
+ * وعنصر واحد تالف كان يمسح القائمة كلها (`catch → emptyList()`).
+ * Room يعطي صفوفاً مستقلة (عنصر تالف لا يمسح غيره) ونسخة احتياطية
+ * من JSON الأصلي تحت مفاتيح `<key>.bak_v1` (انظر
+ * [LibraryPersistence.migrateFromJsonIfNeeded]).
+ */
+
+@Entity(tableName = "media_items")
+data class MediaItemEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val artistOrDesc: String,
+    val mediaUri: String,
+    val artworkUri: String,
+    val durationMs: Long,
+    val mediaType: String,
+    val category: String,
+    val isFavorite: Boolean,
+    val isLocal: Boolean,
+    val subtitleUri: String?,
+    /** أي قائمة ينتمي إليها العنصر: "audios" | "videos" | "downloaded". */
+    val list: String
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    /** عناصر القائمة بالشكل JSON نفسه الذي كانت تكتبه LibraryPersistence. */
+    val itemsJson: String,
+    val checkpointJson: String?,
+    val sourceTreeUri: String?
+)
+
+@Entity(tableName = "history")
+data class HistoryEntity(
+    @PrimaryKey(autoGenerate = true) val rowId: Long = 0L,
+    val itemJson: String,
+    val lastPositionMs: Long,
+    val durationMs: Long,
+    val playedAt: Long
+)
+
+@Entity(tableName = "download_tasks")
+data class DownloadTaskEntity(
+    @PrimaryKey val id: String,
+    val url: String,
+    val fileName: String,
+    val progress: Float,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val status: String,
+    val mediaType: String,
+    val savedUri: String?,
+    val errorMessage: String?,
+    val supportsResume: Boolean,
+    val timestamp: Long
+)
+
+@Dao
+interface MediaItemDao {
+    @Query("SELECT * FROM media_items WHERE `list` = :list")
+    fun getByList(list: String): List<MediaItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(items: List<MediaItemEntity>)
+
+    @Query("DELETE FROM media_items WHERE `list` = :list")
+    fun deleteByList(list: String)
+
+    @Query("DELETE FROM media_items")
+    fun deleteAll()
+
+    /** استبدال قائمة كاملة ذرياً: حذف القديم ثم إدراج الجديد. */
+    @Transaction
+    fun replaceList(list: String, items: List<MediaItemEntity>) {
+        deleteByList(list)
+        insertAll(items)
+    }
+}
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists")
+    fun getAll(): List<PlaylistEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(items: List<PlaylistEntity>)
+
+    @Query("DELETE FROM playlists")
+    fun deleteAll()
+
+    @Transaction
+    fun replaceAll(items: List<PlaylistEntity>) {
+        deleteAll()
+        insertAll(items)
+    }
+}
+
+@Dao
+interface HistoryDao {
+    /** الترتيب بمفتاح الإدراج يحفظ ترتيب القائمة الأصلي. */
+    @Query("SELECT * FROM history ORDER BY rowId ASC")
+    fun getAll(): List<HistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(items: List<HistoryEntity>)
+
+    @Query("DELETE FROM history")
+    fun deleteAll()
+
+    @Transaction
+    fun replaceAll(items: List<HistoryEntity>) {
+        deleteAll()
+        insertAll(items)
+    }
+}
+
+@Dao
+interface DownloadTaskDao {
+    @Query("SELECT * FROM download_tasks")
+    fun getAll(): List<DownloadTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(items: List<DownloadTaskEntity>)
+
+    @Query("DELETE FROM download_tasks")
+    fun deleteAll()
+
+    @Transaction
+    fun replaceAll(items: List<DownloadTaskEntity>) {
+        deleteAll()
+        insertAll(items)
+    }
+}
+
+@Database(
+    entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
+    version = 1,
+    exportSchema = false
+)
+abstract class AWLibraryDatabase : RoomDatabase() {
+    abstract fun mediaItemDao(): MediaItemDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun historyDao(): HistoryDao
+    abstract fun downloadTaskDao(): DownloadTaskDao
+}
