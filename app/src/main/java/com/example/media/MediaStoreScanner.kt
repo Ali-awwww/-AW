@@ -124,14 +124,23 @@ fun scanMediaStore(
         MediaStore.MediaColumns.DISPLAY_NAME
     )
 
+    /**
+     * يستعلم نوعاً واحداً ويعيد صفوفه (مقتصرة على الحدّ لكل نوع) مع
+     * عدد الصفوف التي قرأها المؤشر أصلاً (totalRead) — العدد
+     * الكامل بلا اقتصار. إصلاح hotfix3 (CI run #78): الحدّ كان
+     * يوقف الحلقة فيقتصِر rawScannedTotal نفسه على 10,000 لكل
+     * نوع، فيعرض سطر النتيجة 10,003 لمكتبة فيها 10,005 ملفات صوت
+     * بدل 10,008؛ فالحدّ يقيّد العناصر المجمّعة لا العدّاد الخام.
+     */
     fun queryOne(
         uri: android.net.Uri,
         columns: Array<String>,
         mediaType: MediaType,
         selection: String? = null,
         selectionArgs: Array<String>? = null
-    ): List<MediaStoreRow> {
+    ): Pair<List<MediaStoreRow>, Int> {
         val rows = mutableListOf<MediaStoreRow>()
+        var totalRead = 0
         try {
             resolver.query(
                 uri,
@@ -151,7 +160,9 @@ fun scanMediaStore(
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val musicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
-                while (cursor.moveToNext() && rows.size < MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) {
+                while (cursor.moveToNext()) {
+                    totalRead++
+                    if (rows.size >= MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) continue
                     if (idCol < 0) continue
                     val id = cursor.getLong(idCol)
                     rows.add(
@@ -179,10 +190,10 @@ fun scanMediaStore(
         } catch (_: Exception) {
             // استعلام واحد فاشل لا يُسقط المسح كله.
         }
-        return rows
+        return rows to totalRead
     }
 
-    val audioRowsRaw = if (includeAudio) {
+    val (audioRowsRaw, audioTotalRead) = if (includeAudio) {
         queryOne(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             audioColumns,
@@ -190,19 +201,21 @@ fun scanMediaStore(
             selection = AUDIO_MUSIC_ONLY_SELECTION
         )
     } else {
-        emptyList()
+        emptyList<MediaStoreRow>() to 0
     }
-    val videoRowsRaw = if (includeVideo) {
+    val (videoRowsRaw, videoTotalRead) = if (includeVideo) {
         queryOne(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             videoColumns,
             MediaType.VIDEO
         )
     } else {
-        emptyList()
+        emptyList<MediaStoreRow>() to 0
     }
     // الصفوف المقروءة أصلاً قبل أي فلتر (§7b) — ما يعرضه سطر النتيجة.
-    val rawScannedTotal = audioRowsRaw.size + videoRowsRaw.size
+    // العدد الكامل من queryOne لا حجم القائمة المقتصرة: الحدّ لكل
+    // نوع يقيّد العناصر المجمّعة فقط (انظر queryOne).
+    val rawScannedTotal = audioTotalRead + videoTotalRead
     // فلتر الموسيقى ثم إسقاط الصفوف البالية (F8: فقط عندما يكون
     // الحذف قابلاً للإثبات — الأب قابل للسرد والملف غير موجود)،
     // قبل التحويل إلى عناصر.
