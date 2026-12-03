@@ -16,10 +16,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -57,7 +57,7 @@ jobs:
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VibePlayer-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -110,28 +110,36 @@ jobs:
 
       - name: Upload Release APK Artifact (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VibePlayer-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
 
+      - name: Verify release notes for this tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "::error::RELEASE_NOTES.md is missing or empty; cannot publish a release without notes."
+            exit 1
+          fi
+          if ! grep -Fq "$VERSION" RELEASE_NOTES.md; then
+            echo "::error::RELEASE_NOTES.md does not contain the tag version $VERSION; refusing to publish stale notes."
+            exit 1
+          fi
+          echo "RELEASE_NOTES.md verified for version $VERSION."
+
       - name: Create GitHub Release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: app/build/outputs/apk/release/app-release.apk
           name: Release ${{ github.ref_name }}
           draft: false
           prerelease: false
-          body: |
-            ## جديد في v1.0.6 — مسح الجهاز تلقائياً (MediaStore)
-            - زر «مسح الجهاز» في شاشتي الموسيقى والفيديوهات: يبحث عن الصوت والفيديو في جهازك ويضيفها للمكتبة، مع العنوان والفنّان والألبوم والمدة من النظام نفسه.
-            - المسح إضافي فقط: لا يحذف شيئاً، وإعادة المسح لا تضيف جديداً؛ وفي حالات نادرة قد يتكرر ملف استُورد يدوياً إن لم يُعِد النظام مساره.
-            - وفي حالات نادرة قد يتكرر ملف ممسوح سابقاً إن أعاد النظام فهرسة مكتبته (مثلاً بعد مسح بيانات «Media Storage») فأعطاه معرّفاً جديداً.
-            - المسح يضيف من الصوت الموسيقى فقط؛ نغمات الرنين والمنبّهات والتسجيلات الصوتية لا تُضاف (استخدم الاستيراد اليدوي لها).
-            - عند منح إذن الوسائط يعمل المسح فوراً مرة واحدة.
-            - حدّ صادق: المسح يعرض ما فهرسه النظام فقط — ملفات مجلدات .nomedia أو صيغ لا يتعرّف عليها النظام قد لا تظهر؛ استخدم «استيراد من الهاتف» لتلك الملفات.
+          body_path: RELEASE_NOTES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
