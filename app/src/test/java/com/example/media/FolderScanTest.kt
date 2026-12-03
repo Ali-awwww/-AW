@@ -150,4 +150,22 @@ class FolderScanTest {
         val found = collectFolderMediaDocs("root") { emptyList() }
         assertTrue(found.isEmpty())
     }
+
+    // --- البند 5: الاسم نفسه في مجلدين مختلفين ملفّان مختلفان ---
+
+    @Test
+    fun `same file name in different folders keeps both`() {
+        val tree = mapOf(
+            "root" to listOf(dir("a", "Album A"), dir("b", "Album B")),
+            "a" to listOf(file("a1", "song.mp3")),
+            "b" to listOf(file("b1", "song.mp3"))
+        )
+        val found = collectFolderMediaDocs("root") { tree[it] ?: emptyList() }
+        assertEquals(2, found.size)
+        assertEquals(listOf("a1", "b1"), found.map { it.docId })
+        // ملاحظة صادقة: هذا يثبّت الدرز النقي (collectFolderMediaDocs)؛
+        // أما scanTreeFolderItems نفسه فيحتاج ContentResolver فلا
+        // يُختبر هنا — ومعرّف العنصر `tree_<hash>` فيه مبني على رابط
+        // المستند الكامل لا على الاسم، فيبقى الملفّان مميّزين.
+    }
 }
