@@ -76,12 +76,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.media.MediaItemData
 import com.example.media.MediaType
 import com.example.media.SleepTimerMode
 import com.example.ui.theme.MonoTextStyle
@@ -955,4 +963,57 @@ fun ConfirmActionDialog(
             }
         }
     )
+}
+
+/**
+ * v1.0.15 (عيب الأيقونة/الصورة — P1) — الصورة المصغّرة الواحدة
+ * المشتركة لكل عنصر وسائط، بدل أربع نسخ من `if (artworkUri) AsyncImage
+ * else Icon` (معيار الجودة: المكرر يُدمج في مكان واحد).
+ *
+ * - غلاف حقيقي إن وُجد (`artworkUri` غير فارغ): `AsyncImage` مع
+ *   `placeholder` و`error` بأيقونة النوع نفسها — فلا يبقى المربع
+ *   فارغاً أبداً: أثناء التحميل تظهر الأيقونة، وعند فشل التحميل
+ *   (رابط بالٍ، ملف محذوف) تعود الأيقونة بدل مربع فارغ.
+ * - بلا غلاف: أيقونة النوع (`MusicNote` للصوت، `Videocam`
+ *   للفيديو) بالحجم واللون اللذين يمرّرهما المتصل.
+ * المتصل يحتفظ بإطاره (الحجم والشكل والخلفية)؛ هذه الدالة تملأ
+ * الإطار فقط (`modifier` يملأ إطار المتصل، و`artworkModifier`
+ * لالتفافات خاصة بالصورة وحدها كدوران الفينيل).
+ */
+@Composable
+fun MediaArtworkThumb(
+    item: MediaItemData?,
+    iconSize: Dp,
+    iconTint: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    artworkModifier: Modifier = Modifier
+) {
+    // عنصر null (لا مقطع قيد التشغيل) → أيقونة الصوت الافتراضية،
+    // كما كانت نسخة الفينيل الأصلية تعرض النوتة عند null.
+    val fallbackIcon: ImageVector =
+        if (item?.mediaType == MediaType.VIDEO) Icons.Default.Videocam else Icons.Default.MusicNote
+    val fallbackPainter = rememberVectorPainter(fallbackIcon)
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        if (!item?.artworkUri.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(item.artworkUri)
+                    .crossfade(true)
+                    .build(),
+                placeholder = fallbackPainter,
+                error = fallbackPainter,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().then(artworkModifier)
+            )
+        } else {
+            Icon(
+                imageVector = fallbackIcon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
 }
