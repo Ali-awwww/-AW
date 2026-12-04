@@ -107,7 +107,9 @@ fun scanMediaStore(
         MediaStore.MediaColumns.DATA,
         MediaStore.MediaColumns.MIME_TYPE,
         MediaStore.Audio.Media.IS_MUSIC,
-        MediaStore.MediaColumns.DISPLAY_NAME
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        // v1.0.15 (P2 الشريحة 1): معرّف الألبوم لرابط الغلاف.
+        MediaStore.Audio.Media.ALBUM_ID
     )
     // ملاحظة: ترتيب الأعمدة هنا لا يهم — queryOne يقرأ بالاسم عبر
     // getColumnIndex، لا بالموضع.
@@ -160,6 +162,7 @@ fun scanMediaStore(
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val musicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
+                val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 while (cursor.moveToNext()) {
                     totalRead++
                     if (rows.size >= MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) continue
@@ -182,7 +185,11 @@ fun scanMediaStore(
                             // (فيديو، أو مزوّد قديم) يبقى الافتراضي true فلا
                             // يُسقَط شيء؛ وبهذا تصير filterMusicRows شبكة
                             // أمان حقيقية لا ادّعاءً.
-                            isMusic = if (musicCol >= 0) cursor.getLong(musicCol) != 0L else true
+                            isMusic = if (musicCol >= 0) cursor.getLong(musicCol) != 0L else true,
+                            // v1.0.15 (P2 الشريحة 1): ALBUM_ID بحارس —
+                            // إن غاب العمود (فيديو) أو كان 0/سالباً فلا
+                            // ألبوم، فيبقى null وينطبق احتياط الأيقونة.
+                            albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L } else null
                         )
                     )
                 }
