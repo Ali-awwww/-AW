@@ -26,6 +26,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * قرار ما بعد توقف التحميل (البند 86) — درز نقي قابل للاختبار:
@@ -55,6 +56,33 @@ fun resolveDownloadStopOutcome(
     isStopped -> DownloadStopOutcome.KEEP_RESUMABLE
     error != null -> DownloadStopOutcome.KEEP_ON_ERROR
     else -> DownloadStopOutcome.KEEP_ON_ERROR
+}
+
+/**
+ * البند 141 + 177 — تخصيص معرّفات إشعارات التنزيل (درز نقي قابل
+ * للاختبار، على غرار `resolveDownloadStopOutcome` أعلاه):
+ *
+ * المشكلة: معرّف التقدم كان `BASE + (downloadId.hashCode() and 0x0FFF)`
+ * — 4096 خانة فقط، فتنزيلان متزامنان قد يتشاركان الإشعار والإلغاء
+ * والتقدم؛ ومعرّف الإكمال/الفشل (`progressId + 5000`) كان يتصادم
+ * بالسبب نفسه.
+ *
+ * الآلية: عدّاد ذري واحد يمنح كل تنزيل خانة؛ معرّف التقدم زوجي
+ * (`BASE + 2*slot`) ومعرّف الإكمال/الفشل فردي (`progressId + 1`)،
+ * فمجموعتا المعرفات منفصلتان تماماً — لا تنزيلان يتشاركان معرّف
+ * تقدم، ولا معرّف إكمال يصادم أي معرّف تقدم إطلاقاً. الفصل
+ * بالزوجي/الفردي يبقى صحيحاً حتى عند فيض Int (الضرب في 2 يحفظ
+ * الزوجية في حساب 32-بت)؛ ولا تتكرر المعرفات إلا بعد نحو 2^31
+ * تنزيلاً، وهو مستحيل عملياً. التخصيص لا يعتمد على `downloadId`
+ * إطلاقاً، فتصادم هاشه في البتات الـ12 الدنيا لا يؤثر في شيء.
+ * كل تشغيل لـ doWork (بما فيه إعادة المحاولة) يأخذ زوجاً جديداً.
+ */
+private val downloadNotificationIdCounter = AtomicInteger(0)
+
+internal fun allocateDownloadNotificationIds(): Pair<Int, Int> {
+    val slot = downloadNotificationIdCounter.getAndIncrement()
+    val progressId = DownloadWorker.BASE_NOTIFICATION_ID + slot * 2
+    return progressId to (progressId + 1)
 }
 
 class DownloadWorker(
@@ -100,7 +128,8 @@ class DownloadWorker(
         val rawFileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}"
         val fileName = sanitizeFileName(rawFileName)
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: MediaType.VIDEO.name
-        val notificationId = BASE_NOTIFICATION_ID + (downloadId.hashCode() and 0x0FFF)
+        // البند 141 + 177: زوج معرّفات من العدّاد الذري — لا هاش هنا.
+        val (notificationId, terminalNotificationId) = allocateDownloadNotificationIds()
 
         val prefs = applicationContext.getSharedPreferences(PREFS_DOWNLOADS, Context.MODE_PRIVATE)
         prefs.edit().remove("$PAUSED_FLAG_PREFIX$downloadId").apply()
@@ -149,7 +178,7 @@ class DownloadWorker(
             }
 
             notificationManager.cancel(notificationId)
-            showCompletionNotification(notificationId + 5000, fileName, outcome.savedUri)
+            showCompletionNotification(terminalNotificationId, fileName, outcome.savedUri)
 
             Result.success(
                 workDataOf(
@@ -170,7 +199,7 @@ class DownloadWorker(
                 // الاستئناف لاحقاً يكمل من `existingBytes`؛ ورسالة
                 // الخطأ تبقى رسالة الاستثناء نفسه.
                 val msg = e.localizedMessage ?: "تعذر تحميل الملف"
-                showFailureNotification(notificationId + 5000, fileName, msg)
+                showFailureNotification(terminalNotificationId, fileName, msg)
                 Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
             }
         }
