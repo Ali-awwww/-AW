@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.artworkCacheFileMissing
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
@@ -523,8 +524,15 @@ fun VideoCardItem(
     // + مجموعة الطيران في ViewModel تضمن توليداً واحداً على
     // الأكثر لكل عنصر؛ بعد ضبط `artworkUri` يصير الشرط خطأً
     // فلا يُعاد التوليد.
-    LaunchedEffect(video.id) {
-        if (video.mediaType == MediaType.VIDEO && video.artworkUri.isBlank()) {
+    // v1.0.17 (514/A1): الشرط يشمل «ملف الغلاف مفقود»
+    // (أُخلي/كُنس/مُسح) فيُعاد التوليد كسولاً؛ والمفتاح
+    // `(id, artworkUri)` ليعيد التقييم عند تغيّر الغلاف
+    // (مسح ذاكرة الغلاف مثلاً — بمفتاح id وحده ما كان
+    // التأثير ليعمل أبداً بعد المسح).
+    LaunchedEffect(video.id, video.artworkUri) {
+        if (video.mediaType == MediaType.VIDEO &&
+            (video.artworkUri.isBlank() || artworkCacheFileMissing(video.artworkUri))
+        ) {
             viewModel.ensureVideoThumbnail(video)
         }
     }
