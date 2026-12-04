@@ -91,6 +91,7 @@ import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
@@ -397,6 +398,26 @@ fun RecentPlaybackStrip(
     onResume: (PlaybackHistoryEntry) -> Unit,
     onClear: () -> Unit
 ) {
+    // v1.0.14 (213): «مسح السجل» كان يمسح سجل آخر 30 مقطعاً
+    // ونقاط استئنافه فوراً بلا تأكيد؛ الحوار المشترك
+    // ConfirmActionDialog (نمط البند 183) قبل المسح. الشريط
+    // نفسه مشترك بين شاشتي الفيديوهات والموسيقى، فإصلاح
+    // واحد هنا يحمي الشاشتين معاً.
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    if (showClearConfirm) {
+        ConfirmActionDialog(
+            title = "مسح السجل؟",
+            text = "سيُمسح سجل التشغيل الأخير كاملاً — الصوتيات والفيديوهات معاً، فالسجل قائمة واحدة مشتركة — مع كل نقاط الاستئناف السريع فيه، ولا يمكن التراجع. نقاط استئناف قوائم التشغيل نفسها لا تُمسح.",
+            confirmLabel = "مسح",
+            onConfirm = {
+                onClear()
+                showClearConfirm = false
+            },
+            onDismiss = { showClearConfirm = false }
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -412,7 +433,7 @@ fun RecentPlaybackStrip(
                     style = MaterialTheme.typography.titleSmall
                 )
             }
-            TextButton(onClick = onClear, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+            TextButton(onClick = { showClearConfirm = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                 Text("مسح السجل", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }
