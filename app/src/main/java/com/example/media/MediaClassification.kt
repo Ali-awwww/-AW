@@ -120,6 +120,51 @@ fun extensionForMimeType(mimeType: String): String? {
 }
 
 /**
+ * البند 203 (v1.0.13) — امتداد احتياطي يحترم نوع الوسائط:
+ * نوع MIME معروف أولاً (كما كان)، أما عند جهله فالامتداد من
+ * نوع الوسائط نفسه لا من «mp4» دائماً — صوت بلا MIME معروف
+ * يُسمَّى `.mp3` (حاوية الصوت التي يستخدمها التطبيق)، وفيديو
+ * أو نوع غير معروف يُسمَّى `.mp4` كما كان. لا يُسمَّى ملف
+ * صوتي أبداً بامتداد حاوية فيديو من هذا الاحتياطي.
+ */
+fun fallbackExtensionForMediaType(mimeType: String?, mediaType: MediaType?): String =
+    mimeType?.let { extensionForMimeType(it) }
+        ?: if (mediaType == MediaType.AUDIO) "mp3" else "mp4"
+
+/**
+ * البند 152 (v1.0.13) — المدة الإجمالية لقائمة بصياغة عربية:
+ * «5 دقائق»، «ساعة واحدة 30 دقيقة»، «3 ساعات 20 دقيقة».
+ * الثواني تُهمَل (أرضية الدقائق)؛ مدة صفر أو سالبة تعني
+ * «0 دقيقة»، ومدة موجبة دون دقيقة تعني «أقل من دقيقة».
+ * صيغ الجمع العربية: 1 «ساعة واحدة/دقيقة واحدة»، 2 «ساعتان/
+ * دقيقتان»، 3–10 «ساعات/دقائق»، 11+ «ساعة/دقيقة» مع العدد.
+ */
+fun formatTotalDurationArabic(totalMs: Long): String {
+    if (totalMs <= 0L) return "0 دقيقة"
+    val totalMinutes = totalMs / 60000L
+    if (totalMinutes <= 0L) return "أقل من دقيقة"
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    fun hourPart(h: Long): String = when (h) {
+        1L -> "ساعة واحدة"
+        2L -> "ساعتان"
+        in 3L..10L -> "$h ساعات"
+        else -> "$h ساعة"
+    }
+    fun minutePart(m: Long): String = when (m) {
+        1L -> "دقيقة واحدة"
+        2L -> "دقيقتان"
+        in 3L..10L -> "$m دقائق"
+        else -> "$m دقيقة"
+    }
+    return when {
+        hours == 0L -> minutePart(minutes)
+        minutes == 0L -> hourPart(hours)
+        else -> "${hourPart(hours)} ${minutePart(minutes)}"
+    }
+}
+
+/**
  * يصنّف ملفاً من امتداده فقط. يعيد null لغير ملفات الوسائط.
  * الامتداد يُقارَن دون حساسية لحالة الأحرف.
  */
