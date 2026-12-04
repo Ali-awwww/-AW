@@ -136,7 +136,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: app/build/outputs/apk/release/app-release.apk
-          name: Release ${{ github.ref_name }}
+          name: مشغل AW ${{ github.ref_name }}
           draft: false
           prerelease: false
           body_path: RELEASE_NOTES.md
