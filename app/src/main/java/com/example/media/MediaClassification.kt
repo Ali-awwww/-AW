@@ -165,6 +165,25 @@ fun formatTotalDurationArabic(totalMs: Long): String {
 }
 
 /**
+ * البند 231 (v1.0.15) — لاحقة المدة الإجمالية لقائمة تشغيل:
+ * مدة صفر أو سالبة (كل المقاطع بلا مدة معروفة) تعني لا لاحقة
+ * أصلاً — فلا يظهر «0 دقيقة» في بطاقة القائمة ولا في رأس
+ * تفاصيلها؛ أي مدة موجبة تعني « • <صياغة `formatTotalDurationArabic`>».
+ * الدرز الواحد المشترك لموقعي قوائم التشغيل؛ رؤوس الموسيقى
+ * والفيديوهات خارج النطاق وتحتفظ بصياغتها كما هي.
+ */
+fun formatTotalDurationSuffix(totalMs: Long): String =
+    if (totalMs <= 0L) "" else " • ${formatTotalDurationArabic(totalMs)}"
+
+/**
+ * البند 234 (v1.0.15) — اسم نوع الوسائط بالعربية لبطاقة فحص
+ * الرابط: «فيديو» أو «صوت» بدل الاسم الخام `VIDEO`/`AUDIO`،
+ * سواء غاب MIME أم حضر.
+ */
+fun mediaTypeArabicLabel(mediaType: MediaType): String =
+    if (mediaType == MediaType.AUDIO) "صوت" else "فيديو"
+
+/**
  * يصنّف ملفاً من امتداده فقط. يعيد null لغير ملفات الوسائط.
  * الامتداد يُقارَن دون حساسية لحالة الأحرف.
  */
