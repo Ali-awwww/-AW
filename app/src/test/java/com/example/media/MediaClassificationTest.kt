@@ -194,4 +194,30 @@ class MediaClassificationTest {
         assertNull(extensionForMimeType("text/html"))
         assertNull(extensionForMimeType(""))
     }
+
+    // --- v1.0.11 (N2): تصحيح تعييني video/mpeg و audio/mp3 ---
+
+    @Test
+    fun `video mpeg maps to mpg not mp4 or mp3`() {
+        // `video/mpeg` نوع MPEG-1/2 القياسي وامتداده الصحيح `mpg`:
+        // كان قبل الإصلاح يعود null فيسقط على الاحتياطي `mp4` في
+        // `extractFileName`، والمطابقة النصية القديمة كانت تعطي `mp3`.
+        assertEquals("mpg", extensionForMimeType("video/mpeg"))
+        assertEquals("mpg", extensionForMimeType("Video/MPEG"))
+        assertEquals("mpg", extensionForMimeType("video/mpeg; charset=binary"))
+    }
+
+    @Test
+    fun `audio mp3 alias maps to mp3`() {
+        // نوع شائع فعلياً لدى الخوادم لملفات MP3 (القياسي `audio/mpeg`
+        // موجود أصلاً) — كان قبل الإصلاح يسقط على الاحتياطي `mp4`.
+        assertEquals("mp3", extensionForMimeType("audio/mp3"))
+        assertEquals("mp3", extensionForMimeType("Audio/MP3"))
+    }
+
+    @Test
+    fun `audio mp4 still maps to m4a`() {
+        // N2: تحقّق صريح أن هذا التعيين كان صحيحاً أصلاً وبقي كما هو.
+        assertEquals("m4a", extensionForMimeType("audio/mp4"))
+    }
 }
