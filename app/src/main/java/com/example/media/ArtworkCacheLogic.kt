@@ -67,6 +67,50 @@ fun artworkCacheFileName(kind: ArtworkKind, itemId: String): String {
 }
 
 /**
+ * v1.0.17 (514/A1) — هل الرابط أحد ملفات ذاكرة الغلاف
+ * الخاصة بنا؟ `file://…/art_<id>.jpg` أو `vthumb_<id>.jpg`
+ * فقط. روابط غلاف الألبوم من MediaStore
+ * (`content://…/albumart/…`) وأي رابط آخر → false: لا
+ * يُحكَم عليها هنا أبداً.
+ */
+fun isArtworkCacheFileUri(artworkUri: String): Boolean {
+    val path = artworkUri.removePrefix("file://")
+    if (!artworkUri.startsWith("file://") || path == artworkUri) return false
+    val name = path.substringAfterLast("/")
+    return name.matches(Regex("(art|vthumb)_[A-Za-z0-9._-]+\\.jpg"))
+}
+
+/**
+ * v1.0.17 (514/A1) — هل ملف الغلاف المخزَّن مفقود؟ true
+ * فقط عندما يكون الرابط ملف ذاكرة لنا (§`isArtworkCacheFileUri`)
+ * والملف لم يعد موجوداً (أُخلي، كُنس، مُسح يدوياً، طهّره
+ * النظام). روابط غير الذاكرة → false دائماً (لا ملف محلي
+ * يُفحص لها). استدعاء واحد `File.exists()` — رخيص بما يكفي
+ * لمحفّز البطاقة الكسول.
+ */
+fun artworkCacheFileMissing(artworkUri: String): Boolean {
+    if (!isArtworkCacheFileUri(artworkUri)) return false
+    val path = artworkUri.removePrefix("file://")
+    return !java.io.File(path).exists()
+}
+
+/**
+ * v1.0.17 (255) — درز نقي: أي ملف غلاف مجاور في قائمة
+ * ملفات مجلد؟ `folder.jpg` أولاً، ثم `cover.jpg` — بلا
+ * حساسية لحالة الأحرف، ويعيد الاسم الفعلي كما في القائمة
+ * (محافظاً على حالته). لا شيء → null. أسماء أخرى
+ * (`front.jpg`، `album.png`، `cover.jpeg`) ليست من الاسمين
+ * المثبّتين فتُتجاهل.
+ */
+fun siblingCoverFileName(dirFileNames: List<String>): String? {
+    for (wanted in listOf("folder.jpg", "cover.jpg")) {
+        val found = dirFileNames.firstOrNull { it.equals(wanted, ignoreCase = true) }
+        if (found != null) return found
+    }
+    return null
+}
+
+/**
  * منتقي الإخلاء LRU النقي: يرتّب الملفات بالأقدم
  * (`lastModified` تصاعدياً) ويُخلي الأقدم أولاً حتى يتحقق
  * الشرطان معاً: العدد ≤ `maxFiles` والحجم الإجمالي ≤
