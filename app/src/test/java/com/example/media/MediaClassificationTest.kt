@@ -159,4 +159,39 @@ class MediaClassificationTest {
         assertEquals(MediaType.VIDEO, classifyMediaByExtension("clip.mov"))
         assertNull(classifyMediaByExtension("mystery.bin"))
     }
+
+    // --- البند 156: نوع MIME ← امتداد من المصدر الواحد ---
+
+    @Test
+    fun `audio flac mime maps to flac not mp4`() {
+        assertEquals("flac", extensionForMimeType("audio/flac"))
+    }
+
+    @Test
+    fun `common mime types map to their own extensions`() {
+        assertEquals("mp3", extensionForMimeType("audio/mpeg"))
+        assertEquals("m4a", extensionForMimeType("audio/mp4"))
+        assertEquals("mp4", extensionForMimeType("video/mp4"))
+        assertEquals("webm", extensionForMimeType("video/webm"))
+        assertEquals("aac", extensionForMimeType("audio/aac"))
+        assertEquals("wav", extensionForMimeType("audio/wav"))
+        assertEquals("opus", extensionForMimeType("audio/opus"))
+        assertEquals("mkv", extensionForMimeType("video/x-matroska"))
+        assertEquals("mov", extensionForMimeType("video/quicktime"))
+    }
+
+    @Test
+    fun `mime lookup ignores case parameters and known aliases`() {
+        assertEquals("flac", extensionForMimeType("Audio/FLAC"))
+        assertEquals("flac", extensionForMimeType("audio/flac; charset=utf-8"))
+        assertEquals("webm", extensionForMimeType("audio/webm"))
+        assertEquals("wav", extensionForMimeType("audio/x-wav"))
+    }
+
+    @Test
+    fun `unknown mime types return null`() {
+        assertNull(extensionForMimeType("application/octet-stream"))
+        assertNull(extensionForMimeType("text/html"))
+        assertNull(extensionForMimeType(""))
+    }
 }
