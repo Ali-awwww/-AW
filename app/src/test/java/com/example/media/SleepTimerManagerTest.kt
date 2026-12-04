@@ -23,15 +23,21 @@ class SleepTimerManagerTest {
     private val testScope = TestScope(StandardTestDispatcher())
     private val volumes = mutableListOf<Float>()
     private var expireCount = 0
+    // البند 155: مستوى الصوت «الحالي» المزيف — 1.0f افتراضياً حتى
+    // تبقى اختبارات التلاشي القديمة كما هي، ويُضبط 0.5f في اختبارات
+    // الاستعادة الجديدة.
+    private var fakeVolume = 1.0f
 
     @Before
     fun setup() {
         volumes.clear()
         expireCount = 0
+        fakeVolume = 1.0f
         SleepTimerManager.attach(
             scope = testScope,
             onExpire = { expireCount++ },
-            onFadeVolume = { volumes.add(it) }
+            onFadeVolume = { volumes.add(it) },
+            getCurrentVolume = { fakeVolume }
         )
     }
 
@@ -83,8 +89,9 @@ class SleepTimerManagerTest {
         testScope.advanceTimeBy(60_000)
         testScope.runCurrent()
         assertEquals(1, expireCount)
-        // الصوت الوحيد المسجَّل هو إعادة الصوت كاملاً عند الإلغاء/البدء.
-        assertTrue(volumes.all { it == 1.0f })
+        // البند 155: بلا تلاشي لم يُمسّ الصوت أبداً، فلا استدعاء
+        // لإعادة الصوت أصلاً (ولا قفزة إلى 1.0f عند الإلغاء/البدء).
+        assertTrue(volumes.isEmpty())
     }
 
     @Test
@@ -143,5 +150,60 @@ class SleepTimerManagerTest {
         testScope.advanceTimeBy(5 * 60_000L + 1_000)
         testScope.runCurrent()
         assertEquals(1, expireCount)
+    }
+
+    // --- البند 155: استعادة مستوى الصوت قبل التلاشي ---
+
+    @Test
+    fun `cancel during fade restores pre-fade volume not full volume`() {
+        fakeVolume = 0.5f
+        SleepTimerManager.start(1, fadeOut = true)
+        // 45 ثانية: دخل التلاشي (المتبقي 15) وتدرّج من 0.5 نزولاً.
+        testScope.advanceTimeBy(45_000)
+        testScope.runCurrent()
+        assertTrue(volumes.isNotEmpty())
+        assertTrue(volumes.last() < 0.5f)
+
+        SleepTimerManager.cancel()
+        assertEquals(0.5f, volumes.last())
+    }
+
+    @Test
+    fun `add five minutes during fade restores pre-fade volume`() {
+        fakeVolume = 0.5f
+        SleepTimerManager.start(1, fadeOut = true)
+        testScope.advanceTimeBy(45_000)
+        testScope.runCurrent()
+        assertTrue(volumes.last() < 0.5f)
+
+        SleepTimerManager.addFiveMinutes()
+        assertEquals(0.5f, volumes.last())
+        assertEquals(15 + 300, SleepTimerManager.remainingSeconds.value)
+    }
+
+    @Test
+    fun `fade scales from pre-fade volume instead of jumping to full volume`() {
+        fakeVolume = 0.5f
+        SleepTimerManager.start(1, fadeOut = true)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        assertEquals(1, expireCount)
+        // أول خطوة تلاشي (المتبقي 20) عند 0.5 نفسها لا 1.0، وآخر
+        // خطوة (المتبقي 1) عند 0.5/20، ولا خطوة تتجاوز 0.5 أبداً.
+        assertTrue(volumes.contains(0.5f))
+        assertTrue(volumes.contains(0.5f / 20f))
+        assertTrue(volumes.all { it in 0f..0.5f })
+    }
+
+    @Test
+    fun `cancel before any fade leaves volume untouched`() {
+        fakeVolume = 0.5f
+        SleepTimerManager.start(5, fadeOut = true)
+        testScope.advanceTimeBy(10_000)
+        testScope.runCurrent()
+        assertEquals(5 * 60 - 10, SleepTimerManager.remainingSeconds.value)
+
+        SleepTimerManager.cancel()
+        assertTrue(volumes.isEmpty())
     }
 }
