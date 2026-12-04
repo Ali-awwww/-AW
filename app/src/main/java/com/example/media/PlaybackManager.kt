@@ -28,6 +28,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/**
+ * البند 154 — حارس الاستئناف عند نهاية المقطع (درز نقي قابل للاختبار):
+ * إن كان الموضع المحفوظ ضمن آخر ثانيتين من المدة يبدأ التشغيل من 0،
+ * فلا يستأنف مقطع مكتمل لينتهي فوراً. مدة غير معروفة (<= 0) تعني
+ * لا حارس — يُعاد الموضع كما هو (مقيّداً بـ 0 على الأقل).
+ */
+internal fun resolveResumePosition(positionMs: Long, durationMs: Long): Long {
+    val safePosition = positionMs.coerceAtLeast(0L)
+    if (durationMs <= 0L) return safePosition
+    return if (safePosition >= durationMs - 2000L) 0L else safePosition
+}
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -275,7 +287,11 @@ object PlaybackManager {
         clearABLoop()
 
         val mediaItems = currentQueue.map { toMedia3Item(it) }
-        player.setMediaItems(mediaItems, index, startPositionMs)
+        // البند 154 — حارس احتياطي: حتى لو وصل موضع نهاية من مسار لم
+        // يمرّ بالحارس في ViewModel، يُصحَّح هنا قبل التمرير للمشغّل.
+        // بلا أثر عندما تكون مدة العنصر غير معروفة (0).
+        val safeStartPositionMs = resolveResumePosition(startPositionMs, item.durationMs)
+        player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
         player.play()
     }
@@ -589,6 +605,9 @@ object PlaybackManager {
     fun setVolume(volume: Float) {
         exoPlayer?.volume = volume.coerceIn(0f, 1f)
     }
+
+    /** مستوى الصوت الحالي (1.0f إن لم يكن هناك مشغّل بعد) — البند 155. */
+    fun getVolume(): Float = exoPlayer?.volume ?: 1.0f
 
     fun clearError() {
         _errorMessage.value = null
