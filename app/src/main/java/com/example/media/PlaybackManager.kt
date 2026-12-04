@@ -471,8 +471,14 @@ object PlaybackManager {
         }
         _queue.value = listOf(current)
         _queueIndex.value = 0
+        // v1.0.14 (214): الترتيب الأصلي المحفوظ قبل الخلط
+        // يصير بالياً هنا — فالمقاطع التي يحفظها أُزيلت من
+        // الطابور؛ يُصفَّر مع المسح حتى لا تبقى حالة قديمة
+        // يستعيدها إيقاف الخلط لاحقاً. آمن اليوم (إيقاف
+        // الخلط يقارن مجموعات المعرّفات) لكن التصفير هو
+        // الصحيح، لا الاعتماد على المقارنة.
+        queueOriginalOrder = null
     }
-
     // A-B Repeat Loop
     fun togglePointA() {
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _currentPositionMs.value
@@ -814,4 +820,18 @@ object PlaybackManager {
         exoPlayer?.release()
         exoPlayer = null
     }
+}
+
+/**
+ * v1.0.14 (214) — عدد المقاطع القادمة بعد المقطع الجاري في
+ * طابور حجمه `queueSize` ومؤشره الجاري `currentIndex`:
+ * كل ما بعد المؤشر، لا الطابور كله — فالمقطع الجاري يبقى
+ * دائماً بعد «مسح القادم». صفر إن كان الجاري آخر الطابور
+ * أو كان المؤشر خارج النطاق (طابور فارغ مثلاً). درز نقي
+ * يقرره حوار التأكيد (يخفي الزر عند صفر) ونصّه.
+ */
+fun upcomingQueueCount(queueSize: Int, currentIndex: Int): Int {
+    if (queueSize <= 0) return 0
+    if (currentIndex !in 0 until queueSize) return 0
+    return queueSize - currentIndex - 1
 }
