@@ -38,6 +38,23 @@ data class BackgroundProtectionState(
         get() = isBatteryOptimizationIgnored && isNotificationsEnabled
 }
 
+/**
+ * v1.0.13 (185) — درز نقي: حزم Phone Master لترانسشن بالترتيب
+ * الذي تُطلَب به. `com.transsion.phonemaster` أولاً دائماً —
+ * هو تطبيق Phone Master نفسه (واجهة المستخدم) — و
+ * `com.transsion.phonemanager` ثانياً فقط (خدمة خلفية بلا
+ * واجهة إطلاق، إطلاقها وحده كان يسقط على إعدادات التطبيق).
+ * حزمة غير مثبَّتة تُسقَط من القائمة؛ بلا حزم تُعاد قائمة
+ * فارغة فيسقط المتصل على إعدادات تفاصيل التطبيق كالمعتاد.
+ */
+internal fun transsionLaunchPackages(
+    phonemasterInstalled: Boolean,
+    phonemanagerInstalled: Boolean
+): List<String> = listOfNotNull(
+    "com.transsion.phonemaster".takeIf { phonemasterInstalled },
+    "com.transsion.phonemanager".takeIf { phonemanagerInstalled }
+)
+
 object BackgroundRestrictionManager {
 
     fun detectOem(): DeviceOem =
@@ -255,10 +272,14 @@ object BackgroundRestrictionManager {
             // Services» (خدمة خلفية بلا واجهة إطلاق) فهي
             // محاولة ثانية فقط — إطلاقها وحده كان يسقط على
             // إعدادات التطبيق لأن نيّة إطلاقها لا تُحلّ.
-            DeviceOem.TRANSSION -> listOfNotNull(
-                context.packageManager.getLaunchIntentForPackage("com.transsion.phonemaster"),
-                context.packageManager.getLaunchIntentForPackage("com.transsion.phonemanager")
-            )
+            // الترتيب نفسه في transsionLaunchPackages (درز
+            // نقي مختبَر، v1.0.13)؛ الفحص المزدوج هنا مقصود:
+            // نية الإطلاق تُؤخَذ من الحزمة نفسها لا من نسخة
+            // محفوظة، فيبقى الترتيب المختبر هو الترتيب المنفَّذ.
+            DeviceOem.TRANSSION -> transsionLaunchPackages(
+                phonemasterInstalled = context.packageManager.getLaunchIntentForPackage("com.transsion.phonemaster") != null,
+                phonemanagerInstalled = context.packageManager.getLaunchIntentForPackage("com.transsion.phonemanager") != null
+            ).mapNotNull { context.packageManager.getLaunchIntentForPackage(it) }
             DeviceOem.GENERIC -> emptyList()
         }
 
