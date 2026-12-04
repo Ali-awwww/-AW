@@ -224,6 +224,19 @@ internal fun builtinPlaylistName(playlistId: String): String = when (playlistId)
 }
 
 /**
+ * v1.0.14 (203 — بقية) — هل هذا الاسم هو الاسم الاحتياطي
+ * المخترَع من `extractFileName` نفسه (`media_<أرقام>.mp3|mp4`)،
+ * لا اسماً من الخادم ولا من المستخدم؟ النمط نفسه الذي
+ * يستخدمه [retypeInventedFallbackName] أدناه — مصدر واحد
+ * للنمط، فلا تنحرف نسختان. تستخدمه بطاقة الفحص لإخفاء
+ * الاسم الملفَّق حتى يختار المستخدم النوع (انظر
+ * `DownloaderScreen.kt`)؛ فالاسم المحفوظ كان صحيحاً
+ * أصلاً منذ v1.0.13، والخطأ الظاهري في البطاقة وحدها.
+ */
+internal fun isInventedFallbackName(name: String): Boolean =
+    Regex("^media_\\d+\\.(mp4|mp3)$").matches(name)
+
+/**
  * v1.0.13 (203) — إعادة تنميط اسم مخترَع: اسم الملف الاحتياطي
  * الذي اخترعه `extractFileName` نفسه (`media_<أرقام>.<امتداد>`)
  * لا يحمل أي معلومة من الخادم، فإن اختار المستخدم صراحةً نوعاً
@@ -232,9 +245,32 @@ internal fun builtinPlaylistName(playlistId: String): String = when (playlistId)
  * تماماً ولا يُمسّ. بلا أثر عندما يوافق الامتداد النوع أصلاً.
  */
 internal fun retypeInventedFallbackName(name: String, mediaType: MediaType): String {
-    if (!Regex("^media_\\d+\\.(mp4|mp3)$").matches(name)) return name
+    if (!isInventedFallbackName(name)) return name
     val wanted = if (mediaType == MediaType.AUDIO) "mp3" else "mp4"
     return name.substringBeforeLast('.') + ".$wanted"
+}
+
+/**
+ * v1.0.14 (206 — بقية) — يحوّل صف تنزيل إلى عنصر وسائط
+ * كامل (المعرّف `dl_<id>` والاسم ونوع الوسائط ورابط الملف
+ * المحفوظ)، أو null إن لم يكن للتنزيل ملف محفوظ يُستخدَم
+ * (بلا رابط محفوظ أو رابط فارغ). التعيين نفسه الذي كان
+ * مبنياً داخل `playDownloadedItem` — أُخرج إلى درز واحد
+ * فيستعمله التشغيل والمشاركة معاً بلا نسختين.
+ */
+internal fun downloadItemToMediaItem(download: DownloadItem): MediaItemData? {
+    val uri = download.savedUri?.takeIf { it.isNotBlank() } ?: return null
+    return MediaItemData(
+        id = "dl_${download.id}",
+        title = download.fileName,
+        artistOrDesc = "محمّل على الجهاز",
+        mediaUri = uri,
+        artworkUri = "",
+        durationMs = 0L,
+        mediaType = download.mediaType,
+        category = "التحميلات",
+        isLocal = true
+    )
 }
 
 /**
@@ -1711,18 +1747,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun playDownloadedItem(item: DownloadItem) {
-        val uri = item.savedUri ?: return
-        val mediaItem = MediaItemData(
-            id = "dl_${item.id}",
-            title = item.fileName,
-            artistOrDesc = "محمّل على الجهاز",
-            mediaUri = uri,
-            artworkUri = "",
-            durationMs = 0L,
-            mediaType = item.mediaType,
-            category = "التحميلات",
-            isLocal = true
-        )
+        // v1.0.14 (206 — بقية): التحويل من الدرز المشترك
+        // downloadItemToMediaItem — التعيين نفسه الذي كان
+        // هنا، فيستعمله التشغيل والمشاركة معاً.
+        val mediaItem = downloadItemToMediaItem(item) ?: return
         if (item.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = mediaItem
             playback.play(mediaItem, _allVideos.value.ifEmpty { listOf(mediaItem) })
