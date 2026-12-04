@@ -42,6 +42,9 @@ const val MEDIASTORE_CATEGORY = "مكتبة الجهاز"
  * MediaStoreScanner.kt من العمود نفسه بحارس (إن غاب العمود يبقى
  * true)، فهو مرآة الـ selection القابلة للاختبار وشبكة أمان موصولة
  * فعلاً إن تجاهل مزوّد ما الـ selection — لا حقل افتراضي بلا قراءة.
+ * `albumId` هو عمود ALBUM_ID (صوت فقط)؛ إن وُجد يُبنى منه رابط
+ * الغلاف [albumArtUriFor]، وإلا يبقى الغلاف فارغاً فينطبق احتياط
+ * أيقونة الموسيقى (v1.0.15 — عيب الأيقونة/الصورة، P2 الشريحة 1).
  */
 data class MediaStoreRow(
     val mediaId: Long,
@@ -55,7 +58,8 @@ data class MediaStoreRow(
     val dataPath: String?,
     val mimeType: String,
     val mediaType: MediaType,
-    val isMusic: Boolean = true
+    val isMusic: Boolean = true,
+    val albumId: Long? = null
 )
 
 /** رابط المحتوى لصف MediaStore: content://media/external/<audio|video>/media/<id>. */
@@ -63,6 +67,16 @@ fun contentUriFor(mediaType: MediaType, mediaId: Long): String {
     val kind = if (mediaType == MediaType.VIDEO) "video" else "audio"
     return "content://media/external/$kind/media/$mediaId"
 }
+
+/**
+ * v1.0.15 (عيب الأيقونة/الصورة — P2 الشريحة 1) — رابط غلاف ألبوم
+ * صوتي من معرّف الألبوم: `content://media/external/audio/albumart/
+ * <id>`، وهو الرابط الذي يقرأه ماسح النظام نفسه؛ Coil يحمّله
+ * كصورة حقيقية بلا إذن جديد وبلا ملف مؤقت. سلسلة نصية عمداً —
+ * هذا الملف خالٍ من واجهات Android، على نمط [contentUriFor].
+ */
+fun albumArtUriFor(albumId: Long): String =
+    "content://media/external/audio/albumart/$albumId"
 
 /**
  * يحوّل صف MediaStore إلى عنصر مكتبة التطبيق.
@@ -88,7 +102,10 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         title = resolvedTitle,
         artistOrDesc = desc,
         mediaUri = contentUriFor(mediaType, mediaId),
-        artworkUri = "",
+        // v1.0.15 (P2 الشريحة 1): صوت بمعرّف ألبوم → رابط الغلاف
+        // الحقيقي؛ بلا معرّف (أو فيديو، فلا ALBUM_ID له) يبقى ""
+        // فينطبق احتياط أيقونة الموسيقى/الفيديو.
+        artworkUri = if (mediaType == MediaType.AUDIO) albumId?.let { albumArtUriFor(it) } ?: "" else "",
         durationMs = durationMs.coerceAtLeast(0L),
         mediaType = mediaType,
         category = MEDIASTORE_CATEGORY,
