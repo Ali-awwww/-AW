@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -112,8 +113,10 @@ import androidx.core.graphics.toRect
 import androidx.media3.common.VideoSize
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.media.LONG_PRESS_TEMP_SPEED
 import com.example.media.MediaItemData
 import com.example.media.PlaybackManager
+import com.example.media.restoreSpeedAfterLongPress
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.TrackAndSubtitleDialog
 import com.example.ui.theme.MonoTextStyle
@@ -121,6 +124,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -179,6 +183,8 @@ fun VideoPlayerScreen(
     }
     var seekTargetMs by remember { mutableLongStateOf(0L) }
     var doubleTapFeedback by remember { mutableStateOf<String?>(null) }
+    // v1.0.12 (191): سرعة ما قبل الضغط المطوّل، لتُعاد عند الرفع.
+    var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
 
     if (showTracksDialog) {
         TrackAndSubtitleDialog(
@@ -255,6 +261,46 @@ fun VideoPlayerScreen(
                         }
                     }
                 )
+            }
+            // v1.0.12 (191): ضغط مطوّل = سرعة 2x مؤقتة (VLC):
+            // إصبع ثابت بعد مهلة الضغط المطوّل يرفع السرعة إلى
+            // 2x، والرفع يعيد السرعة السابقة. المراقب لا يستهلك
+            // الأحداث فلا يعطّل النقر/النقر المزدوج/السحب؛ وأي
+            // حركة تتجاوز عتبة اللمس تعني سحباً (تقديم/سطوع/
+            // صوت) فيُلغى الضغط المطوّل. مقفل أو PiP: لا شيء.
+            // الصوت وحده بلا سطح فيديو يُضغَط عليه مطولاً،
+            // فالميزة للفيديو فقط.
+            .pointerInput(isLocked, isInPipMode) {
+                if (isLocked || isInPipMode) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    val slop = viewConfiguration.touchSlop
+                    val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        var releasedOrDragged = false
+                        while (!releasedOrDragged) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                releasedOrDragged = true
+                            } else if ((change.position - startPos).getDistance() > slop) {
+                                releasedOrDragged = true
+                            }
+                        }
+                        false
+                    }
+                    if (held == null) {
+                        // ما زال مضغوطاً بعد المهلة: ضغط مطوّل.
+                        speedBeforeLongPress = PlaybackManager.playbackSpeed.value
+                        PlaybackManager.setPlaybackSpeed(LONG_PRESS_TEMP_SPEED)
+                        doubleTapFeedback = "2x"
+                        waitForUpOrCancellation()
+                        PlaybackManager.setPlaybackSpeed(
+                            restoreSpeedAfterLongPress(speedBeforeLongPress)
+                        )
+                        doubleTapFeedback = null
+                    }
+                }
             }
             .pointerInput(isLocked, isInPipMode) {
                 if (isLocked || isInPipMode) return@pointerInput
