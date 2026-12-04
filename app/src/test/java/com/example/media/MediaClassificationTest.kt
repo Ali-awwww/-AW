@@ -2,6 +2,7 @@ package com.example.media
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -219,5 +220,32 @@ class MediaClassificationTest {
     fun `audio mp4 still maps to m4a`() {
         // N2: تحقّق صريح أن هذا التعيين كان صحيحاً أصلاً وبقي كما هو.
         assertEquals("m4a", extensionForMimeType("audio/mp4"))
+    }
+
+    // --- v1.0.12 (F4): mpg/mpeg صيغة مكتبة لا تسمية تنزيل فقط ---
+
+    @Test
+    fun `mpg and mpeg classify as video by extension`() {
+        assertEquals(MediaType.VIDEO, classifyMediaByExtension("clip.mpg"))
+        assertEquals(MediaType.VIDEO, classifyMediaByExtension("clip.mpeg"))
+        assertEquals(MediaType.VIDEO, classifyMediaByExtension("CLIP.MPG"))
+        assertEquals(MediaType.VIDEO, classifyMedia("clip.mpg", ""))
+        assertTrue(isVideoFile("clip.mpg", null))
+        assertTrue(isVideoFile("clip.mpeg", "application/octet-stream"))
+        // إصلاح جولة المراجعة (QA §7 obs 1): نوع MIME صوتي
+        // صريح يغلب امتداد mpg — ملف صوتي المحتوى لا يُستورَد
+        // فيديو عند الاستيراد المتعدد.
+        assertEquals(false, isVideoFile("clip.mpg", "audio/mpeg"))
+        assertEquals(false, isVideoFile("clip.mpeg", "AUDIO/MPEG"))
+    }
+
+    @Test
+    fun `mpg and mpeg resolve to video mpeg not the mp4 fallback`() {
+        // كان قبل الإصلاح يسقط على video/mp4 عند غياب نوع الخادم.
+        assertEquals("video/mpeg", resolveMimeTypeForFile("clip.mpg", null, MediaType.VIDEO))
+        assertEquals("video/mpeg", resolveMimeTypeForFile("clip.mpeg", null, MediaType.VIDEO))
+        assertEquals("video/mpeg", resolveMimeTypeForFile("clip.mpg", "application/octet-stream", MediaType.VIDEO))
+        assertEquals("video/mpeg", mimeTypeForExtension("mpg"))
+        assertEquals("video/mpeg", mimeTypeForExtension("mpeg"))
     }
 }
