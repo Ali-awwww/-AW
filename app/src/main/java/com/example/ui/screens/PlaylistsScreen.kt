@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Videocam
@@ -98,8 +99,10 @@ import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatTotalDurationArabic
+import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.Playlist
+import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.theme.MonoTextStyle
 
@@ -117,6 +120,11 @@ fun PlaylistsScreen(
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
+    // v1.0.14 (212): قائمة بانتظار تأكيد الحذف — حذف قائمة
+    // كاملة كان فورياً بنقرة في القائمة المنسدلة، فتُفقد
+    // القائمة بمقاطعها ونقطة استئنافها؛ الحوار المشترك
+    // ConfirmActionDialog (نمط البند 183) قبل الحذف.
+    var pendingDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -156,6 +164,22 @@ fun PlaylistsScreen(
         )
     }
 
+    // v1.0.14 (212): حوار تأكيد حذف القائمة الكاملة — يظهر
+    // عند اختيار «حذف القائمة» من القائمة المنسدلة، والتأكيد
+    // وحده ينفّذ الحذف؛ الإلغاء أو الإغلاق لا يحذف شيئاً.
+    pendingDeletePlaylist?.let { target ->
+        ConfirmActionDialog(
+            title = "حذف القائمة؟",
+            text = "سيُحذف «${target.name}» نهائياً مع كل مقاطعها (${target.items.size} مقاطع) ونقطة استئنافها، ولا يمكن التراجع.",
+            confirmLabel = "حذف",
+            onConfirm = {
+                viewModel.deletePlaylist(target.id)
+                pendingDeletePlaylist = null
+            },
+            onDismiss = { pendingDeletePlaylist = null }
+        )
+    }
+
     if (selectedPlaylist != null) {
         PlaylistDetailView(
             playlist = selectedPlaylist,
@@ -170,6 +194,9 @@ fun PlaylistsScreen(
             onPlayItem = { item -> viewModel.playItemInPlaylist(selectedPlaylist.id, item) },
             onAddToQueueNext = { item -> PlaybackManager.addToQueueNext(item) },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
+            // v1.0.14 (206 — بقية): مشاركة المقطع من صف تفاصيل
+            // القائمة — الآلية المشتركة shareMediaItem نفسها.
+            onShare = { item -> shareMediaItem(context, item) },
             modifier = modifier
         )
     } else {
@@ -266,7 +293,7 @@ fun PlaylistsScreen(
                             onShuffle = { viewModel.shufflePlayPlaylist(playlist.id) },
                             onRename = { renameTarget = playlist },
                             onSyncFolder = { viewModel.syncFolderPlaylist(playlist.id) },
-                            onDelete = { viewModel.deletePlaylist(playlist.id) }
+                            onDelete = { pendingDeletePlaylist = playlist }
                         )
                     }
                 }
@@ -516,6 +543,7 @@ fun PlaylistDetailView(
     onPlayItem: (MediaItemData) -> Unit,
     onAddToQueueNext: (MediaItemData) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
+    onShare: (MediaItemData) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -532,37 +560,20 @@ fun PlaylistDetailView(
     // لا تراجع (Snackbar) معه حتى لا تتعارض آليتان.
     var pendingRemoveItem by remember { mutableStateOf<MediaItemData?>(null) }
 
+    // v1.0.14: حوار الإزالة صار يستخدم الحوار المشترك
+    // ConfirmActionDialog (النمط نفسه، بلا تكرار) — السلوك
+    // كما كان في v1.0.12 (183): الإزالة من القائمة فقط،
+    // والمقطع يبقى في المكتبة.
     if (pendingRemoveItem != null) {
-        AlertDialog(
-            onDismissRequest = { pendingRemoveItem = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(20.dp),
-            title = {
-                Text(
-                    text = "إزالة من القائمة؟",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+        ConfirmActionDialog(
+            title = "إزالة من القائمة؟",
+            text = "سيُزال «${pendingRemoveItem!!.title}» من قائمة «${playlist.name}» فقط، ويبقى في المكتبة.",
+            confirmLabel = "إزالة",
+            onConfirm = {
+                onRemoveItem(pendingRemoveItem!!.id)
+                pendingRemoveItem = null
             },
-            text = {
-                Text(
-                    text = "سيُزال «${pendingRemoveItem!!.title}» من قائمة «${playlist.name}» فقط، ويبقى في المكتبة.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onRemoveItem(pendingRemoveItem!!.id)
-                    pendingRemoveItem = null
-                }) {
-                    Text("إزالة", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRemoveItem = null }) {
-                    Text("إلغاء")
-                }
-            }
+            onDismiss = { pendingRemoveItem = null }
         )
     }
 
@@ -872,6 +883,14 @@ fun PlaylistDetailView(
                                 tint = if (item.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
+                        }
+
+                        // v1.0.14 (206 — بقية): مشاركة المقطع من
+                        // صف تفاصيل القائمة — الآلية المشتركة
+                        // shareMediaItem، كقائمة المقطع في
+                        // الموسيقى والفيديوهات.
+                        IconButton(onClick = { onShare(item) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
 
                         if (playlist.id != "fav_playlist") {
