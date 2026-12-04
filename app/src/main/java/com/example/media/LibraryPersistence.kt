@@ -208,7 +208,9 @@ class LibraryPersistence(
         private const val KEY_PLAYLISTS = "playlists_json"
         private const val KEY_DOWNLOAD_TASKS = "download_tasks_json"
         private const val KEY_MIGRATED = "room_migrated_v1"
-        private const val MAX_HISTORY = 30
+        // البند 145: الحدّ المسمّى الواحد لسجل التشغيل — يستخدمه
+        // MediaPlayerViewModel بدل رقم مكرر (كان take(30)).
+        internal const val MAX_HISTORY = 30
         private const val MAX_DOWNLOADS = 50
 
         private const val LIST_AUDIOS = "audios"
