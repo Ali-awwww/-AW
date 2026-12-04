@@ -40,6 +40,37 @@ internal fun resolveResumePosition(positionMs: Long, durationMs: Long): Long {
     return if (safePosition >= durationMs - 2000L) 0L else safePosition
 }
 
+/**
+ * v1.0.12 (191) — سرعة الضغط المطوّل المؤقتة: الضغط مطولاً على
+ * الفيديو يرفع السرعة إلى 2x، وعند الرفع تعود السرعة السابقة.
+ * 2.0x ضمن الحد الأقصى الحالي لقائمة السرعة (0.5x–2.0x)، فلا
+ * حدّ جديد هنا. [restoreSpeedAfterLongPress] يقيّد سرعة العودة
+ * بالحدّ نفسه، فسرعة قديمة خارج النطاق (إن وُجدت) لا تُعاد كما هي.
+ */
+internal const val LONG_PRESS_TEMP_SPEED: Float = 2.0f
+
+internal fun restoreSpeedAfterLongPress(previousSpeed: Float): Float =
+    previousSpeed.coerceIn(0.5f, LONG_PRESS_TEMP_SPEED)
+
+/**
+ * v1.0.12 (181) — ترتيب مخلوط لطابور: يُبقي المقاطع حتى الحالي
+ * (بما فيه) في مواضعها ويخلط ما بعد الحالي فقط، فالمقطع الجاري
+ * لا يقفز والطابور المعروض هو ترتيب التشغيل الفعلي. طابور فارغ
+ * أو فهرس خارج النطاق يعيد الطابور كما هو. `random` قابل للحقن
+ * حتى يُختبَر الخلط ببذرة ثابتة.
+ */
+internal fun shuffledQueue(
+    queue: List<MediaItemData>,
+    currentIndex: Int,
+    random: kotlin.random.Random = kotlin.random.Random.Default
+): List<MediaItemData> {
+    if (queue.isEmpty() || currentIndex !in queue.indices) return queue
+    if (currentIndex >= queue.lastIndex) return queue
+    val head = queue.subList(0, currentIndex + 1)
+    val tail = queue.subList(currentIndex + 1, queue.size).shuffled(random)
+    return head + tail
+}
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -77,6 +108,13 @@ object PlaybackManager {
 
     private val _queue = MutableStateFlow<List<MediaItemData>>(emptyList())
     val queue: StateFlow<List<MediaItemData>> = _queue.asStateFlow()
+
+    /**
+     * v1.0.12 (181) — الترتيب الأصلي للطابور قبل تفعيل الخلط،
+     * ليُستعاد عند إيقافه. null تعني لا خلط مفعّل على الطابور
+     * الحالي (أو أن طابوراً جديداً بدأ بعد الخلط فصار هو الأساس).
+     */
+    private var queueOriginalOrder: List<MediaItemData>? = null
 
     private val _queueIndex = MutableStateFlow(-1)
     val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
@@ -278,6 +316,7 @@ object PlaybackManager {
             else -> listOf(item)
         }
 
+        val oldQueueIds = _queue.value.map { it.id }
         _queue.value = currentQueue
         val index = currentQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         _queueIndex.value = index
@@ -285,15 +324,52 @@ object PlaybackManager {
         _activePlaylistId.value = playlistId
         _errorMessage.value = null
         clearABLoop()
+        // v1.0.12 (181) + إصلاح جولة المراجعة (QA D2): طابور
+        // جديد (مقاطع مختلفة) يبدأ من جديد — الترتيب الأصلي
+        // المحفوظ من خلط سابق لا ينطبق عليه، فالطابور الجديد
+        // هو الأساس، وعلامة الخلط تُصفَّر معه: الطابور الجديد
+        // يُشغَّل بترتيبه الطبيعي، فبقاء «مخلوط» مرفوعة كان
+        // يعرض ترتيباً مخلوطاً كاذباً في ورقة الطابور. أما
+        // استدعاء play() على الطابور نفسه (مثل next() عند
+        // نهاية القائمة) فيُبقي الترتيب المحفوظ والعلامة حتى
+        // يعيد إيقاف الخلط الترتيب الأصلي فعلاً.
+        if (currentQueue.map { it.id } != oldQueueIds) {
+            queueOriginalOrder = null
+            _isShuffle.value = false
+        }
 
         val mediaItems = currentQueue.map { toMedia3Item(it) }
         // البند 154 — حارس احتياطي: حتى لو وصل موضع نهاية من مسار لم
         // يمرّ بالحارس في ViewModel، يُصحَّح هنا قبل التمرير للمشغّل.
         // بلا أثر عندما تكون مدة العنصر غير معروفة (0).
         val safeStartPositionMs = resolveResumePosition(startPositionMs, item.durationMs)
+        // v1.0.12 (181): الخلط مصدره الوحيد ترتيب _queue — لا
+        // خلط ثانٍ في ExoPlayer يبدّل ترتيب التشغيل خلف ظهره.
+        player.shuffleModeEnabled = false
         player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
         player.play()
+    }
+
+    /**
+     * v1.0.12 إصلاح جولة المراجعة (مراجع N2): تشغيل قائمة
+     * مخلوطة مع حالة خلط متسقة. play() وحده على طابور جديد
+     * يصفّر الخلط (QA D2)، لكن هنا التشغيل مخلوط فعلاً،
+     * فبعد play() تُرفَع علامة الخلط ويُحفَظ الترتيب الأصلي
+     * للقائمة — وإلا أظهرت ورقة الطابور «خلط: متوقف» على
+     * طابور مخلوط فعلاً، وعامل إيقاف الخلط الترتيبَ المخلوط
+     * أصلياً. الترتيب المخلوط نفسه يبقى كما مرّره المتصل
+     * (أول مقطع فيه مختار عشوائياً كما كان).
+     */
+    fun playShuffledQueue(
+        item: MediaItemData,
+        shuffledQueue: List<MediaItemData>,
+        originalOrder: List<MediaItemData>,
+        playlistId: String? = null
+    ) {
+        play(item = item, newQueue = shuffledQueue, playlistId = playlistId, startPositionMs = 0L)
+        queueOriginalOrder = originalOrder
+        _isShuffle.value = true
     }
 
     // Dynamic Queue Operations (Musicolet / Poweramp style)
@@ -547,12 +623,12 @@ object PlaybackManager {
             player.play()
             return
         }
+        // v1.0.12 (181): لا اختيار عشوائي هنا بعد اليوم — الخلط
+        // يعيش في ترتيب _queue نفسه (toggleShuffle)، وnext()
+        // تتقدم تسلسلياً في ذلك الترتيب، فيتطابق ما يُعرض في
+        // ورقة الطابور مع ما سيُشغَّل فعلاً.
         val currentIdx = _queueIndex.value
-        val nextIdx = if (_isShuffle.value && q.size > 1) {
-            (q.indices - currentIdx).random()
-        } else {
-            (currentIdx + 1) % q.size
-        }
+        val nextIdx = (currentIdx + 1) % q.size
         play(q[nextIdx], playlistId = _activePlaylistId.value)
     }
 
@@ -595,11 +671,59 @@ object PlaybackManager {
         }
     }
 
+    /**
+     * v1.0.12 (181) — الخلط مصدر واحد: ترتيب _queue نفسه.
+     * كان قبل هذا يفعّل `player.shuffleModeEnabled` بينما بقي
+     * _queue بترتيبه الأصلي، فكانت ورقة الطابور تعرض ترتيباً
+     * وExoPlayer يشغّل ترتيباً آخر، وكان next() يختار عشوائياً
+     * بنفسه — آليتا خلط متوازيتان. الآن: التفعيل يحفظ الترتيب
+     * الأصلي ويخلط ما بعد المقطع الجاري فقط (المقطع الجاري لا
+     * يقفز)، والإيقاف يعيد الترتيب الأصلي؛ وExoPlayer يبقى
+     * بلا خلط دائماً (انظر play) فيتبع _queue حرفياً. يُعاد
+     * مزامنة عناصر المشغّل مع الطابور الجديد مع الحفاظ على
+     * الموضع وحالة التشغيل/الإيقاف.
+     */
     fun toggleShuffle() {
-        val player = exoPlayer ?: return
         val shuffle = !_isShuffle.value
         _isShuffle.value = shuffle
-        player.shuffleModeEnabled = shuffle
+        val q = _queue.value
+        val currentId = _currentMediaItem.value?.id
+        val newQueue = if (shuffle) {
+            if (queueOriginalOrder == null) queueOriginalOrder = q
+            shuffledQueue(q, _queueIndex.value)
+        } else {
+            val original = queueOriginalOrder
+            queueOriginalOrder = null
+            // يُستعاد الترتيب الأصلي فقط إن كان يحوي المقاطع
+            // نفسها (بلا إضافة/حذف أثناء الخلط)؛ وإلا يبقى
+            // الطابور الحالي كما هو.
+            if (original != null && original.map { it.id }.toSet() == q.map { it.id }.toSet()) {
+                original
+            } else {
+                q
+            }
+        }
+        if (newQueue !== q) {
+            _queue.value = newQueue
+            if (!shuffle) {
+                val idx = newQueue.indexOfFirst { it.id == currentId }
+                if (idx >= 0) _queueIndex.value = idx
+            }
+        }
+        resyncPlayerToQueue()
+    }
+
+    /** يعيد بناء عناصر ExoPlayer من _queue مع الحفاظ على الموضع وحالة التشغيل. */
+    private fun resyncPlayerToQueue() {
+        val player = exoPlayer ?: return
+        val q = _queue.value
+        if (q.isEmpty()) return
+        val wasPlaying = player.isPlaying || player.playWhenReady
+        val position = player.currentPosition.coerceAtLeast(0L)
+        player.shuffleModeEnabled = false
+        player.setMediaItems(q.map { toMedia3Item(it) }, _queueIndex.value.coerceIn(0, q.lastIndex), position)
+        player.prepare()
+        player.playWhenReady = wasPlaying
     }
 
     fun setVolume(volume: Float) {
