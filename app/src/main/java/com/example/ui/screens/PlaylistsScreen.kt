@@ -1055,18 +1055,24 @@ fun CreatePlaylistDialog(
     var name by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.extraLarge,
-        title = {
-            Text(
-                text = "إنشاء قائمة تشغيل جديدة",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+    // v1.0.16 (البند 243): هجرة إلى الحوار المشترك — الحقلان
+    // في فتحة `content`، والتأكيد بحارس المرة الواحدة فلا
+    // تنشئ النقرة المزدوجة قائمتين بالاسم نفسه. فحص الاسم
+    // الفارغ يسبق الحارس (`isConfirmEnabled`).
+    ConfirmActionDialog(
+        title = "إنشاء قائمة تشغيل جديدة",
+        confirmLabel = "إنشاء",
+        onConfirm = {
+            if (name.isNotBlank()) {
+                onCreate(name.trim(), desc.trim())
+                onDismiss()
+            }
         },
-        text = {
+        onDismiss = onDismiss,
+        confirmColor = MaterialTheme.colorScheme.primary,
+        isConfirmEnabled = name.isNotBlank(),
+        confirmTestTag = "submit_playlist_button",
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
@@ -1100,29 +1106,6 @@ fun CreatePlaylistDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (name.isNotBlank()) {
-                        onCreate(name.trim(), desc.trim())
-                        onDismiss()
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.tertiary,
-                    contentColor = MaterialTheme.colorScheme.onTertiary
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("submit_playlist_button")
-            ) {
-                Text("إنشاء", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
