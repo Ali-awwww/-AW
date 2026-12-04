@@ -101,6 +101,9 @@ fun DownloaderScreen(
     val isInspecting by viewModel.isInspectingLink.collectAsState()
     val linkInspection by viewModel.linkInspection.collectAsState()
     val downloadDeleteNotice by viewModel.downloadDeleteNotice.collectAsState()
+    // v1.0.12 (192): تنزيل كبير معلّق بانتظار تأكيد المستخدم
+    // على اتصال مقيد (بيانات هاتف).
+    val pendingMeteredDownload by viewModel.pendingMeteredDownload.collectAsState()
 
     // v1.0.11 (N4): إن تعذّر حذف ملف من الجهاز نفسه عند حذف تنزيل
     // مكتمل، يُعرض التنبيه مرة واحدة ثم يُمسح حتى لا يتكرر.
@@ -349,7 +352,7 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        viewModel.startDownload(info.url, MediaType.VIDEO, info.suggestedFileName)
+                                        viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName)
                                     },
                                     enabled = info.errorNote == null,
                                     shape = RoundedCornerShape(14.dp),
@@ -365,7 +368,7 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        viewModel.startDownload(info.url, MediaType.AUDIO, info.suggestedFileName)
+                                        viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName)
                                     },
                                     enabled = info.errorNote == null,
                                     colors = ButtonDefaults.buttonColors(
@@ -396,7 +399,7 @@ fun DownloaderScreen(
                     Button(
                         onClick = {
                             onRequestNotificationPermission()
-                            viewModel.startDownload(downloadUrl, MediaType.VIDEO)
+                            viewModel.requestDownload(context, downloadUrl, MediaType.VIDEO)
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp)
@@ -409,7 +412,7 @@ fun DownloaderScreen(
                     Button(
                         onClick = {
                             onRequestNotificationPermission()
-                            viewModel.startDownload(downloadUrl, MediaType.AUDIO)
+                            viewModel.requestDownload(context, downloadUrl, MediaType.AUDIO)
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
@@ -546,6 +549,41 @@ fun DownloaderScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { pendingDeleteDownload = null }) {
+                        Text("إلغاء")
+                    }
+                }
+            )
+        }
+
+        // v1.0.12 (192): حوار تأكيد التنزيل الكبير على اتصال
+        // مقيد — يظهر مرة واحدة لكل رابط في الجلسة، ويعرض
+        // الحجم الحقيقي من فحص الرابط؛ الإلغاء لا يبدأ شيئاً.
+        val meteredPending = pendingMeteredDownload
+        if (meteredPending != null) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingMeteredDownload() },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Text(
+                        text = "تنزيل كبير على بيانات الهاتف؟",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Text(
+                        text = "أنت على اتصال مقيد (بيانات الهاتف)، وهذا الملف كبير (${formatSize(meteredPending.totalBytes)}). هل تريد بدء التحميل الآن؟",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.confirmPendingMeteredDownload() }) {
+                        Text("تحميل الآن", color = MaterialTheme.colorScheme.primary)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissPendingMeteredDownload() }) {
                         Text("إلغاء")
                     }
                 }
