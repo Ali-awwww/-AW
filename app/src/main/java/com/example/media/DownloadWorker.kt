@@ -102,6 +102,21 @@ internal fun allocateDownloadNotificationIds(): Pair<Int, Int> {
     return progressId to (progressId + 1)
 }
 
+/**
+ * البند 203 (v1.0.13) — درز نقي: تنظيف اسم ملف التنزيل.
+ * الأحرف غير المسموح بها تُستبدَل بـ `_` كما كان؛ أما الاسم
+ * الفارغ بعد التنظيف فامتداده من نوع الوسائط: صوت →
+ * `media_<زمن>.mp3`، فيديو → `media_<زمن>.mp4`. لا يُسمَّى
+ * ملف صوتي أبداً بامتداد حاوية فيديو من هذا الاحتياطي.
+ * `doWork` يقرأ `KEY_MEDIA_TYPE` قبل الاستدعاء لهذا الغرض.
+ */
+internal fun sanitizeFileName(name: String, mediaType: MediaType): String {
+    val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+    if (cleaned.isNotBlank()) return cleaned
+    val ext = if (mediaType == MediaType.AUDIO) "mp3" else "mp4"
+    return "media_${System.currentTimeMillis()}.$ext"
+}
+
 class DownloadWorker(
     context: Context,
     workerParams: WorkerParameters
@@ -142,9 +157,11 @@ class DownloadWorker(
         val url = inputData.getString(KEY_URL) ?: return Result.failure(
             workDataOf(KEY_ERROR_MESSAGE to "رابط التحميل غير صالح")
         )
-        val rawFileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}"
-        val fileName = sanitizeFileName(rawFileName)
+        // v1.0.13 (203): نوع الوسائط يُقرَأ قبل التسمية، فاسم
+        // فارغ لملف صوتي يُسمَّى mp3 لا mp4 — انظر sanitizeFileName.
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: MediaType.VIDEO.name
+        val rawFileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}"
+        val fileName = sanitizeFileName(rawFileName, runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO))
         // البند 141 + 177: زوج معرّفات من العدّاد الذري — لا هاش هنا.
         val (notificationId, terminalNotificationId) = allocateDownloadNotificationIds()
 
@@ -534,11 +551,6 @@ class DownloadWorker(
     private fun resolveMimeType(serverMime: String?, fileName: String, mediaType: String): String {
         val type = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO)
         return resolveMimeTypeForFile(fileName, serverMime, type)
-    }
-
-    private fun sanitizeFileName(name: String): String {
-        val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
-        return cleaned.ifBlank { "media_${System.currentTimeMillis()}.mp4" }
     }
 
     private fun formatBytes(bytes: Long): String {
