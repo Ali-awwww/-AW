@@ -19,6 +19,10 @@ enum class DeviceOem(val displayName: String) {
     HUAWEI("هواوي / هونر (EMUI / MagicOS)"),
     OPPO_REALME("أوبو / ريلمي / ون بلس (ColorOS)"),
     VIVO("فيفو / iQOO (FuntouchOS)"),
+    // v1.0.12 (185): ترانسشن — إنفينكس (XOS) وتكنو (HiOS)
+    // وآيتل (itelOS). كانت تسقط على GENERIC بخطوات لا تطابق
+    // XOS، مع أن هاتف علي نفسه إنفينكس HOT 50 (XOS 14.5).
+    TRANSSION("إنفينكس / تكنو / آيتل (XOS / HiOS)"),
     GENERIC("أندرويد القياسي")
 }
 
@@ -36,18 +40,33 @@ data class BackgroundProtectionState(
 
 object BackgroundRestrictionManager {
 
-    fun detectOem(): DeviceOem {
-        val manufacturer = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+    fun detectOem(): DeviceOem =
+        detectOemFromManufacturer("${Build.MANUFACTURER} ${Build.BRAND}")
+
+    /**
+     * v1.0.12 (185) — درز نقي قابل للاختبار: كشف الشركة من
+     * نص الصانع/العلامة (بصيغة صغيرة) بدل Build مباشرةً.
+     * ترانسشن تُكشَف من infinix وtecno وitel وtranssion —
+     * الصانع على أجهزة إنفينكس هو Infinix نفسها، وعلى تكنو
+     * Tecno، وعلى آيتل itel. أي نص لا يطابق شركة معروفة
+     * يعود GENERIC كما كان.
+     */
+    internal fun detectOemFromManufacturer(manufacturer: String): DeviceOem {
+        val text = manufacturer.lowercase()
         return when {
-            manufacturer.contains("xiaomi") ||
-                manufacturer.contains("redmi") ||
-                manufacturer.contains("poco") -> DeviceOem.XIAOMI
-            manufacturer.contains("samsung") -> DeviceOem.SAMSUNG
-            manufacturer.contains("huawei") || manufacturer.contains("honor") -> DeviceOem.HUAWEI
-            manufacturer.contains("oppo") ||
-                manufacturer.contains("realme") ||
-                manufacturer.contains("oneplus") -> DeviceOem.OPPO_REALME
-            manufacturer.contains("vivo") || manufacturer.contains("iqoo") -> DeviceOem.VIVO
+            text.contains("xiaomi") ||
+                text.contains("redmi") ||
+                text.contains("poco") -> DeviceOem.XIAOMI
+            text.contains("samsung") -> DeviceOem.SAMSUNG
+            text.contains("huawei") || text.contains("honor") -> DeviceOem.HUAWEI
+            text.contains("oppo") ||
+                text.contains("realme") ||
+                text.contains("oneplus") -> DeviceOem.OPPO_REALME
+            text.contains("vivo") || text.contains("iqoo") -> DeviceOem.VIVO
+            text.contains("infinix") ||
+                text.contains("tecno") ||
+                text.contains("itel") ||
+                text.contains("transsion") -> DeviceOem.TRANSSION
             else -> DeviceOem.GENERIC
         }
     }
@@ -93,6 +112,19 @@ object BackgroundRestrictionManager {
             DeviceOem.VIVO -> listOf(
                 "من استخدام البطارية اختر «السماح باستهلاك الطاقة العالي في الخلفية».",
                 "أضف التطبيق لقائمة البدء التلقائي (Autostart)."
+            )
+            // v1.0.12 (185): خطوات XOS/HiOS — من أدلة مستقلة
+            // حديثة (llcloud، تشرين الثاني 2026؛ وأدلة إشعارات
+            // إنفينكس/تكنو) متفقة على المسارات نفسها، مع تنبيه
+            // صادق: أسماء القوائم تتحرك بين إصدارات XOS، فكل
+            // خطوة تذكر البديل الأقرب. لم تُتحقَّق هذه الخطوات
+            // على جهاز XOS 14.5 نفسه بعد — يبقى ذلك اختباراً
+            // على هاتف علي (انظر ملاحظات الإصدار).
+            DeviceOem.TRANSSION -> listOf(
+                "افتح تطبيق Phone Master (أو XManager في بعض أجهزة إنفينكس)، ثم «إدارة التشغيل التلقائي» (Auto-start management) وفعّل التطبيق — تجدها في Toolbox أو Accelerate أو Permission Manager حسب الإصدار.",
+                "من الإعدادات ← إدارة التطبيقات ← قائمة التطبيقات ← التطبيق ← البطارية: فعّل «السماح بالنشاط في الخلفية» وأوقف «إيقاف التطبيق عند الخمول».",
+                "من الإعدادات ← Battery Lab ← إعدادات توفير البطارية: أوقف «إدارة توفير الطاقة للتطبيقات» (Power Saving Management).",
+                "في التطبيقات الحديثة اضغط السهم بجانب اسم التطبيق واختر القفل (Lock) حتى لا يمسحه التنظيف عند مسح الكل."
             )
             DeviceOem.GENERIC -> listOf(
                 "اضبط استخدام البطارية للتطبيق على «غير مقيد» (Unrestricted).",
@@ -209,6 +241,23 @@ object BackgroundRestrictionManager {
                         "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
                     )
                 )
+            )
+            // v1.0.12 (185) + إصلاح جولة المراجعة: لا اسم نشاط
+            // (Activity) موثَّق لـ Auto-start management في
+            // Phone Master — كل الأدلة تذكر فتح التطبيق نفسه
+            // والتنقل داخله، لا رابطاً عميقاً. لذا يُفتَح
+            // التطبيق بنيّة إطلاق حزمته ويُترَك التنقل
+            // للمستخدم حسب الخطوات أعلاه؛ وإن لم توجد الحزمة
+            // سقط الروتين على إعدادات تفاصيل التطبيق كالمعتاد.
+            // الترتيب مهم: com.transsion.phonemaster هو تطبيق
+            // Phone Master نفسه (واجهة المستخدم)، أما
+            // com.transsion.phonemanager فحزمة «PhoneMaster
+            // Services» (خدمة خلفية بلا واجهة إطلاق) فهي
+            // محاولة ثانية فقط — إطلاقها وحده كان يسقط على
+            // إعدادات التطبيق لأن نيّة إطلاقها لا تُحلّ.
+            DeviceOem.TRANSSION -> listOfNotNull(
+                context.packageManager.getLaunchIntentForPackage("com.transsion.phonemaster"),
+                context.packageManager.getLaunchIntentForPackage("com.transsion.phonemanager")
             )
             DeviceOem.GENERIC -> emptyList()
         }
