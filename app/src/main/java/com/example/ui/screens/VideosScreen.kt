@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CardDefaults
@@ -84,6 +85,8 @@ import coil.request.ImageRequest
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.formatTotalDurationArabic
+import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
@@ -186,7 +189,9 @@ fun VideosScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${videos.size} فيديو متاح",
+                                // v1.0.13 (152): العدد + المدة الإجمالية
+                                // لفيديوهات القائمة المعروضة.
+                                text = "${videos.size} فيديو متاح • ${formatTotalDurationArabic(videos.sumOf { it.durationMs })}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -362,7 +367,8 @@ fun VideosScreen(
                             PlaybackManager.addToQueueEnd(video)
                             Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
                         },
-                        onAddToPlaylist = { playlistTargetVideo = video }
+                        onAddToPlaylist = { playlistTargetVideo = video },
+                        onShare = { shareMediaItem(context, video) }
                     )
                 }
             }
@@ -468,6 +474,7 @@ fun VideoCardItem(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onShare: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -652,6 +659,18 @@ fun VideoCardItem(
                             onClick = {
                                 menuExpanded = false
                                 onAddToPlaylist()
+                            }
+                        )
+                        DropdownMenuItem(
+                            // v1.0.13 (206): مشاركة الفيديو — الآلية
+                            // المشتركة shareMediaItem.
+                            text = { Text("مشاركة", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
                             }
                         )
                     }
