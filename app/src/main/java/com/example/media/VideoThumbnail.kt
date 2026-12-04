@@ -28,6 +28,10 @@ import android.util.Size
  * 10,000 فيديو فيتوقف بناء المكتبة دقائق؛ التوليد كسول عند
  * أول عرض للبطاقة + حماسي لملف فيديو واحد عند الاستيراد/
  * اكتمال التنزيل فقط.
+ *
+ * v1.0.17 (NB-3): `suspend` أُزيل — الدالة بلا نقطة تعليق
+ * أصلاً (IO حاجب فقط) فكان المعدِّل مضلِّلاً؛ قاعدة «على
+ * `Dispatchers.IO` حصراً» باقية.
  */
 
 /** حجم المصغّر المثبّت — مثال توثيق Android لـ loadThumbnail. */
@@ -36,7 +40,7 @@ val VIDEO_THUMBNAIL_SIZE = Size(640, 480)
 /** موضع الإطار للمسار الاحتياطي (API 24–28): الثانية الأولى بالميكروثانية. */
 const val VIDEO_THUMBNAIL_FRAME_TIME_US = 1_000_000L
 
-suspend fun generateVideoThumbnail(
+fun generateVideoThumbnail(
     context: Context,
     uri: Uri,
     size: Size = VIDEO_THUMBNAIL_SIZE
@@ -82,18 +86,31 @@ private fun generateVideoThumbnailLegacy(
  * الأبعاد — بلا تكبير أبداً (مصغّر أصغر من الصندوق يُبقى كما
  * هو). يعيد Bitmap جديداً عند التصغير، أو نفسه عند عدم
  * الحاجة إليه.
+ *
+ * v1.0.17 (NB-4): حارس أبعاد صفرية — صورة بعرض/ارتفاع 0
+ * (أو صندوق بأبعاد 0) تُعاد كما هي بدل قسمة بلا معنى؛
+ * المتصل يفشل في الضغط بعدها فيعود احتياط الأيقونة.
+ * v1.0.17 (516/A3): عند إنشاء نسخة مصغّرة يُدوَّر المصدر —
+ * المصدر هنا مولَّد محلياً (`loadThumbnail`/`getFrameAtTime`)
+ * لغرض الكتابة وحده، فلا مستعمِل آخر له بعد التصغير.
+ * `internal` ليُختبر JVM (نمط دروز هذا الملف).
  */
-private fun scaleBitmapToFit(bitmap: Bitmap, maxWidth: Int, maxHeight: Int): Bitmap {
+internal fun scaleBitmapToFit(bitmap: Bitmap, maxWidth: Int, maxHeight: Int): Bitmap {
+    if (bitmap.width <= 0 || bitmap.height <= 0 || maxWidth <= 0 || maxHeight <= 0) {
+        return bitmap
+    }
     val widthScale = maxWidth.toFloat() / bitmap.width.toFloat()
     val heightScale = maxHeight.toFloat() / bitmap.height.toFloat()
     val scale = minOf(widthScale, heightScale)
     if (scale >= 1f) return bitmap
-    return Bitmap.createScaledBitmap(
+    val scaledBitmap = Bitmap.createScaledBitmap(
         bitmap,
         (bitmap.width * scale).toInt().coerceAtLeast(1),
         (bitmap.height * scale).toInt().coerceAtLeast(1),
         true
     )
+    runCatching { bitmap.recycle() }
+    return scaledBitmap
 }
 
 /**
@@ -101,13 +118,19 @@ private fun scaleBitmapToFit(bitmap: Bitmap, maxWidth: Int, maxHeight: Int): Bit
  * فيديو بلا غلاف وليس قيد توليد → نعم؛ أي شيء آخر → لا.
  * الفحص-ثم-الإضافة الذري في `ensureVideoThumbnail` (متزامن
  * على مجموعة الطيران) يستعمل هذا الدرز.
+ *
+ * v1.0.17 (514/A1): `artworkFileMissing` — «رابط غير فارغ
+ * لكن ملفه مفقود» (أُخلي، كُنس، مُسح، طهّره النظام) يُعامل
+ * كفارغ فيُعاد التوليد كسولاً؛ القيمة الافتراضية false
+ * تُبقي المتصلين القدامى كما هم.
  */
 fun shouldStartThumbnailGeneration(
     inFlightIds: Set<String>,
     itemId: String,
     mediaType: MediaType,
-    artworkUri: String
+    artworkUri: String,
+    artworkFileMissing: Boolean = false
 ): Boolean =
     mediaType == MediaType.VIDEO &&
-        artworkUri.isBlank() &&
+        (artworkUri.isBlank() || artworkFileMissing) &&
         itemId !in inFlightIds
