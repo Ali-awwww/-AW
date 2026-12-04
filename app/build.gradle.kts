@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.awplayer.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 10
-    versionName = "1.0.10"
+    versionCode = 11
+    versionName = "1.0.11"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -113,9 +113,8 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.session)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
+  // Uncomment ALL THREE of the following dependencies together to use Google
   // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
