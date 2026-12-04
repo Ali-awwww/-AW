@@ -176,6 +176,17 @@ fun formatTotalDurationSuffix(totalMs: Long): String =
     if (totalMs <= 0L) "" else " • ${formatTotalDurationArabic(totalMs)}"
 
 /**
+ * البند 245 (v1.0.16) — رأس المكتبة: «<نص العدد>» + لاحقة
+ * المدة، أو نص العدد وحده عندما تكون المدة الإجمالية مجهولة
+ * (صفر/سالبة) — فلا يظهر «0 دقيقة» في رأسي الموسيقى
+ * والفيديوهات. تركيب من سطر واحد فوق الدرز الموجود؛
+ * `formatTotalDurationArabic` نفسه بلا مساس، فحالة الصفر
+ * «0 دقيقة» في `TotalDurationFormatTest` تبقى كما هي.
+ */
+fun formatCountWithDurationSuffix(countText: String, totalMs: Long): String =
+    countText + formatTotalDurationSuffix(totalMs)
+
+/**
  * البند 234 (v1.0.15) — اسم نوع الوسائط بالعربية لبطاقة فحص
  * الرابط: «فيديو» أو «صوت» بدل الاسم الخام `VIDEO`/`AUDIO`،
  * سواء غاب MIME أم حضر.
