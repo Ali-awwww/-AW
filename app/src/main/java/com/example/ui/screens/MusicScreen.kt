@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +79,8 @@ import coil.request.ImageRequest
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.formatTotalDurationArabic
+import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.SleepTimerMode
 import com.example.ui.components.AddStreamDialog
@@ -212,7 +215,9 @@ fun MusicScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${audios.size} مقطع صوتي",
+                                // v1.0.13 (152): العدد + المدة الإجمالية
+                                // لمقاطع القائمة المعروضة.
+                                text = "${audios.size} مقطع صوتي • ${formatTotalDurationArabic(audios.sumOf { it.durationMs })}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -430,7 +435,8 @@ fun MusicScreen(
                             PlaybackManager.addToQueueEnd(audio)
                             Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
                         },
-                        onAddToPlaylist = { playlistTargetAudio = audio }
+                        onAddToPlaylist = { playlistTargetAudio = audio },
+                        onShare = { shareMediaItem(context, audio) }
                     )
                 }
             }
@@ -462,6 +468,7 @@ fun AudioTrackRowItem(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onShare: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -622,6 +629,18 @@ fun AudioTrackRowItem(
                         onClick = {
                             menuExpanded = false
                             onAddToPlaylist()
+                        }
+                    )
+                    DropdownMenuItem(
+                        // v1.0.13 (206): مشاركة المقطع — الآلية
+                        // المشتركة shareMediaItem.
+                        text = { Text("مشاركة", style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
                         }
                     )
                 }
