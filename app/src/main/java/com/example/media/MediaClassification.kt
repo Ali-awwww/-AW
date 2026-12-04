@@ -30,7 +30,7 @@ val MEDIA_AUDIO_EXTENSIONS: Set<String> = setOf(
 /** امتدادات الفيديو المقبولة (كانت في `FolderScan.kt:21-38`). */
 val MEDIA_VIDEO_EXTENSIONS: Set<String> = setOf(
     "mp4", "mkv", "mov", "webm",
-    "avi", "flv", "3gp"
+    "avi", "flv", "3gp", "mpg", "mpeg"
 )
 
 /**
@@ -60,7 +60,17 @@ val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
     "webm" to "video/webm",
     "avi" to "video/x-msvideo",
     "flv" to "video/x-flv",
-    "3gp" to "video/3gpp"
+    "3gp" to "video/3gpp",
+    // v1.0.12 (F4): `mpg`/`mpeg` صيغة MPEG-1/2 القياسية
+    // (video/mpeg) — ExoPlayer يدعم حاوية MPEG-PS، فلا سبب
+    // يمنعها من المكتبة بعد اليوم؛ بانضمامها هنا يسري الدعم
+    // على المسح والاستيراد والتنزيل معاً (القاعدة الواحدة
+    // أعلاه)، وresolveMimeTypeForFile لم يعد يسقط على
+    // video/mp4 لملف .mpg بلا نوع من الخادم. قد يكون التقديم
+    // (seek) في MPEG-PS تقريبياً لا دقيقاً — قيد الحاوية
+    // نفسها، لا قيد التطبيق.
+    "mpg" to "video/mpeg",
+    "mpeg" to "video/mpeg"
 )
 
 /** امتداد اسم ملف بصيغة صغيرة، أو "" إن لم يكن له امتداد. */
@@ -94,6 +104,10 @@ private val MIME_EXTENSION_TYPES: Map<String, String> =
         // ملاحظة: لا يُضاف `mpg`/`mpeg` إلى قوائم امتدادات المكتبة
         // هنا — هذا الإصلاح يصحّح تسمية التنزيل فقط، ودعم صيغة
         // جديدة في المكتبة قرار منفصل لم يُتخذ بعد.
+        // v1.0.12 (F4): اتُّخذ القرار — أُضيف `mpg`/`mpeg` إلى
+        // MEDIA_VIDEO_EXTENSIONS وEXTENSION_MIME_TYPES أعلاه
+        // (ExoPlayer يدعم MPEG-PS)، فالتعليق أعلاه صار تاريخياً
+        // ويبقى شاهداً على أن الإضافة كانت قراراً لا سهواً.
         "video/mpeg" to "mpg",
         "audio/mp3" to "mp3"
     )
@@ -137,9 +151,16 @@ fun classifyMedia(fileName: String, mimeType: String): MediaType? {
  * ثم الامتداد. يستخدمه الاستيراد المتعدد للملفات بدل قائمة
  * الامتدادات الثلاثة القديمة (mp4/mkv/webm) التي كانت تُسقط
  * `.mov`/`.avi`/`.flv`/`.3gp` إلى الصوت.
+ * نوع MIME صوتي صريح يغلب الامتداد — ملف `.mpg` صوتي المحتوى
+ * كان يُستورَد فيديو لأن الاحتياطي بالامتداد تجاهل نوع MIME
+ * (إصلاح جولة المراجعة، QA §7 obs 1)؛ القاعدة هنا MIME-أولاً
+ * كما في [classifyMedia]. نوع عام (`application/octet-stream`)
+ * أو غائب يسقط على الامتداد كالسابق.
  */
 fun isVideoFile(fileName: String, mimeType: String?): Boolean {
-    if (mimeType?.lowercase()?.startsWith("video/") == true) return true
+    val lowerMime = mimeType?.lowercase()
+    if (lowerMime?.startsWith("video/") == true) return true
+    if (lowerMime?.startsWith("audio/") == true) return false
     return mediaExtensionOf(fileName) in MEDIA_VIDEO_EXTENSIONS
 }
 
