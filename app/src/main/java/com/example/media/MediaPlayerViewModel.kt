@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.ExistingWorkPolicy
@@ -86,6 +87,16 @@ internal fun removeDownloadFromLibraryLists(
     )
 }
 
+/**
+ * v1.0.11 (N4) — درز نقي قابل للاختبار: هل فشل حذف ملف من
+ * MediaStore؟ `ContentResolver.delete` يعيد عدد الصفوف المحذوفة:
+ * 0 تعني لم يُحذف شيء (الملف غير موجود أصلاً — حُذف من خارج
+ * التطبيق مثلاً)، وnull تعني رُمي استثناء أثناء الحذف — كلاهما
+ * فشل يجب تسجيله وإبلاغ المستخدم به بدل ابتلاعه بصمت. أي عدد
+ * موجب يعني حُذف الملف فعلاً.
+ */
+internal fun mediaStoreDeleteFailed(rowsDeleted: Int?): Boolean = (rowsDeleted ?: 0) == 0
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -153,6 +164,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _linkInspection = MutableStateFlow<LinkInspectionResult?>(null)
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
+
+    /**
+     * v1.0.11 (N4): تنبيه لمرة واحدة يُعرض في شاشة التنزيلات عندما
+     * يتعذّر حذف ملف تنزيل مكتمل من الجهاز نفسه (رغم إزالة مدخله
+     * من المكتبة). null تعني لا تنبيه معلّق.
+     */
+    private val _downloadDeleteNotice = MutableStateFlow<String?>(null)
+    val downloadDeleteNotice: StateFlow<String?> = _downloadDeleteNotice.asStateFlow()
+
+    fun clearDownloadDeleteNotice() {
+        _downloadDeleteNotice.value = null
+    }
 
     private var inspectJob: Job? = null
     private val activeWorkJobs = mutableMapOf<String, Job>()
@@ -1270,13 +1293,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // من MediaStore عبر savedUri (Scoped Storage، لا مسار ملف)،
         // ومدخل dl_<id> من المكتبة ومن قائمة التحميلات. تنزيل غير
         // مكتمل بلا ملف نهائي: يُزال المدخل فقط إن وُجد.
+        // v1.0.11 (N4): نتيجة الحذف تُفحص الآن — 0 صفوف أو استثناء
+        // تعني فشلاً يُسجَّل ويُبلَّغ به المستخدم، بدل ابتلاعه بصمت.
+        // ويبقى مدخل المكتبة يُزال في كل الأحوال: 0 صفوف تعني غالباً
+        // أن الملف غير موجود أصلاً (حُذف من خارج التطبيق) فإزالة
+        // المدخل صحيحة؛ وإن بقي الملف يتيماً في مجلد التنزيلات
+        // فالتنبيه أدناه يقول ذلك بصراحة بدل إيهام المستخدم بحذفه.
         if (item?.status == DownloadStatus.COMPLETED) {
             item.savedUri?.takeIf { it.isNotBlank() }?.let { uriString ->
-                try {
+                val rowsDeleted: Int? = try {
                     getApplication<Application>().contentResolver.delete(
                         Uri.parse(uriString), null, null
                     )
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("MediaPlayerViewModel", "تعذّر حذف ملف التنزيل من MediaStore: $uriString", e)
+                    null
+                }
+                if (mediaStoreDeleteFailed(rowsDeleted)) {
+                    Log.w(
+                        "MediaPlayerViewModel",
+                        "لم يُحذف ملف التنزيل من الجهاز (rowsDeleted=$rowsDeleted): $uriString"
+                    )
+                    _downloadDeleteNotice.value =
+                        "تعذّرت إزالة الملف من مجلد التنزيلات — أُزيل من المكتبة فقط."
                 }
             }
         }
