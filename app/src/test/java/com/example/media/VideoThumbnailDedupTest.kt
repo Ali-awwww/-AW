@@ -72,4 +72,33 @@ class VideoThumbnailDedupTest {
             )
         )
     }
+
+    @Test
+    fun `video with non blank uri but missing cache file should start`() {
+        // v1.0.17 (514/A1): الإخلاء يحذف ملفاً حياً فيترك
+        // `artworkUri` معلّقاً — «غير فارغ لكن ملفه مفقود»
+        // يُعامل كفارغ فيُعاد التوليد كسولاً.
+        assertTrue(
+            shouldStartThumbnailGeneration(
+                inFlightIds = emptySet(),
+                itemId = "mediastore_video_42",
+                mediaType = MediaType.VIDEO,
+                artworkUri = "file:///data/data/app/cache/artwork/vthumb_mediastore_video_42.jpg",
+                artworkFileMissing = true
+            )
+        )
+    }
+
+    @Test
+    fun `video with non blank uri and present cache file never starts`() {
+        assertFalse(
+            shouldStartThumbnailGeneration(
+                inFlightIds = emptySet(),
+                itemId = "mediastore_video_42",
+                mediaType = MediaType.VIDEO,
+                artworkUri = "file:///data/data/app/cache/artwork/vthumb_mediastore_video_42.jpg",
+                artworkFileMissing = false
+            )
+        )
+    }
 }
