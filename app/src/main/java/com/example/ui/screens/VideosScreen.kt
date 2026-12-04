@@ -73,15 +73,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -92,6 +89,7 @@ import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
@@ -111,7 +109,7 @@ fun VideosScreen(
     val allVideos by viewModel.allVideos.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val history by viewModel.playbackHistory.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchQuery by viewModel.videoSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
 
     val recentVideos = remember(history) {
@@ -258,7 +256,7 @@ fun VideosScreen(
                                                 
                         OutlinedTextField(
                             value = searchQuery,
-                            onValueChange = { viewModel.setSearchQuery(it) },
+                            onValueChange = { viewModel.setVideoSearchQuery(it) },
                             placeholder = {
                                 Text(
                                     text = "ابحث في الفيديوهات...",
@@ -274,7 +272,7 @@ fun VideosScreen(
                             },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                    IconButton(onClick = { viewModel.setVideoSearchQuery("") }) {
                                         Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -299,7 +297,9 @@ fun VideosScreen(
                                 entries = recentVideos,
                                 accentColor = MaterialTheme.colorScheme.primary,
                                 onResume = { viewModel.resumeFromHistory(it) },
-                                onClear = { viewModel.clearHistory() }
+                                onClear = { viewModel.clearHistory(MediaType.VIDEO) },
+                                clearTypeLabel = "الفيديوهات",
+                                otherTypeLabel = "الصوتيات"
                             )
                         }
 
@@ -396,19 +396,24 @@ fun RecentPlaybackStrip(
     entries: List<PlaybackHistoryEntry>,
     accentColor: Color,
     onResume: (PlaybackHistoryEntry) -> Unit,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    clearTypeLabel: String,
+    otherTypeLabel: String
 ) {
     // v1.0.14 (213): «مسح السجل» كان يمسح سجل آخر 30 مقطعاً
     // ونقاط استئنافه فوراً بلا تأكيد؛ الحوار المشترك
     // ConfirmActionDialog (نمط البند 183) قبل المسح. الشريط
     // نفسه مشترك بين شاشتي الفيديوهات والموسيقى، فإصلاح
     // واحد هنا يحمي الشاشتين معاً.
+    // v1.0.15 (232): المسح صار حسب النوع — زر كل شاشة يمسح
+    // سجل نوعه فقط ويبقي سجل النوع الآخر؛ نص الحوار يقول
+    // ذلك صراحةً بدل نص v1.0.14 الذي كان يعلن مسح النوعين معاً.
     var showClearConfirm by remember { mutableStateOf(false) }
 
     if (showClearConfirm) {
         ConfirmActionDialog(
             title = "مسح السجل؟",
-            text = "سيُمسح سجل التشغيل الأخير كاملاً — الصوتيات والفيديوهات معاً، فالسجل قائمة واحدة مشتركة — مع كل نقاط الاستئناف السريع فيه، ولا يمكن التراجع. نقاط استئناف قوائم التشغيل نفسها لا تُمسح.",
+            text = "سيُمسح سجل $clearTypeLabel فقط — ويبقى سجل $otherTypeLabel كما هو — مع كل نقاط الاستئناف السريع فيه، ولا يمكن التراجع. نقاط استئناف قوائم التشغيل نفسها لا تُمسح.",
             confirmLabel = "مسح",
             onConfirm = {
                 onClear()
@@ -458,11 +463,15 @@ fun RecentPlaybackStrip(
                                 .background(accentColor.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Resume",
-                                tint = accentColor,
-                                modifier = Modifier.size(18.dp)
+                            // v1.0.15 (عيب الأيقونة/الصورة — P1):
+                            // أيقونة النوع بدل PlayArrow الثابت —
+                            // فالصوت يظهر نوتة والفيديو كاميرا.
+                            MediaArtworkThumb(
+                                item = entry.item,
+                                iconSize = 18.dp,
+                                iconTint = accentColor,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -518,17 +527,17 @@ fun VideoCardItem(
                     .height(166.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
             ) {
-                if (video.artworkUri.isNotBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(video.artworkUri)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
+                // المصغّرة المشتركة بدل `if` بلا `else` — فلا يبقى
+                // الصندوق فارغاً أبداً؛ التدرّج وزر التشغيل فوقها
+                // كما كانا.
+                MediaArtworkThumb(
+                    item = video,
+                    iconSize = 56.dp,
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    contentDescription = video.title,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 Box(
                     modifier = Modifier
