@@ -973,6 +973,129 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * v1.0.16 (P2 الشريحة 2) — معرّفات الفيديوهات التي يجري
+     * توليد مصغّر لها الآن: نقرة/عرض ثانٍ للعنصر نفسه أثناء
+     * التوليد يعود فوراً بلا توليد مكرر. مجموعة متزامنة لأن
+     * الفحص والإضافة يجريان من الخيط الرئيسي (بطاقة الفيديو)
+     * ومن خيوط IO (الاستيراد)، والإزالة في finally داخل
+     * كوروتين IO.
+     */
+    private val thumbnailInFlight =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * v1.0.16 (P2 الشريحة 2) — يضمن مصغّراً حقيقياً لفيديو
+     * بلا غلاف: لا شيء إلا `mediaType == VIDEO` و`artworkUri`
+     * فارغ وعنصر ليس قيد توليد (الدرز النقي
+     * `shouldStartThumbnailGeneration`). التوليد والكتابة على
+     * `Dispatchers.IO`؛ التحديث على Main عبر
+     * `updateItemArtwork` (المكتبة + قوائم التشغيل + ملف
+     * التنزيلات — ففيديو مستورد من مجلد/ملفات متعددة يعيش
+     * في قائمة تشغيل فقط لا في `_allVideos`). إن لم يعد العنصر
+     * موجوداً في أي قائمة عند انتهاء التوليد يُحذف الملف
+     * المكتوب (يتيم) ولا يبقى بلا صاحب.
+     */
+    fun ensureVideoThumbnail(item: MediaItemData) {
+        val shouldStart = synchronized(thumbnailInFlight) {
+            if (shouldStartThumbnailGeneration(thumbnailInFlight, item.id, item.mediaType, item.artworkUri)) {
+                thumbnailInFlight.add(item.id)
+                true
+            } else {
+                false
+            }
+        }
+        if (!shouldStart) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bitmap = generateVideoThumbnail(
+                    getApplication<Application>(),
+                    Uri.parse(item.mediaUri)
+                )
+                val artUri = bitmap?.let {
+                    writeArtworkBitmap(
+                        getApplication<Application>(),
+                        ArtworkKind.VIDEO_THUMB,
+                        item.id,
+                        it,
+                        640
+                    )
+                }
+                if (artUri != null) {
+                    // التحديث على Main؛ حذف اليتيم (إن وُجد) يبقى
+                    // على IO هنا — لا IO ملفات على الخيط الرئيسي.
+                    val found = withContext(Dispatchers.Main) {
+                        updateItemArtwork(item.id, artUri)
+                    }
+                    if (!found) {
+                        deleteArtworkFile(
+                            getApplication<Application>(),
+                            ArtworkKind.VIDEO_THUMB,
+                            item.id
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                // توليد المصغّر لا يُسقط شيئاً: الفيديو يبقى
+                // بأيقونة Videocam، والمحاولة اللاحقة ممكنة
+                // لأن الإزالة في finally تحرر المعرّف.
+            } finally {
+                thumbnailInFlight.remove(item.id)
+            }
+        }
+    }
+
+    /**
+     * v1.0.16 (P2 الشريحة 2) — يحدّث `artworkUri` لعنصر في
+     * كل مكان يعيش فيه (قائمتا المكتبة + أي قائمة تشغيل تحويه
+     * + ملف التنزيلات) ويحفظ القوائم المتغيرة. يُستدعى على
+     * Main فقط. يعيد true إن وُجد العنصر في مكان واحد على
+     * الأقل.
+     */
+    private fun updateItemArtwork(itemId: String, artworkUri: String): Boolean {
+        var found = false
+        val newVideos = _allVideos.value.map {
+            if (it.id == itemId) {
+                found = true
+                it.copy(artworkUri = artworkUri)
+            } else it
+        }
+        if (newVideos != _allVideos.value) {
+            _allVideos.value = newVideos
+            persistVideos()
+        }
+        val newAudios = _allAudios.value.map {
+            if (it.id == itemId) {
+                found = true
+                it.copy(artworkUri = artworkUri)
+            } else it
+        }
+        if (newAudios != _allAudios.value) {
+            _allAudios.value = newAudios
+            persistAudios()
+        }
+        val newPlaylists = _playlists.value.map { pl ->
+            if (pl.items.any { it.id == itemId }) {
+                found = true
+                pl.copy(items = pl.items.map {
+                    if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+                })
+            } else pl
+        }
+        if (newPlaylists != _playlists.value) {
+            _playlists.value = newPlaylists
+            persistPlaylists()
+        }
+        val savedList = storage.loadDownloadedMedia()
+        if (savedList.any { it.id == itemId }) {
+            found = true
+            storage.saveDownloadedMedia(savedList.map {
+                if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+            })
+        }
+        return found
+    }
+
     fun importLocalMedia(uri: Uri, context: Context, isVideo: Boolean) {
         try {
             context.contentResolver.takePersistableUriPermission(
@@ -1002,12 +1125,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             val metadata = extractImportMetadata(context, uri)
             val (title, desc, durationMs) = applyImportMetadata(fileName, metadata, isVideo)
+            // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
+            // المضمّنة تُكتب باسمه في ذاكرة الغلاف (صوت فقط —
+            // الفيديو يغطيه المصغّر الكسول/الحماسي أدناه).
+            val itemId = UUID.randomUUID().toString()
+            val artworkUri = if (!isVideo) {
+                metadata?.embeddedPicture?.let {
+                    writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
+                } ?: ""
+            } else {
+                ""
+            }
             val newItem = MediaItemData(
-                id = UUID.randomUUID().toString(),
+                id = itemId,
                 title = title,
                 artistOrDesc = desc,
                 mediaUri = uri.toString(),
-                artworkUri = "",
+                artworkUri = artworkUri,
                 durationMs = durationMs,
                 mediaType = if (isVideo) MediaType.VIDEO else MediaType.AUDIO,
                 category = "ملفات الجهاز",
@@ -1025,6 +1159,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playAudio(newItem)
                 }
             }
+            // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
+            // فور إضافته إلى القائمة (لا انتظار لأول عرض).
+            if (isVideo) ensureVideoThumbnail(newItem)
         }
     }
 
@@ -1083,13 +1220,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val metadata = extractImportMetadata(context, fileUri)
                 val (title, desc, durationMs) =
                     applyImportMetadata(doc.name, metadata, type == MediaType.VIDEO)
+                // v1.0.16 (P2 الشريحة 2): المعرّف الحتمي
+                // `tree_<hash>` أولاً — إعادة استيراد المجلد نفسه
+                // تكتب فوق ملف الغلاف نفسه فتحدَّث الصورة عند
+                // إعادة الوسم؛ صوت فقط، والفيديو يغطيه المصغّر
+                // الحماسي بعد إنشاء القائمة.
+                val itemId = "tree_${fileUri.toString().hashCode()}"
+                val artworkUri = if (type != MediaType.VIDEO) {
+                    metadata?.embeddedPicture?.let {
+                        writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
+                    } ?: ""
+                } else {
+                    ""
+                }
                 items.add(
                     MediaItemData(
-                        id = "tree_${fileUri.toString().hashCode()}",
+                        id = itemId,
                         title = title,
                         artistOrDesc = desc,
                         mediaUri = fileUri.toString(),
-                        artworkUri = "",
+                        artworkUri = artworkUri,
                         durationMs = durationMs,
                         mediaType = type,
                         category = "مجلدات محلية",
@@ -1136,6 +1286,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 persistPlaylists()
             }
+            // v1.0.16: فيديوهات المجلد تولَّد مصغّراتها حماسياً
+            // بعد دخولها القائمة — العنصر يعيش في قائمة التشغيل
+            // فقط، فيحدّثه `ensureVideoThumbnail` هناك عبر
+            // `updateItemArtwork` لا في `_allVideos` وحدها.
+            items.filter { it.mediaType == MediaType.VIDEO }
+                .forEach { ensureVideoThumbnail(it) }
         }
     }
 
@@ -1156,6 +1312,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 persistPlaylists()
             }
+            // v1.0.16: إعادة المزامنة تستبدل العناصر بمسح جديد
+            // (فنانون بلا غلاف للفيديو) — توليد حماسي يعيد
+            // المصغّرات، وإلا بقيت صفوف القائمة بأيقونة Videocam
+            // بعد كل مزامنة رغم وجود ملفات المصغّرات.
+            scanned.filter { it.mediaType == MediaType.VIDEO }
+                .forEach { ensureVideoThumbnail(it) }
         }
     }
 
@@ -1197,6 +1359,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
                 val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }
+                // v1.0.16 (P2 الشريحة 2): كنس ملفات الغلاف اليتيمة
+                // بعد كل مسح — على IO هنا قبل الدمج؛ المعرّفات
+                // الحية = المكتبة الحالية + عناصر المسح الجديدة +
+                // عناصر قوائم التشغيل (مجلدات/ملفات — تعيش فيها
+                // فقط) + ملف التنزيلات.
+                val liveArtworkIds = (
+                    _allAudios.value.map { it.id } +
+                        _allVideos.value.map { it.id } +
+                        outcome.items.map { it.id } +
+                        _playlists.value.flatMap { pl -> pl.items.map { it.id } } +
+                        storage.loadDownloadedMedia().map { it.id }
+                    ).toSet()
+                sweepStaleArtworkFiles(getApplication<Application>(), liveArtworkIds)
                 withContext(Dispatchers.Main) {
                     // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
                     // لحظة الكتابة، فيرى أي تعديل جرى أثناء الاستعلام
@@ -1291,13 +1466,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val metadata = extractImportMetadata(context, uri)
                 val (title, desc, durationMs) =
                     applyImportMetadata(fileName, metadata, isVideo)
+                // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
+                // المضمّنة تُكتب باسمه (صوت فقط — الفيديو يغطيه
+                // المصغّر الحماسي بعد إنشاء القائمة).
+                val itemId = UUID.randomUUID().toString()
+                val artworkUri = if (!isVideo) {
+                    metadata?.embeddedPicture?.let {
+                        writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
+                    } ?: ""
+                } else {
+                    ""
+                }
                 items.add(
                     MediaItemData(
-                        id = UUID.randomUUID().toString(),
+                        id = itemId,
                         title = title,
                         artistOrDesc = desc,
                         mediaUri = uri.toString(),
-                        artworkUri = "",
+                        artworkUri = artworkUri,
                         durationMs = durationMs,
                         mediaType = type,
                         category = "ملفات محددة",
@@ -1318,6 +1504,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 _playlists.value = listOf(newPl) + _playlists.value
                 persistPlaylists()
             }
+            // v1.0.16: فيديوهات الملفات المتعددة تولَّد مصغّراتها
+            // حماسياً بعد دخولها القائمة (تعيش فيها فقط).
+            items.filter { it.mediaType == MediaType.VIDEO }
+                .forEach { ensureVideoThumbnail(it) }
         }
     }
 
@@ -1731,6 +1921,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             playlists = _playlists.value,
             downloadId = id
         )
+        // v1.0.16 (P2 الشريحة 2): ملفا غلاف التنزيل (صورة مضمّنة
+        // / مصغّر فيديو) يُحذفان معه — فلا يبقى يتيم في الذاكرة.
+        deleteArtworkFile(getApplication<Application>(), ArtworkKind.EMBEDDED, "dl_$id")
+        deleteArtworkFile(getApplication<Application>(), ArtworkKind.VIDEO_THUMB, "dl_$id")
         if (removal.videos != _allVideos.value) {
             _allVideos.value = removal.videos
             persistVideos()
@@ -1938,6 +2132,34 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val savedList = storage.loadDownloadedMedia()
         if (savedList.none { it.id == mediaId }) {
             storage.saveDownloadedMedia(listOf(newItem) + savedList)
+        }
+
+        // v1.0.16 (P2 الشريحة 2): الغلاف عند اكتمال التنزيل.
+        // صوت: الصورة المضمّنة من الملف المحفوظ نفسه — تُقرأ
+        // على IO (الاستخراج يفتح الملف) ثم يُحدَّث العنصر على
+        // Main؛ فشلها يبقي `""` ولا يسقط شيئاً. فيديو: المصغّر
+        // الحماسي نفسه (يغطيه المسار الكسول عند العرض أيضاً).
+        // ملاحظة: `downloadItemToMediaItem` يبقى `artworkUri = ""`
+        // قصداً — دالة نقية بلا Context/IO؛ الغلاف يُضبط هنا
+        // عند الاكتمال لا في المُحوِّل.
+        if (mediaType == MediaType.VIDEO) {
+            ensureVideoThumbnail(newItem)
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                val artUri = extractImportMetadata(
+                    getApplication<Application>(), Uri.parse(savedUri)
+                )?.embeddedPicture?.let {
+                    writeArtworkBytes(
+                        getApplication<Application>(),
+                        ArtworkKind.EMBEDDED, mediaId, it, 512
+                    )
+                }
+                if (artUri != null) {
+                    withContext(Dispatchers.Main) {
+                        updateItemArtwork(mediaId, artUri)
+                    }
+                }
+            }
         }
     }
 
