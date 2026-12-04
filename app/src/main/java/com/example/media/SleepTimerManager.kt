@@ -50,6 +50,14 @@ object SleepTimerManager {
     /** افتراضياً: أوقف التشغيل وأعد الصوت المحفوظ قبل التلاشي عبر PlaybackManager مباشرةً. */
     private var onExpire: () -> Unit = { defaultOnExpire() }
 
+    /**
+     * v1.0.11 (N3): إيقاف التشغيل عند انتهاء المؤقّت، قابل للحقن
+     * منفصلاً عن `onExpire` — فالمسار الافتراضي كله (إيقاف +
+     * استعادة الصوت) يُختبَر الآن في JVM برَدٍّ مزيف دون لمس
+     * PlaybackManager الحقيقي، بدل أن يبقى غير منفَّذ في الاختبار.
+     */
+    private var onExpirePause: () -> Unit = { PlaybackManager.getPlayer()?.pause() }
+
     /** افتراضياً: خفض الصوت عبر PlaybackManager مباشرةً. */
     private var onFadeVolume: (Float) -> Unit = { PlaybackManager.setVolume(it) }
 
@@ -71,7 +79,7 @@ object SleepTimerManager {
 
     /** مسار انتهاء المؤقّت الافتراضي: أوقف التشغيل وأعد الصوت المحفوظ. */
     private fun defaultOnExpire() {
-        PlaybackManager.getPlayer()?.pause()
+        onExpirePause()
         restoreSavedVolume()
     }
 
@@ -82,18 +90,23 @@ object SleepTimerManager {
      * وتفكّ الربط في onDestroy عبر detach(). الردّان اختياريان: إن لم
      * يُمرَّرا بقي الردّان الافتراضيان (PlaybackManager مباشرةً).
      * وقارئ الصوت اختياري كذلك — يُحقن في الاختبارات ليبقى المؤقّت
-     * خالصاً من المشغّل الحقيقي.
+     * خالصاً من المشغّل الحقيقي. وإيقاف التشغيل عند الانتهاء اختياري
+     * هو الآخر (`onExpirePause`): إن لم يُمرَّر بقي إيقاف المشغّل
+     * الحقيقي، وإن حُقن رَدٌّ مزيف صار المسار الافتراضي كله قابلاً
+     * للاختبار (N3) دون تمرير `onExpire` كاملاً.
      */
     fun attach(
         scope: CoroutineScope,
         onExpire: (() -> Unit)? = null,
         onFadeVolume: ((Float) -> Unit)? = null,
-        getCurrentVolume: (() -> Float)? = null
+        getCurrentVolume: (() -> Float)? = null,
+        onExpirePause: (() -> Unit)? = null
     ) {
         countdownScope = scope
         if (onExpire != null) this.onExpire = onExpire
         if (onFadeVolume != null) this.onFadeVolume = onFadeVolume
         if (getCurrentVolume != null) this.getCurrentVolume = getCurrentVolume
+        if (onExpirePause != null) this.onExpirePause = onExpirePause
     }
 
     /**
@@ -103,6 +116,7 @@ object SleepTimerManager {
     fun detach() {
         countdownScope = null
         onExpire = { defaultOnExpire() }
+        onExpirePause = { PlaybackManager.getPlayer()?.pause() }
         onFadeVolume = { PlaybackManager.setVolume(it) }
         getCurrentVolume = { PlaybackManager.getVolume() }
         volumeBeforeFade = null
