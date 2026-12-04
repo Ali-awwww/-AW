@@ -94,21 +94,37 @@ private fun generateVideoThumbnailLegacy(
  * المصدر هنا مولَّد محلياً (`loadThumbnail`/`getFrameAtTime`)
  * لغرض الكتابة وحده، فلا مستعمِل آخر له بعد التصغير.
  * `internal` ليُختبر JVM (نمط دروز هذا الملف).
+ * v1.0.17 compile-fix round 2: الحساب مفوَّض إلى `scaledSize`
+ * (نفس الشروط ونفس الحساب حرفياً) — بلا تغيير سلوكي.
  */
-internal fun scaleBitmapToFit(bitmap: Bitmap, maxWidth: Int, maxHeight: Int): Bitmap {
-    if (bitmap.width <= 0 || bitmap.height <= 0 || maxWidth <= 0 || maxHeight <= 0) {
-        return bitmap
-    }
-    val widthScale = maxWidth.toFloat() / bitmap.width.toFloat()
-    val heightScale = maxHeight.toFloat() / bitmap.height.toFloat()
+/**
+ * درز نقي لحساب أبعاد التصغير — بلا Bitmap، بلا Android:
+ * يعيد أبعاد الهدف (`العرض إلى الارتفاع`) أو null عندما يجب
+ * إبقاء المصدر كما هو. null تعني أحد أمرين فقط: حارس NB-4
+ * (عرض/ارتفاع المصدر أو الصندوق <= 0) أو بلا حاجة للتصغير
+ * (المصدر أصغر من الصندوق — بلا تكبير أبداً).
+ *
+ * v1.0.17 compile-fix round 2: فُصل الحساب عن Bitmap لأن
+ * Bitmap بأبعاد صفرية غير قابل للإنشاء أصلاً عبر API الحقيقي
+ * (المُنشئ package-private، و`createBitmap` و`createScaledBitmap`
+ * يرميان IllegalArgumentException لأبعاد <= 0) — فحارس
+ * الأبعاد الصفرية لا يُختبر إلا عبر هذا الدرز. الحساب منقول
+ * حرفياً من `scaleBitmapToFit` — نفس القسمة، نفس
+ * `coerceAtLeast(1)` — بلا تغيير سلوكي.
+ * `internal` ليُختبر JVM (نمط دروز هذا الملف).
+ */
+internal fun scaledSize(width: Int, height: Int, maxWidth: Int, maxHeight: Int): Pair<Int, Int>? {
+    if (width <= 0 || height <= 0 || maxWidth <= 0 || maxHeight <= 0) return null
+    val widthScale = maxWidth.toFloat() / width.toFloat()
+    val heightScale = maxHeight.toFloat() / height.toFloat()
     val scale = minOf(widthScale, heightScale)
-    if (scale >= 1f) return bitmap
-    val scaledBitmap = Bitmap.createScaledBitmap(
-        bitmap,
-        (bitmap.width * scale).toInt().coerceAtLeast(1),
-        (bitmap.height * scale).toInt().coerceAtLeast(1),
-        true
-    )
+    if (scale >= 1f) return null
+    return (width * scale).toInt().coerceAtLeast(1) to (height * scale).toInt().coerceAtLeast(1)
+}
+
+internal fun scaleBitmapToFit(bitmap: Bitmap, maxWidth: Int, maxHeight: Int): Bitmap {
+    val target = scaledSize(bitmap.width, bitmap.height, maxWidth, maxHeight) ?: return bitmap
+    val scaledBitmap = Bitmap.createScaledBitmap(bitmap, target.first, target.second, true)
     runCatching { bitmap.recycle() }
     return scaledBitmap
 }
