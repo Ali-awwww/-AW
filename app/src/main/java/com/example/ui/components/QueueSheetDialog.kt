@@ -106,6 +106,8 @@ fun QueueSheetDialog(
         // فلا تنشئ النقرة المزدوجة قائمتين بالاسم نفسه. فحص
         // الاسم الفارغ يسبق الحارس (`isConfirmEnabled`) فلا
         // تستهلك نقرة باسم فارغ المزلاج.
+        // v1.0.17 (O7): عنوان الحوار عاد `titleMedium` كما
+        // كان قبل الهجرة (الحوار المشترك افتراضيه `titleLarge`).
         ConfirmActionDialog(
             title = "حفظ الطابور كقائمة تشغيل",
             confirmLabel = "حفظ",
@@ -118,6 +120,7 @@ fun QueueSheetDialog(
             onDismiss = { showSaveDialog = false },
             confirmColor = MaterialTheme.colorScheme.primary,
             isConfirmEnabled = playlistName.isNotBlank(),
+            titleStyle = MaterialTheme.typography.titleMedium,
             content = {
                 OutlinedTextField(
                     value = playlistName,
