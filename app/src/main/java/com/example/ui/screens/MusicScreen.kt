@@ -76,7 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
-import com.example.media.formatTotalDurationArabic
+import com.example.media.formatCountWithDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.SleepTimerMode
@@ -214,8 +214,12 @@ fun MusicScreen(
                             )
                             Text(
                                 // v1.0.13 (152): العدد + المدة الإجمالية
-                                // لمقاطع القائمة المعروضة.
-                                text = "${audios.size} مقطع صوتي • ${formatTotalDurationArabic(audios.sumOf { it.durationMs })}",
+                                // لمقاطع القائمة المعروضة. v1.0.16 (245):
+                                // مدة مجهولة (صفر) تعني نص العدد وحده.
+                                text = formatCountWithDurationSuffix(
+                                    "${audios.size} مقطع صوتي",
+                                    audios.sumOf { it.durationMs }
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
