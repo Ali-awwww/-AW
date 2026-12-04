@@ -139,6 +139,105 @@ internal fun findDownloadBySavedUri(
 }
 
 /**
+ * v1.0.13 (D1) — درز نقي: قرار تشغيل التنزيل من رابطه المحفوظ،
+ * منفصلاً عن ViewModel (فحص الوجود يحتاج ContentResolver فلا
+ * يعيش في JVM عادٍ). `exists` هو نتيجة `downloadUriExists`:
+ * false تعني الغياب بيقين فيُرفَض التشغيل قبل أي بحث؛ null
+ * تعني الفحص نفسه تعذّر فلا يُدَّعى الغياب ويُتابَع البحث كما
+ * كان. البحث في التنزيلات النشطة أولاً ثم في المكتبة، كما
+ * في `playDownloadBySavedUri` الذي يمرّر قرار هذا الدرز
+ * إلى التشغيل الفعلي دون إعادة أي منطق.
+ */
+internal sealed interface DownloadPlayTarget {
+    data class Download(val item: DownloadItem) : DownloadPlayTarget
+    data class Library(val item: MediaItemData) : DownloadPlayTarget
+}
+
+internal fun resolveDownloadPlayTarget(
+    savedUri: String?,
+    exists: Boolean?,
+    downloads: List<DownloadItem>,
+    library: List<MediaItemData>
+): DownloadPlayTarget? {
+    if (savedUri.isNullOrBlank()) return null
+    if (exists == false) return null
+    findDownloadBySavedUri(downloads, savedUri)?.let { return DownloadPlayTarget.Download(it) }
+    library.find { it.mediaUri == savedUri }?.let { return DownloadPlayTarget.Library(it) }
+    return null
+}
+
+/**
+ * v1.0.13 (205) — درز نقي: قرار استيراد مجلد كقائمة تشغيل.
+ * إعادة استيراد المجلد نفسه (نفس `sourceTreeUri`) تعيد
+ * استخدام القائمة الموجودة وتزامن محتوياتها — بمعرّفها
+ * وموضعها كما هي، واسمها يتبع اسم المجلد الحالي — فلا تُصنَع قائمة مكررة أبداً
+ * (Musicolet 6.14: دمج/استبدال عند الاسم المكرر؛ وهنا
+ * المزامنة هي السلوك الواحد المختار: تحديث الموجود).
+ * مسح فارغ لقائمة فيها عناصر يُبقي عناصرها (المجلد قد
+ * يكون غير مقروء لحظياً — الحارس نفسه في syncFolderPlaylist)؛
+ * أما أول استيراد لمجلد فارغ فيُنشئ قائمة فارغة كما كان.
+ */
+internal sealed interface FolderPlaylistImport {
+    data class Reused(val playlist: Playlist) : FolderPlaylistImport
+    data class Created(val playlist: Playlist) : FolderPlaylistImport
+}
+
+internal fun resolveFolderPlaylistImport(
+    playlists: List<Playlist>,
+    treeUriString: String,
+    folderName: String,
+    items: List<MediaItemData>
+): FolderPlaylistImport {
+    val existing = playlists.find { it.sourceTreeUri == treeUriString }
+    if (existing != null) {
+        val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items else items
+        return FolderPlaylistImport.Reused(
+            existing.copy(
+                name = "مجلد: $folderName",
+                items = syncedItems,
+                description = "${syncedItems.size} ملفات وسائط متزامنة"
+            )
+        )
+    }
+    return FolderPlaylistImport.Created(
+        Playlist(
+            id = UUID.randomUUID().toString(),
+            name = "مجلد: $folderName",
+            description = "${items.size} ملفات وسائط مستوردة",
+            items = items,
+            checkpoint = null,
+            sourceTreeUri = treeUriString
+        )
+    )
+}
+
+/**
+ * v1.0.13 (109) — أسماء القوائم المدمجة عربية فقط، من مصدر
+ * واحد: «المفضلة» و«التحميلات» بلا أي لاحقة إنجليزية. تُستخدَم
+ * عند إنشاء القائمتين وعند تحميل قوائم محفوظة قديمة ما زالت
+ * تحمل الاسم الثنائي «المفضلة (Favorites)» فتُصحَّح عند القراءة.
+ */
+internal fun builtinPlaylistName(playlistId: String): String = when (playlistId) {
+    "fav_playlist" -> "المفضلة"
+    "downloads_playlist" -> "التحميلات"
+    else -> playlistId
+}
+
+/**
+ * v1.0.13 (203) — إعادة تنميط اسم مخترَع: اسم الملف الاحتياطي
+ * الذي اخترعه `extractFileName` نفسه (`media_<أرقام>.<امتداد>`)
+ * لا يحمل أي معلومة من الخادم، فإن اختار المستخدم صراحةً نوعاً
+ * آخر عند التنزيل أُعيد تنميط الامتداد حسب اختياره (صوت → mp3،
+ * فيديو → mp4). اسم من الخادم أو من المستخدم يُترَك كما هو
+ * تماماً ولا يُمسّ. بلا أثر عندما يوافق الامتداد النوع أصلاً.
+ */
+internal fun retypeInventedFallbackName(name: String, mediaType: MediaType): String {
+    if (!Regex("^media_\\d+\\.(mp4|mp3)$").matches(name)) return name
+    val wanted = if (mediaType == MediaType.AUDIO) "mp3" else "mp4"
+    return name.substringBeforeLast('.') + ".$wanted"
+}
+
+/**
  * v1.0.12 (192) — حدّ «التنزيل الكبير» لتحذير الاتصال
  * المقيد: 50 ميغابايت. عتبة اختيارية من التطبيق نفسه (لا
  * رقم رسمي من VLC) — ملف أصغر منها على بيانات الهاتف لا
@@ -343,17 +442,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun playDownloadBySavedUri(savedUri: String?): Boolean {
         if (savedUri.isNullOrBlank()) return false
-        if (downloadUriExists(savedUri) == false) return false
-        findDownloadBySavedUri(_activeDownloads.value, savedUri)?.let {
-            playDownloadedItem(it)
-            return true
+        // v1.0.13 (D1): القرار نفسه في resolveDownloadPlayTarget
+        // (درز نقي مختبَر) — هنا التنفيذ فقط: فحص الوجود عبر
+        // ContentResolver ثم تشغيل ما قرّره الدرز.
+        return when (
+            val target = resolveDownloadPlayTarget(
+                savedUri = savedUri,
+                exists = downloadUriExists(savedUri),
+                downloads = _activeDownloads.value,
+                library = _allVideos.value + _allAudios.value
+            )
+        ) {
+            is DownloadPlayTarget.Download -> {
+                playDownloadedItem(target.item)
+                true
+            }
+            is DownloadPlayTarget.Library -> {
+                if (target.item.mediaType == MediaType.VIDEO) playVideo(target.item) else playAudio(target.item)
+                true
+            }
+            null -> false
         }
-        val libraryItem = (_allVideos.value + _allAudios.value).find { it.mediaUri == savedUri }
-        if (libraryItem != null) {
-            if (libraryItem.mediaType == MediaType.VIDEO) playVideo(libraryItem) else playAudio(libraryItem)
-            return true
-        }
-        return false
     }
 
     private var inspectJob: Job? = null
@@ -393,11 +502,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val hasDl = savedPlaylists.any { it.id == "downloads_playlist" }
             val result = savedPlaylists.map { pl ->
                 val cp = pl.checkpoint ?: loadSavedCheckpoint(pl.id)
+                // v1.0.13 (109): قائمة مدمجة محفوظة باسم ثنائي قديم
+                // تُصحَّح عند القراءة إلى الاسم العربي وحده.
+                val fixedName = if (pl.id == "fav_playlist" || pl.id == "downloads_playlist") {
+                    builtinPlaylistName(pl.id)
+                } else {
+                    pl.name
+                }
                 if (pl.id == "downloads_playlist") {
                     val mergedDlItems = (savedDownloads + pl.items).distinctBy { it.id }
-                    pl.copy(items = mergedDlItems, checkpoint = cp)
+                    pl.copy(name = fixedName, items = mergedDlItems, checkpoint = cp)
                 } else {
-                    pl.copy(checkpoint = cp)
+                    pl.copy(name = fixedName, checkpoint = cp)
                 }
             }.toMutableList()
 
@@ -406,7 +522,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     0,
                     Playlist(
                         id = "fav_playlist",
-                        name = "المفضلة (Favorites)",
+                        name = builtinPlaylistName("fav_playlist"),
                         description = "المقاطع الصوتية والفيديوهات المفضلة لديك",
                         items = emptyList(),
                         checkpoint = loadSavedCheckpoint("fav_playlist")
@@ -417,7 +533,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 result.add(
                     Playlist(
                         id = "downloads_playlist",
-                        name = "التحميلات (Downloads)",
+                        name = builtinPlaylistName("downloads_playlist"),
                         description = "الملفات المحمّلة مباشرة على الجهاز",
                         items = savedDownloads,
                         checkpoint = loadSavedCheckpoint("downloads_playlist")
@@ -429,14 +545,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             listOf(
                 Playlist(
                     id = "fav_playlist",
-                    name = "المفضلة (Favorites)",
+                    name = builtinPlaylistName("fav_playlist"),
                     description = "المقاطع الصوتية والفيديوهات المفضلة لديك",
                     items = emptyList(),
                     checkpoint = loadSavedCheckpoint("fav_playlist")
                 ),
                 Playlist(
                     id = "downloads_playlist",
-                    name = "التحميلات (Downloads)",
+                    name = builtinPlaylistName("downloads_playlist"),
                     description = "الملفات المحمّلة مباشرة على الجهاز",
                     items = savedDownloads,
                     checkpoint = loadSavedCheckpoint("downloads_playlist")
@@ -939,15 +1055,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val (folderName, items) = scanTreeFolderItems(treeUri, context)
 
             withContext(Dispatchers.Main) {
-                val newPl = Playlist(
-                    id = UUID.randomUUID().toString(),
-                    name = "مجلد: $folderName",
-                    description = "${items.size} ملفات وسائط مستوردة",
-                    items = items,
-                    checkpoint = null,
-                    sourceTreeUri = treeUri.toString()
-                )
-                _playlists.value = listOf(newPl) + _playlists.value
+                // v1.0.13 (205): القرار في resolveFolderPlaylistImport
+                // (درز نقي مختبَر) — إعادة الاستيراد تزامن القائمة
+                // الموجودة (نفس sourceTreeUri) بدل إنشاء مكررة.
+                when (val result = resolveFolderPlaylistImport(
+                    playlists = _playlists.value,
+                    treeUriString = treeUri.toString(),
+                    folderName = folderName,
+                    items = items
+                )) {
+                    is FolderPlaylistImport.Reused -> {
+                        _playlists.value = _playlists.value.map {
+                            if (it.id == result.playlist.id) result.playlist else it
+                        }
+                    }
+                    is FolderPlaylistImport.Created -> {
+                        _playlists.value = listOf(result.playlist) + _playlists.value
+                    }
+                }
                 persistPlaylists()
             }
         }
@@ -1336,7 +1461,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 val isHtml = mime?.startsWith("text/html", true) == true
-                val fileName = extractFileName(url, disposition, mime)
+                // v1.0.13 (203): نوع الوسائط من نوع MIME نفسه يُمرَّر
+                // إلى التسمية، فصوت بلا امتداد معروف يُسمَّى mp3 لا mp4.
+                val mimeMediaType = when {
+                    mime?.startsWith("audio/", true) == true -> MediaType.AUDIO
+                    mime?.startsWith("video/", true) == true -> MediaType.VIDEO
+                    else -> null
+                }
+                val fileName = extractFileName(url, disposition, mime, mimeMediaType)
                 val isAudio = classifyMedia(fileName, mime ?: "") == MediaType.AUDIO
 
                 LinkInspectionResult(
@@ -1370,7 +1502,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _isInspectingLink.value = false
     }
 
-    private fun extractFileName(url: String, contentDisposition: String?, mime: String?): String {
+    private fun extractFileName(
+        url: String,
+        contentDisposition: String?,
+        mime: String?,
+        mediaType: MediaType? = null
+    ): String {
         val fromDisposition = contentDisposition
             ?.let { Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?").find(it)?.groupValues?.getOrNull(1) }
             ?.trim()
@@ -1379,10 +1516,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pathName = Uri.parse(url).lastPathSegment?.substringBefore("?")?.trim()
         if (!pathName.isNullOrBlank() && pathName.contains(".")) return pathName
 
-        // البند 156: الامتداد من المصدر الواحد (MediaClassification) لا
-        // من خريطة مصغّرة هنا — رابط audio/flac بلا اسم كان يُسمَّى
-        // ‎.mp4 خطأً. نوع غير معروف يبقى على mp4 كما كان.
-        val ext = mime?.let { extensionForMimeType(it) } ?: "mp4"
+        // البند 156 + البند 203 (v1.0.13): الامتداد من المصدر
+        // الواحد (MediaClassification) لا من خريطة مصغّرة هنا —
+        // رابط audio/flac بلا اسم كان يُسمَّى ‎.mp4 خطأً. نوع
+        // غير معروف بلا نوع وسائط يبقى على mp4 كما كان؛ أما
+        // صوت معلوم النوع بلا MIME معروف فيُسمَّى mp3.
+        val ext = fallbackExtensionForMediaType(mime, mediaType)
         return "media_${System.currentTimeMillis() % 10000}.$ext"
     }
 
@@ -1414,7 +1553,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             ?: inspection?.suggestedFileName?.takeIf { it.isNotBlank() }
             ?: "download_${System.currentTimeMillis() % 10000}.$defaultExt"
 
-        val finalName = if (suggested.contains(".")) suggested else "$suggested.$defaultExt"
+        // v1.0.13 (203): اسم مقترَح مخترَع (media_<أرقام>.mp4 من
+        // فحص بلا اسم وبلا MIME) يُعاد تنميطه حسب نوع التنزيل
+        // الذي اختاره المستخدم صراحةً — فلا يُحفَظ ملف صوتي
+        // بامتداد mp4. الاسم المخصَّص من المستخدم واسم الخادم
+        // لا يُمسَّان؛ انظر retypeInventedFallbackName.
+        val typedSuggested = if (customFileName.isNullOrBlank()) {
+            retypeInventedFallbackName(suggested, mediaType)
+        } else {
+            suggested
+        }
+        val finalName = if (typedSuggested.contains(".")) typedSuggested else "$typedSuggested.$defaultExt"
         val id = UUID.randomUUID().toString()
 
         val newItem = DownloadItem(
