@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 
@@ -50,6 +51,11 @@ fun writeArtworkBytes(
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
         writeBitmapToCache(context, kind, itemId, bitmap, maxDimensionPx)
+    } catch (_: OutOfMemoryError) {
+        // v1.0.17 (O2): نفاد الذاكرة عند الفكّ — عملياً لا يصل
+        // إليه (الحدود + inSampleSize يقيّدان كل تخصيص)، لكن
+        // إن وصل فالنتيجة "" لا انهيار الاستيراد.
+        null
     } catch (_: Exception) {
         null
     }
@@ -59,6 +65,10 @@ fun writeArtworkBytes(
  * يكتب Bitmap جاهزاً (مصغّر فيديو من `generateVideoThumbnail`)
  * كـ JPEG في الذاكرة. مشترك مع `writeArtworkBytes` في النواة
  * نفسها (تصغير + مؤقت + إعادة تسمية + إخلاء).
+ *
+ * v1.0.17 (516/A3): النواة تتملّك `bitmap` — تُدوَّره بعد
+ * الضغط؛ المتصل لا يستعمله بعد الاستدعاء (المتصلان
+ * الوحيدان يمرّران صورة مولّدة محلياً لغرض الكتابة وحده).
  */
 fun writeArtworkBitmap(
     context: Context,
@@ -180,16 +190,137 @@ private fun writeBitmapToCache(
         FileOutputStream(tempFile).use { out ->
             if (!toWrite.compress(Bitmap.CompressFormat.JPEG, 85, out)) return null
         }
-        // إعادة التسمية فوق ملف موجود سلوكها يعتمد على نظام
-        // الملفات — يُحذف الهدف أولاً ليكون الاستبدال مضموناً.
-        runCatching { finalFile.delete() }
-        if (!tempFile.renameTo(finalFile)) return null
+        // v1.0.17 (O3): إعادة التسمية أولاً ثم الحذف — على
+        // Android (ext4/f2fs) `renameTo` يستبدل ذرياً فينجح
+        // التسمية الأولى ولا يعمل الحذف أبداً؛ وعلى نظام ملفات
+        // يرفض الاستبدال يُحذف الهدف ثم تُعاد المحاولة مرة
+        // واحدة. القديم كان يحذف الهدف أولاً، فإن فشلت إعادة
+        // التسمية بعدها ضاع الغلاف السابق.
+        if (!tempFile.renameTo(finalFile)) {
+            runCatching { finalFile.delete() }
+            if (!tempFile.renameTo(finalFile)) return null
+        }
         evictArtworkIfNeeded(context)
         return Uri.fromFile(finalFile).toString()
+    } catch (_: OutOfMemoryError) {
+        // v1.0.17 (O2): كـ `writeArtworkBytes` أعلاه.
+        return null
     } catch (_: Exception) {
         return null
     } finally {
         runCatching { tempFile.delete() }
         scaled?.let { runCatching { it.recycle() } }
+        // v1.0.17 (516/A3): تدوير bitmap الإدخال بعد الضغط —
+        // النواة تتملّك الصورة (انظر KDoc في
+        // `writeArtworkBitmap`): المتصلان يمرّران صورة
+        // مفكوكة/مولّدة محلياً لغرض الكتابة وحده ولا
+        // يستعملانها بعد الاستدعاء. عند عدم التصغير يكون
+        // `toWrite` هو الإدخال نفسه فتُدوَّر الصورة الوحيدة؛
+        // وعند التصغير يُدوَّر الإدخال هنا والنسخة المصغّرة
+        // في السطر أعلاه.
+        runCatching { bitmap.recycle() }
+    }
+}
+
+/**
+ * v1.0.17 (255) — الحد الأقصى لحجم ملف غلاف مجاور يُقرأ
+ * (20MB): حارس ضد ملف عملاق باسم `folder.jpg` يبتلع الذاكرة
+ * عند قراءته كاملاً؛ غلاف حقيقي أصغر من ذلك بكثير.
+ */
+const val MAX_SIBLING_COVER_BYTES: Long = 20L * 1024 * 1024
+
+/**
+ * v1.0.17 (255) — يحلّ رابط وسائط إلى مسار ملف مطلق، بأفضل
+ * جهد، لخطوة الغلاف المجاور: (أ) `extractMediaPath` (رابط
+ * `file://` أو مستند/شجرة SAF يفكّ ترميزه إلى مسار)؛ (ب) إن
+ * لم يحلّ وكان الرابط `content://media/…` (صف ممسوح)،
+ * استعلام عمود DATA بأفضل جهد — العمود مهمل في API 29+
+ * وقد يعيد null فتُتخطى خطوة المجاور، والمضمّن ما زال يعمل.
+ * أي فشل → null. لا يُستدعى إلا على `Dispatchers.IO`.
+ */
+fun resolveAudioFilePath(context: Context, mediaUri: String): String? {
+    extractMediaPath(mediaUri)?.let { return it }
+    if (!mediaUri.startsWith("content://media/")) return null
+    return try {
+        context.contentResolver.query(
+            Uri.parse(mediaUri),
+            arrayOf(MediaStore.Audio.Media.DATA),
+            null, null, null
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val idx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            if (idx == -1) return null
+            cursor.getString(idx)?.trim()?.takeIf { it.isNotBlank() }
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * v1.0.17 (255) — بايتات ملف الغلاف المجاور لملف صوتي
+ * (`folder.jpg` أولاً ثم `cover.jpg`، بلا حساسية لحالة
+ * الأحرف — الدرز النقي `siblingCoverFileName`)، أو null إن
+ * لم يوجد أو تجاوز الحدّ أو فشلت قراءته. لا يُستدعى إلا على
+ * `Dispatchers.IO`.
+ */
+fun siblingCoverBytes(audioFilePath: String): ByteArray? {
+    return try {
+        val parent = File(audioFilePath).parentFile ?: return null
+        val names = parent.list()?.toList() ?: return null
+        val coverName = siblingCoverFileName(names) ?: return null
+        val coverFile = File(parent, coverName)
+        if (!coverFile.isFile || coverFile.length() > MAX_SIBLING_COVER_BYTES) return null
+        coverFile.readBytes()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * v1.0.17 (517/A4 + 255) — مساعد واحد لسلسلة غلاف الصوت
+ * كاملة، تستعمله مواضع الاستيراد الأربعة وتمريرة «جلب
+ * الأغلفة المفقودة»: صورة مضمّنة → `folder.jpg`/`cover.jpg`
+ * مجاور → `""`. يعيد رابط `file://` أو `""` — لا null أبداً.
+ * لا يُستدعى إلا على `Dispatchers.IO` (يفتح الملفات).
+ * صوت فقط: فيديو يبقى `""` عند موضع الاستدعاء — المصغّر
+ * الكسول/الحماسي يغطيه.
+ */
+fun cacheAudioArtwork(
+    context: Context,
+    itemId: String,
+    metadata: ImportMetadata?,
+    mediaUri: String
+): String {
+    metadata?.embeddedPicture?.let { bytes ->
+        writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, bytes, 512)?.let { return it }
+    }
+    resolveAudioFilePath(context, mediaUri)?.let { path ->
+        siblingCoverBytes(path)?.let { bytes ->
+            writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, bytes, 512)?.let { return it }
+        }
+    }
+    return ""
+}
+
+/**
+ * v1.0.17 (254) — يحذف كل ملفات ذاكرة الغلاف في
+ * `<cacheDir>/artwork/` ويعيد عدد المحذوفات (0 عند الفشل).
+ * المجلد لا يحوي إلا ملفات `art_`/`vthumb_` الخاصة بنا
+ * بالبناء، فلا يمسّ شيئاً آخر — لا قوائم تشغيل ولا سجلاً
+ * ولا بيانات مكتبة، لا داخل المجلد ولا خارجه. بأفضل جهد،
+ * بلا استثناء. لا يُستدعى إلا على `Dispatchers.IO`.
+ */
+fun clearArtworkCacheFiles(context: Context): Int {
+    return try {
+        val dir = artworkDir(context)
+        val files = dir.listFiles() ?: return 0
+        var deleted = 0
+        for (file in files) {
+            if (file.isFile && runCatching { file.delete() }.getOrDefault(false)) deleted++
+        }
+        deleted
+    } catch (_: Exception) {
+        0
     }
 }
