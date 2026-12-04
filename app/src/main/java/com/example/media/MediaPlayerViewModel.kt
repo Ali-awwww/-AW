@@ -56,6 +56,19 @@ internal fun prependHistoryEntry(
 }
 
 /**
+ * البند 232 (v1.0.15) — درز نقي قابل للاختبار: يمسح من السجل
+ * مدخلات نوع واحد فقط ويبقي النوع الآخر كما هو وبالترتيب
+ * نفسه؛ null تعني السجل كاملاً كما كان `clearHistory()` من قبل.
+ */
+internal fun clearHistoryEntries(
+    current: List<PlaybackHistoryEntry>,
+    type: MediaType?
+): List<PlaybackHistoryEntry> {
+    if (type == null) return emptyList()
+    return current.filterNot { it.item.mediaType == type }
+}
+
+/**
  * البند 130 + 175 — درز نقي قابل للاختبار: يزيل مدخل تنزيل مكتمل
  * (`dl_<downloadId>`) من كل قوائم المكتبة الأربع — الفيديوهات
  * والصوتيات وقائمة «الملفات المحمّلة» المخزّنة وقائمة التحميلات —
@@ -234,7 +247,7 @@ internal fun builtinPlaylistName(playlistId: String): String = when (playlistId)
  * أصلاً منذ v1.0.13، والخطأ الظاهري في البطاقة وحدها.
  */
 internal fun isInventedFallbackName(name: String): Boolean =
-    Regex("^media_\\d+\\.(mp4|mp3)$").matches(name)
+    Regex("\\Amedia_\\d+\\.(mp4|mp3)\\z").matches(name)
 
 /**
  * v1.0.13 (203) — إعادة تنميط اسم مخترَع: اسم الملف الاحتياطي
@@ -348,8 +361,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _isAudioPlayerExpanded = MutableStateFlow(false)
     val isAudioPlayerExpanded: StateFlow<Boolean> = _isAudioPlayerExpanded.asStateFlow()
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    // v1.0.15 (233): بحث مستقل لكل تبويب — سابقة فئات
+    // الفيديو/الصوت المنفصلة نفسها (`_selectedVideoCategory` /
+    // `_selectedAudioCategory`)؛ نص بحث الفيديوهات لا يظهر
+    // في الموسيقى ولا العكس، ويبقى كل نص عند العودة إلى تبويبه.
+    private val _videoSearchQuery = MutableStateFlow("")
+    val videoSearchQuery: StateFlow<String> = _videoSearchQuery.asStateFlow()
+
+    private val _audioSearchQuery = MutableStateFlow("")
+    val audioSearchQuery: StateFlow<String> = _audioSearchQuery.asStateFlow()
 
     private val _selectedVideoCategory = MutableStateFlow("All")
     val selectedVideoCategory: StateFlow<String> = _selectedVideoCategory.asStateFlow()
@@ -670,9 +690,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun clearHistory() {
-        _playbackHistory.value = emptyList()
-        storage.saveHistory(emptyList())
+    fun clearHistory(mediaType: MediaType? = null) {
+        val remaining = clearHistoryEntries(_playbackHistory.value, mediaType)
+        _playbackHistory.value = remaining
+        storage.saveHistory(remaining)
     }
 
     private fun saveCheckpoint(
@@ -724,7 +745,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     val filteredVideos: StateFlow<List<MediaItemData>> = combine(
         _allVideos,
-        _searchQuery,
+        _videoSearchQuery,
         _selectedVideoCategory
     ) { videos, query, category ->
         videos.filter { video ->
@@ -738,7 +759,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     val filteredAudios: StateFlow<List<MediaItemData>> = combine(
         _allAudios,
-        _searchQuery,
+        _audioSearchQuery,
         _selectedAudioCategory
     ) { audios, query, category ->
         audios.filter { audio ->
@@ -754,8 +775,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _currentTab.value = tab
     }
 
-    fun setSearchQuery(query: String) {
-        _searchQuery.value = query
+    fun setVideoSearchQuery(query: String) {
+        _videoSearchQuery.value = query
+    }
+
+    fun setAudioSearchQuery(query: String) {
+        _audioSearchQuery.value = query
     }
 
     fun setVideoCategory(category: String) {
