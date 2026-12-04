@@ -71,6 +71,20 @@ internal fun shuffledQueue(
     return head + tail
 }
 
+/**
+ * v1.0.13 (D2) — درز نقي: هل يصفّر `play()` علامة الخلط؟
+ * نعم فقط عندما يختلف الطابور الجديد عن القديم (معرّفات
+ * مختلفة أو ترتيب مختلف) — فالترتيب الأصلي المحفوظ من خلط
+ * سابق لا ينطبق على طابور جديد. استدعاء `play()` على
+ * الطابور نفسه (مثل `next()` عند نهاية القائمة) يُبقي
+ * الترتيب المحفوظ والعلامة حتى يعيد إيقاف الخلط الترتيب
+ * الأصلي فعلاً.
+ */
+internal fun shouldResetShuffleOnNewQueue(
+    newQueueIds: List<String>,
+    oldQueueIds: List<String>
+): Boolean = newQueueIds != oldQueueIds
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -324,8 +338,8 @@ object PlaybackManager {
         _activePlaylistId.value = playlistId
         _errorMessage.value = null
         clearABLoop()
-        // v1.0.12 (181) + إصلاح جولة المراجعة (QA D2): طابور
-        // جديد (مقاطع مختلفة) يبدأ من جديد — الترتيب الأصلي
+        // v1.0.12 (181) + إصلاح جولة المراجعة (QA D2) + درز v1.0.13:
+        // طابور جديد (مقاطع مختلفة) يبدأ من جديد — الترتيب الأصلي
         // المحفوظ من خلط سابق لا ينطبق عليه، فالطابور الجديد
         // هو الأساس، وعلامة الخلط تُصفَّر معه: الطابور الجديد
         // يُشغَّل بترتيبه الطبيعي، فبقاء «مخلوط» مرفوعة كان
@@ -333,7 +347,7 @@ object PlaybackManager {
         // استدعاء play() على الطابور نفسه (مثل next() عند
         // نهاية القائمة) فيُبقي الترتيب المحفوظ والعلامة حتى
         // يعيد إيقاف الخلط الترتيب الأصلي فعلاً.
-        if (currentQueue.map { it.id } != oldQueueIds) {
+        if (shouldResetShuffleOnNewQueue(currentQueue.map { it.id }, oldQueueIds)) {
             queueOriginalOrder = null
             _isShuffle.value = false
         }
