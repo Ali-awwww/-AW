@@ -23,6 +23,7 @@ class SleepTimerManagerTest {
     private val testScope = TestScope(StandardTestDispatcher())
     private val volumes = mutableListOf<Float>()
     private var expireCount = 0
+    private var pausedCount = 0
     // البند 155: مستوى الصوت «الحالي» المزيف — 1.0f افتراضياً حتى
     // تبقى اختبارات التلاشي القديمة كما هي، ويُضبط 0.5f في اختبارات
     // الاستعادة الجديدة.
@@ -32,6 +33,7 @@ class SleepTimerManagerTest {
     fun setup() {
         volumes.clear()
         expireCount = 0
+        pausedCount = 0
         fakeVolume = 1.0f
         SleepTimerManager.attach(
             scope = testScope,
@@ -205,5 +207,52 @@ class SleepTimerManagerTest {
 
         SleepTimerManager.cancel()
         assertTrue(volumes.isEmpty())
+    }
+
+    // --- v1.0.11 (N3): المسار الافتراضي لانتهاء المؤقّت ---
+
+    /**
+     * يربط المؤقّت بالردّ الافتراضي لـ `onExpire` (لا يُمرَّر ردّ
+     * مزيف كامل) مع إيقاف مزيف قابل للعدّ: هكذا يُنفَّذ
+     * `defaultOnExpire()` نفسه في JVM دون PlaybackManager حقيقي.
+     * يلزم `detach()` أولاً لأن `setup()` ربط ردّ انتهاء مزيفاً،
+     * و`attach()` لا يستبدل إلا الردود الممرَّرة غير الفارغة.
+     */
+    private fun attachWithDefaultOnExpire() {
+        SleepTimerManager.detach()
+        SleepTimerManager.attach(
+            scope = testScope,
+            onFadeVolume = { volumes.add(it) },
+            getCurrentVolume = { fakeVolume },
+            onExpirePause = { pausedCount++ }
+        )
+    }
+
+    @Test
+    fun `default expire path pauses playback and restores pre-fade volume`() {
+        fakeVolume = 0.5f
+        attachWithDefaultOnExpire()
+        SleepTimerManager.start(1, fadeOut = true)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        // المسار الافتراضي نفسه: أوقف التشغيل مرة واحدة…
+        assertEquals(1, pausedCount)
+        // …وأعاد الصوت المحفوظ (0.5) بعد آخر خطوة تلاشي (0.5/20).
+        assertEquals(0.5f, volumes.last())
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
+    }
+
+    @Test
+    fun `default expire path pauses playback even without fading`() {
+        fakeVolume = 0.5f
+        attachWithDefaultOnExpire()
+        SleepTimerManager.start(1, fadeOut = false)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        assertEquals(1, pausedCount)
+        // بلا تلاشي لم يُلتقط صوت محفوظ أصلاً فلا استدعاء لإعادته.
+        assertTrue(volumes.isEmpty())
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
     }
 }
