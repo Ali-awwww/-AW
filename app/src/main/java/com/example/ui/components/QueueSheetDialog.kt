@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -72,6 +73,10 @@ fun QueueSheetDialog(
     val queue by PlaybackManager.queue.collectAsState()
     val currentIndex by PlaybackManager.queueIndex.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
+    // v1.0.12 (181): حالة الخلط تُجمَع هنا — الترتيب المعروض
+    // هو ترتيب _queue نفسه، وهو ترتيب التشغيل الفعلي الوحيد
+    // بعد توحيد الخلط فيه (لا خلط في ExoPlayer بعد اليوم).
+    val isShuffle by PlaybackManager.isShuffle.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showSaveDialog by remember { mutableStateOf(false) }
@@ -163,12 +168,12 @@ fun QueueSheetDialog(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "طابور التشغيل (${queue.size})",
+                        text = "طابور التشغيل (${queue.size})" + if (isShuffle) " • مخلوط" else "",
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "إعادة الترتيب أو التشغيل الفوري",
+                        text = if (isShuffle) "الترتيب المعروض هو ترتيب التشغيل الفعلي (مخلوط)" else "إعادة الترتيب أو التشغيل الفوري",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -191,6 +196,32 @@ fun QueueSheetDialog(
                         Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("حفظ كقائمة", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+
+                    // v1.0.12 (181): زر الخلط هنا — المستخدم
+                    // يرى حالة الخلط ويبدّلها من الورقة نفسها
+                    // التي تعرض الترتيب، فلا خلط خفيّ يبدّل
+                    // ما سيُشغَّل خلف ظهر القائمة.
+                    FilledTonalButton(
+                        onClick = { PlaybackManager.toggleShuffle() },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (isShuffle) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isShuffle) "خلط: مفعّل" else "خلط: متوقف",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
+                        )
                     }
 
                     if (queue.size > 1) {
