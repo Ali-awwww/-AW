@@ -518,6 +518,50 @@ fun PlaylistDetailView(
     BackHandler { onBack() }
     val cp = playlist.checkpoint
     var showAddFromLibraryDialog by remember { mutableStateOf(false) }
+    // v1.0.12 (182): المقطع الجاري يُجمَع كحالة (collectAsState)
+    // لا يُقرأ مباشرةً من .value — القراءة المباشرة لا تعيد
+    // التركيب عند تغيّر المقطع فكان التمييز عالقاً على المقطع
+    // القديم. (collectAsState مستورَدة أصلاً في هذا الملف.)
+    val currentPlaying by PlaybackManager.currentMediaItem.collectAsState()
+    // v1.0.12 (183): عنصر بانتظار تأكيد الإزالة — الإزالة
+    // كانت فورية بلا تأكيد ولا تراجع. حوار التأكيد وحده
+    // يكفي (نمط حوار حذف التنزيل في DownloaderScreen)؛
+    // لا تراجع (Snackbar) معه حتى لا تتعارض آليتان.
+    var pendingRemoveItem by remember { mutableStateOf<MediaItemData?>(null) }
+
+    if (pendingRemoveItem != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRemoveItem = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = "إزالة من القائمة؟",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = "سيُزال «${pendingRemoveItem!!.title}» من قائمة «${playlist.name}» فقط، ويبقى في المكتبة.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRemoveItem(pendingRemoveItem!!.id)
+                    pendingRemoveItem = null
+                }) {
+                    Text("إزالة", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveItem = null }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
 
     if (showAddFromLibraryDialog) {
         AddFromLibrarySheet(
@@ -728,7 +772,7 @@ fun PlaylistDetailView(
 
         items(playlist.items, key = { it.id }) { item ->
             val isCheckpointTrack = cp?.trackId == item.id
-            val isSelected = PlaybackManager.currentMediaItem.value?.id == item.id
+            val isSelected = currentPlaying?.id == item.id
 
             Column {
                 if (isCheckpointTrack) {
@@ -826,7 +870,7 @@ fun PlaylistDetailView(
                         }
 
                         if (playlist.id != "fav_playlist") {
-                            IconButton(onClick = { onRemoveItem(item.id) }, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = { pendingRemoveItem = item }, modifier = Modifier.size(36.dp)) {
                                 Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إزالة من القائمة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
