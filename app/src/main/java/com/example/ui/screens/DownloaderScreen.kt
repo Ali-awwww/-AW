@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -58,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +100,16 @@ fun DownloaderScreen(
     val activeDownloads by viewModel.activeDownloads.collectAsState()
     val isInspecting by viewModel.isInspectingLink.collectAsState()
     val linkInspection by viewModel.linkInspection.collectAsState()
+    val downloadDeleteNotice by viewModel.downloadDeleteNotice.collectAsState()
+
+    // v1.0.11 (N4): إن تعذّر حذف ملف من الجهاز نفسه عند حذف تنزيل
+    // مكتمل، يُعرض التنبيه مرة واحدة ثم يُمسح حتى لا يتكرر.
+    LaunchedEffect(downloadDeleteNotice) {
+        downloadDeleteNotice?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.clearDownloadDeleteNotice()
+        }
+    }
     val clipboardManager = LocalClipboardManager.current
 
     // البند 130: تنزيل بانتظار تأكيد الحذف (حوار التأكيد أدناه).
