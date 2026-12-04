@@ -67,15 +67,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -86,6 +83,7 @@ import com.example.media.SleepTimerMode
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
@@ -107,7 +105,7 @@ fun MusicScreen(
     val allAudios by viewModel.allAudios.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     val history by viewModel.playbackHistory.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
@@ -323,7 +321,7 @@ fun MusicScreen(
 
                         OutlinedTextField(
                             value = searchQuery,
-                            onValueChange = { viewModel.setSearchQuery(it) },
+                            onValueChange = { viewModel.setAudioSearchQuery(it) },
                             placeholder = {
                                 Text(
                                     text = "ابحث في المقاطع الصوتية...",
@@ -335,7 +333,7 @@ fun MusicScreen(
                             },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.setSearchQuery("") }) {
+                                    IconButton(onClick = { viewModel.setAudioSearchQuery("") }) {
                                         Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -360,7 +358,9 @@ fun MusicScreen(
                                 entries = recentAudios,
                                 accentColor = MaterialTheme.colorScheme.secondary,
                                 onResume = { viewModel.resumeFromHistory(it) },
-                                onClear = { viewModel.clearHistory() }
+                                onClear = { viewModel.clearHistory(MediaType.AUDIO) },
+                                clearTypeLabel = "الصوتيات",
+                                otherTypeLabel = "الفيديوهات"
                             )
                         }
 
@@ -501,24 +501,16 @@ fun AudioTrackRowItem(
                 modifier = Modifier.size(52.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (audio.artworkUri.isNotBlank()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(audio.artworkUri)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = audio.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                    // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
+                    // المصغّرة المشتركة بدل النسخة المحلية؛ طبقة
+                    // التشغيل فوقها كما كانت.
+                    MediaArtworkThumb(
+                        item = audio,
+                        iconSize = 26.dp,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        contentDescription = audio.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
                     if (isCurrentPlaying) {
                         Box(
