@@ -109,6 +109,46 @@ import com.example.ui.theme.MyApplicationTheme
 private const val PREFS_BANNERS = "aw_player_banners_prefs"
 private const val KEY_RESTRICTION_BANNER_DISMISSED = "restriction_banner_dismissed"
 private const val KEY_NOTIFICATION_BANNER_DISMISSED = "notification_banner_dismissed"
+// v1.0.11 (N5/N7): آخر حالة جيدة مسجَّلة لكل لافتة — تُقارَن بالحالة
+// الحالية عند الإقلاع والاستئناف، فيُعاد إظهار اللافتة فقط عند
+// انتقال الحالة من جيدة إلى سيئة منذ آخر فحص.
+private const val KEY_NOTIFICATION_BANNER_LAST_GRANTED = "notification_banner_last_granted"
+private const val KEY_RESTRICTION_BANNER_LAST_PROTECTED = "restriction_banner_last_protected"
+
+/** هل إذن الإشعارات ممنوح الآن؟ (قبل TIRAMISU لا إذن أصلاً فيُعَدّ ممنوحاً). */
+private fun currentNotificationPermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+
+/**
+ * v1.0.11 (N5/N7) — درز نقي قابل للاختبار: فحص إغلاق لافتة مقابل
+ * تغيّر حالتها الأساسية منذ آخر فحص. يعيد الزوج
+ * (الإغلاق بعد الفحص، آخر حالة جيدة مسجَّلة).
+ *
+ * القاعدة: الإغلاق يُلغى فقط عند انتقال من جيد إلى سيئ — أي أن
+ * الحالة كانت جيدة عند آخر فحص (مُنح الإذن / فُعّلت الحماية)
+ * وصارت سيئة الآن (سُحب الإذن من الإعدادات / أُلغيت الحماية).
+ * فمن أغلق اللافتة بـ «لاحقاً» والحالة سيئة كما هي لا يراها مجدداً
+ * عند كل تشغيل؛ ومن مُنح ثم سُحب منه يرى اللافتة من جديد لأن
+ * الحادثة جديدة تستحق التنبيه. وآخر حالة تُحدَّث دائماً إلى الحالة
+ * الحالية — وإلا أعاد الفحص التالي إلغاء الإغلاق نفسه فوراً بعد
+ * أن يغلق المستخدم اللافتة من جديد.
+ * اللافتة غير المغلقة أصلاً تبقى غير مغلقة، وتُحدَّث حالتها المسجَّلة فقط.
+ */
+internal fun refreshBannerDismissal(
+    dismissed: Boolean,
+    wasGoodAtLastCheck: Boolean,
+    isGoodNow: Boolean
+): Pair<Boolean, Boolean> {
+    val reset = dismissed && wasGoodAtLastCheck && !isGoodNow
+    return (dismissed && !reset) to isGoodNow
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -324,40 +364,27 @@ fun MainAppContent(
     }
     // البند 142: الإغلاق يُقرأ من SharedPreferences عند الإقلاع
     // ويُكتب عند كل إغلاق، فلا تعود اللافتتان عند كل تشغيل.
+    // v1.0.11 (N5/N7): وتُسجَّل معه آخر حالة جيدة لكل لافتة، فيُعاد
+    // إظهارها فقط عند انتقال الحالة من جيدة إلى سيئة منذ آخر فحص
+    // (انظر refreshBannerDismissal) — لا عند كل تشغيل، ولا أبداً.
     val bannerPrefs = remember {
         context.getSharedPreferences(PREFS_BANNERS, Context.MODE_PRIVATE)
     }
     var restrictionBannerDismissed by remember {
         mutableStateOf(bannerPrefs.getBoolean(KEY_RESTRICTION_BANNER_DISMISSED, false))
     }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isBatteryProtected =
-                    BackgroundRestrictionManager.getProtectionState(context).isBatteryOptimizationIgnored
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+    var restrictionBannerLastProtected by remember {
+        mutableStateOf(bannerPrefs.getBoolean(KEY_RESTRICTION_BANNER_LAST_PROTECTED, false))
     }
 
     var hasNotificationPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
-        )
+        mutableStateOf(currentNotificationPermission(context))
     }
     var notificationBannerDismissed by remember {
         mutableStateOf(bannerPrefs.getBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, false))
+    }
+    var notificationBannerLastGranted by remember {
+        mutableStateOf(bannerPrefs.getBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, false))
     }
 
     // البند 142: مساعدات صغيرة تكتب الإغلاق (أو إعادة إظهاره) في
@@ -377,10 +404,75 @@ fun MainAppContent(
         bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, false).apply()
     }
 
+    // v1.0.11 (N5/N7): يعيد فحص اللافتتين مقابل آخر حالة مسجَّلة
+    // ويكتب أي تغيير في الحالة وفي SharedPreferences معاً. يُستدعى
+    // عند الإقلاع وعند كل استئناف، وبعد أي إعادة حساب للحالة.
+    fun refreshBannerDismissals() {
+        val (newNotifDismissed, newNotifLastGranted) = refreshBannerDismissal(
+            dismissed = notificationBannerDismissed,
+            wasGoodAtLastCheck = notificationBannerLastGranted,
+            isGoodNow = hasNotificationPermission
+        )
+        if (newNotifDismissed != notificationBannerDismissed ||
+            newNotifLastGranted != notificationBannerLastGranted
+        ) {
+            notificationBannerDismissed = newNotifDismissed
+            notificationBannerLastGranted = newNotifLastGranted
+            bannerPrefs.edit()
+                .putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, newNotifDismissed)
+                .putBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, newNotifLastGranted)
+                .apply()
+        }
+        val (newRestrictionDismissed, newRestrictionLastProtected) = refreshBannerDismissal(
+            dismissed = restrictionBannerDismissed,
+            wasGoodAtLastCheck = restrictionBannerLastProtected,
+            isGoodNow = isBatteryProtected
+        )
+        if (newRestrictionDismissed != restrictionBannerDismissed ||
+            newRestrictionLastProtected != restrictionBannerLastProtected
+        ) {
+            restrictionBannerDismissed = newRestrictionDismissed
+            restrictionBannerLastProtected = newRestrictionLastProtected
+            bannerPrefs.edit()
+                .putBoolean(KEY_RESTRICTION_BANNER_DISMISSED, newRestrictionDismissed)
+                .putBoolean(KEY_RESTRICTION_BANNER_LAST_PROTECTED, newRestrictionLastProtected)
+                .apply()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                // v1.0.11 (N7): يُعاد حساب الحالتين عند كل استئناف —
+                // فمن سحب إذن الإشعارات (أو ألغى حماية البطارية) من
+                // إعدادات النظام يرى اللافتة من جديد إن كان قد مُنح
+                // قبل السحب، لا عند الإقلاع فقط.
+                isBatteryProtected =
+                    BackgroundRestrictionManager.getProtectionState(context).isBatteryOptimizationIgnored
+                hasNotificationPermission = currentNotificationPermission(context)
+                refreshBannerDismissals()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // v1.0.11 (N7): فحص الإقلاع — من سحب الإذن/الحماية من إعدادات
+    // النظام أثناء غياب التطبيق يُعاد إظهار لافتته عند هذا التشغيل.
+    LaunchedEffect(Unit) {
+        refreshBannerDismissals()
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted
+        // v1.0.11 (N7): تُسجَّل نتيجة الطلب كآخر حالة — فمن مُنح
+        // هنا ثم سحب الإذن من الإعدادات لاحقاً يُعاد إظهار لافتته.
+        notificationBannerLastGranted = granted
+        bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, granted).apply()
         if (!granted) {
             resetNotificationBanner()
         }
@@ -418,6 +510,9 @@ fun MainAppContent(
                 showBackgroundShieldDialog = false
                 isBatteryProtected =
                     BackgroundRestrictionManager.getProtectionState(context).isBatteryOptimizationIgnored
+                // v1.0.11 (N5): تُسجَّل الحالة الجديدة هنا أيضاً،
+                // فيُعاد إظهار لافتة البطارية إن أُلغيت الحماية لاحقاً.
+                refreshBannerDismissals()
             }
         )
     }
