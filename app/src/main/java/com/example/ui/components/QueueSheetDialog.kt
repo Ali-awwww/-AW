@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -312,11 +313,16 @@ fun QueueSheetDialog(
                                     if (isCurrent && isPlaying) {
                                         WaveformVisualizer(isPlaying = true, color = MaterialTheme.colorScheme.primary)
                                     } else {
-                                        Icon(
-                                            imageVector = if (item.mediaType == MediaType.VIDEO) Icons.Default.Videocam else Icons.Default.MusicNote,
+                                        // v1.0.15 (عيب الأيقونة/الصورة — P1):
+                                        // الصورة المصغّرة المشتركة بدل
+                                        // الأيقونة وحدها — فيظهر غلاف
+                                        // الألبوم إن وُجد.
+                                        MediaArtworkThumb(
+                                            item = item,
+                                            iconSize = 18.dp,
+                                            iconTint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                                             contentDescription = null,
-                                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                 }
