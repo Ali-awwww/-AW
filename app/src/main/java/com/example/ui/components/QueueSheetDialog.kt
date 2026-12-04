@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
+import com.example.media.upcomingQueueCount
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +81,26 @@ fun QueueSheetDialog(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showSaveDialog by remember { mutableStateOf(false) }
+    // v1.0.14 (214): «مسح القادم» كان يمسح كل ما بعد المقطع
+    // الجاري فوراً بلا تأكيد ولا تراجع؛ الحوار المشترك
+    // ConfirmActionDialog (نمط البند 183) قبل المسح. العدد
+    // من الدرز النقي upcomingQueueCount — فالزر نفسه يختفي
+    // عندما لا يكون بعد الجاري شيء يُمسح (الجاري آخر الطابور).
+    val upcomingCount = upcomingQueueCount(queue.size, currentIndex)
+    var showClearUpcomingConfirm by remember { mutableStateOf(false) }
+
+    if (showClearUpcomingConfirm) {
+        ConfirmActionDialog(
+            title = "مسح القادم؟",
+            text = "ستُمسح المقاطع القادمة بعد المقطع الجاري من الطابور (عددها $upcomingCount)، ولا يمكن التراجع.",
+            confirmLabel = "مسح",
+            onConfirm = {
+                PlaybackManager.clearUpcomingQueue()
+                showClearUpcomingConfirm = false
+            },
+            onDismiss = { showClearUpcomingConfirm = false }
+        )
+    }
 
     if (showSaveDialog) {
         var playlistName by remember { mutableStateOf("") }
@@ -224,9 +245,9 @@ fun QueueSheetDialog(
                         )
                     }
 
-                    if (queue.size > 1) {
+                    if (upcomingCount > 0) {
                         OutlinedButton(
-                            onClick = { PlaybackManager.clearUpcomingQueue() },
+                            onClick = { showClearUpcomingConfirm = true },
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.tertiary),
