@@ -38,6 +38,54 @@ enum class AppTab {
     SETTINGS
 }
 
+/**
+ * البند 145 — درز نقي قابل للاختبار: يضيف مدخل سجل في المقدمة
+ * (مزيلاً أي مدخل قديم للمقطع نفسه) ويقصّ القائمة على الحدّ
+ * المسمّى الواحد [LibraryPersistence.MAX_HISTORY] بدل رقم مكرر.
+ */
+internal fun prependHistoryEntry(
+    current: List<PlaybackHistoryEntry>,
+    entry: PlaybackHistoryEntry,
+    limit: Int = LibraryPersistence.MAX_HISTORY
+): List<PlaybackHistoryEntry> {
+    val updated = current.filterNot { it.item.id == entry.item.id }.toMutableList()
+    updated.add(0, entry)
+    return updated.take(limit)
+}
+
+/**
+ * البند 130 + 175 — درز نقي قابل للاختبار: يزيل مدخل تنزيل مكتمل
+ * (`dl_<downloadId>`) من كل قوائم المكتبة الأربع — الفيديوهات
+ * والصوتيات وقائمة «الملفات المحمّلة» المخزّنة وقائمة التحميلات —
+ * ويعيد القوائم الجديدة دون تعديل القوائم الأصلية.
+ */
+internal data class DownloadLibraryRemoval(
+    val videos: List<MediaItemData>,
+    val audios: List<MediaItemData>,
+    val downloadedMedia: List<MediaItemData>,
+    val playlists: List<Playlist>
+)
+
+internal fun removeDownloadFromLibraryLists(
+    videos: List<MediaItemData>,
+    audios: List<MediaItemData>,
+    downloadedMedia: List<MediaItemData>,
+    playlists: List<Playlist>,
+    downloadId: String
+): DownloadLibraryRemoval {
+    val mediaId = "dl_$downloadId"
+    return DownloadLibraryRemoval(
+        videos = videos.filterNot { it.id == mediaId },
+        audios = audios.filterNot { it.id == mediaId },
+        downloadedMedia = downloadedMedia.filterNot { it.id == mediaId },
+        playlists = playlists.map { pl ->
+            if (pl.id == "downloads_playlist") {
+                pl.copy(items = pl.items.filterNot { it.id == mediaId })
+            } else pl
+        }
+    )
+}
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -230,7 +278,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var lastCheckpointPersistMs = 0L
 
     private fun updateHistoryEntry(item: MediaItemData, posMs: Long, durMs: Long) {
-        val current = _playbackHistory.value.toMutableList()
+        val current = _playbackHistory.value
         val existingIdx = current.indexOfFirst { it.item.id == item.id }
         val updatedEntry = PlaybackHistoryEntry(
             item = item,
@@ -238,11 +286,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             durationMs = durMs,
             playedAt = System.currentTimeMillis()
         )
-        if (existingIdx >= 0) {
-            current.removeAt(existingIdx)
-        }
-        current.add(0, updatedEntry)
-        val trimmed = current.take(30)
+        val trimmed = prependHistoryEntry(current, updatedEntry)
         _playbackHistory.value = trimmed
 
         val now = System.currentTimeMillis()
@@ -253,18 +297,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun resumeFromHistory(entry: PlaybackHistoryEntry) {
+        // البند 154: موضع نهاية يُعاد إلى البداية عبر resolveResumePosition.
+        val startPosition = resolveResumePosition(entry.lastPositionMs, entry.durationMs)
         if (entry.item.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = entry.item
             playback.play(
                 item = entry.item,
                 newQueue = _allVideos.value.ifEmpty { listOf(entry.item) },
-                startPositionMs = entry.lastPositionMs
+                startPositionMs = startPosition
             )
         } else {
             playback.play(
                 item = entry.item,
                 newQueue = _allAudios.value.ifEmpty { listOf(entry.item) },
-                startPositionMs = entry.lastPositionMs
+                startPositionMs = startPosition
             )
             _isAudioPlayerExpanded.value = true
         }
@@ -400,7 +446,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val cp = playlist.checkpoint
         if (cp != null) {
             val targetItem = playlist.items.find { it.id == cp.trackId } ?: playlist.items.first()
-            val targetPos = if (targetItem.id == cp.trackId) cp.positionMs else 0L
+            // البند 154: موضع نهاية يُعاد إلى البداية؛ أما مقطع غير
+            // مقطع نقطة الحفظ فيبدأ من 0 أصلاً.
+            val targetPos = if (targetItem.id == cp.trackId) {
+                resolveResumePosition(cp.positionMs, cp.durationMs)
+            } else 0L
 
             if (targetItem.mediaType == MediaType.VIDEO) {
                 _selectedVideo.value = targetItem
@@ -1122,14 +1172,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pathName = Uri.parse(url).lastPathSegment?.substringBefore("?")?.trim()
         if (!pathName.isNullOrBlank() && pathName.contains(".")) return pathName
 
-        val ext = when {
-            mime?.contains("mpeg", true) == true -> "mp3"
-            mime?.contains("mp4", true) == true -> "mp4"
-            mime?.contains("webm", true) == true -> "webm"
-            mime?.contains("aac", true) == true -> "aac"
-            mime?.contains("wav", true) == true -> "wav"
-            else -> "mp4"
-        }
+        // البند 156: الامتداد من المصدر الواحد (MediaClassification) لا
+        // من خريطة مصغّرة هنا — رابط audio/flac بلا اسم كان يُسمَّى
+        // ‎.mp4 خطأً. نوع غير معروف يبقى على mp4 كما كان.
+        val ext = mime?.let { extensionForMimeType(it) } ?: "mp4"
         return "media_${System.currentTimeMillis() % 10000}.$ext"
     }
 
@@ -1211,12 +1257,51 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun removeDownload(id: String) {
         // الإلغاء الصريح من المستخدم — مسار حذف ملف .part الوحيد في
         // التطبيق (البند 86): DownloadWorker لا يحذف أي .part أبداً.
+        // يبقى كما هو تماماً: .part يُحذف عند الإلغاء الصريح فقط.
+        val item = _activeDownloads.value.find { it.id == id }
         downloadPrefs.edit().remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id").apply()
         workManager?.cancelUniqueWork("dl_$id")
         activeWorkJobs.remove(id)?.cancel()
         try {
             File(getApplication<Application>().cacheDir, "partial_downloads/$id.part").delete()
         } catch (_: Exception) {
+        }
+        // البند 130 + 175: التنزيل المكتمل يُحذف فعلاً — الملف النهائي
+        // من MediaStore عبر savedUri (Scoped Storage، لا مسار ملف)،
+        // ومدخل dl_<id> من المكتبة ومن قائمة التحميلات. تنزيل غير
+        // مكتمل بلا ملف نهائي: يُزال المدخل فقط إن وُجد.
+        if (item?.status == DownloadStatus.COMPLETED) {
+            item.savedUri?.takeIf { it.isNotBlank() }?.let { uriString ->
+                try {
+                    getApplication<Application>().contentResolver.delete(
+                        Uri.parse(uriString), null, null
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val savedDownloads = storage.loadDownloadedMedia()
+        val removal = removeDownloadFromLibraryLists(
+            videos = _allVideos.value,
+            audios = _allAudios.value,
+            downloadedMedia = savedDownloads,
+            playlists = _playlists.value,
+            downloadId = id
+        )
+        if (removal.videos != _allVideos.value) {
+            _allVideos.value = removal.videos
+            persistVideos()
+        }
+        if (removal.audios != _allAudios.value) {
+            _allAudios.value = removal.audios
+            persistAudios()
+        }
+        if (removal.downloadedMedia != savedDownloads) {
+            storage.saveDownloadedMedia(removal.downloadedMedia)
+        }
+        if (removal.playlists != _playlists.value) {
+            _playlists.value = removal.playlists
+            persistPlaylists()
         }
         _activeDownloads.value = _activeDownloads.value.filterNot { it.id == id }
         persistDownloads()
