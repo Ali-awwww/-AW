@@ -105,6 +105,11 @@ import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.theme.MyApplicationTheme
 
+// البند 142: استمرار إغلاق لافتي البطارية والإشعارات عبر التشغيلات.
+private const val PREFS_BANNERS = "aw_player_banners_prefs"
+private const val KEY_RESTRICTION_BANNER_DISMISSED = "restriction_banner_dismissed"
+private const val KEY_NOTIFICATION_BANNER_DISMISSED = "notification_banner_dismissed"
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MediaPlayerViewModel by viewModels()
@@ -317,7 +322,14 @@ fun MainAppContent(
     var isBatteryProtected by remember {
         mutableStateOf(BackgroundRestrictionManager.getProtectionState(context).isBatteryOptimizationIgnored)
     }
-    var restrictionBannerDismissed by remember { mutableStateOf(false) }
+    // البند 142: الإغلاق يُقرأ من SharedPreferences عند الإقلاع
+    // ويُكتب عند كل إغلاق، فلا تعود اللافتتان عند كل تشغيل.
+    val bannerPrefs = remember {
+        context.getSharedPreferences(PREFS_BANNERS, Context.MODE_PRIVATE)
+    }
+    var restrictionBannerDismissed by remember {
+        mutableStateOf(bannerPrefs.getBoolean(KEY_RESTRICTION_BANNER_DISMISSED, false))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -344,14 +356,33 @@ fun MainAppContent(
             }
         )
     }
-    var notificationBannerDismissed by remember { mutableStateOf(false) }
+    var notificationBannerDismissed by remember {
+        mutableStateOf(bannerPrefs.getBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, false))
+    }
+
+    // البند 142: مساعدات صغيرة تكتب الإغلاق (أو إعادة إظهاره) في
+    // الحالة وفي SharedPreferences معاً، حتى لا ينسى موقع منهما.
+    fun dismissRestrictionBanner() {
+        restrictionBannerDismissed = true
+        bannerPrefs.edit().putBoolean(KEY_RESTRICTION_BANNER_DISMISSED, true).apply()
+    }
+
+    fun dismissNotificationBanner() {
+        notificationBannerDismissed = true
+        bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, true).apply()
+    }
+
+    fun resetNotificationBanner() {
+        notificationBannerDismissed = false
+        bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, false).apply()
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted
         if (!granted) {
-            notificationBannerDismissed = false
+            resetNotificationBanner()
         }
     }
 
@@ -681,7 +712,7 @@ fun MainAppContent(
                                                 TextButton(onClick = { showBackgroundShieldDialog = true }) {
                                                     Text("ضبط", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 }
-                                                TextButton(onClick = { restrictionBannerDismissed = true }) {
+                                                TextButton(onClick = { dismissRestrictionBanner() }) {
                                                     Text("لاحقاً", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                                 }
                                             }
@@ -727,7 +758,7 @@ fun MainAppContent(
                                                 TextButton(onClick = { requestNotificationsIfNeeded() }) {
                                                     Text("تفعيل", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 }
-                                                TextButton(onClick = { notificationBannerDismissed = true }) {
+                                                TextButton(onClick = { dismissNotificationBanner() }) {
                                                     Text("لاحقاً", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                                 }
                                             }
