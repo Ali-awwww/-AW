@@ -3,6 +3,7 @@ package com.example.media
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -94,8 +95,92 @@ internal fun removeDownloadFromLibraryLists(
  * التطبيق مثلاً)، وnull تعني رُمي استثناء أثناء الحذف — كلاهما
  * فشل يجب تسجيله وإبلاغ المستخدم به بدل ابتلاعه بصمت. أي عدد
  * موجب يعني حُذف الملف فعلاً.
+ * v1.0.12 (QA §7 obs 2): `<= 0` بدل `== 0` — عدد سالب افتراضي
+ * (−1) كان يُصنَّف نجاحاً؛ العقد يقول إن السالب مستحيل عملياً،
+ * لكن التشديد لا يغيّر أي سلوك على مدخلات ممكنة.
  */
-internal fun mediaStoreDeleteFailed(rowsDeleted: Int?): Boolean = (rowsDeleted ?: 0) == 0
+internal fun mediaStoreDeleteFailed(rowsDeleted: Int?): Boolean = (rowsDeleted ?: 0) <= 0
+
+/**
+ * v1.0.12 (F2) — أي تنبيه يُعرض بعد محاولة حذف ملف تنزيل؟
+ * كان تنبيه v1.0.11 واحداً عاماً يُطلق أيضاً عندما كان الملف
+ * غير موجود أصلاً — فلا يميّز المستخدم بين «الملف كان غائباً»
+ * و«تعذّر الحذف». الآن يميّز فحص وجود سابق (قبل محاولة الحذف)
+ * الحالتين: غائب قبل الحذف → تنبيه صادق بذلك؛ موجود وفشل
+ * الحذف → تنبيه التعذّر؛ نُجح الحذف → لا تنبيه. وجود غير
+ * معروف (تعذّر الفحص نفسه) يُعامَل كموجود — فلا يُقال «غائب»
+ * إلا بيقين. null تعني لا تنبيه.
+ */
+internal fun resolveDownloadDeleteNotice(
+    rowsDeleted: Int?,
+    existedBeforeDelete: Boolean?
+): String? {
+    if (!mediaStoreDeleteFailed(rowsDeleted)) return null
+    return if (existedBeforeDelete == false) {
+        "الملف غير موجود على الجهاز أصلاً — أُزيل من المكتبة فقط."
+    } else {
+        "تعذّرت إزالة الملف من مجلد التنزيلات — أُزيل من المكتبة فقط."
+    }
+}
+
+/**
+ * v1.0.12 (180) — درز نقي: إيجاد تنزيل منزَّل من رابطه
+ * المحفوظ (savedUri) الذي يمرّره إشعار اكتمال التحميل.
+ * مطابقة نصية دقيقة؛ رابط فارغ أو null أو غير موجود يعيد null
+ * فيعود المتصل إلى تبويب التنزيلات (السلوك القديم) بدل
+ * محاولة تشغيل لا شيء.
+ */
+internal fun findDownloadBySavedUri(
+    downloads: List<DownloadItem>,
+    savedUri: String?
+): DownloadItem? {
+    if (savedUri.isNullOrBlank()) return null
+    return downloads.find { it.savedUri == savedUri }
+}
+
+/**
+ * v1.0.12 (192) — حدّ «التنزيل الكبير» لتحذير الاتصال
+ * المقيد: 50 ميغابايت. عتبة اختيارية من التطبيق نفسه (لا
+ * رقم رسمي من VLC) — ملف أصغر منها على بيانات الهاتف لا
+ * يستحق مقاطعة المستخدم، وملف أكبر يستحق تأكيداً واحداً.
+ */
+internal const val METERED_DOWNLOAD_WARN_BYTES: Long = 50L * 1024L * 1024L
+
+/**
+ * v1.0.12 (192) — درز نقي: هل يُطلب تأكيد قبل هذا التنزيل؟
+ * نعم فقط عندما تكون الشبكة مقيدة (بيانات هاتف) والحجم
+ * معروف وكبير (≥ الحدّ أعلاه) ولم يُحذَّر لهذا الرابط بعد
+ * في هذه الجلسة. حجم غير معروف (−1 أو 0) لا يُحذَّر له —
+ * لا يُخترَع حجم. اتصال غير مقيد (واي فاي) لا يُحذَّر له أبداً.
+ */
+internal fun shouldWarnMeteredDownload(
+    isMetered: Boolean,
+    totalBytes: Long,
+    alreadyWarnedForUrl: Boolean
+): Boolean = isMetered && totalBytes >= METERED_DOWNLOAD_WARN_BYTES && !alreadyWarnedForUrl
+
+/**
+ * v1.0.12 (187) — درز نقي: هل يُطلب إذن الإشعارات الآن؟
+ * نعم مرة واحدة فقط: عند أول مقطع يُشغَّل بعد التثبيت،
+ * ما دام الإذن غير ممنوح وما دام لم يُطلَب من قبل في هذه
+ * الجلسة المحفوظة. طلب سابق (حتى لو رُفض) لا يُعاد عند
+ * كل مقطع جديد — كان LaunchedEffect(currentItem) يطلبه
+ * مع كل مقطع ما دام مرفوضاً.
+ */
+internal fun shouldRequestNotificationPermission(
+    alreadyAsked: Boolean,
+    hasPermission: Boolean,
+    isTiramisuOrLater: Boolean,
+    hasCurrentItem: Boolean
+): Boolean = !alreadyAsked && !hasPermission && isTiramisuOrLater && hasCurrentItem
+
+/** v1.0.12 (192): تنزيل كبير بانتظار تأكيد المستخدم على اتصال مقيد. عامة لا داخلية لأنها نوع خاصية عامة في ViewModel. */
+data class PendingMeteredDownload(
+    val url: String,
+    val mediaType: MediaType,
+    val customFileName: String?,
+    val totalBytes: Long
+)
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -175,6 +260,100 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearDownloadDeleteNotice() {
         _downloadDeleteNotice.value = null
+    }
+
+    // v1.0.12 (192): تنزيل كبير معلّق بانتظار تأكيد المستخدم
+    // على اتصال مقيد، وروابط حُذِّر لها في هذه الجلسة فلا
+    // يُعاد التحذير لها عند كل تنزيل. المجموعة في الذاكرة
+    // فقط (تُنسى بإغلاق التطبيق) — تحذير واحد لكل رابط في
+    // الجلسة، لا تحذير عند كل ضغطة زر.
+    private val _pendingMeteredDownload = MutableStateFlow<PendingMeteredDownload?>(null)
+    val pendingMeteredDownload: StateFlow<PendingMeteredDownload?> = _pendingMeteredDownload.asStateFlow()
+
+    private val meteredWarnedUrls = mutableSetOf<String>()
+
+    /** هل الشبكة النشطة مقيدة (بيانات هاتف)؟ عبر نظام Android نفسه، لا تخمين. */
+    private fun isActiveNetworkMetered(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        return try {
+            cm?.isActiveNetworkMetered() ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * v1.0.12 (192) — نقطة دخول زر التحميل: إن كان تنزيلاً
+     * كبيراً على اتصال مقيد يُعلَّق بانتظار تأكيد المستخدم
+     * (تعرضه شاشة التنزيلات بحوار) ولا يبدأ؛ وإلا يبدأ فوراً
+     * كما كان. روابط المنصات الخارجية المرفوضة تبقى مرفوضة
+     * داخل startDownload نفسه.
+     */
+    fun requestDownload(
+        context: Context,
+        url: String,
+        mediaType: MediaType,
+        customFileName: String? = null
+    ) {
+        val cleanUrl = url.trim()
+        val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
+        val totalBytes = inspection?.contentLengthBytes ?: -1L
+        if (shouldWarnMeteredDownload(
+                isMetered = isActiveNetworkMetered(context),
+                totalBytes = totalBytes,
+                alreadyWarnedForUrl = cleanUrl in meteredWarnedUrls
+            )
+        ) {
+            _pendingMeteredDownload.value = PendingMeteredDownload(
+                url = cleanUrl,
+                mediaType = mediaType,
+                customFileName = customFileName,
+                totalBytes = totalBytes
+            )
+            return
+        }
+        startDownload(cleanUrl, mediaType, customFileName)
+    }
+
+    /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
+    fun confirmPendingMeteredDownload() {
+        val pending = _pendingMeteredDownload.value ?: return
+        _pendingMeteredDownload.value = null
+        meteredWarnedUrls.add(pending.url)
+        startDownload(pending.url, pending.mediaType, pending.customFileName)
+    }
+
+    /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
+    fun dismissPendingMeteredDownload() {
+        _pendingMeteredDownload.value = null
+    }
+
+    /**
+     * v1.0.12 (180) — تشغيل ملف منزَّل من رابطه المحفوظ، كما
+     * يمرّره إشعار اكتمال التحميل. يبحث أولاً في التنزيلات
+     * النشطة (ومنها المحفوظة بعد إعادة التشغيل)، ثم في
+     * المكتبة برابط الوسائط؛ فإن لم يوجد عاد false فيعود
+     * المتصل إلى تبويب التنزيلات بدل محاولة تشغيل لا شيء.
+     * إصلاح جولة المراجعة (QA D1): قبل التشغيل يُفحَص وجود
+     * الملف — مدخل مكتمل قد يبقى في التنزيلات النشطة بعد
+     * حذف ملفه خارج التطبيق، فتشغيله بلا فحص يحاول تشغيل
+     * رابط ميت. الغائب بيقين (downloadUriExists == false)
+     * يعيد false فيعود المتصل إلى تبويب التنزيلات؛ أما غير
+     * المعروف (null) فلا يُدَّعى غيابه، كما في F2.
+     */
+    fun playDownloadBySavedUri(savedUri: String?): Boolean {
+        if (savedUri.isNullOrBlank()) return false
+        if (downloadUriExists(savedUri) == false) return false
+        findDownloadBySavedUri(_activeDownloads.value, savedUri)?.let {
+            playDownloadedItem(it)
+            return true
+        }
+        val libraryItem = (_allVideos.value + _allAudios.value).find { it.mediaUri == savedUri }
+        if (libraryItem != null) {
+            if (libraryItem.mediaType == MediaType.VIDEO) playVideo(libraryItem) else playAudio(libraryItem)
+            return true
+        }
+        return false
     }
 
     private var inspectJob: Job? = null
@@ -513,11 +692,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (first.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = first
         }
-        playback.play(
+        // v1.0.12 إصلاح جولة المراجعة (مراجع N2): لا play()
+        // مباشرة — كان يمرّر طابوراً مخلوطاً بلا رفع علامة
+        // الخلط ولا حفظ الترتيب الأصلي، فتظهر ورقة الطابور
+        // «خلط: متوقف» على طابور مخلوط، ويعامل إيقاف الخلط
+        // الترتيب المخلوط أصلياً.
+        playback.playShuffledQueue(
             item = first,
-            newQueue = shuffled,
-            playlistId = playlist.id,
-            startPositionMs = 0L
+            shuffledQueue = shuffled,
+            originalOrder = playlist.items,
+            playlistId = playlist.id
         )
     }
 
@@ -1299,23 +1483,33 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // أن الملف غير موجود أصلاً (حُذف من خارج التطبيق) فإزالة
         // المدخل صحيحة؛ وإن بقي الملف يتيماً في مجلد التنزيلات
         // فالتنبيه أدناه يقول ذلك بصراحة بدل إيهام المستخدم بحذفه.
+        // v1.0.12 (F2): فحص الوجود قبل الحذف (downloadUriExists)
+        // يميّز الحالتين في التنبيه نفسه — «غائب أصلاً» مقابل
+        // «تعذّر الحذف» — بعد أن كان تنبيه واحد يغطيهما معاً.
         if (item?.status == DownloadStatus.COMPLETED) {
             item.savedUri?.takeIf { it.isNotBlank() }?.let { uriString ->
-                val rowsDeleted: Int? = try {
-                    getApplication<Application>().contentResolver.delete(
-                        Uri.parse(uriString), null, null
-                    )
-                } catch (e: Exception) {
-                    Log.w("MediaPlayerViewModel", "تعذّر حذف ملف التنزيل من MediaStore: $uriString", e)
-                    null
+                val existed = downloadUriExists(uriString)
+                val rowsDeleted: Int? = if (existed == false) {
+                    // غائب أصلاً: لا محاولة حذف، و0 صفوف هنا
+                    // تعني الغياب لا فشل الحذف.
+                    0
+                } else {
+                    try {
+                        getApplication<Application>().contentResolver.delete(
+                            Uri.parse(uriString), null, null
+                        )
+                    } catch (e: Exception) {
+                        Log.w("MediaPlayerViewModel", "تعذّر حذف ملف التنزيل من MediaStore: $uriString", e)
+                        null
+                    }
                 }
-                if (mediaStoreDeleteFailed(rowsDeleted)) {
+                val notice = resolveDownloadDeleteNotice(rowsDeleted, existed)
+                if (notice != null) {
                     Log.w(
                         "MediaPlayerViewModel",
-                        "لم يُحذف ملف التنزيل من الجهاز (rowsDeleted=$rowsDeleted): $uriString"
+                        "لم يُحذف ملف التنزيل من الجهاز (rowsDeleted=$rowsDeleted, existed=$existed): $uriString"
                     )
-                    _downloadDeleteNotice.value =
-                        "تعذّرت إزالة الملف من مجلد التنزيلات — أُزيل من المكتبة فقط."
+                    _downloadDeleteNotice.value = notice
                 }
             }
         }
@@ -1344,6 +1538,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         _activeDownloads.value = _activeDownloads.value.filterNot { it.id == id }
         persistDownloads()
+    }
+
+    /**
+     * v1.0.12 (F2): هل ملف التنزيل موجود قبل محاولة حذفه؟
+     * فتح للقراءة: نجح → موجود (true)؛ FileNotFoundException
+     * → غائب (false)؛ تدفق null → غائب؛ أي استثناء آخر
+     * (صلاحية مثلاً) → غير معروف (null) فلا يُدَّعى الغياب
+     * أبداً. يعيد Boolean? لا Boolean — والثلاثي هو ما يجعل
+     * التمييز في resolveDownloadDeleteNotice صادقاً.
+     */
+    private fun downloadUriExists(uriString: String): Boolean? {
+        return try {
+            val stream = getApplication<Application>().contentResolver.openInputStream(Uri.parse(uriString))
+                ?: return false
+            stream.close()
+            true
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun playDownloadedItem(item: DownloadItem) {
