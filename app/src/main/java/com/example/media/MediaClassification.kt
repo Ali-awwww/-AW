@@ -73,10 +73,10 @@ fun mimeTypeForExtension(extension: String): String? =
 
 /**
  * البند 156 — الخريطة العكسية (نوع MIME ← امتداد)، مشتقة من
- * [EXTENSION_MIME_TYPES] نفسها فلا تنحرف نسختان أبداً، مع اسمين
- * بديلين شائعين لا امتداد مقابل لهما في الخريطة الأمامية
- * (`audio/webm` و`audio/x-wav`) حتى لا يتراجع سلوك قديم كان
- * يطابقهما بالسلسلة النصية. يعيد null لنوع غير معروف.
+ * [EXTENSION_MIME_TYPES] نفسها فلا تنحرف نسختان أبداً، مع أسماء
+ * بديلة شائعة لا امتداد مقابل لها في الخريطة الأمامية
+ * (`audio/webm` و`audio/x-wav` و`video/mpeg` و`audio/mp3`)
+ * حتى لا يتراجع سلوك قديم كان يطابقهما بالسلسلة النصية. يعيد null لنوع غير معروف.
  * يزيل معاملات النوع (`audio/flac; charset=…`) ويقارن دون حساسية
  * لحالة الأحرف. يستخدمه `extractFileName` عند تسمية رابط بلا اسم
  * ملف، فلا يُسمَّى رابط `audio/flac` بامتداد `.mp4` بعد اليوم.
@@ -84,7 +84,18 @@ fun mimeTypeForExtension(extension: String): String? =
 private val MIME_EXTENSION_TYPES: Map<String, String> =
     EXTENSION_MIME_TYPES.entries.associate { (ext, mime) -> mime to ext } + mapOf(
         "audio/webm" to "webm",
-        "audio/x-wav" to "wav"
+        "audio/x-wav" to "wav",
+        // v1.0.11 (N2): نوعا MIME شائعان بلا امتداد مقابل في الخريطة
+        // الأمامية. `video/mpeg` هو نوع MPEG-1/2 القياسي وامتداده
+        // الصحيح `mpg` — كان قبل هذا يعود null فيسقط على الاحتياطي
+        // `mp4` في `extractFileName` فيُسمَّى الملف بامتداد حاوية
+        // خاطئ؛ و`audio/mp3` هو النوع الشائع الفعلي لملفات MP3 لدى
+        // كثير من الخوادم (القياسي `audio/mpeg` موجود أصلاً أعلاه).
+        // ملاحظة: لا يُضاف `mpg`/`mpeg` إلى قوائم امتدادات المكتبة
+        // هنا — هذا الإصلاح يصحّح تسمية التنزيل فقط، ودعم صيغة
+        // جديدة في المكتبة قرار منفصل لم يُتخذ بعد.
+        "video/mpeg" to "mpg",
+        "audio/mp3" to "mp3"
     )
 
 /** امتداد نوع MIME ما، أو null إن كان النوع غير معروف. */
