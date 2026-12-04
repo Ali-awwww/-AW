@@ -98,11 +98,12 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
-import com.example.media.formatTotalDurationArabic
+import com.example.media.formatTotalDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.Playlist
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.theme.MonoTextStyle
 
@@ -170,7 +171,7 @@ fun PlaylistsScreen(
     pendingDeletePlaylist?.let { target ->
         ConfirmActionDialog(
             title = "حذف القائمة؟",
-            text = "سيُحذف «${target.name}» نهائياً مع كل مقاطعها (${target.items.size} مقاطع) ونقطة استئنافها، ولا يمكن التراجع.",
+            text = "سيُحذف «${target.name}» نهائياً مع كل مقاطعها (${target.items.size} مقاطع) ونقطة استئنافها، ولا يمكن التراجع. وتبقى المقاطع نفسها في المكتبة.",
             confirmLabel = "حذف",
             onConfirm = {
                 viewModel.deletePlaylist(target.id)
@@ -389,9 +390,9 @@ fun PlaylistCardItem(
                         // v1.0.13 (152): العدد + المدة الإجمالية
                         // لمقاطع القائمة.
                         text = if (playlist.sourceTreeUri != null) {
-                            "${playlist.items.size} مقاطع • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })} • متزامنة"
+                            "${playlist.items.size} مقاطع${formatTotalDurationSuffix(playlist.items.sumOf { it.durationMs })} • متزامنة"
                         } else {
-                            "${playlist.items.size} مقاطع • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })}"
+                            "${playlist.items.size} مقاطع${formatTotalDurationSuffix(playlist.items.sumOf { it.durationMs })}"
                         },
                         color = accentColor,
                         style = MaterialTheme.typography.labelSmall,
@@ -626,7 +627,7 @@ fun PlaylistDetailView(
                         Text(
                             // v1.0.13 (152): العدد + المدة الإجمالية
                             // لمقاطع القائمة في رأس التفاصيل.
-                            text = "${playlist.items.size} مقاطع مسجلة • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })}",
+                            text = "${playlist.items.size} مقاطع مسجلة${formatTotalDurationSuffix(playlist.items.sumOf { it.durationMs })}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -844,11 +845,15 @@ fun PlaylistDetailView(
                             modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (item.mediaType == MediaType.VIDEO) Icons.Default.Videocam else Icons.Default.MusicNote,
+                                // v1.0.15 (عيب الأيقونة/الصورة — P1):
+                                // الصورة المصغّرة المشتركة بدل الأيقونة
+                                // وحدها — فيظهر غلاف الألبوم إن وُجد.
+                                MediaArtworkThumb(
+                                    item = item,
+                                    iconSize = 22.dp,
+                                    iconTint = if (item.mediaType == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                                     contentDescription = null,
-                                    tint = if (item.mediaType == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
@@ -973,6 +978,18 @@ private fun AddFromLibrarySheet(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                // v1.0.15 (عيب الأيقونة/الصورة — P1):
+                                // أيقونة النوع في أول الصف — فلا تبقى
+                                // الصفوف نصاً بلا أيقونة. (حارس التفاف
+                                // النص: العنوان يحتفظ بـ weight(1f) مع
+                                // maxLines=1 وEllipsis كما كان.)
+                                Icon(
+                                    imageVector = if (item.mediaType == MediaType.VIDEO) Icons.Default.Videocam else Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = if (item.mediaType == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Icon(
                                     imageVector = if (isChecked) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
                                     contentDescription = null,
