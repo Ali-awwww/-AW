@@ -43,4 +43,13 @@ class InventedFallbackNameTest {
         assertFalse(isInventedFallbackName("media_1234.mp4 "))
         assertFalse(isInventedFallbackName(""))
     }
+
+    @Test
+    fun `trailing newline is not an invented name`() {
+        // v1.0.15 (QA F3): `$` قبل سطر جديد أخير لا يطابق في
+        // Kotlin لأن `matches()` تستهلك الإدخال كاملاً؛ هذا
+        // الاختبار يحرس السلوك بعد التثبيت بـ `\z` أيضاً.
+        assertFalse(isInventedFallbackName("media_1234.mp4\n"))
+        assertFalse(isInventedFallbackName("media_1234.mp4\r\n"))
+    }
 }
