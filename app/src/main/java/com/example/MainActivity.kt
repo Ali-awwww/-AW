@@ -92,6 +92,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
+import com.example.media.shouldRequestNotificationPermission
 import com.example.ui.components.BackgroundShieldDialog
 import com.example.ui.components.GeometricBackground
 import com.example.ui.components.UpdateCheckHost
@@ -114,6 +115,9 @@ private const val KEY_NOTIFICATION_BANNER_DISMISSED = "notification_banner_dismi
 // انتقال الحالة من جيدة إلى سيئة منذ آخر فحص.
 private const val KEY_NOTIFICATION_BANNER_LAST_GRANTED = "notification_banner_last_granted"
 private const val KEY_RESTRICTION_BANNER_LAST_PROTECTED = "restriction_banner_last_protected"
+// v1.0.12 (187): هل طُلب إذن الإشعارات من قبل؟ يُحفَظ حتى
+// لا يُطلَب مع كل مقطع جديد ما دام مرفوضاً.
+private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
 
 /** هل إذن الإشعارات ممنوح الآن؟ (قبل TIRAMISU لا إذن أصلاً فيُعَدّ ممنوحاً). */
 private fun currentNotificationPermission(context: Context): Boolean =
@@ -140,6 +144,11 @@ private fun currentNotificationPermission(context: Context): Boolean =
  * الحالية — وإلا أعاد الفحص التالي إلغاء الإغلاق نفسه فوراً بعد
  * أن يغلق المستخدم اللافتة من جديد.
  * اللافتة غير المغلقة أصلاً تبقى غير مغلقة، وتُحدَّث حالتها المسجَّلة فقط.
+ *
+ * v1.0.12 (F3): قيد الترقية — انتقالات حدثت قبل أول تشغيل
+ * لـ v1.0.11 غير مرئية: آخر حالة تُهيَّأ بـ false عند غياب
+ * المفتاح، فسحبٌ سبق الترقية لا يُعيد إظهار اللافتة مرة
+ * واحدة؛ يبدأ التتبع من أول تشغيل لـ v1.0.11 فصاعداً.
  */
 internal fun refreshBannerDismissal(
     dismissed: Boolean,
@@ -317,8 +326,19 @@ class MainActivity : ComponentActivity() {
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.getBooleanExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, false)) {
-            viewModel.setTab(AppTab.DOWNLOADER)
+            // v1.0.12 (180): إشعار اكتمال التحميل كان يعد
+            // بالتشغيل («اضغط للتشغيل») ثم يفتح تبويب التنزيلات
+            // فقط — KEY_SAVED_URI كان يُمرَّر ولا يُقرأ أبداً.
+            // الآن يُقرأ الرابط ويُشغَّل الملف مباشرة؛ فإن لم
+            // يُوجَد الملف (حُذف مثلاً) عاد السلوك القديم:
+            // تبويب التنزيلات.
+            val savedUri = intent.getStringExtra(DownloadWorker.KEY_SAVED_URI)
+            val played = viewModel.playDownloadBySavedUri(savedUri)
+            if (!played) {
+                viewModel.setTab(AppTab.DOWNLOADER)
+            }
             intent.removeExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS)
+            intent.removeExtra(DownloadWorker.KEY_SAVED_URI)
         }
         if (intent.getBooleanExtra(PlaybackService.EXTRA_OPEN_AUDIO_PLAYER, false)) {
             val current = PlaybackManager.currentMediaItem.value
@@ -385,6 +405,20 @@ fun MainAppContent(
     }
     var notificationBannerLastGranted by remember {
         mutableStateOf(bannerPrefs.getBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, false))
+    }
+
+    // v1.0.12 (187): طُلب إذن الإشعارات مرة واحدة على الأقل؟
+    // يُقرأ من SharedPreferences عند الإقلاع ويُكتب عند أول
+    // طلب، فيبقى الطلب واحداً عبر التشغيلات لا عند كل مقطع.
+    var notificationPermissionAsked by remember {
+        mutableStateOf(bannerPrefs.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false))
+    }
+
+    fun markNotificationPermissionAsked() {
+        if (!notificationPermissionAsked) {
+            notificationPermissionAsked = true
+            bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, true).apply()
+        }
     }
 
     // البند 142: مساعدات صغيرة تكتب الإغلاق (أو إعادة إظهاره) في
@@ -481,13 +515,29 @@ fun MainAppContent(
     val requestNotificationsIfNeeded = remember(hasNotificationPermission) {
         {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                // طلب صريح من المستخدم (زر في حوار الحماية) —
+                // لا يمرّ ببوابة «مرة واحدة» التلقائية، لكنه
+                // يُسجَّل طلباً حتى لا يعود المسار التلقائي
+                // يطلبه لاحقاً.
+                markNotificationPermissionAsked()
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
 
+    // v1.0.12 (187): كان هذا الأثر يطلب الإذن مع كل مقطع
+    // جديد ما دام مرفوضاً — إلحاح عند كل أغنية. الآن يُطلب
+    // مرة واحدة فقط (تُسجَّل قبل الإطلاق)، والرفض يُحترَم
+    // حتى يطلبه المستخدم بنفسه من حوار الحماية أو اللافتة.
     LaunchedEffect(currentItem) {
-        if (currentItem != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+        if (shouldRequestNotificationPermission(
+                alreadyAsked = notificationPermissionAsked,
+                hasPermission = hasNotificationPermission,
+                isTiramisuOrLater = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+                hasCurrentItem = currentItem != null
+            )
+        ) {
+            markNotificationPermissionAsked()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
