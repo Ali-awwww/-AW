@@ -78,6 +78,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.artworkCacheFileMissing
 import com.example.media.formatTotalDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
@@ -184,6 +186,7 @@ fun PlaylistsScreen(
     if (selectedPlaylist != null) {
         PlaylistDetailView(
             playlist = selectedPlaylist,
+            viewModel = viewModel,
             libraryItems = remember(allAudios, allVideos) { (allAudios + allVideos).distinctBy { it.id } },
             onBack = { selectedPlaylistId = null },
             onResume = { viewModel.resumePlaylist(selectedPlaylist.id) },
@@ -333,6 +336,10 @@ fun PlaylistCardItem(
     val containerTint = if (isFav) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
     val cp = playlist.checkpoint
     var menuExpanded by remember { mutableStateOf(false) }
+    // v1.0.17 (252): غلاف البطاقة = غلاف أول مقطع فيها يحمل
+    // غلافاً حقيقياً، عبر `MediaArtworkThumb` المشترك؛ بلا
+    // غلاف في أي مقطع يبقى صندوق الأيقونة كما كان.
+    val coverItem = playlist.items.firstOrNull { it.artworkUri.isNotBlank() }
 
     ElevatedCard(
         onClick = onClick,
@@ -352,19 +359,32 @@ fun PlaylistCardItem(
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(containerTint.copy(alpha = 0.7f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isFav) Icons.Default.Favorite else Icons.AutoMirrored.Filled.PlaylistPlay,
+                if (coverItem != null) {
+                    MediaArtworkThumb(
+                        item = coverItem,
+                        iconSize = 28.dp,
+                        iconTint = accentColor,
                         contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(containerTint.copy(alpha = 0.7f))
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(containerTint.copy(alpha = 0.7f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isFav) Icons.Default.Favorite else Icons.AutoMirrored.Filled.PlaylistPlay,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(14.dp))
@@ -533,6 +553,7 @@ fun PlaylistCardItem(
 @Composable
 fun PlaylistDetailView(
     playlist: Playlist,
+    viewModel: MediaPlayerViewModel,
     libraryItems: List<MediaItemData>,
     onBack: () -> Unit,
     onResume: () -> Unit,
@@ -790,6 +811,21 @@ fun PlaylistDetailView(
         items(playlist.items, key = { it.id }) { item ->
             val isCheckpointTrack = cp?.trackId == item.id
             val isSelected = currentPlaying?.id == item.id
+
+            // v1.0.17 (O6): فيديو يعيش في قائمة تشغيل فقط (سابق
+            // لـ v1.0.16) لا يمرّ بمحفّز بطاقة الفيديوهات أبداً
+            // فيبقى بأيقونة Videocam — صف التفاصيل محفّز ثانٍ
+            // بالشرط نفسه (بلا غلاف، أو ملف غلافه مفقود —
+            // 514/A1). المفتاح `(id, artworkUri)` ليعيد التقييم
+            // عند تغيّر الغلاف (مسح ذاكرة الغلاف مثلاً)؛ بعد
+            // التوليد يصير الشرط خطأً فلا حلقة.
+            LaunchedEffect(item.id, item.artworkUri) {
+                if (item.mediaType == MediaType.VIDEO &&
+                    (item.artworkUri.isBlank() || artworkCacheFileMissing(item.artworkUri))
+                ) {
+                    viewModel.ensureVideoThumbnail(item)
+                }
+            }
 
             Column {
                 if (isCheckpointTrack) {
