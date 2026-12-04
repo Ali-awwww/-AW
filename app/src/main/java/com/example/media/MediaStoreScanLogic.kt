@@ -133,6 +133,24 @@ fun formatArtistAlbumDesc(artist: String?, album: String?, isVideo: Boolean): St
 }
 
 /**
+ * v1.0.17 (519/A6) — درز نقي: المعرّفات الحية لملفات الغلاف
+ * عند الكنس بعد المسح — اتحاد قوائم المعرّفات الست، بلا
+ * تكرار. سجل التشغيل (`historyIds`) مشمول قصداً: عنصر حُذف
+ * من المكتبة لكنه ما زال في «متابعة التشغيل الأخيرة» يبقى
+ * ملف غلافه حياً، وإلا ظهر بالأيقونة في الشريط الأخير.
+ */
+fun collectLiveArtworkIds(
+    libraryAudioIds: List<String>,
+    libraryVideoIds: List<String>,
+    scannedIds: List<String>,
+    playlistItemIds: List<String>,
+    downloadedIds: List<String>,
+    historyIds: List<String>
+): Set<String> =
+    (libraryAudioIds + libraryVideoIds + scannedIds +
+        playlistItemIds + downloadedIds + historyIds).toSet()
+
+/**
  * يُسقط الصفوف البالية (F8) — صفّاً يشير إلى ملف لم يعد موجوداً —
  * فقط عندما يكون الحذف قابلاً للإثبات: مسار DATA غير فارغ، والمجلد
  * الأب قابل للسرد (فإن لم يكن قابلاً للسرد فلا نعرف شيئاً عن الملف
