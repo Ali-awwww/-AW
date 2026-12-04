@@ -38,7 +38,8 @@ val MEDIA_VIDEO_EXTENSIONS: Set<String> = setOf(
  * يستخدمه `DownloadWorker` عند تسجيل ملف منزَّل في MediaStore.
  * لا توجد خريطة ثانية في أي مكان آخر.
  * النطاق هنا خريطة التصنيف (امتداد ← نوع MIME) فقط؛ أما تسمية الملف
- * من نوع MIME في `extractFileName` فمنطق منفصل ما زال قائماً.
+ * من نوع MIME في `extractFileName` فتفوَّض إلى [extensionForMimeType]
+ * أدناه (البند 156)، فلا تعيش خريطة MIME→امتداد ثانية في أي مكان.
  */
 val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
     // صوت
@@ -69,6 +70,29 @@ fun mediaExtensionOf(fileName: String): String =
 /** نوع MIME المقابل لامتداد ما، أو null إن كان الامتداد غير معروف. */
 fun mimeTypeForExtension(extension: String): String? =
     EXTENSION_MIME_TYPES[extension.lowercase()]
+
+/**
+ * البند 156 — الخريطة العكسية (نوع MIME ← امتداد)، مشتقة من
+ * [EXTENSION_MIME_TYPES] نفسها فلا تنحرف نسختان أبداً، مع اسمين
+ * بديلين شائعين لا امتداد مقابل لهما في الخريطة الأمامية
+ * (`audio/webm` و`audio/x-wav`) حتى لا يتراجع سلوك قديم كان
+ * يطابقهما بالسلسلة النصية. يعيد null لنوع غير معروف.
+ * يزيل معاملات النوع (`audio/flac; charset=…`) ويقارن دون حساسية
+ * لحالة الأحرف. يستخدمه `extractFileName` عند تسمية رابط بلا اسم
+ * ملف، فلا يُسمَّى رابط `audio/flac` بامتداد `.mp4` بعد اليوم.
+ */
+private val MIME_EXTENSION_TYPES: Map<String, String> =
+    EXTENSION_MIME_TYPES.entries.associate { (ext, mime) -> mime to ext } + mapOf(
+        "audio/webm" to "webm",
+        "audio/x-wav" to "wav"
+    )
+
+/** امتداد نوع MIME ما، أو null إن كان النوع غير معروف. */
+fun extensionForMimeType(mimeType: String): String? {
+    val clean = mimeType.substringBefore(';').trim().lowercase()
+    if (clean.isEmpty()) return null
+    return MIME_EXTENSION_TYPES[clean]
+}
 
 /**
  * يصنّف ملفاً من امتداده فقط. يعيد null لغير ملفات الوسائط.
