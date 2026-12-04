@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,7 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
-import com.example.media.formatTotalDurationArabic
+import com.example.media.formatCountWithDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
@@ -189,8 +190,12 @@ fun VideosScreen(
                             )
                             Text(
                                 // v1.0.13 (152): العدد + المدة الإجمالية
-                                // لفيديوهات القائمة المعروضة.
-                                text = "${videos.size} فيديو متاح • ${formatTotalDurationArabic(videos.sumOf { it.durationMs })}",
+                                // لفيديوهات القائمة المعروضة. v1.0.16 (245):
+                                // مدة مجهولة (صفر) تعني نص العدد وحده.
+                                text = formatCountWithDurationSuffix(
+                                    "${videos.size} فيديو متاح",
+                                    videos.sumOf { it.durationMs }
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -358,6 +363,7 @@ fun VideosScreen(
                 items(videos, key = { it.id }) { video ->
                     VideoCardItem(
                         video = video,
+                        viewModel = viewModel,
                         onClick = { viewModel.playVideo(video) },
                         onToggleFavorite = { viewModel.toggleFavorite(video) },
                         onPlayNext = {
@@ -499,6 +505,7 @@ fun RecentPlaybackStrip(
 @Composable
 fun VideoCardItem(
     video: MediaItemData,
+    viewModel: MediaPlayerViewModel,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
@@ -508,6 +515,19 @@ fun VideoCardItem(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+
+    // v1.0.16 (P2 الشريحة 2): توليد مصغّر الفيديو كسول عند
+    // أول عرض للبطاقة — لا عند مسح MediaStore (قد يحوي حتى
+    // 10,000 فيديو) ولا في الشريط الأخير ولا صفوف الطابور.
+    // `LaunchedEffect(video.id)` + حارس `artworkUri.isBlank()`
+    // + مجموعة الطيران في ViewModel تضمن توليداً واحداً على
+    // الأكثر لكل عنصر؛ بعد ضبط `artworkUri` يصير الشرط خطأً
+    // فلا يُعاد التوليد.
+    LaunchedEffect(video.id) {
+        if (video.mediaType == MediaType.VIDEO && video.artworkUri.isBlank()) {
+            viewModel.ensureVideoThumbnail(video)
+        }
+    }
 
     ElevatedCard(
         onClick = onClick,
