@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.formatTotalDurationArabic
 import com.example.media.PlaybackManager
 import com.example.media.Playlist
 import com.example.ui.components.MediaTimeFormatter
@@ -358,10 +359,12 @@ fun PlaylistCardItem(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
+                        // v1.0.13 (152): العدد + المدة الإجمالية
+                        // لمقاطع القائمة.
                         text = if (playlist.sourceTreeUri != null) {
-                            "${playlist.items.size} مقاطع • متزامنة"
+                            "${playlist.items.size} مقاطع • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })} • متزامنة"
                         } else {
-                            "${playlist.items.size} مقاطع"
+                            "${playlist.items.size} مقاطع • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })}"
                         },
                         color = accentColor,
                         style = MaterialTheme.typography.labelSmall,
@@ -610,7 +613,9 @@ fun PlaylistDetailView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${playlist.items.size} مقاطع مسجلة",
+                            // v1.0.13 (152): العدد + المدة الإجمالية
+                            // لمقاطع القائمة في رأس التفاصيل.
+                            text = "${playlist.items.size} مقاطع مسجلة • ${formatTotalDurationArabic(playlist.items.sumOf { it.durationMs })}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
