@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -53,11 +54,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +99,9 @@ fun DownloaderScreen(
     val isInspecting by viewModel.isInspectingLink.collectAsState()
     val linkInspection by viewModel.linkInspection.collectAsState()
     val clipboardManager = LocalClipboardManager.current
+
+    // البند 130: تنزيل بانتظار تأكيد الحذف (حوار التأكيد أدناه).
+    var pendingDeleteDownload by remember { mutableStateOf<DownloadItem?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -481,11 +489,55 @@ fun DownloaderScreen(
                                 viewModel.resumeDownload(download.id)
                             },
                             onPlay = { viewModel.playDownloadedItem(download) },
-                            onDelete = { viewModel.removeDownload(download.id) }
+                            // البند 130: الحذف لا ينفَّذ مباشرة — يفتح
+                            // حوار تأكيد أولاً (التنزيل المكتمل يحذف
+                            // ملفه ومدخله نهائياً).
+                            onDelete = { pendingDeleteDownload = download }
                         )
                     }
                 }
             }
+        }
+
+        // البند 130: حوار تأكيد حذف التنزيل — للمكتمل يشرح أن الملف
+        // ومدخله سيُحذفان نهائياً، ولغير المكتمل أنه سيُلغى ويُزال.
+        val downloadToDelete = pendingDeleteDownload
+        if (downloadToDelete != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeleteDownload = null },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(20.dp),
+                title = {
+                    Text(
+                        text = "حذف التنزيل؟",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                text = {
+                    Text(
+                        text = if (downloadToDelete.status == DownloadStatus.COMPLETED) {
+                            "سيُحذف الملف «${downloadToDelete.fileName}» نهائياً من مجلد التنزيلات ومن المكتبة، ولا يمكن التراجع."
+                        } else {
+                            "سيُلغى التنزيل «${downloadToDelete.fileName}» ويُحذف من القائمة."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.removeDownload(downloadToDelete.id)
+                        pendingDeleteDownload = null
+                    }) {
+                        Text("حذف", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteDownload = null }) {
+                        Text("إلغاء")
+                    }
+                }
+            )
         }
     }
 }
