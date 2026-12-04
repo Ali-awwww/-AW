@@ -32,4 +32,11 @@ class DownloadDeleteOutcomeTest {
         assertFalse(mediaStoreDeleteFailed(1))
         assertFalse(mediaStoreDeleteFailed(5))
     }
+
+    @Test
+    fun `negative rows deleted is a failure not a success`() {
+        // v1.0.12 (QA §7 obs 2): `<= 0` بدل `== 0` — عدد سالب
+        // افتراضي (−1) كان يُصنَّف نجاحاً.
+        assertTrue(mediaStoreDeleteFailed(-1))
+    }
 }
