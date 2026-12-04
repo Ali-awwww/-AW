@@ -1,7 +1,6 @@
 package com.example.media
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -30,6 +29,21 @@ class MediaStoreAlbumArtTest {
         albumId = albumId
     )
 
+    private fun videoRow(albumId: Long? = null) = MediaStoreRow(
+        mediaId = 42L,
+        displayName = "clip.mp4",
+        title = "مقطع جميل",
+        artist = "فنّان",
+        album = "ألبوم",
+        durationMs = 180_000L,
+        sizeBytes = 4_000_000L,
+        dateAddedSecs = 1_700_000_000L,
+        dataPath = "/storage/emulated/0/Movies/clip.mp4",
+        mimeType = "video/mp4",
+        mediaType = MediaType.VIDEO,
+        albumId = albumId
+    )
+
     @Test
     fun `album art uri is the external albumart content uri`() {
         assertEquals(
@@ -51,8 +65,8 @@ class MediaStoreAlbumArtTest {
     }
 
     @Test
-    fun `video rows never get album art from a null album id`() {
-        val item = audioRow(albumId = null).toMediaItem()
-        assertTrue(item.artworkUri.isBlank())
+    fun `video row with an album id never gets album art`() {
+        val item = videoRow(albumId = 7L).toMediaItem()
+        assertEquals("", item.artworkUri)
     }
 }
