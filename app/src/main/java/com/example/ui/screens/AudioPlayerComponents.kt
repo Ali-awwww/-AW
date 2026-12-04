@@ -72,8 +72,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,13 +79,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.media.MediaPlayerViewModel
 import com.example.media.PlaybackManager
 import com.example.media.RepeatState
 import com.example.media.SleepTimerMode
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.QueueSheetDialog
 import com.example.ui.components.SleepTimerDialog
@@ -144,24 +141,15 @@ fun BottomMiniPlayer(
                     modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (!currentItem?.artworkUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(currentItem?.artworkUri)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
+                        // المصغّرة المشتركة بدل النسخة المحلية.
+                        MediaArtworkThumb(
+                            item = currentItem,
+                            iconSize = 22.dp,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize()
+                        )
 
                         if (isPlaying) {
                             Box(
@@ -540,26 +528,17 @@ fun FullScreenAudioPlayer(
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!currentItem?.artworkUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(currentItem?.artworkUri)
-                                .crossfade(true)
-                                .build(),
-                            contentDescription = currentItem?.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .rotate(rotationAngle.value)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = secondaryColor.copy(alpha = 0.7f),
-                            modifier = Modifier.size(84.dp)
-                        )
-                    }
+                    // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
+                    // المصغّرة المشتركة بدل النسخة المحلية؛ الدوران
+                    // يمرّر للصورة وحدها كما كان.
+                    MediaArtworkThumb(
+                        item = currentItem,
+                        iconSize = 84.dp,
+                        iconTint = secondaryColor.copy(alpha = 0.7f),
+                        contentDescription = currentItem?.title,
+                        modifier = Modifier.fillMaxSize(),
+                        artworkModifier = Modifier.rotate(rotationAngle.value)
+                    )
 
                     Box(
                         modifier = Modifier
