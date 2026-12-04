@@ -31,9 +31,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -46,7 +44,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -58,7 +55,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.media.MediaPlayerViewModel
@@ -105,18 +101,24 @@ fun QueueSheetDialog(
 
     if (showSaveDialog) {
         var playlistName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showSaveDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = MaterialTheme.shapes.extraLarge,
-            title = {
-                Text(
-                    text = "حفظ الطابور كقائمة تشغيل",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+        // v1.0.16 (البند 243): هجرة إلى الحوار المشترك — حقل
+        // الاسم في فتحة `content`، والتأكيد بحارس المرة الواحدة
+        // فلا تنشئ النقرة المزدوجة قائمتين بالاسم نفسه. فحص
+        // الاسم الفارغ يسبق الحارس (`isConfirmEnabled`) فلا
+        // تستهلك نقرة باسم فارغ المزلاج.
+        ConfirmActionDialog(
+            title = "حفظ الطابور كقائمة تشغيل",
+            confirmLabel = "حفظ",
+            onConfirm = {
+                if (playlistName.isNotBlank()) {
+                    viewModel.saveQueueAsPlaylist(playlistName)
+                    showSaveDialog = false
+                }
             },
-            text = {
+            onDismiss = { showSaveDialog = false },
+            confirmColor = MaterialTheme.colorScheme.primary,
+            isConfirmEnabled = playlistName.isNotBlank(),
+            content = {
                 OutlinedTextField(
                     value = playlistName,
                     onValueChange = { playlistName = it },
@@ -131,24 +133,6 @@ fun QueueSheetDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (playlistName.isNotBlank()) {
-                            viewModel.saveQueueAsPlaylist(playlistName)
-                            showSaveDialog = false
-                        }
-                    },
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("حفظ", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveDialog = false }) {
-                    Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
         )
     }
