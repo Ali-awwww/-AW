@@ -85,6 +85,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.downloadItemToMediaItem
 import com.example.media.isInventedFallbackName
+import com.example.media.mediaTypeArabicLabel
 import com.example.media.shareMediaItem
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
@@ -341,10 +342,14 @@ fun DownloaderScreen(
                             } else {
                                 "حجم غير محدد"
                             }
-                            val typeLabel = info.mimeType ?: info.detectedMediaType.name
+                            // v1.0.15 (234): الكلمة الأساسية من النوع
+                            // المكتشَف («فيديو»/«صوت»)؛ MIME تفصيل
+                            // ثانوي بين قوسين فقط، لا الكلمة نفسها.
+                            val typeLabel = mediaTypeArabicLabel(info.detectedMediaType)
+                            val mimeDetail = info.mimeType?.let { " (${it})" } ?: ""
                             val resumeLabel = if (info.supportsRange) "يدعم الاستئناف" else "تحميل متواصل"
                             Text(
-                                text = "$typeLabel • $sizeStr • $resumeLabel",
+                                text = "$typeLabel$mimeDetail • $sizeStr • $resumeLabel",
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -641,16 +646,39 @@ fun DownloadCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = when (download.status) {
-                        DownloadStatus.COMPLETED -> Icons.Default.CheckCircle
-                        DownloadStatus.FAILED -> Icons.Default.ErrorOutline
-                        else -> if (download.mediaType == MediaType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicNote
-                    },
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(22.dp)
-                )
+                // v1.0.15 (عيب الأيقونة/الصورة — P1): أيقونة النوع
+                // دائماً في أول الصف؛ حالة الإنجاز/الفشل شارة صغيرة
+                // في زاوية الأيقونة بدل أن تمحوها — فلا تختفي أيقونة
+                // الصوت عند اكتمال التنزيل. (حارس التفاف النص: عنوان
+                // الملف يحتفظ بـ weight(1f) مع maxLines=1 وEllipsis.)
+                Box(
+                    modifier = Modifier.size(28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (download.mediaType == MediaType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    if (download.status == DownloadStatus.COMPLETED || download.status == DownloadStatus.FAILED) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (download.status == DownloadStatus.COMPLETED) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = download.fileName,
