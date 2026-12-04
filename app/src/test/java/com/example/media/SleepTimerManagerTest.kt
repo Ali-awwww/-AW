@@ -31,6 +31,12 @@ class SleepTimerManagerTest {
 
     @Before
     fun setup() {
+        // v1.0.12 (QA §7 obs 4): detach() أولاً يعيد كل الردود
+        // (ومنها onExpirePause) إلى الافتراضي، فلا يعتمد أي
+        // اختبار على ردّ مزيف تركه اختبار سابق — كان setup()
+        // يعيد ضبط الحقول المحلية فقط، وattach() لا يستبدل
+        // إلا الردود الممرَّرة، فبقي onExpirePause المزيف عالقاً.
+        SleepTimerManager.detach()
         volumes.clear()
         expireCount = 0
         pausedCount = 0
@@ -254,5 +260,35 @@ class SleepTimerManagerTest {
         // بلا تلاشي لم يُلتقط صوت محفوظ أصلاً فلا استدعاء لإعادته.
         assertTrue(volumes.isEmpty())
         assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+    }
+
+    // --- v1.0.12 (QA §7 obs 4): setup() يعيد ضبط onExpirePause ---
+
+    @Test
+    fun `detach clears a stale onExpirePause fake so the default pause runs`() {
+        // يحاكي ما يفعله setup() الآن أولاً: ردّ مزيف عالق من
+        // اختبار سابق، ثم detach()، ثم ربط بلا onExpire ولا
+        // onExpirePause — عند الانتهاء يعمل المسار الافتراضي
+        // (defaultOnExpire → onExpirePause الافتراضي: إيقاف
+        // المشغّل الحقيقي، وهو null هنا فلا شيء يُستدعى ولا
+        // ينهار)، وألا يُستدعى الردّ المزيف القديم أبداً.
+        // لولا detach() لبقي الردّ المزيف عالقاً ولكان
+        // pausedCount == 1.
+        SleepTimerManager.attach(
+            scope = testScope,
+            onExpirePause = { pausedCount++ }
+        )
+        SleepTimerManager.detach()
+        SleepTimerManager.attach(
+            scope = testScope,
+            onFadeVolume = { volumes.add(it) },
+            getCurrentVolume = { fakeVolume }
+        )
+        SleepTimerManager.start(1, fadeOut = false)
+        testScope.advanceTimeBy(60_000)
+        testScope.runCurrent()
+        assertEquals(0, pausedCount)
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+        assertEquals(0, SleepTimerManager.remainingSeconds.value)
     }
 }
