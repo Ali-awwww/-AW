@@ -41,8 +41,28 @@ class DownloadWorkerTest {
     fun `progress ids are even and terminal ids are odd`() {
         val (progress, terminal) = allocateDownloadNotificationIds()
         assertEquals(0, progress % 2)
-        assertEquals(1, terminal % 2)
+        // v1.0.11 (N8): لا `assertEquals(1, terminal % 2)` — فباقي
+        // القسمة في Kotlin مبتور (`%` يعيد -1 لا 1 لعدد فردي سالب)،
+        // ومعرّف الإكمال يصير سالباً بعد نحو 2^30 تخصيصاً. الفردية
+        // نفسها هي المطلوب، لا قيمة الباقي.
+        assertTrue(terminal % 2 != 0)
         assertEquals(progress + 1, terminal)
+    }
+
+    @Test
+    fun `a retry run allocates a fresh pair disjoint from the previous run`() {
+        // v1.0.11 (N6): كل تشغيل لـ doWork — بما فيه إعادة المحاولة —
+        // يأخذ زوجاً جديداً من العدّاد الأحادي، فلا يشارك التشغيل
+        // الجديد أي معرّف مع التشغيل السابق ولا يكتب فوق إشعاره.
+        val (progress1, terminal1) = allocateDownloadNotificationIds()
+        val (progress2, terminal2) = allocateDownloadNotificationIds()
+        assertNotEquals(progress1, progress2)
+        assertNotEquals(terminal1, terminal2)
+        assertNotEquals(progress1, terminal2)
+        assertNotEquals(progress2, terminal1)
+        assertEquals(0, progress2 % 2)
+        assertTrue(terminal2 % 2 != 0)
+        assertEquals(progress2 + 1, terminal2)
     }
 
     @Test
