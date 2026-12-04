@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -82,6 +83,9 @@ import com.example.media.DownloadItem
 import com.example.media.DownloadStatus
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.downloadItemToMediaItem
+import com.example.media.isInventedFallbackName
+import com.example.media.shareMediaItem
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
 
@@ -316,7 +320,17 @@ fun DownloaderScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = info.suggestedFileName,
+                                // v1.0.14 (203 — بقية): الاسم المخترَع
+                                // لا يُعرَض ملفَّقاً في البطاقة — بل
+                                // «اسم الملف غير معروف — سيُسمّى عند
+                                // اختيار النوع» حتى يختار المستخدم
+                                // «فيديو» أو «صوت» فيُسمّى صحيحاً
+                                // بالآلية القائمة (retypeInventedFallbackName).
+                                text = if (isInventedFallbackName(info.suggestedFileName)) {
+                                    "اسم الملف غير معروف — سيُسمّى عند اختيار النوع"
+                                } else {
+                                    info.suggestedFileName
+                                },
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
@@ -504,6 +518,16 @@ fun DownloaderScreen(
                                 viewModel.resumeDownload(download.id)
                             },
                             onPlay = { viewModel.playDownloadedItem(download) },
+                            // v1.0.14 (206 — بقية): مشاركة التنزيل
+                            // المكتمل — التحويل من الدرز المشترك
+                            // downloadItemToMediaItem (التعيين نفسه
+                            // الذي يستعمله «تشغيل») ثم الآلية
+                            // المشتركة shareMediaItem.
+                            onShare = {
+                                downloadItemToMediaItem(download)?.let {
+                                    shareMediaItem(context, it)
+                                }
+                            },
                             // البند 130: الحذف لا ينفَّذ مباشرة — يفتح
                             // حوار تأكيد أولاً (التنزيل المكتمل يحذف
                             // ملفه ومدخله نهائياً).
@@ -598,6 +622,7 @@ fun DownloadCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onPlay: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
     val accentColor = when (download.status) {
@@ -643,6 +668,14 @@ fun DownloadCard(
                 } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.FAILED) {
                     IconButton(onClick = onResume, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                // v1.0.14 (206 — بقية): مشاركة التنزيل المكتمل
+                // فقط — بلا ملف محفوظ لا شيء يُشارَك.
+                if (download.status == DownloadStatus.COMPLETED && !download.savedUri.isNullOrBlank()) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
                 }
 
