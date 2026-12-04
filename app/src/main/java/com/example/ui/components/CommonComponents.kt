@@ -33,7 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -91,6 +90,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.media.MediaItemData
 import com.example.media.MediaType
+import com.example.media.OneShotGuard
 import com.example.media.SleepTimerMode
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
@@ -285,35 +285,26 @@ fun AddStreamDialog(
     var url by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(initialMediaType) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = MaterialTheme.shapes.extraLarge,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Link,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "إضافة رابط بث مباشر",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+    // v1.0.16 (البند 243): هجرة إلى الحوار المشترك — الحقول
+    // نفسها في فتحة `content`، والتأكيد بحارس المرة الواحدة.
+    // فحص الرابط الفارغ يسبق الحارس (`isConfirmEnabled`) فلا
+    // تستهلك نقرة برابط فارغ المزلاج. عنوان الحوار نص وحده
+    // في النمط المشترك (أيقونة الرابط الصغيرة في العنوان
+    // القديم لا يحملها الحوار المشترك — تغيير شكلي مقصود).
+    ConfirmActionDialog(
+        title = "إضافة رابط بث مباشر",
+        confirmLabel = "تشغيل وإضافة",
+        onConfirm = {
+            if (url.isNotBlank()) {
+                onAdd(title, desc, url.trim(), selectedType)
+                onDismiss()
             }
         },
-        text = {
+        onDismiss = onDismiss,
+        confirmColor = MaterialTheme.colorScheme.primary,
+        isConfirmEnabled = url.isNotBlank(),
+        confirmTestTag = "submit_stream_button",
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -386,25 +377,6 @@ fun AddStreamDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (url.isNotBlank()) {
-                        onAdd(title, desc, url.trim(), selectedType)
-                        onDismiss()
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("submit_stream_button")
-            ) {
-                Text("تشغيل وإضافة", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
@@ -924,17 +896,36 @@ fun SelectPlaylistDialog(
  * تجاوزه بلون آخر عند الحاجة، وزر «إلغاء» للإغلاق.
  * المتصل وحده يقرر النصوص وما يحدث عند التأكيد — الحوار
  * لا يعرف أي إجراء، فيبقى صالحاً لأي تأكيد قادم.
+ *
+ * v1.0.16 (البند 243) — حارس المرة الواحدة: نقرة مزدوجة
+ * سريعة على زر التأكيد تنفّذ `onConfirm` مرة واحدة فقط
+ * (`OneShotGuard` المنطق، وحالة `confirmed` للشكل المعطَّل
+ * الظاهر — فالنقرة الثانية تبدو متجاهَلة لا متأخرة فقط).
+ * والمزلاج منطق متزامن: حتى قبل إعادة التركيب تمنع النقرة
+ * الثانية، لأن `tryAcquire()` نفسه يفشل فوراً.
+ *
+ * v1.0.16 — فتحة `content` الاختيارية: تحل محل نص `text`
+ * عندما يحتاج الحوار حقل إدخال (حفظ/إنشاء/إضافة)؛ `text`
+ * يبقى للمتصلين الأربعة الحاليين. و`isConfirmEnabled`:
+ * فحص الفراغ (اسم فارغ/رابط فارغ) يسبق الحارس — زر معطَّل
+ * لا يستهلك المزلاج أبداً، فيبقى «حفظ» يعمل بعد أول نقرة
+ * باسم فارغ.
  */
 @Composable
 fun ConfirmActionDialog(
     title: String,
-    text: String,
+    text: String = "",
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     dismissLabel: String = "إلغاء",
-    confirmColor: Color? = null
+    confirmColor: Color? = null,
+    content: @Composable (() -> Unit)? = null,
+    isConfirmEnabled: Boolean = true,
+    confirmTestTag: String? = null
 ) {
+    val guard = remember { OneShotGuard() }
+    var confirmed by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -947,13 +938,30 @@ fun ConfirmActionDialog(
             )
         },
         text = {
-            Text(
-                text = text,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (content != null) {
+                content()
+            } else {
+                Text(
+                    text = text,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(
+                enabled = isConfirmEnabled && !confirmed,
+                onClick = {
+                    if (guard.tryAcquire()) {
+                        confirmed = true
+                        onConfirm()
+                    }
+                },
+                modifier = if (confirmTestTag != null) {
+                    Modifier.testTag(confirmTestTag)
+                } else {
+                    Modifier
+                }
+            ) {
                 Text(confirmLabel, color = confirmColor ?: MaterialTheme.colorScheme.error)
             }
         },
@@ -1008,9 +1016,15 @@ fun MediaArtworkThumb(
                 modifier = Modifier.fillMaxSize().then(artworkModifier)
             )
         } else {
+            // v1.0.16 (N2): فرع الاحتياط يمرّر وصف المتصل
+            // (عنوان المقطع) بدل null — فيُعلَن العنوان لـ
+            // TalkBack عندما لا يوجد غلاف. المتصلون الذين
+            // يمرّرون null أصلاً (المشغّل المصغّر، صفوف تفاصيل
+            // القائمة والطابور) يبقون null قصداً: العنوان نص
+            // مجاور يُقرأ وحده، فتمريره هنا ازدواج إعلان.
             Icon(
                 imageVector = fallbackIcon,
-                contentDescription = null,
+                contentDescription = contentDescription,
                 tint = iconTint,
                 modifier = Modifier.size(iconSize)
             )
