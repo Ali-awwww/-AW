@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -330,6 +332,25 @@ data class PendingMeteredDownload(
     val totalBytes: Long
 )
 
+/**
+ * v1.0.17 (253) — حالة تمريرة «جلب الأغلفة المفقودة»
+ * اليدوية: `Done(fetched, examined, remaining)` — كم غلافاً
+ * جُلب، وكم عنصراً فُحص، وكم مرشحاً بقي فوق الحدّ (0 عادةً).
+ */
+sealed interface ArtworkFetchState {
+    data object Idle : ArtworkFetchState
+    data object Running : ArtworkFetchState
+    data class Done(val fetched: Int, val examined: Int, val remaining: Int) : ArtworkFetchState
+}
+
+/**
+ * v1.0.17 (253) — الحد الأقصى لمرشحي تمريرة جلب الأغلفة
+ * المفقودة في التشغيل الواحد: التمريرة يدوية ومحدودة
+ * بالتصميم (لا فتح 10,000 ملف)؛ مكتبة أكبر تحتاج نقرة
+ * ثانية، ونص النتيجة يقول كم بقي.
+ */
+const val MAX_MISSING_ARTWORK_FETCH_ITEMS = 500
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -354,6 +375,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _playbackHistory = MutableStateFlow<List<PlaybackHistoryEntry>>(emptyList())
     val playbackHistory: StateFlow<List<PlaybackHistoryEntry>> = _playbackHistory.asStateFlow()
+
+    /**
+     * v1.0.17 (253/254) — حالة تمريرة «جلب الأغلفة المفقودة»
+     * وعدد ملفات «مسح ذاكرة الغلاف»: يقرأهما قسم «ذاكرة الغلاف»
+     * في الإعدادات لعرض النتيجة. `artworkCacheClearedCount`
+     * null تعني «لم يُشغَّل المسح في هذه الجلسة».
+     */
+    private val _artworkFetchState = MutableStateFlow<ArtworkFetchState>(ArtworkFetchState.Idle)
+    val artworkFetchState: StateFlow<ArtworkFetchState> = _artworkFetchState.asStateFlow()
+
+    private val _artworkCacheClearedCount = MutableStateFlow<Int?>(null)
+    val artworkCacheClearedCount: StateFlow<Int?> = _artworkCacheClearedCount.asStateFlow()
 
     private val _selectedVideo = MutableStateFlow<MediaItemData?>(null)
     val selectedVideo: StateFlow<MediaItemData?> = _selectedVideo.asStateFlow()
@@ -985,6 +1018,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /**
+     * v1.0.17 (515/A2) — حدّ تزامن توليد المصغّرات: تمرير
+     * سريع عبر 100 فيديو كان يطلق 100 كوروتين IO متزامناً
+     * (loadThumbnail + فكّ + ضغط JPEG لكل بطاقة). ثلاث
+     * رخص فقط؛ التحديث على Main وإزالة الطيران خارج الرخصة
+     * (رخصة لا تُحمَل عبر تبديل خيوط أبداً).
+     */
+    private val thumbnailSemaphore = Semaphore(3)
+
+    /**
      * v1.0.16 (P2 الشريحة 2) — يضمن مصغّراً حقيقياً لفيديو
      * بلا غلاف: لا شيء إلا `mediaType == VIDEO` و`artworkUri`
      * فارغ وعنصر ليس قيد توليد (الدرز النقي
@@ -998,7 +1040,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun ensureVideoThumbnail(item: MediaItemData) {
         val shouldStart = synchronized(thumbnailInFlight) {
-            if (shouldStartThumbnailGeneration(thumbnailInFlight, item.id, item.mediaType, item.artworkUri)) {
+            // v1.0.17 (514/A1): «رابط غير فارغ لكن ملفه مفقود»
+            // يُعامل كفارغ — الإخلاء لا يترك `artworkUri`
+            // معلّقاً بلا إعادة توليد.
+            if (shouldStartThumbnailGeneration(
+                    thumbnailInFlight, item.id, item.mediaType, item.artworkUri,
+                    artworkFileMissing = artworkCacheFileMissing(item.artworkUri)
+                )
+            ) {
                 thumbnailInFlight.add(item.id)
                 true
             } else {
@@ -1008,18 +1057,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (!shouldStart) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val bitmap = generateVideoThumbnail(
-                    getApplication<Application>(),
-                    Uri.parse(item.mediaUri)
-                )
-                val artUri = bitmap?.let {
-                    writeArtworkBitmap(
+                // v1.0.17 (515/A2): التوليد + الكتابة تحت رخصة
+                // السيمافور (3)؛ التحديث على Main خارجها.
+                val artUri = thumbnailSemaphore.withPermit {
+                    val bitmap = generateVideoThumbnail(
                         getApplication<Application>(),
-                        ArtworkKind.VIDEO_THUMB,
-                        item.id,
-                        it,
-                        640
+                        Uri.parse(item.mediaUri)
                     )
+                    bitmap?.let {
+                        writeArtworkBitmap(
+                            getApplication<Application>(),
+                            ArtworkKind.VIDEO_THUMB,
+                            item.id,
+                            it,
+                            640
+                        )
+                    }
                 }
                 if (artUri != null) {
                     // التحديث على Main؛ حذف اليتيم (إن وُجد) يبقى
@@ -1051,8 +1104,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * + ملف التنزيلات) ويحفظ القوائم المتغيرة. يُستدعى على
      * Main فقط. يعيد true إن وُجد العنصر في مكان واحد على
      * الأقل.
+     *
+     * v1.0.17 (NB-5/O4): الدالة `suspend` الآن — قراءة ملف
+     * التنزيلات وكتابته (JSON) تجريان على `Dispatchers.IO`
+     * لا على Main؛ تحديثات القوائم وحفظها تبقى على خيط
+     * الاستدعاء (Main) كما كانت.
      */
-    private fun updateItemArtwork(itemId: String, artworkUri: String): Boolean {
+    private suspend fun updateItemArtwork(itemId: String, artworkUri: String): Boolean {
         var found = false
         val newVideos = _allVideos.value.map {
             if (it.id == itemId) {
@@ -1086,14 +1144,175 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _playlists.value = newPlaylists
             persistPlaylists()
         }
-        val savedList = storage.loadDownloadedMedia()
+        val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
         if (savedList.any { it.id == itemId }) {
             found = true
-            storage.saveDownloadedMedia(savedList.map {
+            val updated = savedList.map {
                 if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
-            })
+            }
+            withContext(Dispatchers.IO) { storage.saveDownloadedMedia(updated) }
         }
         return found
+    }
+
+    /**
+     * v1.0.17 (253/254) — تحديث دفعي لـ `artworkUri`:
+     * الخريطة نفسها مطبَّقة على كل مكان يعيش فيه كل عنصر
+     * (قائمتا المكتبة + قوائم التشغيل + ملف التنزيلات)، مع
+     * حفظ واحد لكل قائمة متغيرة — لا إعادة كتابة جدول كامل
+     * لكل عنصر (تمريرة الجلب قد تحمل 500 عنصر، والمسح يمسح
+     * المكتبة كلها). قراءة/كتابة ملف التنزيلات على IO كما في
+     * `updateItemArtwork`؛ تحديثات القوائم على خيط الاستدعاء
+     * (Main). يعيد true إن وُجد عنصر واحد على الأقل.
+     */
+    private suspend fun applyArtworkUpdates(updates: Map<String, String>): Boolean {
+        if (updates.isEmpty()) return false
+        var found = false
+        val newVideos = _allVideos.value.map {
+            val uri = updates[it.id]
+            if (uri != null) {
+                found = true
+                it.copy(artworkUri = uri)
+            } else it
+        }
+        if (newVideos != _allVideos.value) {
+            _allVideos.value = newVideos
+            persistVideos()
+        }
+        val newAudios = _allAudios.value.map {
+            val uri = updates[it.id]
+            if (uri != null) {
+                found = true
+                it.copy(artworkUri = uri)
+            } else it
+        }
+        if (newAudios != _allAudios.value) {
+            _allAudios.value = newAudios
+            persistAudios()
+        }
+        val newPlaylists = _playlists.value.map { pl ->
+            if (pl.items.any { it.id in updates }) {
+                found = true
+                pl.copy(items = pl.items.map {
+                    val uri = updates[it.id]
+                    if (uri != null) it.copy(artworkUri = uri) else it
+                })
+            } else pl
+        }
+        if (newPlaylists != _playlists.value) {
+            _playlists.value = newPlaylists
+            persistPlaylists()
+        }
+        val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
+        if (savedList.any { it.id in updates }) {
+            found = true
+            val updated = savedList.map {
+                val uri = updates[it.id]
+                if (uri != null) it.copy(artworkUri = uri) else it
+            }
+            withContext(Dispatchers.IO) { storage.saveDownloadedMedia(updated) }
+        }
+        return found
+    }
+
+    /**
+     * v1.0.17 (253) — تمريرة خلفية محدودة يدوية: «جلب
+     * الأغلفة المفقودة». صوت ممسوح غلافه مضمّن فقط (بلا
+     * معرّف ألبوم) يبقى بالنوتة بعد المسح — المسح لا يفتح
+     * الملفات أبداً بالتصميم، فهذه التمريرة تفتحها (ملف
+     * واحد لكل عنصر، على IO) لمن يطلبها صراحةً من الإعدادات.
+     *
+     * - المرشحون: صوت محلي بلا غلاف، أو بملف غلاف مفقود
+     *   (§3.1 — أُخلي أو مُسح)، من المكتبة ومن قوائم
+     *   التشغيل فقط، بلا تكرار، وبحدّ
+     *   `MAX_MISSING_ARTWORK_FETCH_ITEMS` لكل تشغيل.
+     * - البث مستثناة صراحةً (`isLocal`): لا ملف محلي
+     *   يُفتح لها.
+     * - السلسلة نفسها `cacheAudioArtwork` (مضمّن ثم
+     *   folder.jpg/cover.jpg مجاور)؛ النتائج تُطبَّق دفعة
+     *   واحدة عبر `applyArtworkUpdates` (حفظ واحد لكل
+     *   قائمة، لا إعادة كتابة لكل عنصر).
+     * - لا تشغيل تلقائي أبداً: لا عند المسح ولا عند بدء
+     *   التطبيق — زر يدوي في الإعدادات فقط.
+     */
+    fun fetchMissingArtwork(context: Context) {
+        if (_artworkFetchState.value == ArtworkFetchState.Running) return
+        _artworkFetchState.value = ArtworkFetchState.Running
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val byId = mutableMapOf<String, MediaItemData>()
+                (_allAudios.value + _playlists.value.flatMap { it.items })
+                    .filter { it.mediaType == MediaType.AUDIO && it.isLocal }
+                    .forEach { byId[it.id] = it }
+                val candidates = byId.values.filter {
+                    it.artworkUri.isBlank() || artworkCacheFileMissing(it.artworkUri)
+                }
+                val batch = candidates.take(MAX_MISSING_ARTWORK_FETCH_ITEMS)
+                val remaining = (candidates.size - batch.size).coerceAtLeast(0)
+                val updates = mutableMapOf<String, String>()
+                for (item in batch) {
+                    val artUri = try {
+                        cacheAudioArtwork(
+                            context,
+                            item.id,
+                            extractImportMetadata(context, Uri.parse(item.mediaUri)),
+                            item.mediaUri
+                        )
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (artUri.isNotBlank()) updates[item.id] = artUri
+                }
+                withContext(Dispatchers.Main) {
+                    applyArtworkUpdates(updates)
+                    _artworkFetchState.value = ArtworkFetchState.Done(
+                        fetched = updates.size,
+                        examined = batch.size,
+                        remaining = remaining
+                    )
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    _artworkFetchState.value = ArtworkFetchState.Idle
+                }
+            }
+        }
+    }
+
+    /**
+     * v1.0.17 (254) — «مسح ذاكرة الغلاف»: يحذف ملفات
+     * `<cacheDir>/artwork/` فقط (العدد يُنشر في
+     * `artworkCacheClearedCount`)، ويمسح `artworkUri` لكل
+     * عنصر كان رابطه ملف ذاكرة لنا — دفعة واحدة عبر
+     * `applyArtworkUpdates`. روابط غلاف الألبوم من MediaStore
+     * (`content://…/albumart/…`) ليست ملفات ذاكرة فلا تُمس
+     * أبداً؛ قوائم التشغيل والسجل والمكتبة نفسها لا تُمس —
+     * خطأ VLC «Clear media library» الذي يحذف القوائم أيضاً
+     * هو ما يتجنبه هذا الإجراء بالضبط.
+     *
+     * بعد المسح: مصغّرات الفيديو تُعاد توليدها كسولاً عند
+     * العرض (514/A1 + المحفّز المعاد تقييده)، وأغلفة الصوت
+     * تعود عبر «جلب الأغلفة المفقودة» (§253) أو إعادة
+     * الاستيراد.
+     */
+    fun clearArtworkCache(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = clearArtworkCacheFiles(context)
+            val updates = mutableMapOf<String, String>()
+            val allItems = _allAudios.value + _allVideos.value +
+                _playlists.value.flatMap { it.items }
+            for (item in allItems) {
+                if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
+            }
+            val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
+            for (item in savedList) {
+                if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
+            }
+            withContext(Dispatchers.Main) {
+                applyArtworkUpdates(updates)
+                _artworkCacheClearedCount.value = deleted
+            }
+        }
     }
 
     fun importLocalMedia(uri: Uri, context: Context, isVideo: Boolean) {
@@ -1128,11 +1347,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
             // المضمّنة تُكتب باسمه في ذاكرة الغلاف (صوت فقط —
             // الفيديو يغطيه المصغّر الكسول/الحماسي أدناه).
+            // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+            // `cacheAudioArtwork` — مضمّن، ثم folder.jpg /
+            // cover.jpg مجاور، ثم "".
             val itemId = UUID.randomUUID().toString()
             val artworkUri = if (!isVideo) {
-                metadata?.embeddedPicture?.let {
-                    writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
-                } ?: ""
+                cacheAudioArtwork(context, itemId, metadata, uri.toString())
             } else {
                 ""
             }
@@ -1225,11 +1445,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // تكتب فوق ملف الغلاف نفسه فتحدَّث الصورة عند
                 // إعادة الوسم؛ صوت فقط، والفيديو يغطيه المصغّر
                 // الحماسي بعد إنشاء القائمة.
+                // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+                // `cacheAudioArtwork` (مضمّن ثم مجاور).
                 val itemId = "tree_${fileUri.toString().hashCode()}"
                 val artworkUri = if (type != MediaType.VIDEO) {
-                    metadata?.embeddedPicture?.let {
-                        writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
-                    } ?: ""
+                    cacheAudioArtwork(context, itemId, metadata, fileUri.toString())
                 } else {
                     ""
                 }
@@ -1363,14 +1583,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // بعد كل مسح — على IO هنا قبل الدمج؛ المعرّفات
                 // الحية = المكتبة الحالية + عناصر المسح الجديدة +
                 // عناصر قوائم التشغيل (مجلدات/ملفات — تعيش فيها
-                // فقط) + ملف التنزيلات.
-                val liveArtworkIds = (
-                    _allAudios.value.map { it.id } +
-                        _allVideos.value.map { it.id } +
-                        outcome.items.map { it.id } +
-                        _playlists.value.flatMap { pl -> pl.items.map { it.id } } +
-                        storage.loadDownloadedMedia().map { it.id }
-                    ).toSet()
+                // فقط) + ملف التنزيلات + عناصر سجل التشغيل
+                // (v1.0.17، 519/A6 — الدرز النقي
+                // `collectLiveArtworkIds`).
+                val liveArtworkIds = collectLiveArtworkIds(
+                    libraryAudioIds = _allAudios.value.map { it.id },
+                    libraryVideoIds = _allVideos.value.map { it.id },
+                    scannedIds = outcome.items.map { it.id },
+                    playlistItemIds = _playlists.value.flatMap { pl -> pl.items.map { it.id } },
+                    downloadedIds = storage.loadDownloadedMedia().map { it.id },
+                    historyIds = _playbackHistory.value.map { it.item.id }
+                )
                 sweepStaleArtworkFiles(getApplication<Application>(), liveArtworkIds)
                 withContext(Dispatchers.Main) {
                     // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
@@ -1469,11 +1692,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
                 // المضمّنة تُكتب باسمه (صوت فقط — الفيديو يغطيه
                 // المصغّر الحماسي بعد إنشاء القائمة).
+                // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+                // `cacheAudioArtwork` (مضمّن ثم مجاور).
                 val itemId = UUID.randomUUID().toString()
                 val artworkUri = if (!isVideo) {
-                    metadata?.embeddedPicture?.let {
-                        writeArtworkBytes(context, ArtworkKind.EMBEDDED, itemId, it, 512)
-                    } ?: ""
+                    cacheAudioArtwork(context, itemId, metadata, uri.toString())
                 } else {
                     ""
                 }
@@ -2146,17 +2369,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             ensureVideoThumbnail(newItem)
         } else {
             viewModelScope.launch(Dispatchers.IO) {
-                val artUri = extractImportMetadata(
-                    getApplication<Application>(), Uri.parse(savedUri)
-                )?.embeddedPicture?.let {
-                    writeArtworkBytes(
-                        getApplication<Application>(),
-                        ArtworkKind.EMBEDDED, mediaId, it, 512
-                    )
-                }
-                if (artUri != null) {
-                    withContext(Dispatchers.Main) {
+                // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+                // `cacheAudioArtwork` (مضمّن ثم مجاور).
+                val artUri = cacheAudioArtwork(
+                    getApplication<Application>(),
+                    mediaId,
+                    extractImportMetadata(
+                        getApplication<Application>(), Uri.parse(savedUri)
+                    ),
+                    savedUri
+                )
+                if (artUri.isNotBlank()) {
+                    // v1.0.17 (NB-2): مرآة مسار الفيديو — إن
+                    // لم يعد العنصر موجوداً عند انتهاء الكتابة
+                    // يُحذف الملف اليتيم ولا يبقى بلا صاحب حتى
+                    // الكنس/الإخلاء.
+                    val found = withContext(Dispatchers.Main) {
                         updateItemArtwork(mediaId, artUri)
+                    }
+                    if (!found) {
+                        deleteArtworkFile(
+                            getApplication<Application>(),
+                            ArtworkKind.EMBEDDED,
+                            mediaId
+                        )
                     }
                 }
             }
