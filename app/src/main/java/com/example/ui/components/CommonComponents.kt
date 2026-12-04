@@ -903,3 +903,56 @@ fun SelectPlaylistDialog(
         }
     )
 }
+
+/**
+ * v1.0.14 (212/213/214) — حوار التأكيد الواحد المشترك لكل
+ * إجراء مدمّر في التطبيق، بدل نسخ AlertDialog نفسه في كل
+ * شاشة (معيار الجودة: الحوار المكرر يُدمج في مكان واحد).
+ *
+ * الشكل هو نمط حوار تأكيد الإزالة من v1.0.12 (البند 183)
+ * وحوار حذف التنزيل (البند 130) حرفياً: الخلفية
+ * surfaceContainerHigh، الزوايا 20dp، العنوان titleLarge،
+ * وزر التأكيد بلون الخطأ افتراضاً (إجراء مدمّر) مع إمكان
+ * تجاوزه بلون آخر عند الحاجة، وزر «إلغاء» للإغلاق.
+ * المتصل وحده يقرر النصوص وما يحدث عند التأكيد — الحوار
+ * لا يعرف أي إجراء، فيبقى صالحاً لأي تأكيد قادم.
+ */
+@Composable
+fun ConfirmActionDialog(
+    title: String,
+    text: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissLabel: String = "إلغاء",
+    confirmColor: Color? = null
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Text(
+                text = text,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(confirmLabel, color = confirmColor ?: MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(dismissLabel)
+            }
+        }
+    )
+}
