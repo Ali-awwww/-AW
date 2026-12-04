@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -288,9 +289,10 @@ fun AddStreamDialog(
     // v1.0.16 (البند 243): هجرة إلى الحوار المشترك — الحقول
     // نفسها في فتحة `content`، والتأكيد بحارس المرة الواحدة.
     // فحص الرابط الفارغ يسبق الحارس (`isConfirmEnabled`) فلا
-    // تستهلك نقرة برابط فارغ المزلاج. عنوان الحوار نص وحده
-    // في النمط المشترك (أيقونة الرابط الصغيرة في العنوان
-    // القديم لا يحملها الحوار المشترك — تغيير شكلي مقصود).
+    // تستهلك نقرة برابط فارغ المزلاج.
+    // v1.0.17 (O7): أيقونة الرابط في العنوان عادت —
+    // `titleLeadingIcon` في الحوار المشترك يرسم صف العنوان
+    // القديم حرفياً (دائرة 38dp + Link 20dp).
     ConfirmActionDialog(
         title = "إضافة رابط بث مباشر",
         confirmLabel = "تشغيل وإضافة",
@@ -304,6 +306,7 @@ fun AddStreamDialog(
         confirmColor = MaterialTheme.colorScheme.primary,
         isConfirmEnabled = url.isNotBlank(),
         confirmTestTag = "submit_stream_button",
+        titleLeadingIcon = Icons.Default.Link,
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
@@ -922,7 +925,13 @@ fun ConfirmActionDialog(
     confirmColor: Color? = null,
     content: @Composable (() -> Unit)? = null,
     isConfirmEnabled: Boolean = true,
-    confirmTestTag: String? = null
+    confirmTestTag: String? = null,
+    // v1.0.17 (O7): استعادة تفصيلتي الحوارات المهاجرة —
+    // أيقونة بادئة في العنوان (رابط البث) ونمط عنوان أصغر
+    // (حفظ الطابور). الافتراضيان يحفظان كل المتصلين الآخرين
+    // كما هم (عنوان نص وحده بـ titleLarge).
+    titleLeadingIcon: ImageVector? = null,
+    titleStyle: TextStyle = MaterialTheme.typography.titleLarge
 ) {
     val guard = remember { OneShotGuard() }
     var confirmed by remember { mutableStateOf(false) }
@@ -931,11 +940,40 @@ fun ConfirmActionDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(20.dp),
         title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            if (titleLeadingIcon != null) {
+                // v1.0.17 (O7): صف العنوان القديم لحوار البث
+                // حرفياً — دائرة 38dp بأيقونة Link 20dp ثم
+                // العنوان؛ كان في `AddStreamDialog` قبل هجرة
+                // v1.0.16 إلى الحوار المشترك.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = titleLeadingIcon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = title,
+                        style = titleStyle,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            } else {
+                Text(
+                    text = title,
+                    style = titleStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         },
         text = {
             if (content != null) {
@@ -952,8 +990,23 @@ fun ConfirmActionDialog(
                 enabled = isConfirmEnabled && !confirmed,
                 onClick = {
                     if (guard.tryAcquire()) {
-                        confirmed = true
-                        onConfirm()
+                        // v1.0.17 (518/A5): `confirmed` تُضبط بعد
+                        // نجاح `onConfirm` فقط — لا قبله. إن رمى
+                        // `onConfirm` استثناءً يُعاد ضبط المزلاج
+                        // فيبقى الزر مفعَّلاً للمحاولة من جديد،
+                        // بدل حوار مفتوح بزر تأكيد ميت نهائياً.
+                        // (إرجاع مبكر بلا فعل داخل `onConfirm`
+                        // ما زال يضبط `confirmed` — لكنه غير
+                        // قابل للوصول عبر الزر: `isConfirmEnabled`
+                        // يعطّله والاسم/الرابط فارغ، وكل
+                        // `onConfirm` يعيد الفحص نفسه دفاعاً
+                        // إضافياً.)
+                        try {
+                            onConfirm()
+                            confirmed = true
+                        } catch (_: Exception) {
+                            guard.reset()
+                        }
                     }
                 },
                 modifier = if (confirmTestTag != null) {
