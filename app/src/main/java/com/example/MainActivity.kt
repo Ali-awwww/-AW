@@ -950,7 +950,7 @@ fun MainAppContent(
                                         onOpenBackgroundShield = { showBackgroundShieldDialog = true },
                                         headerNotice = topNoticeBanner
                                     )
-                                    AppTab.SETTINGS -> SettingsScreen(headerNotice = topNoticeBanner)
+                                    AppTab.SETTINGS -> SettingsScreen(viewModel = viewModel, headerNotice = topNoticeBanner)
                                 }
                             }
 
