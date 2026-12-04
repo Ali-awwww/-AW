@@ -47,14 +47,33 @@ object SleepTimerManager {
 
     private var countdownScope: CoroutineScope? = null
 
-    /** افتراضياً: أوقف التشغيل وأعد الصوت كاملاً عبر PlaybackManager مباشرةً. */
-    private var onExpire: () -> Unit = {
-        PlaybackManager.getPlayer()?.pause()
-        PlaybackManager.setVolume(1.0f)
-    }
+    /** افتراضياً: أوقف التشغيل وأعد الصوت المحفوظ قبل التلاشي عبر PlaybackManager مباشرةً. */
+    private var onExpire: () -> Unit = { defaultOnExpire() }
 
     /** افتراضياً: خفض الصوت عبر PlaybackManager مباشرةً. */
     private var onFadeVolume: (Float) -> Unit = { PlaybackManager.setVolume(it) }
+
+    /** افتراضياً: مستوى الصوت الحالي عبر PlaybackManager مباشرةً. */
+    private var getCurrentVolume: () -> Float = { PlaybackManager.getVolume() }
+
+    /**
+     * البند 155 — مستوى الصوت كما كان قبل بدء التلاشي، يُلتقط عند
+     * أول خطوة تلاشي ويُعاد هو (لا 1.0f) عند الإلغاء أو التمديد أو
+     * انتهاء المؤقّت. null تعني لم يبدأ أي تلاشي بعد.
+     */
+    private var volumeBeforeFade: Float? = null
+
+    /** يعيد مستوى الصوت المحفوظ قبل التلاشي إن وُجد، ثم ينساه. */
+    private fun restoreSavedVolume() {
+        volumeBeforeFade?.let { onFadeVolume(it) }
+        volumeBeforeFade = null
+    }
+
+    /** مسار انتهاء المؤقّت الافتراضي: أوقف التشغيل وأعد الصوت المحفوظ. */
+    private fun defaultOnExpire() {
+        PlaybackManager.getPlayer()?.pause()
+        restoreSavedVolume()
+    }
 
     private var timerJob: Job? = null
 
@@ -62,15 +81,19 @@ object SleepTimerManager {
      * تربط المؤقّت بخدمة التشغيل. تستدعيها PlaybackService في onCreate،
      * وتفكّ الربط في onDestroy عبر detach(). الردّان اختياريان: إن لم
      * يُمرَّرا بقي الردّان الافتراضيان (PlaybackManager مباشرةً).
+     * وقارئ الصوت اختياري كذلك — يُحقن في الاختبارات ليبقى المؤقّت
+     * خالصاً من المشغّل الحقيقي.
      */
     fun attach(
         scope: CoroutineScope,
         onExpire: (() -> Unit)? = null,
-        onFadeVolume: ((Float) -> Unit)? = null
+        onFadeVolume: ((Float) -> Unit)? = null,
+        getCurrentVolume: (() -> Float)? = null
     ) {
         countdownScope = scope
         if (onExpire != null) this.onExpire = onExpire
         if (onFadeVolume != null) this.onFadeVolume = onFadeVolume
+        if (getCurrentVolume != null) this.getCurrentVolume = getCurrentVolume
     }
 
     /**
@@ -79,11 +102,10 @@ object SleepTimerManager {
      */
     fun detach() {
         countdownScope = null
-        onExpire = {
-            PlaybackManager.getPlayer()?.pause()
-            PlaybackManager.setVolume(1.0f)
-        }
+        onExpire = { defaultOnExpire() }
         onFadeVolume = { PlaybackManager.setVolume(it) }
+        getCurrentVolume = { PlaybackManager.getVolume() }
+        volumeBeforeFade = null
         timerJob?.cancel()
         timerJob = null
         _mode.value = SleepTimerMode.OFF
@@ -103,11 +125,20 @@ object SleepTimerManager {
                 delay(1000)
                 _remainingSeconds.value -= 1
                 if (_fadeOutEnabled.value && _remainingSeconds.value in 1..20) {
-                    onFadeVolume(_remainingSeconds.value / 20f)
+                    // البند 155: أول خطوة تلاشي تلتقط مستوى الصوت الحالي
+                    // قبل أن يمسّه التلاشي، ثم يتدرّج التلاشي من ذلك
+                    // المستوى نفسه (لا من 1.0f — فمستخدم على 50% كان
+                    // يقفز صوته إلى 100% عند أول خطوة).
+                    if (volumeBeforeFade == null) {
+                        volumeBeforeFade = getCurrentVolume()
+                    }
+                    val base = volumeBeforeFade ?: 1.0f
+                    onFadeVolume((base * _remainingSeconds.value / 20f).coerceIn(0f, 1f))
                 }
             }
-            // انتهى الوقت: أوقف التشغيل وأعد الصوت كاملاً ثم صفّر الحالة.
+            // انتهى الوقت: أوقف التشغيل وأعد الصوت المحفوظ ثم صفّر الحالة.
             onExpire()
+            volumeBeforeFade = null
             _mode.value = SleepTimerMode.OFF
             _remainingSeconds.value = 0
         }
@@ -120,20 +151,24 @@ object SleepTimerManager {
         _remainingSeconds.value = 0
     }
 
-    /** يلغي أي مؤقّت ويعيد الصوت كاملاً ويصفّر الحالة. */
+    /** يلغي أي مؤقّت ويعيد الصوت المحفوظ قبل التلاشي ويصفّر الحالة. */
     fun cancel() {
         timerJob?.cancel()
         timerJob = null
-        onFadeVolume(1.0f)
+        // البند 155: يُعاد المستوى المحفوظ فقط؛ إن لم يبدأ أي تلاشي
+        // لم يُمسّ الصوت أصلاً فلا قفزة إلى 1.0f عند الإلغاء.
+        restoreSavedVolume()
         _mode.value = SleepTimerMode.OFF
         _remainingSeconds.value = 0
     }
 
-    /** يضيف 5 دقائق لمؤقّت مدة جارٍ فقط، ويعيد الصوت كاملاً. */
+    /** يضيف 5 دقائق لمؤقّت مدة جارٍ فقط، ويعيد الصوت المحفوظ قبل التلاشي. */
     fun addFiveMinutes() {
         if (_mode.value == SleepTimerMode.DURATION) {
             _remainingSeconds.value += 300
-            onFadeVolume(1.0f)
+            // البند 155: التمديد يخرج من نافذة التلاشي فيُعاد المستوى
+            // المحفوظ، ويُلتقط من جديد عند دخول التلاشي التالي.
+            restoreSavedVolume()
         }
     }
 
