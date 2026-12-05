@@ -118,6 +118,9 @@ fun scanMediaStore(
         MediaStore.MediaColumns.DISPLAY_NAME,
         // v1.0.15 (P2 الشريحة 1): معرّف الألبوم لرابط الغلاف.
         MediaStore.Audio.Media.ALBUM_ID,
+        // v1.0.20 (557): عمود TRACK — يرقّم القرص والمقطع
+        // معاً (انظر decodeMediaStoreTrack)؛ صوت فقط.
+        MediaStore.Audio.Media.TRACK,
         // v1.0.18 (527): المسار النسبي لمطابقة المجلدات
         // المستبعَدة (لا عمود DATA — غالباً null في API 29+).
         MediaStore.MediaColumns.RELATIVE_PATH
@@ -176,6 +179,9 @@ fun scanMediaStore(
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val musicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
                 val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                // v1.0.20 (557): عمود TRACK بحارس — إن غاب
+                // (فيديو، أو مزود قديم) يبقى 0 فلا رقم مقطع.
+                val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 // v1.0.18 (527): عمود RELATIVE_PATH بحارس —
                 // إن غاب (مزود قديم) يبقى null فلا يطابق مجلداً.
                 val relativePathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
@@ -206,6 +212,11 @@ fun scanMediaStore(
                             // إن غاب العمود (فيديو) أو كان 0/سالباً فلا
                             // ألبوم، فيبقى null وينطبق احتياط الأيقونة.
                             albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L } else null,
+                            // v1.0.20 (557): TRACK بحارس — إن غاب
+                            // العمود (فيديو) أو كان 0/سالباً فلا
+                            // رقم، فيبقى 0 ويفكّه toMediaItem إلى
+                            // (قرص 0، مقطع 0) — مجهول لا مخترَع.
+                            track = if (trackCol >= 0) cursor.getInt(trackCol).coerceAtLeast(0) else 0,
                             // v1.0.18 (527): RELATIVE_PATH بحارس.
                             relativePath = if (relativePathCol >= 0) cursor.getString(relativePathCol) else null
                         )
@@ -270,4 +281,87 @@ fun scanMediaStore(
         dataPaths = dataPaths,
         excludedItemIds = excludedItemIds
     )
+}
+
+/**
+ * v1.0.20 (L1) — رابط MediaStore لملف بمساره المطلق:
+ * استعلام عمود DATA (`DATA = ?`)، صوتاً ثم فيديو،
+ * ويعيد رابط المحتوى ([contentUriFor]) أو null إن لم
+ * يُعثر عليه. الغرض: ملف ممسوح أصلاً (رابط
+ * `content://media/...`) يعاد استيراده عبر منتقي
+ * الملفات برابط SAF — رابط SAF لا يطابق رابط المسح،
+ * فهذا الاستعلام يربطهما قبل بحث إعادة الاستيراد
+ * ([findSingleFileReimportTarget]).
+ *
+ * حدّ صادق: عمود DATA مقيّد منذ API 29 وقد يعيد
+ * الاستعلام لا شيء على أجهزة حديثة — عندها يعيد null
+ * ويبقى سلوك F1 القديم (لا تدهور). يحتاج اختبار هاتف
+ * عليّ لإثباته على جهازه.
+ */
+fun findMediaStoreUriForPath(context: Context, filePath: String): String? {
+    val path = filePath.trim()
+    if (path.isBlank()) return null
+    val resolver = context.contentResolver
+    val projection = arrayOf(MediaStore.MediaColumns._ID)
+    val selection = "${MediaStore.MediaColumns.DATA} = ?"
+    val args = arrayOf(path)
+    for ((collection, mediaType) in listOf(
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to MediaType.AUDIO,
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI to MediaType.VIDEO
+    )) {
+        try {
+            resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    if (col >= 0) {
+                        return contentUriFor(mediaType, cursor.getLong(col))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // استعلام واحد فاشل لا يُسقط المحاولة الأخرى.
+        }
+    }
+    return null
+}
+
+/**
+ * v1.0.20 (NB-2) — معرّفات MediaStore لكل عناصر مجلد
+ * بمساره النسبي (المجلد نفسه ومجلداته الفرعية):
+ * استعلام RELATIVE_PATH (مساواة أو بادئة `LIKE`)،
+ * صوتاً ثم فيديو. المسار يُطبَّع إلى صيغة MediaStore
+ * (`Music/Rock/` — بشرطة أخيرة)؛ محارف البدل `%` و `_`
+ * في اسم المجلد نفسه تُهرَّب. فارغ → قائمة فارغة بلا
+ * استعلام. يُستخدَم لإزالة عناصر المجلد المستبعَد من
+ * المكتبة فوراً ([MediaPlayerViewModel.excludeFolder])
+ * — بما فيها عناصر المسح التي لا مسار ملف لها.
+ */
+fun findMediaStoreItemIdsForRelativePath(context: Context, relativePath: String): List<Long> {
+    val normalized = relativePath.trim().replace('\\', '/').trim('/').takeIf { it.isNotBlank() }
+        ?: return emptyList()
+    val folder = "$normalized/"
+    val likeArg = folder.replace("%", "\\%").replace("_", "\\_") + "%"
+    val resolver = context.contentResolver
+    val projection = arrayOf(MediaStore.MediaColumns._ID)
+    val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
+    val selectionArgs = arrayOf(folder, likeArg)
+    val ids = mutableListOf<Long>()
+    for (collection in listOf(
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    )) {
+        try {
+            resolver.query(collection, projection, selection, selectionArgs, null)?.use { cursor ->
+                val col = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                if (col < 0) return@use
+                while (cursor.moveToNext()) {
+                    ids.add(cursor.getLong(col))
+                }
+            }
+        } catch (_: Exception) {
+            // استعلام واحد فاشل لا يُسقط الآخر.
+        }
+    }
+    return ids
 }

@@ -27,7 +27,12 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     // ("" / 0) — فقوائم التشغيل والسجل المحفوظان قبل
     // الترقية يُقرآن بلا فقدان.
     artist = optString("artist", ""),
-    addedAtMs = optLong("addedAtMs", 0L)
+    addedAtMs = optLong("addedAtMs", 0L),
+    // v1.0.20 (557): JSON قديم بلا هذه المفاتيح →
+    // الافتراضيات ("" / 0 / 0) — كالمفتاحين أعلاه.
+    album = optString("album", ""),
+    trackNumber = optLong("trackNumber", 0L).toInt(),
+    discNumber = optLong("discNumber", 0L).toInt()
 )
 
 internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
@@ -47,6 +52,11 @@ internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
     // فقدان، ويعبر ترحيل JSON→Room بهما.
     put("artist", artist)
     put("addedAtMs", addedAtMs)
+    // v1.0.20 (557): الحقول الثلاثة الجديدة في JSON —
+    // كالمفتاحين أعلاه.
+    put("album", album)
+    put("trackNumber", trackNumber)
+    put("discNumber", discNumber)
 }
 
 /**
@@ -206,7 +216,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     }
 
     companion object {
@@ -423,6 +433,9 @@ class LibraryPersistence(
         artistOrDesc = artistOrDesc,
         artist = artist,
         addedAtMs = addedAtMs,
+        album = album,
+        trackNumber = trackNumber,
+        discNumber = discNumber,
         mediaUri = mediaUri,
         artworkUri = artworkUri,
         durationMs = durationMs,
@@ -440,6 +453,9 @@ class LibraryPersistence(
         artistOrDesc = artistOrDesc,
         artist = artist,
         addedAtMs = addedAtMs,
+        album = album,
+        trackNumber = trackNumber,
+        discNumber = discNumber,
         mediaUri = mediaUri,
         artworkUri = artworkUri,
         durationMs = durationMs,

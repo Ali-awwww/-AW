@@ -19,7 +19,21 @@ data class ImportMetadata(
     val artist: String?,
     val album: String?,
     val durationMs: Long?,
-    val embeddedPicture: ByteArray? = null
+    val embeddedPicture: ByteArray? = null,
+    /**
+     * v1.0.20 (557) — رقم المقطع في ألبومه (من
+     * `METADATA_KEY_CD_TRACK_NUMBER`)؛ null = الوسم غائب
+     * (فيصير 0 = غير معروف عند بناء العنصر). قد يأتي
+     * «3/12» فيُحلَّل إلى 3 (انظر [parseTrackNumber]).
+     */
+    val trackNumber: Int? = null,
+    /**
+     * v1.0.20 (557) — رقم القرص (من
+     * `METADATA_KEY_DISC_NUMBER`)؛ null = الوسم غائب
+     * (فيصير 0 = غير معروف، لا 1 — انظر
+     * `MediaItemData.discNumber`).
+     */
+    val discNumber: Int? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -28,6 +42,8 @@ data class ImportMetadata(
             artist == other.artist &&
             album == other.album &&
             durationMs == other.durationMs &&
+            trackNumber == other.trackNumber &&
+            discNumber == other.discNumber &&
             (embeddedPicture contentEquals other.embeddedPicture)
     }
 
@@ -36,20 +52,41 @@ data class ImportMetadata(
         result = 31 * result + artist.hashCode()
         result = 31 * result + album.hashCode()
         result = 31 * result + durationMs.hashCode()
+        result = 31 * result + trackNumber.hashCode()
+        result = 31 * result + discNumber.hashCode()
         result = 31 * result + (embeddedPicture?.contentHashCode() ?: 0)
         return result
     }
 }
 
 /**
+ * v1.0.20 (557) — يحلّل رقم مقطع من وسم نصي: «3» → 3،
+ * و«3/12» (مقطع 3 من 12) → 3؛ فارغ أو غير رقمي أو ≤ 0
+ * → 0 = غير معروف. لا يرمي استثناءً أبداً.
+ */
+fun parseTrackNumber(raw: String?): Int =
+    raw?.substringBefore("/")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+
+/**
+ * v1.0.20 (557) — يحلّل رقم قرص من وسم نصي: «2» → 2،
+ * و«2/3» (قرص 2 من 3) → 2؛ فارغ أو غير رقمي أو ≤ 0
+ * → 0 = غير معروف (لا 1 — انظر `MediaItemData.discNumber`).
+ */
+fun parseDiscNumber(raw: String?): Int =
+    raw?.substringBefore("/")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+
+/**
  * v1.0.16 (P2 الشريحة 2) — قاعدة «لا شيء إطلاقاً» كدرز نقي
  * قابل للاختبار: البيانات null فقط عندما تكون الوسوم الأربعة
  * والصورة المضمّنة كلها null؛ ملف بلا وسوم لكن بصورة مضمّنة
  * يحافظ على صورته بدل فقدانها.
+ * v1.0.20 (557): رقم المقطع/القرص وحده معلومة أيضاً —
+ * ملف بلا عنوان لكن برقم مقطع لا يُسقَط.
  */
 fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
     if (metadata.title == null && metadata.artist == null &&
         metadata.album == null && metadata.durationMs == null &&
+        metadata.trackNumber == null && metadata.discNumber == null &&
         metadata.embeddedPicture == null
     ) {
         null
@@ -63,6 +100,11 @@ fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
  * أي استثناء — رابط غير صالح، ملف تالف، صيغة لا يفهمها النظام —
  * يعيد null، فيستخدم المتصل الاحتياطات (اسم الملف،
  * «صوت/فيديو من الجهاز»، مدة 0).
+ *
+ * v1.0.20 (557): يقرأ أيضاً رقم المقطع والقرص
+ * (`METADATA_KEY_CD_TRACK_NUMBER` / `METADATA_KEY_DISC_NUMBER`)
+ * — نص «3/12» يُحلَّل إلى 3؛ غياب الوسم يبقي null فيصير
+ * 0 = غير معروف عند بناء العنصر.
  *
  * يجب أن يُستدعى خارج الخيط الرئيسي: الاستخراج يفتح الملف وقد
  * يقرأ رأسه من التخزين؛ مواقع الاستدعاء الثلاثة في
@@ -81,7 +123,14 @@ fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
                 ?.toLongOrNull(),
             // v1.0.16 (P2 الشريحة 2): صورة الغلاف المضمّنة —
             // تُكتب في ذاكرة الغلاف عند الاستيراد (ArtworkCache).
-            embeddedPicture = retriever.embeddedPicture
+            embeddedPicture = retriever.embeddedPicture,
+            // v1.0.20 (557): رقم المقطع والقرص من الوسوم.
+            trackNumber = parseTrackNumber(
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+            ).takeIf { it > 0 },
+            discNumber = parseDiscNumber(
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+            ).takeIf { it > 0 }
         )
         // لا شيء إطلاقاً (رابط غير صالح، أو ملف بلا أي بيانات
         // ولا صورة مضمّنة) → null، فيستخدم المتصل الاحتياطات

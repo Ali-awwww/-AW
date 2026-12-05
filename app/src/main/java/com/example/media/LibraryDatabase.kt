@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * مخزن مكتبة Room (البند 84، v1.0.7) — بديل قاعدة JSON الهشة في
- * SharedPreferences. الإصدار 1، مع تصدير مخطط (exportSchema=true،
+ * SharedPreferences. الإصدار 3، مع تصدير مخطط (exportSchema=true،
  * البند 139، v1.0.8) — انظر سياسة الترحيل عند تعريف القاعدة أدناه.
  *
  * لماذا Room: ملف JSON الواحد بلا إصدار مخطط وبلا نسخة احتياطية،
@@ -44,6 +44,26 @@ data class MediaItemEntity(
      */
     @ColumnInfo(defaultValue = "0")
     val addedAtMs: Long,
+    /**
+     * v1.0.20 (557) — الألبوم وحده؛ للفيديو "". القيمة
+     * الافتراضية SQL مطابقة لتعريف الكيان
+     * (`@ColumnInfo(defaultValue)`) — فيطابق مخطط ما بعد
+     * الترحيل المخطط المتوقع عند تحقق Room منه.
+     */
+    @ColumnInfo(defaultValue = "''")
+    val album: String,
+    /**
+     * v1.0.20 (557) — رقم المقطع في ألبومه؛ 0 = غير
+     * معروف (يُفرَز أخيراً داخل الألبوم).
+     */
+    @ColumnInfo(defaultValue = "0")
+    val trackNumber: Int,
+    /**
+     * v1.0.20 (557) — رقم القرص؛ 0 = غير معروف (انظر
+     * `MediaItemData.discNumber`: لماذا 0 لا 1).
+     */
+    @ColumnInfo(defaultValue = "0")
+    val discNumber: Int,
     val mediaUri: String,
     val artworkUri: String,
     val durationMs: Long,
@@ -231,9 +251,31 @@ val MIGRATION_1_2: Migration = object : Migration(1, 2) {
     }
 }
 
+/**
+ * v1.0.20 (557) — ترحيل v2→v3: أعمدة `album` و`trackNumber`
+ * و`discNumber` في `media_items` فقط؛ الجداول الثلاثة الأخرى
+ * بلا تغيير. `DEFAULT` في كل `ADD COLUMN` يملأ صفوف مكتبة
+ * قائمة بالقيم نفسها التي يعلنها الكيان (`''` / `0` / `0`) —
+ * فلا صف قديم يبقى بلا قيمة، ولا `NULL` يصل إلى حقل Kotlin
+ * غير قابل للغياب. 0 = غير معروف في الحقول الثلاثة عدداً
+ * (انظر `MediaItemData.discNumber`: لماذا القرص 0 لا 1).
+ * مستخدم v1 يمرّ 1→2→3 (Room يسلسل الترحيلين)، فترحيل
+ * v1→v2 يبقى كما هو بلا مساس. لا `fallbackToDestructiveMigration`
+ * أبداً (سياسة الترحيل أعلاه). ملف المخطط `3.json`
+ * يولَّده بناء CI (KSP) ويُثبَّت في المستودع بعده — انظر
+ * تقرير البناء؛ لا يُولَّد على هذه الآلة (بلا Gradle).
+ */
+val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_items ADD COLUMN album TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN trackNumber INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN discNumber INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

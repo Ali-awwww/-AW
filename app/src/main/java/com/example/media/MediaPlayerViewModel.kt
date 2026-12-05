@@ -97,14 +97,24 @@ internal fun clearArtworkUpdates(items: List<MediaItemData>): Map<String, String
  * الملف نفسه تحت صيغة رابط أخرى (مستند SAF مقابل
  * `file://`). رابط فارغ لا يطابق أبداً. يعيد العنصر
  * الموجود أو null.
+ * v1.0.20 (L1): `resolvedMediaStoreUri` — رابط MediaStore
+ * المحلول للملف نفسه (استعلام DATA بالمسار عند الاستيراد):
+ * عنصر ممسوح أصلاً برابط `content://media/...` لا يطابقه
+ * رابط SAF للملف نفسه، فيُضاف الرابط المحلول إلى مفاتيح
+ * المطابقة. فارغ أو null → لا أثر.
  */
 internal fun findSingleFileReimportTarget(
     existing: List<MediaItemData>,
-    mediaUri: String
+    mediaUri: String,
+    resolvedMediaStoreUri: String? = null
 ): MediaItemData? {
     val uri = mediaUri.trim()
     if (uri.isBlank()) return null
-    val keys = dedupeKeysForUri(uri)
+    val keys = dedupeKeysForUri(uri).toMutableSet()
+    resolvedMediaStoreUri
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?.let { keys += dedupeKeysForUri(it) }
     return existing.firstOrNull { item ->
         dedupeKeys(item).any { it in keys }
     }
@@ -118,6 +128,9 @@ internal fun findSingleFileReimportTarget(
  * من الاستيراد الجديد: العنوان والوصف والفنان والمدة
  * والرابط والغلاف المحسوب. المفضلة والفئة والترجمة تبقى
  * كما كانت (نسخة `copy`).
+ * v1.0.20 (557): وتُؤخذ أيضاً الألبوم ورقم المقطع
+ * والقرص من الاستيراد الجديد — إعادة الوسم تُحدِثها
+ * كما تُحدِث العنوان والفنان.
  */
 internal fun reimportedItem(
     existing: MediaItemData,
@@ -127,6 +140,9 @@ internal fun reimportedItem(
     title = incoming.title,
     artistOrDesc = incoming.artistOrDesc,
     artist = incoming.artist,
+    album = incoming.album,
+    trackNumber = incoming.trackNumber,
+    discNumber = incoming.discNumber,
     durationMs = incoming.durationMs,
     mediaUri = incoming.mediaUri,
     artworkUri = artworkUri,
@@ -304,6 +320,53 @@ internal fun preserveAddedAtMs(
     return newItems.map { newItem ->
         val old = oldStamps[newItem.id]
         if (old != null) newItem.copy(addedAtMs = old.addedAtMs) else newItem
+    }
+}
+
+/**
+ * v1.0.20 (557) — تعبئة رجعية لصفوف ممسوحة قديمة: الدمج
+ * إضافي فقط، فصف دخل المكتبة قبل v1.0.20 يبقى بلا ألبوم
+ * وبلا أرقام إلى الأبد، وعرض الألبومات يبقى فارغاً
+ * لمكتبة قائمة — فيُعبَّأ هنا من المسح الجديد بالمعرّف
+ * نفسه. الشكل نفسه كـ [preserveAddedAtMs]: خريطة
+ * بالمعرّف + نسخة `copy`.
+ *
+ * القاعدة محافظة قصداً: يُملأ الخانة المجهولة فقط
+ * (ألبوم/فنان فارغ، رقم 0) — فلا قيمة مخزَّنة تُمحى
+ * ولا تُستبدَل أبداً؛ ومسحٌ بقيمة مجهولة لا يمحو قيمة
+ * معروفة. لهذا ملف أُعيد وسمه لا تنتقل وسومه الجديدة
+ * إلى صف موجود — كما العنوان اليوم (الدمج لا يحدِّثه
+ * أصلاً). يعيد قائمة جديدة بلا تعديل للمدخلات؛ بلا
+ * تطابق يعيد القائمة نفسها.
+ *
+ * والفنان هنا أيضاً (v1.0.19): صفوف ما قبل v1.0.19 تحمل
+ * فناناً فارغاً بالثغرة نفسها — إصلاح مجاني بالدرز
+ * نفسه والصفوف نفسها.
+ */
+internal fun backfillScannedFields(
+    existing: List<MediaItemData>,
+    scanned: List<MediaItemData>
+): List<MediaItemData> {
+    if (existing.isEmpty() || scanned.isEmpty()) return existing
+    val byId = scanned.associateBy { it.id }
+    return existing.map { old ->
+        val fresh = byId[old.id] ?: return@map old
+        val album = old.album.ifBlank { fresh.album.trim() }
+        val artist = old.artist.ifBlank { fresh.artist.trim() }
+        val trackNumber = if (old.trackNumber == 0) fresh.trackNumber else old.trackNumber
+        val discNumber = if (old.discNumber == 0) fresh.discNumber else old.discNumber
+        if (album == old.album && artist == old.artist &&
+            trackNumber == old.trackNumber && discNumber == old.discNumber
+        ) {
+            old
+        } else {
+            old.copy(
+                album = album,
+                artist = artist,
+                trackNumber = trackNumber,
+                discNumber = discNumber
+            )
+        }
     }
 }
 
@@ -518,6 +581,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private val _artworkFetchState = MutableStateFlow<ArtworkFetchState>(ArtworkFetchState.Idle)
     val artworkFetchState: StateFlow<ArtworkFetchState> = _artworkFetchState.asStateFlow()
+
+    // v1.0.20 (F3-clear): حارس إعادة دخول «مسح ذاكرة
+    // الغلاف» — على نمط حارس `fetchMissingArtwork`
+    // (`Running` أعلاه) لكن بمزلاج قابل لإعادة الاكتساب
+    // بعد انتهاء المسح؛ لا `OneShotGuard` (دورة حياة
+    // الحوار لا المهمة).
+    private val artworkClearGuard = ArtworkClearGuard()
 
     private val _artworkCacheClearedCount = MutableStateFlow<Int?>(null)
     val artworkCacheClearedCount: StateFlow<Int?> = _artworkCacheClearedCount.asStateFlow()
@@ -1038,8 +1108,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** استبعاد مجلد كامل بمساره النسبي: يُحفَظ القيد وتُزال
      *  كل عناصر المجلد الحالية من المكتبة (ما أمكنت
-     *  مطابقتها بمسار ملف)؛ الباقي يزيله المسح التالي. */
-    fun excludeFolder(relativePath: String) {
+     *  مطابقتها بمسار ملف)؛ الباقي يزيله المسح التالي.
+     *  v1.0.20 (NB-2): مع `context` تُزال فوراً أيضاً
+     *  عناصر المسح (روابط content://media بلا مسار) —
+     *  باستعلام RELATIVE_PATH للإخوة في المجلد نفسه
+     *  ومطابقتهم بمعرّف MediaStore؛ قبلها لم يكن يُزال
+     *  شيء فوراً لعنصر ممسوح، ولا حتى المقطع المنقور.
+     *  بلا `context` يبقى السلوك القديم (المسح التالي). */
+    fun excludeFolder(relativePath: String, context: Context? = null) {
         val key = folderExclusionKey(relativePath)
         if (key in _exclusions.value) return
         _exclusions.value = _exclusions.value + key
@@ -1049,6 +1125,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .map { it.id }
             .toSet()
         if (ids.isNotEmpty()) removeItemsFromLibraryLists(ids)
+        if (context != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val siblingIds = findMediaStoreItemIdsForRelativePath(context, relativePath).toSet()
+                if (siblingIds.isEmpty()) return@launch
+                val siblingLibraryIds = (_allVideos.value + _allAudios.value)
+                    .filter { mediaStoreItemIdForContentUri(it.mediaUri) in siblingIds }
+                    .map { it.id }
+                    .toSet()
+                if (siblingLibraryIds.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        removeItemsFromLibraryLists(siblingLibraryIds)
+                    }
+                }
+            }
+        }
     }
 
     /** رفع قيد استبعاد (من الإعدادات): لا إعادة مسح
@@ -1112,6 +1203,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun playAudio(audio: MediaItemData) {
         playback.play(item = audio, newQueue = _allAudios.value, playlistId = null)
+    }
+
+    /**
+     * v1.0.20 (557) — تشغيل مقطع من قائمة بعينها (ألبوم /
+     * فنان) بطابورها هي بترتيب المقطع، لا بمكتبة الصوت
+     * كلها: `playAudio` يثبّت الطابور على `_allAudios`
+     * كلها، فنقرة ألبوم به كانت تشغّل المكتبة كلها
+     * بترتيب المكتبة. `startIndex` موضع المقطع المنقور
+     * في القائمة (يُقيَّد داخلها)؛ قائمة فارغة لا تفعل
+     * شيئاً. الغلاف نفسه — `PlaybackManager.play`
+     * يقبل `newQueue` أصلاً، فهذه القشرة النحيفة فقط.
+     */
+    fun playAudioList(tracks: List<MediaItemData>, startIndex: Int) {
+        if (tracks.isEmpty()) return
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
+        playback.play(item = tracks[index], newQueue = tracks, playlistId = null)
     }
 
     fun resumePlaylist(playlistId: String) {
@@ -1694,21 +1801,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * الاستيراد.
      */
     fun clearArtworkCache(context: Context) {
+        // v1.0.20 (F3-clear): نقرة ثانية أثناء التشغيل
+        // لا تشغّل مسحاً ثانياً — يُطلَق الحارس في
+        // `finally` فيُتاح المسح مجدداً بعد انتهائه.
+        if (!artworkClearGuard.tryAcquire()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val deleted = clearArtworkCacheFiles(context)
-            // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
-            // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
-            // برابط بالٍ إلى الأبد. الدرز النقي
-            // `clearArtworkUpdates` يبني الخريطة لكل الأماكن.
-            val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
-            val allItems = _allAudios.value + _allVideos.value +
-                _playlists.value.flatMap { it.items } +
-                _playbackHistory.value.map { it.item } +
-                savedList
-            val updates = clearArtworkUpdates(allItems)
-            withContext(Dispatchers.Main) {
-                applyArtworkUpdates(updates)
-                _artworkCacheClearedCount.value = deleted
+            try {
+                val deleted = clearArtworkCacheFiles(context)
+                // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
+                // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
+                // برابط بالٍ إلى الأبد. الدرز النقي
+                // `clearArtworkUpdates` يبني الخريطة لكل الأماكن.
+                val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
+                val allItems = _allAudios.value + _allVideos.value +
+                    _playlists.value.flatMap { it.items } +
+                    _playbackHistory.value.map { it.item } +
+                    savedList
+                val updates = clearArtworkUpdates(allItems)
+                withContext(Dispatchers.Main) {
+                    applyArtworkUpdates(updates)
+                    _artworkCacheClearedCount.value = deleted
+                }
+            } finally {
+                artworkClearGuard.release()
             }
         }
     }
@@ -1740,12 +1855,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // البند 83: البيانات الوصفية تُقرأ خارج الخيط الرئيسي —
         // الاستخراج قد يقرأ من التخزين، فلا يصح على خيط الاستدعاء.
         viewModelScope.launch(Dispatchers.IO) {
+            // v1.0.20 (L1): رابط MediaStore المحلول للملف
+            // نفسه (استعلام DATA بالمسار) — ليمطابَق عنصر
+            // ممسوح أصلاً برابط content://media برابط SAF
+            // المنتقي؛ null إن لم يُحلّ فيبقى سلوك F1.
+            val mediaStoreUri = extractMediaPath(uri.toString())
+                ?.let { findMediaStoreUriForPath(context, it) }
             // v1.0.19 (F1): البحث عن نسخة موجودة أولاً — على
             // Main (القوائم هناك) قبل أي كتابة؛ الرابط معروف
             // قبل الاستخراج، فلا حاجة لانتظاره.
             val existing = withContext(Dispatchers.Main) {
                 findSingleFileReimportTarget(
-                    _allAudios.value + _allVideos.value, uri.toString()
+                    _allAudios.value + _allVideos.value, uri.toString(),
+                    resolvedMediaStoreUri = mediaStoreUri
                 )
             }
             val metadata = extractImportMetadata(context, uri)
@@ -1786,12 +1908,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
             // ووقت الإضافة الآن (أول ظهور لهذا العنصر).
             val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
+            // v1.0.20 (557): الألبوم ورقم المقطع والقرص من
+            // الوسوم (صوت فقط)؛ الفيديو بلا ألبوم ولا أرقام.
+            val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
+            val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
+            val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
             val incoming = MediaItemData(
                 id = itemId,
                 title = title,
                 artistOrDesc = desc,
                 artist = artist,
                 addedAtMs = System.currentTimeMillis(),
+                album = album,
+                trackNumber = trackNumber,
+                discNumber = discNumber,
                 mediaUri = uri.toString(),
                 artworkUri = artworkUri,
                 durationMs = durationMs,
@@ -1918,6 +2048,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // ووقت الإضافة الآن؛ إعادة الاستيراد تحفظ
                 // الختم الأول عبر `preserveAddedAtMs`.
                 val artist = if (type == MediaType.VIDEO) "" else metadata?.artist?.trim().orEmpty()
+                // v1.0.20 (557): الألبوم ورقم المقطع والقرص
+                // من الوسوم (صوت فقط)؛ إعادة الاستيراد
+                // تستمدها من الملفات من جديد، فلا حفظ لها
+                // — خلاف `addedAtMs` المختم «الآن».
+                val album = if (type == MediaType.VIDEO) "" else metadata?.album?.trim().orEmpty()
+                val trackNumber = if (type == MediaType.VIDEO) 0 else metadata?.trackNumber ?: 0
+                val discNumber = if (type == MediaType.VIDEO) 0 else metadata?.discNumber ?: 0
                 items.add(
                     MediaItemData(
                         id = itemId,
@@ -1925,6 +2062,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         artistOrDesc = desc,
                         artist = artist,
                         addedAtMs = System.currentTimeMillis(),
+                        album = album,
+                        trackNumber = trackNumber,
+                        discNumber = discNumber,
                         mediaUri = fileUri.toString(),
                         artworkUri = artworkUri,
                         durationMs = durationMs,
@@ -2123,6 +2263,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _allVideos.value = _allVideos.value + videoMerge.newItems
                         persistVideos()
                     }
+                    // v1.0.20 (557): تعبئة رجعية — صفوف ممسوحة
+                    // قديمة بلا ألبوم/أرقام (وفنان v1.0.19) تُملأ
+                    // من هذا المسح نفسه بالمعرّف؛ بلا الدمج
+                    // الإضافي كانت ستبقى فارغة إلى الأبد فيبقى
+                    // عرض الألبومات فارغاً لمكتبة قائمة. بلا
+                    // تغيير لا حفظ إضافي.
+                    val backfilledAudios = backfillScannedFields(_allAudios.value, audios)
+                    if (backfilledAudios != _allAudios.value) {
+                        _allAudios.value = backfilledAudios
+                        persistAudios()
+                    }
+                    val backfilledVideos = backfillScannedFields(_allVideos.value, videos)
+                    if (backfilledVideos != _allVideos.value) {
+                        _allVideos.value = backfilledVideos
+                        persistVideos()
+                    }
                     // v1.0.19 (F2): تطبيق مصالحة الروابط المعلّقة
                     // (حُسبت على IO قبل الدمج — عناصر جديدة لا
                     // تكون معلّقة أصلاً، فملفاتها كُتبت للتو).
@@ -2217,6 +2373,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
                 // ووقت الإضافة الآن.
                 val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
+                // v1.0.20 (557): الألبوم ورقم المقطع والقرص
+                // من الوسوم (صوت فقط).
+                val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
+                val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
+                val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
                 items.add(
                     MediaItemData(
                         id = itemId,
@@ -2224,6 +2385,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         artistOrDesc = desc,
                         artist = artist,
                         addedAtMs = System.currentTimeMillis(),
+                        album = album,
+                        trackNumber = trackNumber,
+                        discNumber = discNumber,
                         mediaUri = uri.toString(),
                         artworkUri = artworkUri,
                         durationMs = durationMs,

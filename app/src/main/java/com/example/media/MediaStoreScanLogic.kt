@@ -63,7 +63,13 @@ data class MediaStoreRow(
     // v1.0.18 (527): عمود RELATIVE_PATH (API 29+) — أساس
     // مطابقة المجلدات المستبعَدة؛ قد يكون null (مزود قديم
     // أو ملف في الجذر)، فيسقط حارس المجلد ويبقى حارس المقطع.
-    val relativePath: String? = null
+    val relativePath: String? = null,
+    // v1.0.20 (557): عمود TRACK الخام كما يعيده MediaStore
+    // (يرقّم القرص والمقطع معاً — انظر
+    // [decodeMediaStoreTrack])؛ 0 = بلا معلومة. يقرأه
+    // `queryOne` في MediaStoreScanner.kt من العمود نفسه
+    // بحارس (إن غاب العمود يبقى 0).
+    val track: Int = 0
 )
 
 /** رابط المحتوى لصف MediaStore: content://media/external/<audio|video>/media/<id>. */
@@ -83,6 +89,27 @@ fun albumArtUriFor(albumId: Long): String =
     "content://media/external/audio/albumart/$albumId"
 
 /**
+ * v1.0.20 (557) — يفكّ ترميز عمود MediaStore TRACK الخام
+ * إلى (رقم القرص، رقم المقطع): وثائق Android — «This
+ * number encodes both the track number and the disc
+ * number. For multi-disc sets, this number will be 1xxx
+ * for tracks on the first disc, 2xxx for tracks on the
+ * second disc, etc.» — فالقرص في خانة الألوف: قرص =
+ * الخام / 1000، ومقطع = الخام % 1000. خام ≤ 0 يعني بلا
+ * معلومة إطلاقاً → (0، 0)؛ وخام دون 1000 (مقطع منفرد
+ * بلا قرص، مثل 5) → قرص 0 لا 1 — فالقرص 0 هو «غير
+ * معروف» في الشفرة كلها، والفرز يعامله كقرص 1
+ * (`sortAlbumTracks`). لا عمود قرص منفصل يُقرأ:
+ * `MediaColumns.DISC_NUMBER` / `CD_TRACK_NUMBER`
+ * عمودان نصيان («1/2») لا مصدراً عددياً معيارياً.
+ */
+fun decodeMediaStoreTrack(rawTrack: Int): Pair<Int, Int> {
+    if (rawTrack <= 0) return 0 to 0
+    if (rawTrack < 1000) return 0 to rawTrack
+    return (rawTrack / 1000) to (rawTrack % 1000)
+}
+
+/**
  * يحوّل صف MediaStore إلى عنصر مكتبة التطبيق.
  *
  * - العنوان من عمود TITLE، والاحتياط اسم الملف (DISPLAY_NAME) إن كان
@@ -99,18 +126,27 @@ fun albumArtUriFor(albumId: Long): String =
  *   مقصوصاً، وللفيديو "" دائماً (وصفه وصفٌ لا فنان)؛
  *   و`addedAtMs` يبقى 0 هنا قصداً — المُحوِّل نقي بلا ساعة
  *   (فلا اختبار يهتز)، والختم عند الدمج ([mergeScannedTracks]).
+ * - v1.0.20 (557): `album` حقل منفصل هو الآخر — للصوت ألبوم
+ *   الصف مقصوصاً، وللفيديو "" دائماً (الفيديو بلا ألبوم
+ *   ولا تجميع)؛ ورقم المقطع/القرص من فكّ [decodeMediaStoreTrack]
+ *   (للفيديو 0/0 — بلا TRACK).
  */
 fun MediaStoreRow.toMediaItem(): MediaItemData {
     val kind = if (mediaType == MediaType.VIDEO) "video" else "audio"
     val resolvedTitle = title?.trim().takeUnless { it.isNullOrBlank() }
         ?: displayName.trim().ifBlank { "ملف وسائط" }
     val desc = formatArtistAlbumDesc(artist, album, mediaType == MediaType.VIDEO)
+    val (discNumber, trackNumber) =
+        if (mediaType == MediaType.VIDEO) 0 to 0 else decodeMediaStoreTrack(track)
     return MediaItemData(
         id = "mediastore_${kind}_$mediaId",
         title = resolvedTitle,
         artistOrDesc = desc,
         artist = if (mediaType == MediaType.VIDEO) "" else artist?.trim().orEmpty(),
         addedAtMs = 0L,
+        album = if (mediaType == MediaType.VIDEO) "" else album?.trim().orEmpty(),
+        trackNumber = trackNumber,
+        discNumber = discNumber,
         mediaUri = contentUriFor(mediaType, mediaId),
         // v1.0.15 (P2 الشريحة 1): صوت بمعرّف ألبوم → رابط الغلاف
         // الحقيقي؛ بلا معرّف (أو فيديو، فلا ALBUM_ID له) يبقى ""
@@ -240,6 +276,25 @@ internal fun dedupeKeys(item: MediaItemData): Set<String> =
     dedupeKeysForUri(item.mediaUri)
 
 /**
+ * v1.0.20 (NB-2) — معرّف MediaStore من رابط محتوى
+ * عنصر ممسوح: `content://media/external/audio/media/42`
+ * → 42 (وفيديو بالشكل نفسه). غير رابط عنصر (ملف،
+ * مستند SAF، `albumart/…`، ذيل غير رقمي) → null.
+ * يُستخدَم لمطابقة عناصر المكتبة الحالية بإخوة المجلد
+ * المستبعَد عند استبعاده — فالعنصر الممسوح لا مسار
+ * ملف له يُطابَق به.
+ */
+fun mediaStoreItemIdForContentUri(mediaUri: String): Long? {
+    val uri = mediaUri.trim()
+    if (!uri.startsWith("content://media/external/")) return null
+    val parts = uri.removePrefix("content://media/external/").split("/")
+    if (parts.size != 3) return null
+    if (parts[0] != "audio" && parts[0] != "video") return null
+    if (parts[1] != "media") return null
+    return parts[2].toLongOrNull()
+}
+
+/**
  * v1.0.19 (F1) — مفاتيح إزالة التكرار لرابط وحده (بلا عنصر):
  * الرابط نفسه + مسار ملفه إن استُخرج — ليعرف استيراد ملف
  * واحد إن كان الملف مستورداً أصلاً قبل بناء عنصر جديد له.
@@ -309,6 +364,11 @@ fun filterExcludedRows(
  *   موجود أصلاً لا يُعاد ختمه أبداً — الدمج إضافي فقط،
  *   فالختم الأول يبقى. المتصل (`runMediaStoreScan`) يمرّر
  *   `System.currentTimeMillis()` مرة واحدة لكل مسح.
+ * - v1.0.20 (557): العناصر الجديدة تحمل `album` /
+ *   `trackNumber` / `discNumber` من `toMediaItem()` تلقائياً
+ *   (لا معامل جديد هنا)؛ والموجودة أصلاً لا تُحدَّث أبداً
+ *   — تعبئتها مهمة [backfillScannedFields] عند المسح،
+ *   لا هذا الدمج.
  * - مهم (F1): يجب أن يُستدعى `existing` بالقائمة الحالية لحظة الكتابة
  *   (على Main)، لا بلقطة من وقت بدء المسح — لقطة قديمة لا ترى ملفاً
  *   أُضيف أثناء المسح فتعيده نسخة مكررة، وتجعل عدّادات النتيجة قديمة.
