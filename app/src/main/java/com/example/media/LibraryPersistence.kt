@@ -22,7 +22,12 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     category = optString("category", "General"),
     isFavorite = optBoolean("isFavorite", false),
     isLocal = optBoolean("isLocal", false),
-    subtitleUri = optString("subtitleUri").takeIf { it.isNotBlank() }
+    subtitleUri = optString("subtitleUri").takeIf { it.isNotBlank() },
+    // v1.0.19 (528): JSON قديم بلا المفتاحين → الافتراضيان
+    // ("" / 0) — فقوائم التشغيل والسجل المحفوظان قبل
+    // الترقية يُقرآن بلا فقدان.
+    artist = optString("artist", ""),
+    addedAtMs = optLong("addedAtMs", 0L)
 )
 
 internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
@@ -37,6 +42,11 @@ internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
     put("isFavorite", isFavorite)
     put("isLocal", isLocal)
     put("subtitleUri", subtitleUri ?: "")
+    // v1.0.19 (528): الحقلان الجديدان في JSON — فتعبُر
+    // قوائم التشغيل والسجل (مخزَّنتان JSON في الصف) دون
+    // فقدان، ويعبر ترحيل JSON→Room بهما.
+    put("artist", artist)
+    put("addedAtMs", addedAtMs)
 }
 
 /**
@@ -196,7 +206,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).build()
+        ).addMigrations(MIGRATION_1_2).build()
     }
 
     companion object {
@@ -411,6 +421,8 @@ class LibraryPersistence(
         id = id,
         title = title,
         artistOrDesc = artistOrDesc,
+        artist = artist,
+        addedAtMs = addedAtMs,
         mediaUri = mediaUri,
         artworkUri = artworkUri,
         durationMs = durationMs,
@@ -426,6 +438,8 @@ class LibraryPersistence(
         id = id,
         title = title,
         artistOrDesc = artistOrDesc,
+        artist = artist,
+        addedAtMs = addedAtMs,
         mediaUri = mediaUri,
         artworkUri = artworkUri,
         durationMs = durationMs,
