@@ -1,5 +1,6 @@
 package com.example.media
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -9,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * مخزن مكتبة Room (البند 84، v1.0.7) — بديل قاعدة JSON الهشة في
@@ -27,6 +30,20 @@ data class MediaItemEntity(
     @PrimaryKey val id: String,
     val title: String,
     val artistOrDesc: String,
+    /**
+     * v1.0.19 (528) — الفنان وحده، بلا ألبوم؛ للفيديو "".
+     * القيمة الافتراضية SQL مطابقة لتعريف الكيان
+     * (`@ColumnInfo(defaultValue)`) — فيطابق مخطط ما بعد
+     * الترحيل المخطط المتوقع عند تحقق Room منه.
+     */
+    @ColumnInfo(defaultValue = "''")
+    val artist: String,
+    /**
+     * v1.0.19 (528) — وقت أول ظهور في المكتبة (ms)؛ 0 =
+     * غير مسجّل (صفوف ما قبل الترقية).
+     */
+    @ColumnInfo(defaultValue = "0")
+    val addedAtMs: Long,
     val mediaUri: String,
     val artworkUri: String,
     val durationMs: Long,
@@ -196,9 +213,27 @@ interface DownloadTaskDao {
  *    إلا ببناء Room/KSP (CI)، فبعد أول بناء على هذا الإصدار يُؤخَذ
  *    الملف المولَّد ويُثبَّت في المستودع — انظر تقرير البناء.
  */
+/**
+ * v1.0.19 (528) — ترحيل v1→v2: عمودا `artist` و`addedAtMs`
+ * في `media_items` فقط؛ الجداول الثلاثة الأخرى بلا تغيير.
+ * `DEFAULT` في كل `ADD COLUMN` يملأ صفوف مكتبة قائمة
+ * بالقيم نفسها التي يعلنها الكيان (`''` / `0`) — فلا صف
+ * قديم يبقى بلا قيمة، ولا `NULL` يصل إلى حقل Kotlin
+ * غير قابل للغياب. لا `fallbackToDestructiveMigration`
+ * أبداً (سياسة الترحيل أعلاه). ملف المخطط `2.json`
+ * يولَّده بناء CI (KSP) ويُثبَّت في المستودع بعده — انظر
+ * تقرير البناء؛ لا يُولَّد على هذه الآلة (بلا Gradle).
+ */
+val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_items ADD COLUMN artist TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN addedAtMs INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {
