@@ -50,6 +50,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,6 +84,8 @@ import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.groupAlbums
+import com.example.media.groupArtists
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
@@ -96,6 +101,79 @@ import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
+
+/**
+ * v1.0.20 (557) — طرق عرض تبويب الموسيقى: أغانٍ مسطحة،
+ * أو ألبومات، أو فنانون. حالة محلية فقط (`remember` —
+ * تعود إلى «الأغاني» عند مغادرة التبويب)؛ لا تفضيل
+ * محفوظ جديد. الألبومات/الفنانون عرضان فرعيان داخل
+ * التبويب نفسه — لا تبويب تنقّل سفلي جديد (7 تبويبات
+ * كانت ستزحم شريطي التنقل في MainActivity).
+ */
+private enum class MusicLibraryView {
+    SONGS, ALBUMS, ARTISTS
+}
+
+/**
+ * v1.0.20 (557) — مبدّل طرق العرض: ثلاث رقائق على نمط
+ * `CategoryFilterRow` (الشكل والألوان نفسها) — «الأغاني
+ * | الألبومات | الفنانون». لا `TabRow`/`SegmentedButton`
+ * في الشجرة أصلاً، فلا مكوّن جديد كلياً هنا.
+ */
+@Composable
+private fun MusicLibraryViewSwitch(
+    currentView: MusicLibraryView,
+    onViewSelected: (MusicLibraryView) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(
+            MusicLibraryView.SONGS to "الأغاني",
+            MusicLibraryView.ALBUMS to "الألبومات",
+            MusicLibraryView.ARTISTS to "الفنانون"
+        ).forEach { (view, label) ->
+            val isSelected = view == currentView
+            FilterChip(
+                selected = isSelected,
+                onClick = { onViewSelected(view) },
+                label = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(
+                        when (view) {
+                            MusicLibraryView.SONGS -> "music_view_songs"
+                            MusicLibraryView.ALBUMS -> "music_view_albums"
+                            MusicLibraryView.ARTISTS -> "music_view_artists"
+                        }
+                    )
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -127,6 +205,8 @@ fun MusicScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    // v1.0.20 (557): طريقة عرض التبويب — أغانٍ افتراضياً.
+    var musicView by remember { mutableStateOf(MusicLibraryView.SONGS) }
     var playlistTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
     // v1.0.18 (521): هدف منتقي الغلاف اليدوي — يُضبَط من
     // قائمة الصف ثم يُطلَق المنتقي؛ النتيجة تعود هنا.
@@ -158,6 +238,51 @@ fun MusicScreen(
 
     val categories = remember(allAudios) {
         listOf("All") + allAudios.map { it.category }.distinct()
+    }
+
+    // v1.0.20 (557): إجراءات صفوف المقاطع داخل عرضي
+    // الألبومات والفنانين — الإجراءات نفسها في قائمة
+    // الأغاني، مكتوبة مرة واحدة هنا وتُمرَّر للعرضين؛
+    // والتشغيل وحده مختلف: طابور الألبوم/الفنان بترتيب
+    // المقطع، لا المكتبة كلها (`playAudioList`).
+    val playGroupedTrack: (MediaItemData, List<MediaItemData>) -> Unit = { track, queue ->
+        viewModel.playAudioList(
+            queue,
+            queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        )
+    }
+    val toggleGroupedFavorite: (MediaItemData) -> Unit = { viewModel.toggleFavorite(it) }
+    val playGroupedNext: (MediaItemData) -> Unit = {
+        PlaybackManager.addToQueueNext(it)
+        Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
+    }
+    val addGroupedToQueue: (MediaItemData) -> Unit = {
+        PlaybackManager.addToQueueEnd(it)
+        Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
+    }
+    val addGroupedToPlaylist: (MediaItemData) -> Unit = { playlistTargetAudio = it }
+    val shareGrouped: (MediaItemData) -> Unit = { shareMediaItem(context, it) }
+    val pickGroupedCover: (MediaItemData) -> Unit = {
+        manualCoverTargetAudio = it
+        manualCoverPickerLauncher.launch("image/*")
+    }
+    val removeGroupedCover: (MediaItemData) -> Unit = {
+        viewModel.removeManualArtwork(it, context) {
+            Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val excludeGroupedTrack: (MediaItemData) -> Unit = {
+        viewModel.excludeTrack(it)
+        Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+    }
+    val excludeGroupedFolder: (MediaItemData) -> Unit = {
+        val folder = viewModel.resolveFolderRelativePath(context, it)
+        if (folder != null) {
+            viewModel.excludeFolder(folder, context)
+            Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+        }
     }
 
     if (showAddDialog) {
@@ -349,6 +474,13 @@ fun MusicScreen(
                                                 // مسح الجهاز عبر MediaStore (البند 89).
                                                                         MediaStoreScanSection(viewModel = viewModel)
 
+                        // v1.0.20 (557): مبدّل طرق العرض — أغانٍ /
+                        // ألبومات / فنانون — فوق البحث والفرز.
+                        MusicLibraryViewSwitch(
+                            currentView = musicView,
+                            onViewSelected = { musicView = it }
+                        )
+
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setAudioSearchQuery(it) },
@@ -385,10 +517,15 @@ fun MusicScreen(
 
                         // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
                         // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
-                        LibrarySortMenu(
-                            currentSort = audioSort,
-                            onSortSelected = { viewModel.setAudioSort(it) }
-                        )
+                        // v1.0.20 (557): الفرز للقائمة المسطحة وحدها
+                        // — داخل الألبوم الترتيب برقم المقطع دائماً،
+                        // فالقائمة تُخفى في عرضي الألبومات والفنانين.
+                        if (musicView == MusicLibraryView.SONGS) {
+                            LibrarySortMenu(
+                                currentSort = audioSort,
+                                onSortSelected = { viewModel.setAudioSort(it) }
+                            )
+                        }
 
                         if (recentAudios.isNotEmpty()) {
                             RecentPlaybackStrip(
@@ -411,7 +548,7 @@ fun MusicScreen(
                     }
                 }
 
-                if (audios.isEmpty()) {
+                if (audios.isEmpty() && musicView == MusicLibraryView.SONGS) {
                     item {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -455,50 +592,92 @@ fun MusicScreen(
                     }
                 }
 
-                items(audios, key = { it.id }) { audio ->
-                    val isCurrent = currentPlayingItem?.id == audio.id
+                when (musicView) {
+                    MusicLibraryView.SONGS -> {
+                        items(audios, key = { it.id }) { audio ->
+                            val isCurrent = currentPlayingItem?.id == audio.id
 
-                    AudioTrackRowItem(
-                        audio = audio,
-                        isCurrentPlaying = isCurrent && isPlaying,
-                        isSelected = isCurrent,
-                        onClick = { viewModel.playAudio(audio) },
-                        onToggleFavorite = { viewModel.toggleFavorite(audio) },
-                        onPlayNext = {
-                            PlaybackManager.addToQueueNext(audio)
-                            Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
-                        },
-                        onAddToQueue = {
-                            PlaybackManager.addToQueueEnd(audio)
-                            Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
-                        },
-                        onAddToPlaylist = { playlistTargetAudio = audio },
-                        onShare = { shareMediaItem(context, audio) },
-                        // v1.0.18 (521): غلاف يدوي.
-                        onPickManualArtwork = {
-                            manualCoverTargetAudio = audio
-                            manualCoverPickerLauncher.launch("image/*")
-                        },
-                        onRemoveManualArtwork = {
-                            viewModel.removeManualArtwork(audio, context) {
-                                Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        // v1.0.18 (527): استبعاد من المكتبة.
-                        onExcludeTrack = {
-                            viewModel.excludeTrack(audio)
-                            Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
-                        },
-                        onExcludeFolder = {
-                            val folder = viewModel.resolveFolderRelativePath(context, audio)
-                            if (folder != null) {
-                                viewModel.excludeFolder(folder)
-                                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
-                            }
+                            AudioTrackRowItem(
+                                audio = audio,
+                                isCurrentPlaying = isCurrent && isPlaying,
+                                isSelected = isCurrent,
+                                onClick = { viewModel.playAudio(audio) },
+                                onToggleFavorite = { viewModel.toggleFavorite(audio) },
+                                onPlayNext = {
+                                    PlaybackManager.addToQueueNext(audio)
+                                    Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
+                                },
+                                onAddToQueue = {
+                                    PlaybackManager.addToQueueEnd(audio)
+                                    Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
+                                },
+                                onAddToPlaylist = { playlistTargetAudio = audio },
+                                onShare = { shareMediaItem(context, audio) },
+                                // v1.0.18 (521): غلاف يدوي.
+                                onPickManualArtwork = {
+                                    manualCoverTargetAudio = audio
+                                    manualCoverPickerLauncher.launch("image/*")
+                                },
+                                onRemoveManualArtwork = {
+                                    viewModel.removeManualArtwork(audio, context) {
+                                        Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                // v1.0.18 (527): استبعاد من المكتبة.
+                                onExcludeTrack = {
+                                    viewModel.excludeTrack(audio)
+                                    Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+                                },
+                                onExcludeFolder = {
+                                    val folder = viewModel.resolveFolderRelativePath(context, audio)
+                                    if (folder != null) {
+                                        viewModel.excludeFolder(folder, context)
+                                        Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            )
                         }
-                    )
+                    }
+                    MusicLibraryView.ALBUMS -> {
+                        item {
+                            AlbumsScreen(
+                                albums = remember(audios) { groupAlbums(audios) },
+                                currentPlayingItem = currentPlayingItem,
+                                isPlaying = isPlaying,
+                                onPlayTrack = playGroupedTrack,
+                                onToggleFavorite = toggleGroupedFavorite,
+                                onPlayNext = playGroupedNext,
+                                onAddToQueue = addGroupedToQueue,
+                                onAddToPlaylist = addGroupedToPlaylist,
+                                onShare = shareGrouped,
+                                onPickManualArtwork = pickGroupedCover,
+                                onRemoveManualArtwork = removeGroupedCover,
+                                onExcludeTrack = excludeGroupedTrack,
+                                onExcludeFolder = excludeGroupedFolder
+                            )
+                        }
+                    }
+                    MusicLibraryView.ARTISTS -> {
+                        item {
+                            ArtistsScreen(
+                                artists = remember(audios) { groupArtists(audios) },
+                                currentPlayingItem = currentPlayingItem,
+                                isPlaying = isPlaying,
+                                onPlayTrack = playGroupedTrack,
+                                onToggleFavorite = toggleGroupedFavorite,
+                                onPlayNext = playGroupedNext,
+                                onAddToQueue = addGroupedToQueue,
+                                onAddToPlaylist = addGroupedToPlaylist,
+                                onShare = shareGrouped,
+                                onPickManualArtwork = pickGroupedCover,
+                                onRemoveManualArtwork = removeGroupedCover,
+                                onExcludeTrack = excludeGroupedTrack,
+                                onExcludeFolder = excludeGroupedFolder
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -524,6 +703,9 @@ fun AudioTrackRowItem(
     audio: MediaItemData,
     isCurrentPlaying: Boolean,
     isSelected: Boolean,
+    // v1.0.20 (557): رقم المقطع داخل الألبوم
+    // (0 = لا رقم — قائمة الأغاني المسطحة).
+    trackNumber: Int = 0,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
@@ -561,6 +743,20 @@ fun AudioTrackRowItem(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // v1.0.20 (557): رقم المقطع داخل الألبوم —
+            // يُعرض فقط عند وجود رقم (> 0)؛ قائمة الأغاني
+            // المسطحة لا تعرضه.
+            if (trackNumber > 0) {
+                Text(
+                    text = trackNumber.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,

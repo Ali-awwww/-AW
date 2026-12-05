@@ -212,7 +212,7 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
         treeUri?.let {
             val relativePath = relativePathFromDocId(DocumentsContract.getTreeDocumentId(it))
             if (relativePath != null) {
-                viewModel.excludeFolder(relativePath)
+                viewModel.excludeFolder(relativePath, context)
                 Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, "تعذّر تحديد هذا المجلد", Toast.LENGTH_SHORT).show()

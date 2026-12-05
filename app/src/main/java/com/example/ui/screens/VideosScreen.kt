@@ -438,7 +438,7 @@ fun VideosScreen(
                         onExcludeFolder = {
                             val folder = viewModel.resolveFolderRelativePath(context, video)
                             if (folder != null) {
-                                viewModel.excludeFolder(folder)
+                                viewModel.excludeFolder(folder, context)
                                 Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
                             } else {
                                 Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
