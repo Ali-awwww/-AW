@@ -681,7 +681,7 @@ fun probeFacebookOptionSizes(options: List<ResolvedMediaOption>): List<ResolvedM
 fun extractAacToM4a(context: Context, sourceUri: Uri, outputFile: File): Boolean {
     val extractor = MediaExtractor()
     try {
-        extractor.setDataSource(context, sourceUri)
+        extractor.setDataSource(context, sourceUri, null)
         var audioTrack = -1
         var audioFormat: MediaFormat? = null
         for (i in 0 until extractor.trackCount) {
