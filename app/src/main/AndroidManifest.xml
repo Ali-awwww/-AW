@@ -22,6 +22,17 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- v1.0.21 (الشريحة 3): رؤية الحزم على API 30+ — بلا هذا
+         الإدخال يعيد queryIntentActivities قائمة فارغة فلا يرى
+         المتصفحات أصلاً، فيفشل فتح الرابط في المتصفح. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
