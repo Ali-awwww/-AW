@@ -156,4 +156,77 @@ class SingleFileReimportTest {
         val new = listOf(item("b", "file:///x/b.mp3", addedAtMs = 555L))
         assertEquals(new, preserveAddedAtMs(emptyList(), new))
     }
+
+    // --- v1.0.20 (L1): رابط MediaStore المحلول عند
+    // الاستيراد — ملف ممسوح أصلاً (رابط content://media)
+    // يعاد استيراده عبر منتقي الملفات (رابط SAF) فلا
+    // يصنع نسخة مكررة. ---
+
+    @Test
+    fun `resolved mediastore uri matches a scanned entry`() {
+        // عنصر ممسوح برابط MediaStore؛ الاستيراد الجديد
+        // برابط SAF للملف نفسه؛ والرابط المحلول (استعلام
+        // DATA بالمسار) يطابق العنصر الممسوح.
+        val existing = item("old", "content://media/external/audio/media/42")
+        val found = findSingleFileReimportTarget(
+            listOf(existing),
+            "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fsong.mp3",
+            resolvedMediaStoreUri = "content://media/external/audio/media/42"
+        )
+        assertEquals(existing, found)
+    }
+
+    @Test
+    fun `resolved video uri matches a scanned video entry`() {
+        val existing = item("old", "content://media/external/video/media/7")
+        val found = findSingleFileReimportTarget(
+            listOf(existing),
+            "content://com.android.externalstorage.documents/document/primary%3AMovies%2Fclip.mp4",
+            resolvedMediaStoreUri = "content://media/external/video/media/7"
+        )
+        assertEquals(existing, found)
+    }
+
+    @Test
+    fun `null resolved uri leaves the old behaviour`() {
+        val existing = item("old", "file:///storage/emulated/0/Music/song.mp3")
+        assertNull(
+            findSingleFileReimportTarget(
+                listOf(existing),
+                "file:///storage/emulated/0/Music/other.mp3",
+                resolvedMediaStoreUri = null
+            )
+        )
+    }
+
+    @Test
+    fun `blank resolved uri never matches`() {
+        val existing = item("old", "content://media/external/audio/media/42")
+        assertNull(
+            findSingleFileReimportTarget(
+                listOf(existing),
+                "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fsong.mp3",
+                resolvedMediaStoreUri = ""
+            )
+        )
+        assertNull(
+            findSingleFileReimportTarget(
+                listOf(existing),
+                "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fsong.mp3",
+                resolvedMediaStoreUri = "   "
+            )
+        )
+    }
+
+    @Test
+    fun `resolved uri for a different file does not match`() {
+        val existing = item("old", "content://media/external/audio/media/42")
+        assertNull(
+            findSingleFileReimportTarget(
+                listOf(existing),
+                "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fsong.mp3",
+                resolvedMediaStoreUri = "content://media/external/audio/media/99"
+            )
+        )
+    }
 }
