@@ -69,11 +69,18 @@ data class FolderDocEntry(
  * - أي خطأ في قراءة مجلد فرعي واحد لا يوقف المسح كله (يُعامَل كمجلد فارغ).
  *
  * `listChildren` هي محوّل SAF الذي يقرأ أبناء مجلد واحد ويعيدهم كقائمة.
+ *
+ * v1.0.18 (527): `isExcludedDir` — حارس الاستبعاد للمجلدات
+ * الفرعية (يتلقّى معرّف المستند؛ وViewModel يحوّله إلى مسار
+ * نسبي عبر [relativePathFromDocId]). الجذر نفسه لا يُفحَص
+ * أبداً — الاستيراد الصريح لمجلد مستبعَد تجاوز مقصود من
+ * المستخدم، لا خطأ.
  */
 fun collectFolderMediaDocs(
     rootDocId: String,
     maxDepth: Int = MAX_FOLDER_SCAN_DEPTH,
     maxFiles: Int = MAX_FOLDER_SCAN_FILES,
+    isExcludedDir: (String) -> Boolean = { false },
     listChildren: (String) -> List<FolderDocEntry>
 ): List<FolderDocEntry> {
     val found = mutableListOf<FolderDocEntry>()
@@ -85,6 +92,7 @@ fun collectFolderMediaDocs(
             if (found.size >= maxFiles) return
             if (child.isDirectory) {
                 if (isHiddenFolderName(child.name)) continue
+                if (isExcludedDir(child.docId)) continue
                 walk(child.docId, depth + 1)
             } else if (classifyFolderMedia(child.name, child.mimeType) != null) {
                 found.add(child)
