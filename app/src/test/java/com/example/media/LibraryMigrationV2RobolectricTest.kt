@@ -93,8 +93,14 @@ class LibraryMigrationV2RobolectricTest {
             "INSERT INTO playlists (id, name, description, itemsJson, checkpointJson, sourceTreeUri) " +
                 "VALUES ('p1', 'My list', '', '" + playlistJson.replace("'", "''") + "', NULL, NULL)"
         )
-        val historyJson =
-            """{"item":${mediaItemJson("a1", "Song One")},"lastPositionMs":5000,"durationMs":60000,"playedAt":123}"""
+        // صف `history` في Room يخزّن العنصر عارياً في `itemJson`
+        // (`PlaybackHistoryEntry.toEntity()` يكتب `item.toJsonObject()`
+        // منذ v1.0.7) — لا غلاف `{"item":...}`؛ ذلك الغلاف صيغة
+        // `playback_history_json` في SharedPreferences وحدها،
+        // ويفكّها `parseHistoryJsonArray`. إدخال الغلاف هنا كان
+        // يجعل `toEntry()` يقرأ عنواناً فارغاً (بلا استثناء،
+        // فلا يعمل بديل العنصر الفارغ) — فشل CI #305 سطر 124.
+        val historyJson = mediaItemJson("a1", "Song One")
         wdb.execSQL(
             "INSERT INTO history (itemJson, lastPositionMs, durationMs, playedAt) " +
                 "VALUES ('" + historyJson.replace("'", "''") + "', 5000, 60000, 123)"
@@ -121,7 +127,11 @@ class LibraryMigrationV2RobolectricTest {
             assertEquals(1, storage.loadPlaylists().size)
             assertEquals("Song One", storage.loadPlaylists().first().items.first().title)
             assertEquals(1, storage.loadHistory().size)
-            assertEquals("Song One", storage.loadHistory().first().item.title)
+            val history = storage.loadHistory().first()
+            assertEquals("Song One", history.item.title)
+            assertEquals(5000L, history.lastPositionMs)
+            assertEquals(60000L, history.durationMs)
+            assertEquals(123L, history.playedAt)
 
             // وكتابة جديدة بالحقلين تعود بهما (ذهاب وإياب).
             val stamped = audios.first().copy(artist = "فنّان", addedAtMs = 777L)
