@@ -298,10 +298,23 @@ class DownloadWorker(
 
             body.byteStream().use { input ->
                 FileOutputStream(partFile, isResumed206).use { output ->
+                    var htmlChecked = false
                     while (input.read(buffer).also { bytesRead = it } != -1) {
                         if (isStopped) {
                             output.flush()
                             return DownloadOutcome("", totalBytesRead, resolvedMime)
+                        }
+                        // v1.0.21 (الشريحة 7): شمّ أول قطعة — حارس
+                        // الترويسة وحده (`Content-Type: text/html`)
+                        // كان يمرّر خادماً يرسل `video/*` وجسم
+                        // HTML (صفحة خطأ) فيُحفَظ كوسائط. أول قطعة
+                        // من بداية الملف فقط (استئناف من منتصف
+                        // ملف لا يُفحَص — بايتاته استمرار لا بداية).
+                        if (!htmlChecked && offsetBytes == 0L) {
+                            htmlChecked = true
+                            if (looksLikeHtml(buffer.copyOf(bytesRead))) {
+                                throw IllegalStateException("الرابط يشير إلى صفحة ويب وليس ملف وسائط مباشر")
+                            }
                         }
                         output.write(buffer, 0, bytesRead)
                         totalBytesRead += bytesRead

@@ -141,5 +141,12 @@ data class LinkInspectionResult(
     val contentLengthBytes: Long,
     val supportsRange: Boolean,
     val detectedMediaType: MediaType,
-    val errorNote: String? = null
+    val errorNote: String? = null,
+    /**
+     * v1.0.21 (الشريحة 5) — الرابط النهائي بعد حلّ إعادة
+     * التوجيه (null إن لم يُحلّ أو إن طابق الملصوق)، وسبب
+     * الرفض العربي الدقيق لروابط المنصات (null لغيرها).
+     */
+    val resolvedUrl: String? = null,
+    val refusalReason: String? = null
 )

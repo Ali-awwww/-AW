@@ -203,6 +203,18 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
  * - `databaseOverride` درز اختبار فقط (قاعدة في الذاكرة في اختبارات
  *   Robolectric)؛ الإنتاج يبني قاعدة الملف دائماً.
  */
+
+/**
+ * v1.0.21 (الشريحة 5.3) — درز نقي: كم عنصراً يُسقِط قصّ
+ * `saveDownloads` عند حدّ [LibraryPersistence.MAX_DOWNLOADS]؟
+ * 0 عند الحدّ أو دونه — فالجلوس «عند السقف» وحده لا يُشعِل
+ * الملاحظة؛ القصّ الفعلي وحده يفعل.
+ */
+internal fun countDownloadsTrimmed(
+    incomingSize: Int,
+    maxDownloads: Int = LibraryPersistence.MAX_DOWNLOADS
+): Int = maxOf(0, incomingSize - maxDownloads)
+
 class LibraryPersistence(
     context: Context,
     databaseOverride: AWLibraryDatabase? = null
@@ -231,7 +243,10 @@ class LibraryPersistence(
         // البند 145: الحدّ المسمّى الواحد لسجل التشغيل — يستخدمه
         // MediaPlayerViewModel بدل رقم مكرر (كان take(30)).
         internal const val MAX_HISTORY = 30
-        private const val MAX_DOWNLOADS = 50
+        // v1.0.21 (الشريحة 5.3): كان private — صار internal
+        // ليشترك فيه `persistDownloads` في ViewModel (قاعدة
+        // «تبقى الملاحظة حتى تنكمش القائمة دون 50»).
+        internal const val MAX_DOWNLOADS = 50
 
         // v1.0.18 (A2): أسماء القوائم `internal` — يستعملها
         // MediaPlayerViewModel عند تحديث صف واحد بالاسم.
@@ -340,9 +355,14 @@ class LibraryPersistence(
         db.downloadTaskDao().getAll().map { it.toDownloadItem() }
     }
 
-    fun saveDownloads(items: List<DownloadItem>) = runBlocking(Dispatchers.IO) {
+    fun saveDownloads(items: List<DownloadItem>): Int = runBlocking(Dispatchers.IO) {
         ensureMigrated()
+        // v1.0.21 (الشريحة 5.3): يعيد كم أقدم عنصر أُسقِط
+        // بالقصّ (0 إن لم يُقصَّ شيء) — فتُبنى عليه ملاحظة
+        // السقف في الواجهة بدل الاختفاء الصامت.
+        val dropped = countDownloadsTrimmed(items.size)
         db.downloadTaskDao().replaceAll(items.take(MAX_DOWNLOADS).map { it.toEntity() })
+        dropped
     }
 
     private fun loadMediaList(list: String): List<MediaItemData> = runBlocking(Dispatchers.IO) {

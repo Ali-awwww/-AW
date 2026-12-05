@@ -308,15 +308,223 @@ fun isHostOrSubdomain(host: String?, domain: String): Boolean {
  *
  * التعيين نفسه كما كان: YouTube وInstagram وTikTok وFacebook
  * وX / Twitter — تغيّرت المطابقة فقط، لا المنصات.
+ *
+ * v1.0.21 (الشريحة 1): النطاقات المختصرة/البديلة — `fb.com`
+ * فيسبوك، و`instagr.am` إنستغرام، و`youtube-nocookie.com`
+ * يوتيوب — فتصل إلى بطاقة المنصة بدل بطاقة HTML العامة.
+ * `t.co` لا يُصنَّف عمداً (C-8): يغلّف كل رابط خارجي من X
+ * بما فيه ملف وسائط مباشر — يُحلّ أولاً (الشريحة 5) ثم
+ * يُصنَّف المضيف المحلول.
  */
 fun detectExternalPlatform(url: String): String? {
     val host = extractUrlHost(url) ?: return null
     return when {
         isHostOrSubdomain(host, "youtube.com") || isHostOrSubdomain(host, "youtu.be") -> "YouTube"
-        isHostOrSubdomain(host, "instagram.com") -> "Instagram"
+        isHostOrSubdomain(host, "youtube-nocookie.com") -> "YouTube"
+        isHostOrSubdomain(host, "instagram.com") || isHostOrSubdomain(host, "instagr.am") -> "Instagram"
         isHostOrSubdomain(host, "tiktok.com") -> "TikTok"
-        isHostOrSubdomain(host, "facebook.com") || isHostOrSubdomain(host, "fb.watch") -> "Facebook"
+        isHostOrSubdomain(host, "facebook.com") || isHostOrSubdomain(host, "fb.watch") ||
+            isHostOrSubdomain(host, "fb.com") -> "Facebook"
         isHostOrSubdomain(host, "twitter.com") || isHostOrSubdomain(host, "x.com") -> "X / Twitter"
         else -> null
     }
+}
+
+// ---------------------------------------------------------------------
+// مركز التحميل v1.0.21 — دروز نقية (الشرائح 1–5 و7)
+// ---------------------------------------------------------------------
+
+/**
+ * v1.0.21 (الشريحة 5) — حدود حلّ إعادة التوجيه المثبَّتة:
+ * 5 قفزات كحد أقصى و10 ثوانٍ إجمالاً (مطابقةً لمهلة الفحص).
+ */
+const val MAX_LINK_REDIRECTS: Int = 5
+const val LINK_RESOLVE_TIMEOUT_MS: Long = 10_000L
+
+/**
+ * v1.0.21 جولة إصلاح (QA شرط 3) — مهلة قفزة إعادة التوجيه
+ * الواحدة من الميزانية المتبقية حتى الموعد النهائي: الفرق
+ * بين الموعد والآن، مقيَّداً بصفر من الأسفل. 0 تعني «انتهت
+ * الميزانية» — والمتصل يرمي قبل بناء العميل، لأن callTimeout
+ * بقيمة 0 في OkHttp تعني «بلا مهلة» لا «مهلة صفر».
+ */
+internal fun redirectCallTimeoutMs(deadlineMs: Long, nowMs: Long): Long =
+    (deadlineMs - nowMs).coerceAtLeast(0L)
+
+/** v1.0.21 (الشريحة 2) — نص فشل الفحص الوحيد؛ لا يتسرب نص استثناء خام إلى الواجهة. */
+const val PROBE_FAILURE_NOTE: String = "تعذّر الوصول إلى الرابط — تحقق من الاتصال وحاول مجدداً"
+
+/**
+ * v1.0.21 — يستخرج مسار رابط ما (من أول '/' بعد المضيف إلى
+ * قبل '?' أو '#')، أو "" إن لم يكن له مسار. تحليل نصي خالص
+ * (بلا Uri) ليبقى قابلاً لاختبار الوحدة.
+ */
+fun extractUrlPath(url: String): String {
+    val afterScheme = url.trim().substringAfter("://", "")
+    if (afterScheme.isEmpty()) return ""
+    val slash = afterScheme.indexOf('/')
+    if (slash < 0) return ""
+    return afterScheme.substring(slash).substringBefore('?').substringBefore('#')
+}
+
+/** v1.0.21 — سلسلة الاستعلام في رابط ما (بعد '?' وقبل '#')، أو "" إن غابت. */
+private fun extractUrlQuery(url: String): String {
+    val afterScheme = url.trim().substringAfter("://", "")
+    val query = afterScheme.substringAfter('?', "")
+    if (query.isEmpty()) return ""
+    return query.substringBefore('#')
+}
+
+/** v1.0.21 — هل يحمل استعلام الرابط معاملاً باسم ما بقيمة غير فارغة؟ */
+private fun hasQueryParam(url: String, name: String): Boolean =
+    extractUrlQuery(url).split('&').any {
+        it == name || (it.startsWith("$name=") && it.substringAfter('=').isNotEmpty())
+    }
+
+/**
+ * v1.0.21 (الشريحة 5) — مطابِق جدار تسجيل الدخول المثبَّت:
+ * مضيف facebook.com (أو نطاق فرعي) ومساره /login.php أو
+ * /login أو /login/… أو /checkpoint/… (و/login وحده
+ * و/checkpoint وحده — نقطة النهاية نفسها بلا شرطة أخيرة).
+ * يغطي أيضاً حالة عدم إعادة التوجيه (سلسلة تنتهي على رابط
+ * تسجيل دخول) لأن الفحص يجري على الرابط النهائي نفسه.
+ */
+fun isFacebookLoginWallUrl(url: String): Boolean {
+    val host = extractUrlHost(url) ?: return false
+    if (!isHostOrSubdomain(host, "facebook.com")) return false
+    val path = extractUrlPath(url)
+    return path == "/login.php" || path == "/login" || path.startsWith("/login/") ||
+        path == "/checkpoint" || path.startsWith("/checkpoint/")
+}
+
+/**
+ * v1.0.21 (الشريحة 5) — هل الرابط رابط مشاركة مبهم الهوية
+ * (facebook.com/share/… أو fb.watch/…)؟ هويته مخفية خلف
+ * الرمز، لا منفية — فهو رابط فيديو حتى يُحلّ، لا «ليس فيديو
+ * واحداً». يستخدمه حلّ إعادة التوجيه ليقرر تجربة GET عندما
+ * لا يحرّك HEAD الرابط.
+ */
+fun isShareLinkUrl(url: String): Boolean {
+    val host = extractUrlHost(url) ?: return false
+    if (isHostOrSubdomain(host, "fb.watch")) return true
+    if (!isHostOrSubdomain(host, "facebook.com")) return false
+    return extractUrlPath(url).startsWith("/share/")
+}
+
+/**
+ * v1.0.21 (الشريحة 5) — هل الرابط — بعد حلّه — فيديو واحد؟
+ * المجموعة الموجبة المثبَّتة (RESEARCH §6.2) لفيسبوك:
+ * /watch/ مع معامل v، أو /<صفحة>/videos/<id>، أو /reel/<id>،
+ * أو رابط مشاركة/‎fb.watch (فيديو مبهم الهوية، انظر أعلاه).
+ * لتيك توك: /@مستخدم/video/<id>؛ لإنستغرام: /p/ أو /reel/ أو
+ * /reels/ أو /tv/؛ لـ X: /status/ أو /i/status/. أي شيء آخر
+ * على مضيف منصة — صفحة ملف، ومجموعة، وقصة، وسوق — ليس
+ * فيديو واحداً. يوتيوب لا يدخل هنا أبداً (رفضه (iii) يسبق
+ * هذا الفحص)، وبلا منصة لا فيديو أصلاً.
+ */
+fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
+    if (platform == null) return false
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    return when (platform) {
+        "Facebook" -> isShareLinkUrl(url) ||
+            (segments.firstOrNull() == "watch" && hasQueryParam(url, "v")) ||
+            (segments.size >= 3 && segments[1] == "videos") ||
+            (segments.size >= 2 && segments[0] == "reel")
+        "TikTok" -> segments.size >= 3 && segments[1] == "video"
+        "Instagram" -> segments.size >= 2 &&
+            segments[0] in setOf("p", "reel", "reels", "tv")
+        "X / Twitter" -> segments.size >= 3 && segments[1] == "status"
+        else -> false
+    }
+}
+
+/**
+ * v1.0.21 (الشريحة 5) — اختيار سبب الرفض من (المنصة، الرابط
+ * المحلول) إلى النص العربي الدقيق. الترتيب مثبَّت: يوتيوب
+ * أولاً (iii)، ثم جدار تسجيل الدخول، ثم «ليس فيديو واحداً»
+ * (ii) لما خرج عن المجموعة الموجبة، ثم صفحة فيديو المنصة (i)
+ * مع اسم المنصة. تُستدعى دائماً على الرابط المحلول لا
+ * الملصوق — فإعادة توجيه عبر المنصات تعرض سبب المنصة
+ * المحلولة (A7(iii)).
+ */
+fun selectPlatformRefusalReason(platform: String?, canonicalUrl: String): String {
+    if (platform == "YouTube") {
+        return "روابط يوتيوب لا تُنزَّل في هذه النسخة"
+    }
+    if (isFacebookLoginWallUrl(canonicalUrl)) {
+        return "هذا الرابط يحتاج تسجيل دخول في فيسبوك — التطبيق لا يطلب كلمة مرورك أبداً"
+    }
+    if (platform != null && !isCanonicalVideoUrl(platform, canonicalUrl)) {
+        return "هذا الرابط ليس فيديو واحداً — الصق رابط الفيديو نفسه"
+    }
+    if (platform != null) {
+        return "هذا رابط صفحة فيديو على $platform، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً."
+    }
+    return "هذا رابط صفحة فيديو على منصة خارجية، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً."
+}
+
+/**
+ * v1.0.21 (الشريحة 7) — هل تبدو أول البايتات HTML؟ فحص
+ * بادئة غير حساس لحالة الأحرف بعد تجاهل فراغات البداية
+ * وعلامة BOM: '<' متبوعة بحرف (وسم: html/head/body/…) أو
+ * بـ '!' (إعلان: <!doctype/…) تعني HTML؛ '<' وحيدة (قطعة
+ * أولى من بايت واحد) تعني وسماً أيضاً — فلا صيغة وسائط
+ * تبدأ بـ '<'. أي شيء آخر — بايتات MP4/MP3، وفراغ، و'<' متبوعة
+ * بغير حرف ('<3') — ليس HTML.
+ */
+fun looksLikeHtml(bytes: ByteArray): Boolean {
+    var i = 0
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        i = 3
+    }
+    while (i < bytes.size) {
+        val b = bytes[i]
+        if (b == ' '.code.toByte() || b == '\t'.code.toByte() || b == '\r'.code.toByte() || b == '\n'.code.toByte()) {
+            i++
+        } else {
+            break
+        }
+    }
+    if (i >= bytes.size || bytes[i] != '<'.code.toByte()) return false
+    if (i + 1 >= bytes.size) return true
+    val next = bytes[i + 1]
+    if (next == '!'.code.toByte()) return true
+    return (next in 'A'.code.toByte()..'Z'.code.toByte()) ||
+        (next in 'a'.code.toByte()..'z'.code.toByte())
+}
+
+/**
+ * v1.0.21 (الشريحة 3) — تقاطع مجموعتي الحزم: معالِجو الرابط
+ * المحدد الذين هم أيضاً معالِجو رابط http عام (أي المتصفحات)،
+ * بترتيب الاستعلام المحدد وبلا تكرار. CATEGORY_BROWSABLE
+ * وحدها لا تستبعد تطبيق فيسبوك — هذا التقاطع هو ما يفعل.
+ */
+fun selectBrowserPackages(
+    genericPackages: List<String>,
+    specificPackages: List<String>
+): List<String> {
+    val generic = genericPackages.toSet()
+    return specificPackages.filter { it in generic }.distinct()
+}
+
+/**
+ * v1.0.21 (الشريحة 5) — حلّ موقع إعادة توجيه (Location)
+ * بالنسبة لرابط الأساس: مطلق كما هو، أو نسبي للمضيف ('/…')،
+ * أو نسبي للمخطط ('//…')، أو نسبي لمسار الأساس ('reel/5').
+ */
+fun resolveRedirectLocation(baseUrl: String, location: String): String {
+    val trimmed = location.trim()
+    if (trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        return trimmed
+    }
+    val base = baseUrl.trim()
+    val scheme = base.substringBefore("://", "")
+    val afterScheme = base.substringAfter("://", "")
+    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    if (trimmed.startsWith("//")) return "$scheme:$trimmed"
+    if (trimmed.startsWith("/")) return "$scheme://$authority$trimmed"
+    val dir = extractUrlPath(base).substringBeforeLast('/', "")
+    return "$scheme://$authority$dir/$trimmed"
 }

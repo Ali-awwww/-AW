@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.DocumentsContract
@@ -11,7 +13,9 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -491,6 +495,94 @@ internal fun shouldWarnMeteredDownload(
 ): Boolean = isMetered && totalBytes >= METERED_DOWNLOAD_WARN_BYTES && !alreadyWarnedForUrl
 
 /**
+ * v1.0.21 (الشريحة 2) — درز نقي: نتيجة فحص فشل قبل الوصول
+ * إلى الخادم أصلاً (بلا شبكة، فشل DNS، مهلة). الأزرار
+ * تتعطل (`errorNote != null`) بدل أن تبقى مفعّلة كأن الرابط
+ * موثَّق — والرسالة نص عربي ثابت واحد، لا نص استثناء خام.
+ */
+internal fun probeFailureResult(
+    url: String,
+    suggestedFileName: String,
+    mediaType: MediaType
+): LinkInspectionResult = LinkInspectionResult(
+    url = url,
+    isSupportedPlatformPage = false,
+    platformName = "رابط مباشر",
+    suggestedFileName = suggestedFileName,
+    mimeType = null,
+    contentLengthBytes = -1L,
+    supportsRange = false,
+    detectedMediaType = mediaType,
+    errorNote = PROBE_FAILURE_NOTE
+)
+
+/**
+ * v1.0.21 — تسمية ملف التنزيل كدالة نقية قابلة للاختبار
+ * (كان المنطق نفسه عضواً private في ViewModel لا يصل إليه
+ * اختبار، ويستخدم `Uri.lastPathSegment` الذي لا يعمل في JVM).
+ * الأولوية كما كانت: `Content-Disposition` ثم آخر مقطع مسار
+ * ثم اسم مخترَع `media_<زمن>.<امتداد>` من المصدر الواحد.
+ * تحليل المسار نصي خالص ([extractUrlPath]) — مع اختلاف
+ * واحد موثَّق (جولة إصلاح v1.0.21): رابط ينتهي بـ `/` بعد
+ * مقطع منقّط (`…/b.mp4/`) يُخترَع له اسم، بينما القديم
+ * (`Uri.lastPathSegment`، الذي يتجاهل المقطع الفارغ
+ * الأخير) كان يعيد `b.mp4`. رابط ينتهي بـ `/` بعد مقطع
+ * بلا نقطة كان مخترَعاً في القديم والجديد معاً.
+ */
+internal fun extractDownloadFileName(
+    url: String,
+    contentDisposition: String?,
+    mime: String?,
+    mediaType: MediaType? = null
+): String {
+    val fromDisposition = contentDisposition
+        ?.let { Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?").find(it)?.groupValues?.getOrNull(1) }
+        ?.trim()
+    if (!fromDisposition.isNullOrBlank()) return fromDisposition
+
+    val pathName = extractUrlPath(url).substringAfterLast('/').trim()
+    if (!pathName.isNullOrBlank() && pathName.contains(".")) return pathName
+
+    val ext = fallbackExtensionForMediaType(mime, mediaType)
+    return "media_${System.currentTimeMillis() % 10000}.$ext"
+}
+
+/**
+ * v1.0.21 (الشريحة 4) — درز نقي: قيود عمل التنزيل — لا يعمل
+ * العامل إلا باتصال شبكة. بلا قيد كان الإدراج دون اتصال
+ * يشغّل العامل فوراً فيفشل العنصر؛ أما الآن فيبقى QUEUED
+ * حتى يعود الاتصال.
+ */
+internal fun downloadConstraints(): Constraints =
+    Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+/**
+ * v1.0.21 (الشريحة 4) — درز نقي: هل تُعرض ملاحظة «بانتظار
+ * الاتصال بالإنترنت» على صف التنزيل؟ نعم فقط لعنصر QUEUED
+ * وجهاز بلا شبكة صالحة. تُشتق حياً عند كل عرض من حالة
+ * الاتصال — لا تُحفَظ أبداً، فلا تكذب بعد إعادة التشغيل.
+ * (لا إشارة في WorkInfo تميّز «ينتظر قيداً»: المراقب يطوي
+ * ENQUEUED/BLOCKED معاً إلى QUEUED.)
+ */
+internal fun shouldShowWaitingForNetwork(
+    status: DownloadStatus,
+    hasNetwork: Boolean
+): Boolean = status == DownloadStatus.QUEUED && !hasNetwork
+
+/**
+ * v1.0.21 (الشريحة 5.3) — نص ملاحظة سقف الـ 50: null بلا
+ * قصّ فعلي، وإلا النص المثبَّت بعدد الأقدم المحذوفة.
+ */
+internal fun capTrimNoteText(droppedCount: Int): String? =
+    if (droppedCount > 0) {
+        "حُذفت أقدم $droppedCount عملية تنزيل من القائمة لأنها تتسع لـ ${LibraryPersistence.MAX_DOWNLOADS} فقط — الملفات نفسها ما زالت في مكتبتك"
+    } else {
+        null
+    }
+
+/**
  * v1.0.12 (187) — درز نقي: هل يُطلب إذن الإشعارات الآن؟
  * نعم مرة واحدة فقط: عند أول مقطع يُشغَّل بعد التثبيت،
  * ما دام الإذن غير ممنوح وما دام لم يُطلَب من قبل في هذه
@@ -540,6 +632,14 @@ const val MAX_MISSING_ARTWORK_FETCH_ITEMS = 500
  */
 private const val KEY_VIDEO_SORT = "library_sort_video"
 private const val KEY_AUDIO_SORT = "library_sort_audio"
+
+/**
+ * v1.0.21 (الشريحة 5.3) — مفتاح عدد عناصر السقف المحذوفة
+ * في SharedPreferences التنزيلات: تُستعاد منه ملاحظة السقف
+ * عند البدء (إن كانت القائمة ما زالت عند الحدّ)، ويُمسح
+ * عند إغلاق المستخدم للملاحظة أو انكماش القائمة دون 50.
+ */
+private const val KEY_CAP_TRIM_COUNT = "download_cap_trimmed_count"
 
 /**
  * v1.0.18 (527) — مفتاح قائمة الاستبعاد في SharedPreferences
@@ -667,6 +767,39 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
 
     /**
+     * v1.0.21 (الشريحة 5.3) — ملاحظة قصّ سقف الـ 50: نصها من
+     * [capTrimNoteText] بعدد الأقدم المحذوفة؛ تظهر تحت رأس
+     * قائمة التنزيلات وتبقى حتى إغلاقها أو انكماش القائمة
+     * دون 50. العدد نفسه محفوظ في SharedPreferences فيُستعاد
+     * عند البدء.
+     */
+    private val _downloadCapTrimNote = MutableStateFlow<String?>(null)
+    val downloadCapTrimNote: StateFlow<String?> = _downloadCapTrimNote.asStateFlow()
+
+    fun dismissDownloadCapNote() {
+        _downloadCapTrimNote.value = null
+        downloadPrefs.edit().remove(KEY_CAP_TRIM_COUNT).apply()
+    }
+
+    /**
+     * v1.0.21 (الشريحة 4) — هل للجهاز شبكة صالحة الآن؟
+     * تُقرأ عند البناء ثم تُحدَّث بمستمع شبكة (أدناه) — فتُشتق
+     * منها ملاحظة «بانتظار الاتصال بالإنترنت» حياً عند كل عرض.
+     */
+    private val _isNetworkAvailable = MutableStateFlow(isNetworkAvailableNow(application))
+    val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _isNetworkAvailable.value = true
+        }
+
+        override fun onLost(network: Network) {
+            _isNetworkAvailable.value = isNetworkAvailableNow(application)
+        }
+    }
+
+    /**
      * v1.0.11 (N4): تنبيه لمرة واحدة يُعرض في شاشة التنزيلات عندما
      * يتعذّر حذف ملف تنزيل مكتمل من الجهاز نفسه (رغم إزالة مدخله
      * من المكتبة). null تعني لا تنبيه معلّق.
@@ -693,6 +826,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         return try {
             cm?.isActiveNetworkMetered() ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * v1.0.21 (الشريحة 4) — هل للجهاز شبكة صالحة (متصلة
+     * ومُتحقَّق منها) الآن؟ عبر نظام Android نفسه: شبكة نشطة
+     * بقدرتي INTERNET وVALIDATED. أي فشل في القراءة يُعامَل
+     * كانعدام شبكة — فالملاحظة تظهر بدل أن يُوهَم المستخدم
+     * بأن التنزيل يسير.
+     */
+    private fun isNetworkAvailableNow(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        return try {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         } catch (_: Exception) {
             false
         }
@@ -796,6 +949,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         loadPersistedLibrary()
         observePlaybackForCheckpointsAndHistory()
         syncAllFolderPlaylistsInBackground()
+        // v1.0.21 (الشريحة 4): مستمع الشبكة لملاحظة الانتظار —
+        // يحدِّث حالة الاتصال حياً فتظهر الملاحظة وتختفي مع
+        // الشبكة دون إعادة تشغيل. فشل التسجيل يبقي القراءة
+        // الأولية فقط، ولا يسقط شيئاً.
+        try {
+            val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
     }
 
     private fun loadPersistedLibrary() {
@@ -812,6 +974,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allAudios.value = mergedAudios
         _playbackHistory.value = storage.loadHistory()
         _activeDownloads.value = storage.loadDownloads()
+        // v1.0.21 (الشريحة 5.3): استعادة ملاحظة السقف — فقط
+        // إن كان القصّ مسجَّلاً وكانت القائمة ما زالت عند الحدّ؛
+        // قائمة انكمشت دون 50 بعد إعادة التشغيل لا تستعيدها.
+        val trimmedCount = downloadPrefs.getInt(KEY_CAP_TRIM_COUNT, 0)
+        if (trimmedCount > 0 && _activeDownloads.value.size >= LibraryPersistence.MAX_DOWNLOADS) {
+            _downloadCapTrimNote.value = capTrimNoteText(trimmedCount)
+        }
 
         val savedPlaylists = storage.loadPlaylists()
         val resolvedPlaylists = if (savedPlaylists.isNotEmpty()) {
@@ -883,7 +1052,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun persistVideos() = storage.saveVideos(_allVideos.value)
     private fun persistAudios() = storage.saveAudios(_allAudios.value)
     private fun persistPlaylists() = storage.savePlaylists(_playlists.value)
-    private fun persistDownloads() = storage.saveDownloads(_activeDownloads.value)
+
+    /**
+     * v1.0.21 (الشريحة 5.3): الحفظ نفسه كما كان، لكنه الآن
+     * يقرأ عدد الأقدم المحذوفة بالقصّ — فإن قصّ شيئاً ظهرت
+     * ملاحظة السقف (وحُفظ العدد)، وإن انكمشت القائمة دون 50
+     * اختفت الملاحظة. الجلوس عند 50 وحده لا يُشعِل شيئاً.
+     */
+    private fun persistDownloads() {
+        val dropped = storage.saveDownloads(_activeDownloads.value)
+        if (dropped > 0) {
+            downloadPrefs.edit().putInt(KEY_CAP_TRIM_COUNT, dropped).apply()
+            _downloadCapTrimNote.value = capTrimNoteText(dropped)
+        } else if (_activeDownloads.value.size < LibraryPersistence.MAX_DOWNLOADS) {
+            if (_downloadCapTrimNote.value != null) {
+                _downloadCapTrimNote.value = null
+                downloadPrefs.edit().remove(KEY_CAP_TRIM_COUNT).apply()
+            }
+        }
+    }
 
     private fun observePlaybackForCheckpointsAndHistory() {
         viewModelScope.launch {
@@ -2551,19 +2738,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        val platform = detectExternalPlatform(trimmed)
-        if (platform != null) {
-            _isInspectingLink.value = false
-            _linkInspection.value = LinkInspectionResult(
-                url = trimmed,
-                isSupportedPlatformPage = true,
-                platformName = platform,
-                suggestedFileName = "",
-                mimeType = null,
-                contentLengthBytes = -1L,
-                supportsRange = false,
-                detectedMediaType = MediaType.VIDEO
-            )
+        if (detectExternalPlatform(trimmed) != null) {
+            // v1.0.21 (الشريحة 5): لا رفض فوري قبل الحلّ — روابط
+            // /share/ وfb.watch مبهمة الهوية (لا فيديو ولا صفحة
+            // حتى تُحلّ)، والرفض قبل أي طلب شبكة كان سيبقي تدفق
+            // علي نفسه يفشل. تُحلّ إعادة التوجيه أولاً في
+            // inspectPlatformUrl فيُعرَض الرابط النهائي وسبب
+            // الرفض الدقيق؛ بلا شبكة يسقط على تصنيف الملصوق.
+            inspectJob = viewModelScope.launch {
+                delay(350)
+                inspectPlatformUrl(trimmed)
+            }
             return
         }
 
@@ -2577,6 +2762,167 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // `MediaClassification.kt` (detectExternalPlatform) — مطابقة
     // المضيف لا السلسلة النصية، فيُختبَر دون Android. تستدعيه
     // inspectLink وstartDownload أدناه مباشرةً.
+
+    /**
+     * v1.0.21 (الشريحة 5) — فحص رابط منصة: حلّ إعادة التوجيه
+     * خطوة صفر، ثم تصنيف الرابط *المحلول* لا الملصوق.
+     * محلول إلى منصة → بطاقة رفض بالرابط النهائي وسبب دقيق؛
+     * محلول إلى ملف مباشر → يفوز الحلّ ويُفحَص الرابط المحلول
+     * كرابط مباشر؛ تعذّر الحلّ (بلا شبكة، DNS، مهلة) → تصنيف
+     * الملصوق كما كان. لا تحليل صفحة، لا استخراج، لا كوكيز،
+     * لا تسجيل دخول — ترويسات فقط.
+     */
+    private suspend fun inspectPlatformUrl(url: String) {
+        _isInspectingLink.value = true
+        try {
+            val resolved = withContext(Dispatchers.IO) { resolveLinkRedirects(url) }
+            val finalUrl = resolved.finalUrl
+            val finalPlatform = if (resolved.tooManyRedirects) null else detectExternalPlatform(finalUrl)
+            if (finalPlatform != null) {
+                _linkInspection.value = LinkInspectionResult(
+                    url = url,
+                    isSupportedPlatformPage = true,
+                    platformName = finalPlatform,
+                    suggestedFileName = "",
+                    mimeType = null,
+                    contentLengthBytes = -1L,
+                    supportsRange = false,
+                    detectedMediaType = MediaType.VIDEO,
+                    resolvedUrl = finalUrl.takeIf { it != url },
+                    refusalReason = selectPlatformRefusalReason(finalPlatform, finalUrl)
+                )
+                _isInspectingLink.value = false
+                return
+            }
+            if (resolved.tooManyRedirects) {
+                // سلسلة تجاوزت 5 قفزات: الرابط النهائي غير
+                // مؤكَّد — يسقط على تصنيف الملصوق كحالة بلا شبكة.
+                val pastedPlatform = detectExternalPlatform(url)
+                if (pastedPlatform != null) {
+                    _linkInspection.value = LinkInspectionResult(
+                        url = url,
+                        isSupportedPlatformPage = true,
+                        platformName = pastedPlatform,
+                        suggestedFileName = "",
+                        mimeType = null,
+                        contentLengthBytes = -1L,
+                        supportsRange = false,
+                        detectedMediaType = MediaType.VIDEO,
+                        refusalReason = selectPlatformRefusalReason(pastedPlatform, url)
+                    )
+                    _isInspectingLink.value = false
+                    return
+                }
+            }
+            // إعادة التوجيه إلى ملف مباشر تفوز: يُفحَص الرابط
+            // المحلول كرابط مباشر (inspectDirectUrl يملأ البطاقة
+            // ويصفّر _isInspectingLink بنفسه).
+            inspectDirectUrl(finalUrl)
+        } catch (_: Exception) {
+            // بلا شبكة (أو DNS/مهلة): الحلّ مستحيل — تصنيف
+            // الملصوق كما كان، بالسبب الدقيق لرابطه.
+            val pastedPlatform = detectExternalPlatform(url)
+            if (pastedPlatform != null) {
+                _linkInspection.value = LinkInspectionResult(
+                    url = url,
+                    isSupportedPlatformPage = true,
+                    platformName = pastedPlatform,
+                    suggestedFileName = "",
+                    mimeType = null,
+                    contentLengthBytes = -1L,
+                    supportsRange = false,
+                    detectedMediaType = MediaType.VIDEO,
+                    refusalReason = selectPlatformRefusalReason(pastedPlatform, url)
+                )
+            } else {
+                _linkInspection.value = probeFailureResult(
+                    url,
+                    extractFileName(url, null, null),
+                    MediaType.VIDEO
+                )
+            }
+            _isInspectingLink.value = false
+        }
+    }
+
+    /** v1.0.21 (الشريحة 5) — نتيجة حلّ إعادة التوجيه: الرابط النهائي وعدد القفزات وهل تجاوز الحدّ. */
+    private data class RedirectResolution(
+        val finalUrl: String,
+        val redirectCount: Int,
+        val tooManyRedirects: Boolean
+    )
+
+    /**
+     * v1.0.21 (الشريحة 5) — حلّ إعادة التوجيه بترويسات فقط:
+     * حلقة HEAD يدوية بلا followRedirects (لضبط حدّ 5 قفزات
+     * بدقة — الافتراضي 20)، ثم محاولة GET واحدة — ترويسات
+     * فقط والجسم يُغلَق دون قراءة — إن بقي الرابط رابط
+     * مشاركة (قد لا يحرّك HEAD روابط /share/ لدى Meta).
+     * مهلة إجمالية 10 ثوانٍ كسقف زمني حقيقي (جولة إصلاح
+     * v1.0.21، QA شرط 3): كل قفزة تُبنى بعميل جديد مهلته
+     * `callTimeout` مشتقة من الميزانية المتبقية حتى الموعد
+     * النهائي (الدرز `redirectCallTimeoutMs`)، فلا قفزة
+     * تتجاوز ما بقي من الـ 10 ثوانٍ — لا فحص بين القفزات
+     * فقط. تجاوز الموعد يرمي IOException فيسقط المتصل على
+     * تصنيف الملصوق.
+     * لا يُقرأ أي جسم ولا يُحلَّل أي محتوى صفحة.
+     */
+    private fun resolveLinkRedirects(url: String): RedirectResolution {
+        val deadlineMs = System.currentTimeMillis() + LINK_RESOLVE_TIMEOUT_MS
+        val headResult = followRedirectsOnce(url, 0, deadlineMs, useGet = false)
+        if (headResult.tooManyRedirects) return headResult
+        if (isShareLinkUrl(headResult.finalUrl)) {
+            return followRedirectsOnce(
+                headResult.finalUrl,
+                headResult.redirectCount,
+                deadlineMs,
+                useGet = true
+            )
+        }
+        return headResult
+    }
+
+    private fun followRedirectsOnce(
+        startUrl: String,
+        startHops: Int,
+        deadlineMs: Long,
+        useGet: Boolean
+    ): RedirectResolution {
+        var current = startUrl
+        var hops = startHops
+        while (hops < MAX_LINK_REDIRECTS) {
+            // سقف زمني حقيقي: مهلة القفزة = ما بقي من الميزانية.
+            // 0 أو أقل تعني انتهاء الميزانية — نرمي قبل بناء
+            // العميل، لأن callTimeout(0) في OkHttp تعني «بلا مهلة».
+            val nowMs = System.currentTimeMillis()
+            val remainingMs = redirectCallTimeoutMs(deadlineMs, nowMs)
+            if (remainingMs <= 0L) {
+                throw java.io.IOException("redirect resolution timed out")
+            }
+            val hopClient = OkHttpClient.Builder()
+                .connectTimeout(remainingMs, TimeUnit.MILLISECONDS)
+                .readTimeout(remainingMs, TimeUnit.MILLISECONDS)
+                .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
+                .followRedirects(false)
+                .build()
+            val requestBuilder = Request.Builder()
+                .url(current)
+                .header("User-Agent", "MediaPlayerAndroid/1.0")
+            if (useGet) requestBuilder.get() else requestBuilder.head()
+            val response = hopClient.newCall(requestBuilder.build()).execute()
+            val code = response.code
+            val location = response.header("Location")
+            // جسم GET لا يُقرأ أبداً — يُغلَق (يُهمَل) دون تحليل.
+            response.close()
+            if (code in 300..399 && !location.isNullOrBlank()) {
+                current = resolveRedirectLocation(current, location)
+                hops++
+            } else {
+                return RedirectResolution(current, hops, false)
+            }
+        }
+        return RedirectResolution(current, hops, true)
+    }
 
     private suspend fun inspectDirectUrl(url: String) {
         _isInspectingLink.value = true
@@ -2640,18 +2986,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     errorNote = if (isHtml) "الرابط يشير إلى صفحة HTML وليس ملف فيديو أو صوت مباشر." else null
                 )
             } catch (_: Exception) {
+                // v1.0.21 (الشريحة 2): الخادم لم يُبلَغ أصلاً —
+                // الأزرار تتعطل مع ملاحظة صادقة (الدرز النقي
+                // probeFailureResult)، بدل أن تبقى مفعّلة
+                // كأن الرابط موثَّق ثم يفشل في العامل.
                 val fallbackName = extractFileName(url, null, null)
                 val isAudio = classifyMediaByExtension(fallbackName) == MediaType.AUDIO
-                LinkInspectionResult(
-                    url = url,
-                    isSupportedPlatformPage = false,
-                    platformName = "رابط مباشر",
-                    suggestedFileName = fallbackName,
-                    mimeType = null,
-                    contentLengthBytes = -1L,
-                    supportsRange = true,
-                    detectedMediaType = if (isAudio) MediaType.AUDIO else MediaType.VIDEO,
-                    errorNote = null
+                probeFailureResult(
+                    url,
+                    fallbackName,
+                    if (isAudio) MediaType.AUDIO else MediaType.VIDEO
                 )
             }
         }
@@ -2659,28 +3003,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _isInspectingLink.value = false
     }
 
-    private fun extractFileName(
+    /**
+     * v1.0.21 — صار internal ويُفوَّض إلى الدرز النقي
+     * [extractDownloadFileName] (تحليل مسار نصي خالص بدل
+     * `Uri.lastPathSegment`) — فيُختبر مباشرةً دون ViewModel.
+     * مواقع الاستدعاء بلا مساس.
+     */
+    internal fun extractFileName(
         url: String,
         contentDisposition: String?,
         mime: String?,
         mediaType: MediaType? = null
-    ): String {
-        val fromDisposition = contentDisposition
-            ?.let { Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?").find(it)?.groupValues?.getOrNull(1) }
-            ?.trim()
-        if (!fromDisposition.isNullOrBlank()) return fromDisposition
-
-        val pathName = Uri.parse(url).lastPathSegment?.substringBefore("?")?.trim()
-        if (!pathName.isNullOrBlank() && pathName.contains(".")) return pathName
-
-        // البند 156 + البند 203 (v1.0.13): الامتداد من المصدر
-        // الواحد (MediaClassification) لا من خريطة مصغّرة هنا —
-        // رابط audio/flac بلا اسم كان يُسمَّى ‎.mp4 خطأً. نوع
-        // غير معروف بلا نوع وسائط يبقى على mp4 كما كان؛ أما
-        // صوت معلوم النوع بلا MIME معروف فيُسمَّى mp3.
-        val ext = fallbackExtensionForMediaType(mime, mediaType)
-        return "media_${System.currentTimeMillis() % 10000}.$ext"
-    }
+    ): String = extractDownloadFileName(url, contentDisposition, mime, mediaType)
 
     fun startDownload(url: String, mediaType: MediaType, customFileName: String? = null) {
         val cleanUrl = url.trim()
@@ -2699,7 +3033,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 mimeType = null,
                 contentLengthBytes = -1L,
                 supportsRange = false,
-                detectedMediaType = mediaType
+                detectedMediaType = mediaType,
+                // v1.0.21 (الشريحة 5): البوابة الثانية تعرض السبب
+                // الدقيق نفسه (على الرابط كما وردها — بلا حلّ هنا
+                // لأن startDownload متزامنة؛ الحلّ في بوابة
+                // الفحص، وهذه عمق دفاعي).
+                refusalReason = selectPlatformRefusalReason(rejectedPlatform, cleanUrl)
             )
             return
         }
@@ -2901,6 +3240,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
             )
             .addTag(downloadId)
+            // v1.0.21 (الشريحة 4): لا يعمل العامل إلا باتصال
+            // شبكة — إدراج دون اتصال يبقى QUEUED (مع ملاحظة
+            // «بانتظار الاتصال بالإنترنت») بدل أن يفشل فوراً.
+            // رابط سيئ حقاً ما زال يفشل برسالته عند عودة الاتصال
+            // (القيد يبوّب البدء لا النتيجة)؛ والإيقاف/الاستئناف/
+            // الإلغاء بلا مساس (الاستئناف يعيد الإدراج بالقيد نفسه).
+            .setConstraints(downloadConstraints())
             .build()
 
         val wm = workManager ?: return
@@ -3089,5 +3435,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         super.onCleared()
         inspectJob?.cancel()
         activeWorkJobs.values.forEach { it.cancel() }
+        // v1.0.21 (الشريحة 4): إلغاء مستمع الشبكة مع ViewModel.
+        try {
+            val cm = getApplication<Application>()
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
     }
 }
