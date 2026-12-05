@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,12 +21,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -28,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.media.ArtworkFetchState
 import com.example.media.MediaPlayerViewModel
+import com.example.media.describeExclusion
+import com.example.media.relativePathFromDocId
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.UpdateSection
 
@@ -56,6 +66,7 @@ fun SettingsScreen(
         )
         UpdateSection()
         ArtworkCacheSection(viewModel = viewModel)
+        ExclusionsSection(viewModel = viewModel)
         Spacer(modifier = Modifier.height(8.dp))
     }
 }
@@ -166,6 +177,113 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * v1.0.18 (527) — قسم «المجلدات والمقاطع المستبعَدة»:
+ * قائمة الاستبعاد القابلة للعكس (نموذج BlackPlayer
+ * «Blacklist Folders and Tracks»).
+ *
+ * - «استبعاد مجلد…» يفتح منتقي المجلدات (OpenDocumentTree)
+ *   فيُحفَظ مساره النسبي قيداً؛ الاستبعاد من قائمة عنصر
+ *   («استبعاد من المكتبة» / «استبعاد المجلد») يضيف القيد
+ *   نفسه من شاشتي الموسيقى والفيديو.
+ * - العنصر المستبعَد يغادر المكتبة فقط — قوائم التشغيل
+ *   والسجل يبقيان، ولا يُحذَف أي ملف أبداً.
+ * - «رفع الاستبعاد» يرفع القيد؛ العنصر يعود في المسح
+ *   التالي (لا إعادة مسح تلقائية).
+ *
+ * التخطيط (حارس التفاف النص): الأزرار بعرض كامل في عمود،
+ * وصفوف القائمة بنص ذي وزن مرن (`weight(1f, fill = false)`)
+ * + زر صغير — لا نص في صف بلا وزن.
+ */
+@Composable
+private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
+    val context = LocalContext.current
+    val exclusions by viewModel.exclusions.collectAsState()
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        treeUri?.let {
+            val relativePath = relativePathFromDocId(DocumentsContract.getTreeDocumentId(it))
+            if (relativePath != null) {
+                viewModel.excludeFolder(relativePath)
+                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "تعذّر تحديد هذا المجلد", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    Column(modifier = Modifier.testTag("exclusions_section")) {
+        Text(
+            text = "المجلدات والمقاطع المستبعَدة",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "المجلدات والمقاطع هنا لا تدخل المكتبة في المسح أو الدمج — وتبقى قوائم التشغيل والسجل كما هي، ولا يُحذف أي ملف. رفع الاستبعاد يعيد العنصر في المسح التالي.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Button(
+                    onClick = { folderPickerLauncher.launch(null) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("exclude_folder_button")
+                ) {
+                    Text("استبعاد مجلد…")
+                }
+                if (exclusions.isEmpty()) {
+                    Text(
+                        text = "لا مجلدات أو مقاطع مستبعَدة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    exclusions.sorted().forEach { entry ->
+                        val (kind, display) = describeExclusion(entry)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                Text(
+                                    text = display,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = kind,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    viewModel.removeExclusion(entry)
+                                    Toast.makeText(context, "تم رفع الاستبعاد — أعد المسح ليعيد العنصر", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("remove_exclusion_button")
+                            ) {
+                                Text("رفع الاستبعاد")
+                            }
+                        }
+                    }
                 }
             }
         }
