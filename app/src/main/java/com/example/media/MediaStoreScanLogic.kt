@@ -59,7 +59,11 @@ data class MediaStoreRow(
     val mimeType: String,
     val mediaType: MediaType,
     val isMusic: Boolean = true,
-    val albumId: Long? = null
+    val albumId: Long? = null,
+    // v1.0.18 (527): عمود RELATIVE_PATH (API 29+) — أساس
+    // مطابقة المجلدات المستبعَدة؛ قد يكون null (مزود قديم
+    // أو ملف في الجذر)، فيسقط حارس المجلد ويبقى حارس المقطع.
+    val relativePath: String? = null
 )
 
 /** رابط المحتوى لصف MediaStore: content://media/external/<audio|video>/media/<id>. */
@@ -245,6 +249,31 @@ fun filterMusicRows(rows: List<MediaStoreRow>): List<MediaStoreRow> =
     rows.filter { it.mediaType != MediaType.AUDIO || it.isMusic }
 
 /**
+ * v1.0.18 (527) — يسقط صفوف المسح المستبعَدة (مجلد أو مقطع)
+ * ويعيد مع الصفوف الباقية معرّفات العناصر المستبعَدة
+ * (`mediastore_<kind>_<id>`) — ليزيلها ViewModel من المكتبة
+ * الحالية إن كانت فيها (عنصر دخل قبل الاستبعاد). المطابقة
+ * على `RELATIVE_PATH` (الصف) + رابط المحتوى (المقطع)، لا
+ * على عمود DATA (غالباً null في API 29+).
+ */
+fun filterExcludedRows(
+    rows: List<MediaStoreRow>,
+    exclusions: Set<String>
+): Pair<List<MediaStoreRow>, List<String>> {
+    if (exclusions.isEmpty()) return rows to emptyList()
+    val kept = mutableListOf<MediaStoreRow>()
+    val excludedIds = mutableListOf<String>()
+    for (row in rows) {
+        if (isExcludedItem(contentUriFor(row.mediaType, row.mediaId), row.relativePath, exclusions)) {
+            excludedIds.add(row.toMediaItem().id)
+        } else {
+            kept.add(row)
+        }
+    }
+    return kept to excludedIds
+}
+
+/**
  * يدمج عناصر ممسوحة في المكتبة الموجودة — إضافي فقط، بلا حذف ولا تعديل:
  *
  * - يُتخطّى أي عنصر ممسوح يطابق عنصراً موجوداً برابطه نفسه، أو بمسار
@@ -257,6 +286,10 @@ fun filterMusicRows(rows: List<MediaStoreRow>): List<MediaStoreRow> =
  *   فالمسح الثاني يضيف 0 حتماً لأن روابط المحتوى ثابتة.
  * - العناصر الموجودة تُعاد كما هي وبالترتيب نفسه؛ العناصر الجديدة تُلحَق
  *   في آخر القائمة. مسحٌ ثانٍ بالمدخلات نفسها يضيف 0 (خامل).
+ * - v1.0.18 (527): `exclusions` — شبكة الأمان الثانية بعد فلتر
+ *   الصفوف في الماسح: عنصر ممسوح مستبعَد (كمقطع برابطه، أو
+ *   بمجلده من مسار ملفه المستخرَج) يُتخطّى هنا أيضاً؛ المستبعَد
+ *   لا يُحسَب «موجوداً أصلاً» — بل يُسقَط صامتاً.
  * - مهم (F1): يجب أن يُستدعى `existing` بالقائمة الحالية لحظة الكتابة
  *   (على Main)، لا بلقطة من وقت بدء المسح — لقطة قديمة لا ترى ملفاً
  *   أُضيف أثناء المسح فتعيده نسخة مكررة، وتجعل عدّادات النتيجة قديمة.
@@ -264,12 +297,18 @@ fun filterMusicRows(rows: List<MediaStoreRow>): List<MediaStoreRow> =
 fun mergeScannedTracks(
     existing: List<MediaItemData>,
     scanned: List<MediaItemData>,
-    scannedDataPathByUri: Map<String, String?> = emptyMap()
+    scannedDataPathByUri: Map<String, String?> = emptyMap(),
+    exclusions: Set<String> = emptySet()
 ): MediaStoreMergeResult {
     val knownKeys = existing.flatMapTo(mutableSetOf()) { dedupeKeys(it) }
     val newItems = mutableListOf<MediaItemData>()
     var alreadyPresent = 0
     for (item in scanned) {
+        if (exclusions.isNotEmpty()) {
+            val folder = extractMediaPath(item.mediaUri)
+                ?.let { folderRelativePathOfMediaPath(it) }
+            if (isExcludedItem(item.mediaUri, folder, exclusions)) continue
+        }
         val keys = dedupeKeys(item).toMutableSet()
         scannedDataPathByUri[item.mediaUri]?.trim()?.takeIf { it.isNotBlank() }?.let {
             keys.add("path:$it")
