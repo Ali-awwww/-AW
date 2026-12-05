@@ -289,12 +289,17 @@ fun CategoryFilterRow(
  * العنوان») وقائمة منسدلة بالخيارات — الخيار الحالي بعلامة
  * صح. حارس التفاف النص: الزر نص قصير + أيقونة بلا عرض
  * ثابت، وعناصر القائمة قصيرة — لا نص في صف يُعصر.
+ * v1.0.19 (528): `options` — خيارات الشاشة؛ الفيديو بلا
+ * فنان فيمرّر القائمة بلا `ARTIST` (انظر VideosScreen).
+ * v1.0.19 (NB-4): زر الفرز `maxLines = 1` مع Ellipsis —
+ * حارس نظيف.
  */
 @Composable
 fun LibrarySortMenu(
     currentSort: LibrarySort,
     onSortSelected: (LibrarySort) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    options: List<LibrarySort> = LibrarySort.entries
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -309,7 +314,8 @@ fun LibrarySortMenu(
             Text(
                 "الفرز: ${librarySortLabel(currentSort)}",
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         DropdownMenu(
@@ -318,7 +324,7 @@ fun LibrarySortMenu(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = RoundedCornerShape(16.dp)
         ) {
-            LibrarySort.entries.forEach { sort ->
+            options.forEach { sort ->
                 DropdownMenuItem(
                     text = { Text(librarySortLabel(sort), style = MaterialTheme.typography.bodyMedium) },
                     leadingIcon = {
