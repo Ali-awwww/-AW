@@ -85,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.media.LibrarySort
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -327,9 +328,17 @@ fun VideosScreen(
 
                         // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
                         // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
+                        // v1.0.19 (528): الفيديو بلا فنان — القائمة
+                        // بلا خيار «الفنان» (الفنان حقل صوتي).
                         LibrarySortMenu(
                             currentSort = videoSort,
-                            onSortSelected = { viewModel.setVideoSort(it) }
+                            onSortSelected = { viewModel.setVideoSort(it) },
+                            options = listOf(
+                                LibrarySort.DEFAULT,
+                                LibrarySort.TITLE,
+                                LibrarySort.DURATION,
+                                LibrarySort.NEWEST
+                            )
                         )
 
                         if (recentVideos.isNotEmpty()) {
