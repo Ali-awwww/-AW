@@ -59,12 +59,15 @@ fun hasAnyMediaStorePermission(context: Context): Boolean {
  * + عدد الصفوف التي قرأها الاستعلام أصلاً قبل الفلتر والإسقاط
  * (`rawScannedTotal` — ما يعرضه سطر النتيجة «من أصل X ملفاً»)
  * + خريطة رابط المحتوى ← مسار DATA (لإزالة التكرار مع عناصر SAF).
+ * + معرّفات العناصر المستبعَدة (`excludedItemIds` — v1.0.18، 527)
+ *   ليزيلها ViewModel من المكتبة الحالية إن كانت فيها.
  */
 data class MediaStoreScanOutcome(
     val items: List<MediaItemData>,
     val scannedTotal: Int,
     val rawScannedTotal: Int = scannedTotal,
-    val dataPaths: Map<String, String> = emptyMap()
+    val dataPaths: Map<String, String> = emptyMap(),
+    val excludedItemIds: List<String> = emptyList()
 )
 
 /**
@@ -78,11 +81,16 @@ data class MediaStoreScanOutcome(
  *   بلا فلتر — لا مقابل لـ IS_MUSIC فيه.
  * - `includeAudio` / `includeVideo` للمنح الجزئي (F4): النوع الذي
  *   لم يُمنح إذنه لا يُستعلَم أصلاً.
+ * - v1.0.18 (527): `exclusions` — قائمة الاستبعاد: صفوف
+ *   المجلدات/المقاطع المستبعَدة تُسقَط قبل التحويل
+ *   ([filterExcludedRows])، ومعرّفاتها في `excludedItemIds`
+ *   ليزيلها ViewModel من المكتبة الحالية.
  */
 fun scanMediaStore(
     context: Context,
     includeAudio: Boolean = true,
-    includeVideo: Boolean = true
+    includeVideo: Boolean = true,
+    exclusions: Set<String> = emptySet()
 ): MediaStoreScanOutcome {
     val items = mutableListOf<MediaItemData>()
     val resolver = context.contentResolver
@@ -109,7 +117,10 @@ fun scanMediaStore(
         MediaStore.Audio.Media.IS_MUSIC,
         MediaStore.MediaColumns.DISPLAY_NAME,
         // v1.0.15 (P2 الشريحة 1): معرّف الألبوم لرابط الغلاف.
-        MediaStore.Audio.Media.ALBUM_ID
+        MediaStore.Audio.Media.ALBUM_ID,
+        // v1.0.18 (527): المسار النسبي لمطابقة المجلدات
+        // المستبعَدة (لا عمود DATA — غالباً null في API 29+).
+        MediaStore.MediaColumns.RELATIVE_PATH
     )
     // ملاحظة: ترتيب الأعمدة هنا لا يهم — queryOne يقرأ بالاسم عبر
     // getColumnIndex، لا بالموضع.
@@ -123,7 +134,9 @@ fun scanMediaStore(
         MediaStore.MediaColumns.DATE_ADDED,
         MediaStore.MediaColumns.DATA,
         MediaStore.MediaColumns.MIME_TYPE,
-        MediaStore.MediaColumns.DISPLAY_NAME
+        MediaStore.MediaColumns.DISPLAY_NAME,
+        // v1.0.18 (527): كما في الصوت — المسار النسبي.
+        MediaStore.MediaColumns.RELATIVE_PATH
     )
 
     /**
@@ -163,6 +176,9 @@ fun scanMediaStore(
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val musicCol = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
                 val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                // v1.0.18 (527): عمود RELATIVE_PATH بحارس —
+                // إن غاب (مزود قديم) يبقى null فلا يطابق مجلداً.
+                val relativePathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
                     totalRead++
                     if (rows.size >= MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) continue
@@ -189,7 +205,9 @@ fun scanMediaStore(
                             // v1.0.15 (P2 الشريحة 1): ALBUM_ID بحارس —
                             // إن غاب العمود (فيديو) أو كان 0/سالباً فلا
                             // ألبوم، فيبقى null وينطبق احتياط الأيقونة.
-                            albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L } else null
+                            albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol).takeIf { it > 0L } else null,
+                            // v1.0.18 (527): RELATIVE_PATH بحارس.
+                            relativePath = if (relativePathCol >= 0) cursor.getString(relativePathCol) else null
                         )
                     )
                 }
@@ -225,14 +243,18 @@ fun scanMediaStore(
     val rawScannedTotal = audioTotalRead + videoTotalRead
     // فلتر الموسيقى ثم إسقاط الصفوف البالية (F8: فقط عندما يكون
     // الحذف قابلاً للإثبات — الأب قابل للسرد والملف غير موجود)،
-    // قبل التحويل إلى عناصر.
+    // ثم إسقاط الصفوف المستبعَدة (v1.0.18، 527 — على
+    // RELATIVE_PATH لا DATA)، قبل التحويل إلى عناصر.
     val fileExists: (String) -> Boolean = { path -> java.io.File(path).exists() }
     // F1: سرد الأب مكلف (File.list()‎ يسرد المجلد كاملاً) — يُخزَّن
     // مؤقتاً لكل أب مميّز (انظر memoizedParentListable)، فلا يُسرَد
     // المجلد نفسه مرة لكل صف.
     val parentListable = memoizedParentListable { parent -> java.io.File(parent).list() != null }
-    val audioRows = dropStaleRows(filterMusicRows(audioRowsRaw), fileExists, parentListable)
-    val videoRows = dropStaleRows(videoRowsRaw, fileExists, parentListable)
+    val audioRowsFiltered = dropStaleRows(filterMusicRows(audioRowsRaw), fileExists, parentListable)
+    val videoRowsFiltered = dropStaleRows(videoRowsRaw, fileExists, parentListable)
+    val (audioRows, audioExcludedIds) = filterExcludedRows(audioRowsFiltered, exclusions)
+    val (videoRows, videoExcludedIds) = filterExcludedRows(videoRowsFiltered, exclusions)
+    val excludedItemIds = audioExcludedIds + videoExcludedIds
     val scannedTotal = audioRows.size + videoRows.size
     val dataPaths = (audioRows + videoRows)
         .mapNotNull { row ->
@@ -245,6 +267,7 @@ fun scanMediaStore(
         items = items,
         scannedTotal = scannedTotal,
         rawScannedTotal = rawScannedTotal,
-        dataPaths = dataPaths
+        dataPaths = dataPaths,
+        excludedItemIds = excludedItemIds
     )
 }
