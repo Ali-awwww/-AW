@@ -248,4 +248,35 @@ class MediaClassificationTest {
         assertEquals("video/mpeg", mimeTypeForExtension("mpg"))
         assertEquals("video/mpeg", mimeTypeForExtension("mpeg"))
     }
+
+    // --- v1.0.21 (الشريحة 1): النطاقات المختصرة/البديلة للمنصات ---
+
+    @Test
+    fun `short and alternate platform domains classify to their platform`() {
+        assertEquals("Facebook", detectExternalPlatform("https://fb.com/watch/?v=1"))
+        assertEquals("Facebook", detectExternalPlatform("https://www.fb.com/share/abc"))
+        assertEquals("Instagram", detectExternalPlatform("https://instagr.am/p/abc/"))
+        assertEquals("Instagram", detectExternalPlatform("https://www.instagr.am/reel/abc/"))
+        assertEquals("YouTube", detectExternalPlatform("https://www.youtube-nocookie.com/embed/abc"))
+        assertEquals("YouTube", detectExternalPlatform("https://youtube-nocookie.com/embed/abc"))
+    }
+
+    @Test
+    fun `short domain lookalikes are still rejected`() {
+        assertNull(detectExternalPlatform("https://notfb.com/watch/?v=1"))
+        assertNull(detectExternalPlatform("https://fb.com.evil.com/watch"))
+        assertNull(detectExternalPlatform("https://notinstagr.am/p/abc/"))
+        assertNull(detectExternalPlatform("https://youtube-nocookie.com.evil.com/embed/abc"))
+    }
+
+    @Test
+    fun `t co is never classified as X`() {
+        // C-8: t.co يغلّف كل رابط خارجي من X — بما فيه ملف
+        // وسائط مباشر — فتصنيفه X كان سيرفض روابط قابلة
+        // للتنزيل اليوم. يُحلّ أولاً (الشريحة 5) ثم يُصنَّف
+        // المضيف المحلول.
+        assertNull(detectExternalPlatform("https://t.co/abc123"))
+        assertNull(detectExternalPlatform("https://t.co/abc123/file.mp4"))
+        assertNull(detectExternalPlatform("https://www.t.co/abc123"))
+    }
 }
