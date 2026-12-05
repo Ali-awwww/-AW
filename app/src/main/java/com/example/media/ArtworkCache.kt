@@ -95,7 +95,8 @@ fun deleteArtworkFile(context: Context, kind: ArtworkKind, itemId: String) {
 /**
  * يكنس ملفات الغلاف اليتيمة بعد مسح MediaStore: يحذف كل ملف
  * يطابق نمط التسمية تماماً (`art_<id>.jpg` / `vthumb_<id>.jpg`
- * حيث الوسط من `[A-Za-z0-9._-]+` فقط) ومعرّفه ليس في
+ * / `manual_<id>.jpg` — v1.0.18، 521: اليدوي اليتيم يُكنس
+ * أيضاً، فالإعفاء من الإخلاء لا من الكنس) ومعرّفه ليس في
  * `liveItemIds` (بعد تعقيم المعرّفات الحية نفسها، فمعرّف كان
  * يحتاج تعقيماً لا يُحذف خطأً). اسم لا يطابق النمط يُبقى —
  * عند الشك يُبقى الملف؛ ملف يتيم باقٍ تسترده الإخلاء، أما
@@ -107,15 +108,8 @@ fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
         val liveSanitized = liveItemIds.map { sanitizeArtworkId(it) }.toSet()
         val files = dir.listFiles() ?: return
         for (file in files) {
-            val name = file.name
-            val middle = when {
-                name.matches(Regex("art_[A-Za-z0-9._-]+\\.jpg")) ->
-                    name.removePrefix("art_").removeSuffix(".jpg")
-                name.matches(Regex("vthumb_[A-Za-z0-9._-]+\\.jpg")) ->
-                    name.removePrefix("vthumb_").removeSuffix(".jpg")
-                else -> null
-            } ?: continue
-            if (middle !in liveSanitized) {
+            val id = artworkCacheFileId(file.name) ?: continue
+            if (id !in liveSanitized) {
                 runCatching { file.delete() }
             }
         }
@@ -127,14 +121,16 @@ fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
  * يُخلي الذاكرة بعد كل كتابة ناجحة: إن تجاوز العدد 200 ملف
  * أو الحجم 50MB يُحذف الأقدم (`lastModified`) أولاً حتى
  * يتحقق الحدان معاً (`selectArtworkEvictions`).
+ *
+ * v1.0.18 (521): كل ملفات ‎.jpg‎ تمرَّر إلى المنتقي وهو
+ * وحده يقرر القابل للإخلاء ([isEvictableArtworkFile]) —
+ * اليدوي لا يُحذف ولا يُحسَب في الحدّين.
  */
 fun evictArtworkIfNeeded(context: Context) {
     try {
         val dir = artworkDir(context)
         val files = dir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".jpg") &&
-                (it.name.startsWith("art_") || it.name.startsWith("vthumb_"))
-            }
+            ?.filter { it.isFile && it.name.endsWith(".jpg") }
             ?: return
         val holders = files.map {
             ArtworkCacheFile(it.name, it.length(), it.lastModified())
@@ -146,6 +142,47 @@ fun evictArtworkIfNeeded(context: Context) {
             runCatching { File(dir, victim.name).delete() }
         }
     } catch (_: Exception) {
+    }
+}
+
+/**
+ * v1.0.18 (521) — يقرأ دفقاً كاملاً بسقف بايتات: يعيد
+ * البايتات إن كان الحجم ≤ `maxBytes`، وإلا null — بلا
+ * تخصيص غير محدود من صورة عملاقة (الحارس نفسه المستعمل
+ * للغلاف المجاور: `MAX_SIBLING_COVER_BYTES` = 20MB).
+ * قابلة لاختبار الوحدة بـ `ByteArrayInputStream`.
+ */
+fun readCappedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+    return try {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * v1.0.18 (521) — رابط `file://` لملف غلاف عنصر إن وُجد
+ * على القرص، وإلا null. تُستعمل عند إزالة غلاف يدوي:
+ * الصورة القديمة (`art_` للمضمّن/المجاور، `vthumb_` لمصغّر
+ * الفيديو) لم يمسّها الكتابة اليدوية فتعود هي لا إعادة
+ * توليد.
+ */
+fun artworkFileUriIfExists(context: Context, kind: ArtworkKind, itemId: String): String? {
+    return try {
+        val file = File(artworkDir(context), artworkCacheFileName(kind, itemId))
+        if (file.isFile) Uri.fromFile(file).toString() else null
+    } catch (_: Exception) {
+        null
     }
 }
 
