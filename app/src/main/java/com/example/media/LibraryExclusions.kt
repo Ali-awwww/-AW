@@ -1,0 +1,114 @@
+package com.example.media
+
+import java.util.Locale
+
+/**
+ * v1.0.18 (527) — قائمة استبعاد مجلدات/مقاطع من مكتبة المسح
+ * (نموذج BlackPlayer EX «Blacklist Folders and Tracks»).
+ *
+ * - الاستبعاد قابل للعكس: مجموعة مفاتيح نصية تُحفَظ في
+ *   SharedPreferences (`library_exclusions`)، ورفع قيدٍ
+ *   يعيد العنصر في المسح التالي — بلا حذف ملفات أبداً.
+ * - مفتاح المجلد `folder:<مسار نسبي>` — المسار النسبي كما
+ *   يعيده عمود MediaStore `RELATIVE_PATH` (مثل
+ *   `Music/Ringtones/`) أو معرّف مستند SAF بعد `primary:`
+ *   — لا عمود DATA (غالباً null في API 29+) ولا مسار
+ *   مطلق (يتغيّر بين التخزين الداخلي وبطاقة SD).
+ * - مفتاح المقطع `track:<mediaUri>` — رابط المحتوى أو رابط
+ *   المستند، وهو معرّف العنصر الثابت عبر المسحات.
+ * - مطابقة المجلد على حدود المقاطع (`Music/Ringtones` لا
+ *   تطابق `Music/Ringtones2`) وبالمسار النسبي بعد التطبيع
+ *   (أحرف صغيرة، بلا شرطات زائدة) — فلا استبعاد عرضي.
+ * - العنصر المستبعَد يغادر المكتبة فقط: قوائم التشغيل
+ *   والسجل يبقيان، والتنزيلات لا تمسّها القائمة أصلاً.
+ */
+fun normalizeExclusionPath(path: String): String =
+    path.trim()
+        .replace('\\', '/')
+        .split('/')
+        .filter { it.isNotBlank() }
+        .joinToString("/") { it.lowercase(Locale.ROOT) }
+
+/** مفتاح استبعاد مجلد من مساره النسبي. */
+fun folderExclusionKey(relativePath: String): String =
+    "folder:${normalizeExclusionPath(relativePath)}"
+
+/** مفتاح استبعاد مقطع من رابط وسائطه. */
+fun trackExclusionKey(mediaUri: String): String =
+    "track:${mediaUri.trim()}"
+
+/**
+ * هل هذا المسار النسبي مستبعَد — هو نفسه أو تحت مجلد
+ * مستبعَد؟ مسار null أو فارغ لا يُستبعَد أبداً.
+ */
+fun isExcludedFolder(relativePath: String?, exclusions: Set<String>): Boolean {
+    val normalized = relativePath
+        ?.let { normalizeExclusionPath(it) }
+        ?.takeIf { it.isNotBlank() }
+        ?: return false
+    return exclusions.any { entry ->
+        entry.startsWith("folder:") &&
+            entry.removePrefix("folder:").let { excluded ->
+                normalized == excluded || normalized.startsWith("$excluded/")
+            }
+    }
+}
+
+/** هل رابط الوسائط هذا مستبعَد كمقطع؟ */
+fun isExcludedTrack(mediaUri: String, exclusions: Set<String>): Boolean =
+    trackExclusionKey(mediaUri) in exclusions
+
+/** مستبعَد كمقطع أو بمجلده؟ */
+fun isExcludedItem(
+    mediaUri: String,
+    relativePath: String?,
+    exclusions: Set<String>
+): Boolean =
+    isExcludedTrack(mediaUri, exclusions) ||
+        isExcludedFolder(relativePath, exclusions)
+
+/**
+ * المسار النسبي من معرّف مستند SAF (`primary:Music/...` →
+ * `Music/...`)؛ بلا نقطتين أو بلا ما بعدهما → null.
+ * يُستخدَم لحارس `isExcludedDir` في مسح المجلدات.
+ */
+fun relativePathFromDocId(docId: String): String? =
+    docId.substringAfter(":", "").trim().takeIf { it.isNotBlank() }
+
+/**
+ * مجلد ملف نسبياً من مساره المطلق (`/storage/emulated/0/
+ * Music/Ringtones/song.mp3` → `Music/Ringtones`)؛ خارج
+ * جذري التخزين أو بلا مجلد أب → null.
+ */
+fun folderRelativePathOfMediaPath(filePath: String): String? {
+    val path = filePath.trim()
+    val relative = when {
+        path.startsWith("/storage/emulated/0/") ->
+            path.removePrefix("/storage/emulated/0/")
+        else ->
+            Regex("^/storage/[^/]+/(.+)$").matchEntire(path)
+                ?.groupValues?.getOrNull(1)
+                ?: return null
+    }
+    return relative.substringBeforeLast("/", "").takeIf { it.isNotBlank() }
+}
+
+/**
+ * وصف قيد للعرض في الإعدادات: (نوع القيد، نصه) — المجلد
+ * بمساره النسبي، والمقطع بآخر جزء من رابطه (مفكوك الترميز
+ * إن أمكن، مثل `song.mp3` من رابط مستند SAF).
+ */
+fun describeExclusion(entry: String): Pair<String, String> = when {
+    entry.startsWith("folder:") ->
+        "مجلد" to entry.removePrefix("folder:")
+    entry.startsWith("track:") -> {
+        val uri = entry.removePrefix("track:")
+        val tail = uri.substringAfterLast("/").substringAfterLast("%2F")
+            .takeIf { it.isNotBlank() } ?: uri
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(tail, "UTF-8")
+        }.getOrDefault(tail)
+        "مقطع" to decoded
+    }
+    else -> "مستبعَد" to entry
+}
