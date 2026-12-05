@@ -27,11 +27,15 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QueuePlayNext
@@ -77,12 +81,14 @@ import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.SleepTimerMode
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
@@ -107,6 +113,7 @@ fun MusicScreen(
     val history by viewModel.playbackHistory.collectAsState()
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
+    val audioSort by viewModel.audioSort.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
@@ -121,12 +128,31 @@ fun MusicScreen(
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var playlistTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
+    // v1.0.18 (521): هدف منتقي الغلاف اليدوي — يُضبَط من
+    // قائمة الصف ثم يُطلَق المنتقي؛ النتيجة تعود هنا.
+    var manualCoverTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let {
             viewModel.importLocalMedia(it, context, isVideo = false)
+        }
+    }
+
+    val manualCoverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        val target = manualCoverTargetAudio
+        manualCoverTargetAudio = null
+        if (uri != null && target != null) {
+            viewModel.setManualArtwork(target, context, uri) { ok ->
+                Toast.makeText(
+                    context,
+                    if (ok) "تم تعيين الغلاف" else "تعذّر تعيين الغلاف",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -357,6 +383,13 @@ fun MusicScreen(
                                 .testTag("search_audio_input")
                         )
 
+                        // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
+                        // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
+                        LibrarySortMenu(
+                            currentSort = audioSort,
+                            onSortSelected = { viewModel.setAudioSort(it) }
+                        )
+
                         if (recentAudios.isNotEmpty()) {
                             RecentPlaybackStrip(
                                 entries = recentAudios,
@@ -440,7 +473,31 @@ fun MusicScreen(
                             Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
                         },
                         onAddToPlaylist = { playlistTargetAudio = audio },
-                        onShare = { shareMediaItem(context, audio) }
+                        onShare = { shareMediaItem(context, audio) },
+                        // v1.0.18 (521): غلاف يدوي.
+                        onPickManualArtwork = {
+                            manualCoverTargetAudio = audio
+                            manualCoverPickerLauncher.launch("image/*")
+                        },
+                        onRemoveManualArtwork = {
+                            viewModel.removeManualArtwork(audio, context) {
+                                Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        // v1.0.18 (527): استبعاد من المكتبة.
+                        onExcludeTrack = {
+                            viewModel.excludeTrack(audio)
+                            Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+                        },
+                        onExcludeFolder = {
+                            val folder = viewModel.resolveFolderRelativePath(context, audio)
+                            if (folder != null) {
+                                viewModel.excludeFolder(folder)
+                                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
             }
@@ -473,6 +530,12 @@ fun AudioTrackRowItem(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
+    // v1.0.18 (521): غلاف يدوي — اختيار/إزالة.
+    onPickManualArtwork: () -> Unit,
+    onRemoveManualArtwork: () -> Unit,
+    // v1.0.18 (527): استبعاد المقطع / مجلده من المكتبة.
+    onExcludeTrack: () -> Unit,
+    onExcludeFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -637,6 +700,53 @@ fun AudioTrackRowItem(
                         onClick = {
                             menuExpanded = false
                             onShare()
+                        }
+                    )
+                    DropdownMenuItem(
+                        // v1.0.18 (521): اختيار غلاف يدوي للمقطع.
+                        text = { Text("اختيار غلاف", style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onPickManualArtwork()
+                        }
+                    )
+                    if (isManualArtworkUri(audio.artworkUri)) {
+                        DropdownMenuItem(
+                            // v1.0.18 (521): إزالة الغلاف المخصص —
+                            // تظهر فقط حين يكون الغلاف يدوياً.
+                            text = { Text("إزالة الغلاف المخصص", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveManualArtwork()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        // v1.0.18 (527): استبعاد المقطع من المكتبة.
+                        text = { Text("استبعاد من المكتبة", style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExcludeTrack()
+                        }
+                    )
+                    DropdownMenuItem(
+                        // v1.0.18 (527): استبعاد مجلد المقطع كاملاً.
+                        text = { Text("استبعاد المجلد", style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = {
+                            Icon(Icons.Default.FolderOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExcludeFolder()
                         }
                     )
                 }
