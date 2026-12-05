@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -68,6 +69,25 @@ internal fun clearHistoryEntries(
 ): List<PlaybackHistoryEntry> {
     if (type == null) return emptyList()
     return current.filterNot { it.item.mediaType == type }
+}
+
+/**
+ * v1.0.18 (O1 — QA-1.0.17 §4) — درز نقي: خريطة مسح روابط
+ * الغلاف لأي قائمة عناصر (مكتبة + قوائم تشغيل + تنزيلات +
+ * سجل تشغيل): كل عنصر كان رابطه ملف ذاكرة لنا
+ * (`isArtworkCacheFileUri`) يُمسح إلى ""؛ روابط غلاف الألبوم
+ * من MediaStore والروابط الفارغة وغير الذاكرة لا تُمس أبداً.
+ * معرّفات مكررة تنهار في مدخل واحد. المتصل يمرّر كل الأماكن
+ * التي يعيش فيها العنصر — ومنها عناصر `_playbackHistory`،
+ * فعنصر محذوف من المكتبة لكنه ما زال في «متابعة التشغيل
+ * الأخيرة» لا يبقى برابط بالٍ بعد «مسح ذاكرة الغلاف».
+ */
+internal fun clearArtworkUpdates(items: List<MediaItemData>): Map<String, String> {
+    val updates = mutableMapOf<String, String>()
+    for (item in items) {
+        if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
+    }
+    return updates
 }
 
 /**
@@ -205,7 +225,12 @@ internal fun resolveFolderPlaylistImport(
 ): FolderPlaylistImport {
     val existing = playlists.find { it.sourceTreeUri == treeUriString }
     if (existing != null) {
-        val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items else items
+        // v1.0.18 (521): إعادة الاستيراد تستبدل العناصر بمسح
+        // جديد — الأغلفة اليدوية تُحفَظ من القائمة القديمة
+        // (المسح الجديد يعيد تشغيل سلسلة الغلاف التلقائية
+        // فيمسحها لولا هذا).
+        val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items
+        else preserveManualArtwork(existing.items, items)
         return FolderPlaylistImport.Reused(
             existing.copy(
                 name = "مجلد: $folderName",
@@ -351,6 +376,22 @@ sealed interface ArtworkFetchState {
  */
 const val MAX_MISSING_ARTWORK_FETCH_ITEMS = 500
 
+/**
+ * v1.0.18 (528) — مفتاحا فرز المكتبة المحفوظين في
+ * SharedPreferences (`vibe_player_checkpoints`): واحد لكل
+ * شاشة (فيديو/صوت)، والقيمة اسم `LibrarySort`؛ غياب المفتاح
+ * أو اسم غير معروف → الافتراضي (ترتيب الإدخال).
+ */
+private const val KEY_VIDEO_SORT = "library_sort_video"
+private const val KEY_AUDIO_SORT = "library_sort_audio"
+
+/**
+ * v1.0.18 (527) — مفتاح قائمة الاستبعاد في SharedPreferences
+ * نفسها: مجموعة نصية من مفاتيح `folder:` / `track:` (انظر
+ * LibraryExclusions.kt).
+ */
+private const val KEY_LIBRARY_EXCLUSIONS = "library_exclusions"
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -409,6 +450,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _selectedAudioCategory = MutableStateFlow("All")
     val selectedAudioCategory: StateFlow<String> = _selectedAudioCategory.asStateFlow()
+
+    // v1.0.18 (528): فرز المكتبة لكل شاشة — محفوظ (انظر
+    // KEY_VIDEO_SORT / KEY_AUDIO_SORT)، ويُقرأ عند البناء
+    // فيبقى اختيار المستخدم بعد إعادة التشغيل. الفرز عرضي
+    // فقط (`sortLibraryItems` على نسخة معروضة) فلا يمسّ
+    // ترتيب القوائم المخزّنة ولا ترتيب التشغيل.
+    private val _videoSort = MutableStateFlow(
+        LibrarySort.fromName(prefs.getString(KEY_VIDEO_SORT, null))
+    )
+    val videoSort: StateFlow<LibrarySort> = _videoSort.asStateFlow()
+
+    private val _audioSort = MutableStateFlow(
+        LibrarySort.fromName(prefs.getString(KEY_AUDIO_SORT, null))
+    )
+    val audioSort: StateFlow<LibrarySort> = _audioSort.asStateFlow()
+
+    // v1.0.18 (527): قائمة الاستبعاد — محفوظة (انظر
+    // KEY_LIBRARY_EXCLUSIONS)، تُقرأ عند البناء وتبقى عبر
+    // إعادة التشغيل؛ رفع قيد لا يعيد العنصر تلقائياً —
+    // المسح التالي يعيده.
+    private val _exclusions = MutableStateFlow(
+        prefs.getStringSet(KEY_LIBRARY_EXCLUSIONS, null)?.toSet() ?: emptySet()
+    )
+    val exclusions: StateFlow<Set<String>> = _exclusions.asStateFlow()
 
     // Sleep Timer — الحالة والعدّاد يعيشان في SleepTimerManager (خدمة التشغيل)
     // حتى لا يموت المؤقّت بسحب الواجهة من قائمة التطبيقات (البند 80).
@@ -779,29 +844,36 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val filteredVideos: StateFlow<List<MediaItemData>> = combine(
         _allVideos,
         _videoSearchQuery,
-        _selectedVideoCategory
-    ) { videos, query, category ->
-        videos.filter { video ->
+        _selectedVideoCategory,
+        _videoSort
+    ) { videos, query, category, sort ->
+        val filtered = videos.filter { video ->
             val matchesCategory = category == "All" || video.category.equals(category, ignoreCase = true)
             val matchesQuery = query.isBlank() ||
                 video.title.contains(query, ignoreCase = true) ||
                 video.artistOrDesc.contains(query, ignoreCase = true)
             matchesCategory && matchesQuery
         }
+        // v1.0.18 (528): الفرز على النسخة المعروضة بعد
+        // البحث والفئة — لا على القائمة المخزّنة.
+        sortLibraryItems(filtered, sort)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
 
     val filteredAudios: StateFlow<List<MediaItemData>> = combine(
         _allAudios,
         _audioSearchQuery,
-        _selectedAudioCategory
-    ) { audios, query, category ->
-        audios.filter { audio ->
+        _selectedAudioCategory,
+        _audioSort
+    ) { audios, query, category, sort ->
+        val filtered = audios.filter { audio ->
             val matchesCategory = category == "All" || audio.category.equals(category, ignoreCase = true)
             val matchesQuery = query.isBlank() ||
                 audio.title.contains(query, ignoreCase = true) ||
                 audio.artistOrDesc.contains(query, ignoreCase = true)
             matchesCategory && matchesQuery
         }
+        // v1.0.18 (528): كما في الفيديوهات — عرضي فقط.
+        sortLibraryItems(filtered, sort)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allAudios.value)
 
     fun setTab(tab: AppTab) {
@@ -822,6 +894,104 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setAudioCategory(category: String) {
         _selectedAudioCategory.value = category
+    }
+
+    // v1.0.18 (528): ضبط فرز شاشة وحفظه فوراً — يُقرأ عند
+    // البناء فيبقى بعد إعادة التشغيل.
+    fun setVideoSort(sort: LibrarySort) {
+        _videoSort.value = sort
+        prefs.edit().putString(KEY_VIDEO_SORT, sort.name).apply()
+    }
+
+    fun setAudioSort(sort: LibrarySort) {
+        _audioSort.value = sort
+        prefs.edit().putString(KEY_AUDIO_SORT, sort.name).apply()
+    }
+
+    // v1.0.18 (527): قائمة الاستبعاد — كلها هنا في مكان واحد.
+    private fun persistExclusions() {
+        prefs.edit().putStringSet(KEY_LIBRARY_EXCLUSIONS, _exclusions.value).apply()
+    }
+
+    /** هل عنصر مكتبة مستبعَد بالقائمة الحالية؟ المجلد من
+     *  مسار ملفه المستخرَج (file/SAF)؛ روابط content://media
+     *  بلا مسار فلا يطابقها إلا قيد المقطع نفسه. */
+    private fun isLibraryItemExcluded(item: MediaItemData): Boolean {
+        val folder = extractMediaPath(item.mediaUri)
+            ?.let { folderRelativePathOfMediaPath(it) }
+        return isExcludedItem(item.mediaUri, folder, _exclusions.value)
+    }
+
+    private fun removeItemsFromLibraryLists(ids: Set<String>) {
+        if (_allVideos.value.any { it.id in ids }) {
+            _allVideos.value = _allVideos.value.filterNot { it.id in ids }
+            persistVideos()
+        }
+        if (_allAudios.value.any { it.id in ids }) {
+            _allAudios.value = _allAudios.value.filterNot { it.id in ids }
+            persistAudios()
+        }
+    }
+
+    /** استبعاد مقطع واحد: يغادر المكتبة فوراً (قوائم التشغيل
+     *  والسجل يبقيان) ويُحفَظ قيده؛ لا حذف ملفات أبداً. */
+    fun excludeTrack(item: MediaItemData) {
+        val key = trackExclusionKey(item.mediaUri)
+        if (key in _exclusions.value) return
+        _exclusions.value = _exclusions.value + key
+        persistExclusions()
+        removeItemsFromLibraryLists(setOf(item.id))
+    }
+
+    /** استبعاد مجلد كامل بمساره النسبي: يُحفَظ القيد وتُزال
+     *  كل عناصر المجلد الحالية من المكتبة (ما أمكنت
+     *  مطابقتها بمسار ملف)؛ الباقي يزيله المسح التالي. */
+    fun excludeFolder(relativePath: String) {
+        val key = folderExclusionKey(relativePath)
+        if (key in _exclusions.value) return
+        _exclusions.value = _exclusions.value + key
+        persistExclusions()
+        val ids = (_allVideos.value + _allAudios.value)
+            .filter { isLibraryItemExcluded(it) }
+            .map { it.id }
+            .toSet()
+        if (ids.isNotEmpty()) removeItemsFromLibraryLists(ids)
+    }
+
+    /** رفع قيد استبعاد (من الإعدادات): لا إعادة مسح
+     *  تلقائية — المسح التالي يعيد العنصر. */
+    fun removeExclusion(entry: String) {
+        if (entry !in _exclusions.value) return
+        _exclusions.value = _exclusions.value - entry
+        persistExclusions()
+    }
+
+    /**
+     * المسار النسبي لمجلد عنصر — لقائمة العنصر «استبعاد
+     * المجلد». file/SAF: من المسار المستخرَج؛
+     * content://media: استعلام RELATIVE_PATH بالمعرّف
+     * (صف واحد محلي)؛ تعذّر التحديد → null والواجهة تنبّه.
+     */
+    fun resolveFolderRelativePath(context: Context, item: MediaItemData): String? {
+        extractMediaPath(item.mediaUri)?.let { path ->
+            folderRelativePathOfMediaPath(path)?.let { return it }
+        }
+        if (!item.mediaUri.startsWith("content://media/external/")) return null
+        item.mediaUri.substringAfterLast("/").toLongOrNull() ?: return null
+        return try {
+            context.contentResolver.query(
+                Uri.parse(item.mediaUri),
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                null, null, null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val col = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                if (col < 0) null
+                else cursor.getString(col)?.trim()?.takeIf { it.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun playVideo(video: MediaItemData) {
@@ -1101,14 +1271,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     /**
      * v1.0.16 (P2 الشريحة 2) — يحدّث `artworkUri` لعنصر في
      * كل مكان يعيش فيه (قائمتا المكتبة + أي قائمة تشغيل تحويه
-     * + ملف التنزيلات) ويحفظ القوائم المتغيرة. يُستدعى على
-     * Main فقط. يعيد true إن وُجد العنصر في مكان واحد على
-     * الأقل.
+     * + ملف التنزيلات + سجل التشغيل) ويحفظ القوائم المتغيرة.
+     * يُستدعى على Main فقط. يعيد true إن وُجد العنصر في مكان
+     * واحد على الأقل.
      *
      * v1.0.17 (NB-5/O4): الدالة `suspend` الآن — قراءة ملف
      * التنزيلات وكتابته (JSON) تجريان على `Dispatchers.IO`
      * لا على Main؛ تحديثات القوائم وحفظها تبقى على خيط
      * الاستدعاء (Main) كما كانت.
+     *
+     * v1.0.18 (O1): سجل التشغيل مشمول — عنصر حُذف من المكتبة
+     * لكنه ما زال في السجل يُحدَّث غلافه هنا أيضاً، وإلا بقي
+     * الشريط الأخير على الرابط القديم حتى التشغيل التالي.
+     *
+     * v1.0.18 (A2 — 515 remainder): كل حفظ هنا تحديث صف
+     * واحد — `updateMediaItemArtwork` (قوائم المكتبة +
+     * التنزيلات) و`updatePlaylistItemArtwork` (صف القائمة
+     * الحاوية) و`updateHistoryItemArtwork` (مدخل السجل) —
+     * بدل `persistVideos()` / `persistAudios()` /
+     * `persistPlaylists()` (إعادة كتابة الجدول كاملاً) وجولة
+     * تحميل/حفظ التنزيلات. عدد الصفوف المتأثرة من UPDATE
+     * نفسه يحدّد `found` للتنزيلات والسجل — فصف موجود في
+     * القاعدة دون الذاكرة لا يُحذف ملفه خطأً (مسار اليتيم
+     * NB-2). التوقيع `found: Boolean` باقٍ كما هو — مسار
+     * اكتمال التنزيل يعتمد عليه.
      */
     private suspend fun updateItemArtwork(itemId: String, artworkUri: String): Boolean {
         var found = false
@@ -1120,8 +1306,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (newVideos != _allVideos.value) {
             _allVideos.value = newVideos
-            persistVideos()
         }
+        // UPDATE موجَّه دائماً — حتى لو غاب العنصر عن الذاكرة
+        // (ذاكرة قديمة) فالصف في القاعدة يُحدَّث ويُحتسَب.
+        val videoRows = withContext(Dispatchers.IO) {
+            storage.updateMediaItemArtwork(LibraryPersistence.LIST_VIDEOS, itemId, artworkUri)
+        }
+        if (videoRows > 0) found = true
         val newAudios = _allAudios.value.map {
             if (it.id == itemId) {
                 found = true
@@ -1130,8 +1321,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (newAudios != _allAudios.value) {
             _allAudios.value = newAudios
-            persistAudios()
         }
+        val audioRows = withContext(Dispatchers.IO) {
+            storage.updateMediaItemArtwork(LibraryPersistence.LIST_AUDIOS, itemId, artworkUri)
+        }
+        if (audioRows > 0) found = true
         val newPlaylists = _playlists.value.map { pl ->
             if (pl.items.any { it.id == itemId }) {
                 found = true
@@ -1142,28 +1336,115 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         if (newPlaylists != _playlists.value) {
             _playlists.value = newPlaylists
-            persistPlaylists()
-        }
-        val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
-        if (savedList.any { it.id == itemId }) {
-            found = true
-            val updated = savedList.map {
-                if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+            // صف القائمة الحاوية وحده يُعاد كتابته (JSON الصف).
+            for (pl in newPlaylists) {
+                if (pl.items.any { it.id == itemId }) {
+                    withContext(Dispatchers.IO) {
+                        storage.updatePlaylistItemArtwork(pl.id, itemId, artworkUri)
+                    }
+                }
             }
-            withContext(Dispatchers.IO) { storage.saveDownloadedMedia(updated) }
         }
+        // v1.0.18 (O1): سجل التشغيل — نسخة العنصر فيه تُحدَّث
+        // كما في المكتبة، وإلا بقي الشريط الأخير على الرابط
+        // القديم.
+        val newHistory = _playbackHistory.value.map { entry ->
+            if (entry.item.id == itemId) {
+                found = true
+                entry.copy(item = entry.item.copy(artworkUri = artworkUri))
+            } else entry
+        }
+        if (newHistory != _playbackHistory.value) {
+            _playbackHistory.value = newHistory
+        }
+        val historyRows = withContext(Dispatchers.IO) {
+            storage.updateHistoryItemArtwork(itemId, artworkUri)
+        }
+        if (historyRows > 0) found = true
+        // التنزيلات: UPDATE موجَّه بلا جولة تحميل/حفظ كاملة —
+        // عدد الصفوف المتأثرة يقول وحده إن كان العنصر منزَّلاً.
+        val downloadedRows = withContext(Dispatchers.IO) {
+            storage.updateMediaItemArtwork(LibraryPersistence.LIST_DOWNLOADED, itemId, artworkUri)
+        }
+        if (downloadedRows > 0) found = true
         return found
+    }
+
+    /**
+     * v1.0.18 (521) — غلاف يدوي لمقطع: قراءة الصورة المختارة
+     * بسقف 20MB (`MAX_SIBLING_COVER_BYTES` — حارس الصور
+     * العملاقة نفسه)، كتابتها `manual_<id>.jpg` بضلع أقصى
+     * 512، وضبط `artworkUri` عبر [updateItemArtwork] (صف
+     * واحد — البند A2، فكل اختيار يدوي كان سيكلّف إعادة
+     * كتابة جدول كامل قبله). النتيجة على Main عبر `onResult`:
+     * true حُفظ، false تعذّر (ملف كبير/تالف/لا يُقرأ).
+     * الأولوية بالبناء: الجلب لا يمسّ رابطاً غير فارغ وملفه
+     * موجود، فاليدوي يبقى حتى يزيله المستخدم أو المسح الكلي.
+     */
+    fun setManualArtwork(
+        item: MediaItemData,
+        context: Context,
+        imageUri: Uri,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = try {
+                context.contentResolver.openInputStream(imageUri)?.use { stream ->
+                    readCappedBytes(stream, MAX_SIBLING_COVER_BYTES)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            val uri = bytes?.let {
+                writeArtworkBytes(context, ArtworkKind.MANUAL, item.id, it, 512)
+            }
+            if (uri == null) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launch
+            }
+            updateItemArtwork(item.id, uri)
+            withContext(Dispatchers.Main) { onResult(true) }
+        }
+    }
+
+    /**
+     * v1.0.18 (521) — إزالة غلاف يدوي: يُحذف ملف `manual_`
+     * ثم يعود الغلاف القديم — ملف `art_` (مضمّن/مجاور) أو
+     * `vthumb_` (مصغّر) ما زال على القرص فتعود إليه (الكتابة
+     * اليدوية لم تمسّه)؛ وإلا للصوت سلسلة `cacheAudioArtwork`
+     * (مجاور ثم "")، وللفيديو "" فيعيد التوليد الكسول عند
+     * العرض. لا حذف لأي ملف آخر.
+     */
+    fun removeManualArtwork(
+        item: MediaItemData,
+        context: Context,
+        onResult: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            deleteArtworkFile(context, ArtworkKind.MANUAL, item.id)
+            val reverted = if (item.mediaType == MediaType.AUDIO) {
+                artworkFileUriIfExists(context, ArtworkKind.EMBEDDED, item.id)
+                    ?: cacheAudioArtwork(context, item.id, null, item.mediaUri)
+            } else {
+                artworkFileUriIfExists(context, ArtworkKind.VIDEO_THUMB, item.id) ?: ""
+            }
+            updateItemArtwork(item.id, reverted)
+            withContext(Dispatchers.Main) { onResult(true) }
+        }
     }
 
     /**
      * v1.0.17 (253/254) — تحديث دفعي لـ `artworkUri`:
      * الخريطة نفسها مطبَّقة على كل مكان يعيش فيه كل عنصر
-     * (قائمتا المكتبة + قوائم التشغيل + ملف التنزيلات)، مع
-     * حفظ واحد لكل قائمة متغيرة — لا إعادة كتابة جدول كامل
-     * لكل عنصر (تمريرة الجلب قد تحمل 500 عنصر، والمسح يمسح
-     * المكتبة كلها). قراءة/كتابة ملف التنزيلات على IO كما في
-     * `updateItemArtwork`؛ تحديثات القوائم على خيط الاستدعاء
-     * (Main). يعيد true إن وُجد عنصر واحد على الأقل.
+     * (قائمتا المكتبة + قوائم التشغيل + سجل التشغيل + ملف
+     * التنزيلات)، مع حفظ واحد لكل قائمة متغيرة — لا إعادة
+     * كتابة جدول كامل لكل عنصر (تمريرة الجلب قد تحمل 500
+     * عنصر، والمسح يمسح المكتبة كلها). قراءة/كتابة ملف
+     * التنزيلات على IO كما في `updateItemArtwork`؛ تحديثات
+     * القوائم على خيط الاستدعاء (Main). يعيد true إن وُجد
+     * عنصر واحد على الأقل.
+     *
+     * v1.0.18 (O1): سجل التشغيل مشمول في الخريطة.
      */
     private suspend fun applyArtworkUpdates(updates: Map<String, String>): Boolean {
         if (updates.isEmpty()) return false
@@ -1202,6 +1483,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (newPlaylists != _playlists.value) {
             _playlists.value = newPlaylists
             persistPlaylists()
+        }
+        // v1.0.18 (O1): سجل التشغيل — الخريطة نفسها مطبَّقة
+        // على نسخه، فمسح الذاكرة يمسح رابط السجل أيضاً.
+        // v1.0.18 (A2): الحفظ هنا تحديث صف واحد لكل مدخل
+        // متغير (`updateHistoryArtwork`) بدل إعادة كتابة
+        // السجل كله. المسار الدفعي نفسه يبقى على الحفظ مرة
+        // لكل قائمة متغيرة للمكتبة/قوائم التشغيل/التنزيلات.
+        val newHistory = _playbackHistory.value.map { entry ->
+            val uri = updates[entry.item.id]
+            if (uri != null) {
+                found = true
+                entry.copy(item = entry.item.copy(artworkUri = uri))
+            } else entry
+        }
+        if (newHistory != _playbackHistory.value) {
+            _playbackHistory.value = newHistory
+            withContext(Dispatchers.IO) { storage.updateHistoryArtwork(updates) }
         }
         val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
         if (savedList.any { it.id in updates }) {
@@ -1298,16 +1596,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun clearArtworkCache(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val deleted = clearArtworkCacheFiles(context)
-            val updates = mutableMapOf<String, String>()
-            val allItems = _allAudios.value + _allVideos.value +
-                _playlists.value.flatMap { it.items }
-            for (item in allItems) {
-                if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
-            }
+            // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
+            // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
+            // برابط بالٍ إلى الأبد. الدرز النقي
+            // `clearArtworkUpdates` يبني الخريطة لكل الأماكن.
             val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
-            for (item in savedList) {
-                if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
-            }
+            val allItems = _allAudios.value + _allVideos.value +
+                _playlists.value.flatMap { it.items } +
+                _playbackHistory.value.map { it.item } +
+                savedList
+            val updates = clearArtworkUpdates(allItems)
             withContext(Dispatchers.Main) {
                 applyArtworkUpdates(updates)
                 _artworkCacheClearedCount.value = deleted
@@ -1398,7 +1696,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         var folderName = "مجلد الهاتف"
 
         try {
-            val docs = collectFolderMediaDocs(docId) { parentDocId ->
+            val docs = collectFolderMediaDocs(
+                docId,
+                // v1.0.18 (527): المجلدات الفرعية المستبعَدة
+                // تُتخطّى (معرّف المستند مسار نسبي بعد `primary:`)؛
+                // الجذر نفسه لا يُفحَص — الاستيراد الصريح تجاوز.
+                isExcludedDir = { childDocId ->
+                    isExcludedFolder(relativePathFromDocId(childDocId), _exclusions.value)
+                }
+            ) { parentDocId ->
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
                 val entries = mutableListOf<FolderDocEntry>()
                 context.contentResolver.query(
@@ -1525,7 +1831,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 _playlists.value = _playlists.value.map {
                     if (it.id == playlistId) {
                         it.copy(
-                            items = scanned,
+                            // v1.0.18 (521): كما في إعادة الاستيراد —
+                            // الأغلفة اليدوية تُحفَظ عبر المزامنة.
+                            items = preserveManualArtwork(it.items, scanned),
                             description = "${scanned.size} ملفات وسائط متزامنة"
                         )
                     } else it
@@ -1575,7 +1883,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val outcome = scanMediaStore(
                     context,
                     includeAudio = audioGranted,
-                    includeVideo = videoGranted
+                    includeVideo = videoGranted,
+                    // v1.0.18 (527): صفوف المستبعَدين تُسقَط هنا
+                    // ومعرّفاتها في excludedItemIds للإزالة أدناه.
+                    exclusions = _exclusions.value
                 )
                 val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
                 val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }
@@ -1601,11 +1912,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // (قلب مفضلة، استيراد، إضافة بث) فلا يكرره ولا
                     // يشوّه عدّادات النتيجة. الإسناد والحفظ في الكتلة
                     // نفسها بلا تعليق، فلا يتخللها كاتب آخر على Main.
+                    // v1.0.18 (527): إزالة عناصر مستبعَدة كانت
+                    // في المكتبة من قبل (دخلت قبل الاستبعاد) —
+                    // قوائم التشغيل والسجل لا تُمسّ.
+                    if (outcome.excludedItemIds.isNotEmpty()) {
+                        removeItemsFromLibraryLists(outcome.excludedItemIds.toSet())
+                    }
                     val audioMerge = mergeScannedTracks(
-                        _allAudios.value, audios, outcome.dataPaths
+                        _allAudios.value, audios, outcome.dataPaths,
+                        // v1.0.18 (527): شبكة الأمان الثانية بعد
+                        // فلتر الصفوف في الماسح.
+                        exclusions = _exclusions.value
                     )
                     val videoMerge = mergeScannedTracks(
-                        _allVideos.value, videos, outcome.dataPaths
+                        _allVideos.value, videos, outcome.dataPaths,
+                        exclusions = _exclusions.value
                     )
                     if (audioMerge.newItems.isNotEmpty()) {
                         _allAudios.value = _allAudios.value + audioMerge.newItems
