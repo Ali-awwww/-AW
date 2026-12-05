@@ -95,6 +95,10 @@ fun albumArtUriFor(albumId: Long): String =
  *   وإن وُجد ألبوم مختلف عنه يُلحَق به («فنّان — ألبوم»)؛ والألبوم
  *   وحده يُعرض وحده إن غاب الفنّان (البند 4)؛ الاحتياط
  *   «صوت من الجهاز» / «فيديو من الجهاز» على نمط الاستيراد اليدوي.
+ * - v1.0.19 (528): `artist` حقل منفصل — للصوت فنّان الصف
+ *   مقصوصاً، وللفيديو "" دائماً (وصفه وصفٌ لا فنان)؛
+ *   و`addedAtMs` يبقى 0 هنا قصداً — المُحوِّل نقي بلا ساعة
+ *   (فلا اختبار يهتز)، والختم عند الدمج ([mergeScannedTracks]).
  */
 fun MediaStoreRow.toMediaItem(): MediaItemData {
     val kind = if (mediaType == MediaType.VIDEO) "video" else "audio"
@@ -105,6 +109,8 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         id = "mediastore_${kind}_$mediaId",
         title = resolvedTitle,
         artistOrDesc = desc,
+        artist = if (mediaType == MediaType.VIDEO) "" else artist?.trim().orEmpty(),
+        addedAtMs = 0L,
         mediaUri = contentUriFor(mediaType, mediaId),
         // v1.0.15 (P2 الشريحة 1): صوت بمعرّف ألبوم → رابط الغلاف
         // الحقيقي؛ بلا معرّف (أو فيديو، فلا ALBUM_ID له) يبقى ""
@@ -230,9 +236,17 @@ fun extractMediaPath(mediaUri: String): String? {
 }
 
 /** مفاتيح إزالة التكرار لعنصر مكتبة: رابطه نفسه + مسار ملفه إن استُخرج. */
-internal fun dedupeKeys(item: MediaItemData): Set<String> {
-    val keys = mutableSetOf(item.mediaUri.trim())
-    extractMediaPath(item.mediaUri)?.let { keys.add("path:$it") }
+internal fun dedupeKeys(item: MediaItemData): Set<String> =
+    dedupeKeysForUri(item.mediaUri)
+
+/**
+ * v1.0.19 (F1) — مفاتيح إزالة التكرار لرابط وحده (بلا عنصر):
+ * الرابط نفسه + مسار ملفه إن استُخرج — ليعرف استيراد ملف
+ * واحد إن كان الملف مستورداً أصلاً قبل بناء عنصر جديد له.
+ */
+internal fun dedupeKeysForUri(mediaUri: String): Set<String> {
+    val keys = mutableSetOf(mediaUri.trim())
+    extractMediaPath(mediaUri)?.let { keys.add("path:$it") }
     return keys
 }
 
@@ -290,6 +304,11 @@ fun filterExcludedRows(
  *   الصفوف في الماسح: عنصر ممسوح مستبعَد (كمقطع برابطه، أو
  *   بمجلده من مسار ملفه المستخرَج) يُتخطّى هنا أيضاً؛ المستبعَد
  *   لا يُحسَب «موجوداً أصلاً» — بل يُسقَط صامتاً.
+ * - v1.0.19 (528): `addedAtMs` — ختم وقت أول ظهور للعناصر
+ *   الجديدة فعلاً (> 0 يُختم به، و0 يبقي المجهول)؛ عنصر
+ *   موجود أصلاً لا يُعاد ختمه أبداً — الدمج إضافي فقط،
+ *   فالختم الأول يبقى. المتصل (`runMediaStoreScan`) يمرّر
+ *   `System.currentTimeMillis()` مرة واحدة لكل مسح.
  * - مهم (F1): يجب أن يُستدعى `existing` بالقائمة الحالية لحظة الكتابة
  *   (على Main)، لا بلقطة من وقت بدء المسح — لقطة قديمة لا ترى ملفاً
  *   أُضيف أثناء المسح فتعيده نسخة مكررة، وتجعل عدّادات النتيجة قديمة.
@@ -298,7 +317,8 @@ fun mergeScannedTracks(
     existing: List<MediaItemData>,
     scanned: List<MediaItemData>,
     scannedDataPathByUri: Map<String, String?> = emptyMap(),
-    exclusions: Set<String> = emptySet()
+    exclusions: Set<String> = emptySet(),
+    addedAtMs: Long = 0L
 ): MediaStoreMergeResult {
     val knownKeys = existing.flatMapTo(mutableSetOf()) { dedupeKeys(it) }
     val newItems = mutableListOf<MediaItemData>()
@@ -317,7 +337,7 @@ fun mergeScannedTracks(
             alreadyPresent++
             continue
         }
-        newItems.add(item)
+        newItems.add(if (addedAtMs > 0L) item.copy(addedAtMs = addedAtMs) else item)
         knownKeys.addAll(keys)
     }
     return MediaStoreMergeResult(newItems = newItems, alreadyPresentCount = alreadyPresent)
