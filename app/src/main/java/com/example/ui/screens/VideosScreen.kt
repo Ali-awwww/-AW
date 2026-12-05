@@ -30,11 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
@@ -72,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -85,12 +90,14 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
@@ -113,6 +120,7 @@ fun VideosScreen(
     val history by viewModel.playbackHistory.collectAsState()
     val searchQuery by viewModel.videoSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
+    val videoSort by viewModel.videoSort.collectAsState()
 
     val recentVideos = remember(history) {
         history.filter { it.item.mediaType == MediaType.VIDEO }
@@ -120,12 +128,31 @@ fun VideosScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var playlistTargetVideo by remember { mutableStateOf<MediaItemData?>(null) }
+    // v1.0.18 (521): هدف منتقي الغلاف اليدوي — يُضبَط من
+    // قائمة البطاقة ثم يُطلَق المنتقي؛ النتيجة تعود هنا.
+    var manualCoverTargetVideo by remember { mutableStateOf<MediaItemData?>(null) }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         uri?.let {
             viewModel.importLocalMedia(it, context, isVideo = true)
+        }
+    }
+
+    val manualCoverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        val target = manualCoverTargetVideo
+        manualCoverTargetVideo = null
+        if (uri != null && target != null) {
+            viewModel.setManualArtwork(target, context, uri) { ok ->
+                Toast.makeText(
+                    context,
+                    if (ok) "تم تعيين الغلاف" else "تعذّر تعيين الغلاف",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -298,6 +325,13 @@ fun VideosScreen(
                                 .testTag("search_videos_input")
                         )
 
+                        // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
+                        // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
+                        LibrarySortMenu(
+                            currentSort = videoSort,
+                            onSortSelected = { viewModel.setVideoSort(it) }
+                        )
+
                         if (recentVideos.isNotEmpty()) {
                             RecentPlaybackStrip(
                                 entries = recentVideos,
@@ -376,7 +410,31 @@ fun VideosScreen(
                             Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
                         },
                         onAddToPlaylist = { playlistTargetVideo = video },
-                        onShare = { shareMediaItem(context, video) }
+                        onShare = { shareMediaItem(context, video) },
+                        // v1.0.18 (521): غلاف يدوي.
+                        onPickManualArtwork = {
+                            manualCoverTargetVideo = video
+                            manualCoverPickerLauncher.launch("image/*")
+                        },
+                        onRemoveManualArtwork = {
+                            viewModel.removeManualArtwork(video, context) {
+                                Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        // v1.0.18 (527): استبعاد من المكتبة.
+                        onExcludeTrack = {
+                            viewModel.excludeTrack(video)
+                            Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+                        },
+                        onExcludeFolder = {
+                            val folder = viewModel.resolveFolderRelativePath(context, video)
+                            if (folder != null) {
+                                viewModel.excludeFolder(folder)
+                                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     )
                 }
             }
@@ -513,6 +571,12 @@ fun VideoCardItem(
     onAddToQueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
+    // v1.0.18 (521): غلاف يدوي — اختيار/إزالة.
+    onPickManualArtwork: () -> Unit,
+    onRemoveManualArtwork: () -> Unit,
+    // v1.0.18 (527): استبعاد المقطع / مجلده من المكتبة.
+    onExcludeTrack: () -> Unit,
+    onExcludeFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -559,12 +623,19 @@ fun VideoCardItem(
                 // المصغّرة المشتركة بدل `if` بلا `else` — فلا يبقى
                 // الصندوق فارغاً أبداً؛ التدرّج وزر التشغيل فوقها
                 // كما كانا.
+                // v1.0.18 (A7): الإطار كاملاً بـ Fit — الصندوق
+                // عريض (بعرض الشاشة × 166dp) فـ Crop كان يقصّ
+                // الفيديو العمودي شريطاً من وسطه؛ أشرطة
+                // letterbox هنا خلفية البطاقة نفسها
+                // (surfaceContainerLowest). الشريط الأخير وصفوف
+                // التفاصيل مربعة الشكل فتبقى على Crop الافتراضي.
                 MediaArtworkThumb(
                     item = video,
                     iconSize = 56.dp,
                     iconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                     contentDescription = video.title,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
                 )
 
                 Box(
@@ -729,6 +800,53 @@ fun VideoCardItem(
                             onClick = {
                                 menuExpanded = false
                                 onShare()
+                            }
+                        )
+                        DropdownMenuItem(
+                            // v1.0.18 (521): اختيار غلاف يدوي للفيديو.
+                            text = { Text("اختيار غلاف", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onPickManualArtwork()
+                            }
+                        )
+                        if (isManualArtworkUri(video.artworkUri)) {
+                            DropdownMenuItem(
+                                // v1.0.18 (521): إزالة الغلاف المخصص —
+                                // تظهر فقط حين يكون الغلاف يدوياً.
+                                text = { Text("إزالة الغلاف المخصص", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRemoveManualArtwork()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            // v1.0.18 (527): استبعاد الفيديو من المكتبة.
+                            text = { Text("استبعاد من المكتبة", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onExcludeTrack()
+                            }
+                        )
+                        DropdownMenuItem(
+                            // v1.0.18 (527): استبعاد مجلد الفيديو كاملاً.
+                            text = { Text("استبعاد المجلد", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.FolderOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onExcludeFolder()
                             }
                         )
                     }
