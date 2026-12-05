@@ -10,13 +10,23 @@ package com.example.media
  * القواعد النقية التي تحكمها.
  */
 
-/** نوعا ملف الغلاف في الذاكرة — بادئة التسمية لكل منهما. */
+/** أنواع ملفات الغلاف في الذاكرة — بادئة التسمية لكل منها. */
 enum class ArtworkKind {
     /** صورة مضمّنة من ملف صوتي: `art_<itemId>.jpg`. */
     EMBEDDED,
 
     /** مصغّر مولّد من فيديو: `vthumb_<itemId>.jpg`. */
-    VIDEO_THUMB
+    VIDEO_THUMB,
+
+    /**
+     * v1.0.18 (521) — غلاف يدوي اختاره المستخدم:
+     * `manual_<itemId>.jpg`. معفيّ من الإخلاء صراحةً
+     * (انظر [isEvictableArtworkFile]) — اختيار المستخدم لا
+     * يحذفه نظام تلقائي أبداً؛ الكنس اليتيم يغطيه (بلا
+     * عنصر حي يشير إليه يُكنس)، والمسح الكلي اليدوي يمسحه
+     * مع روابطه قصداً (انظر [isArtworkCacheFileUri]).
+     */
+    MANUAL
 }
 
 /** الحد الأقصى لعدد ملفات ذاكرة الغلاف (مثبّت — لا يُغيَّر بلا سبب مسجّل). */
@@ -50,7 +60,8 @@ internal fun sanitizeArtworkId(itemId: String): String =
 
 /**
  * اسم ملف الذاكرة لنوع غلاف وعنصر: `art_<id>.jpg` للصورة
- * المضمّنة، `vthumb_<id>.jpg` لمصغّر الفيديو. التعقيم يستبدل
+ * المضمّنة، `vthumb_<id>.jpg` لمصغّر الفيديو،
+ * `manual_<id>.jpg` للغلاف اليدوي (v1.0.18، 521). التعقيم يستبدل
  * كل حرف خارج `[A-Za-z0-9._-]` بـ «_» — حارس ضد اجتياز
  * المسار: الاسم الناتج لا يحوي «/» أبداً فيُستعمل كاسم مفرد
  * داخل مجلد artwork/ فقط. معرّفات هذا التطبيق أصلاً آمنة
@@ -62,14 +73,30 @@ fun artworkCacheFileName(kind: ArtworkKind, itemId: String): String {
     val prefix = when (kind) {
         ArtworkKind.EMBEDDED -> "art_"
         ArtworkKind.VIDEO_THUMB -> "vthumb_"
+        ArtworkKind.MANUAL -> "manual_"
     }
     return "$prefix${sanitizeArtworkId(itemId)}.jpg"
 }
 
 /**
+ * v1.0.18 (521) — هل الرابط غلاف يدوي؟ `file://…/
+ * manual_<id>.jpg` فقط. تُستعمل لإظهار «إزالة الغلاف
+ * المخصص» في القائمة، ولحفظ اليدوي عند إعادة الاستيراد
+ * (انظر [preserveManualArtwork]).
+ */
+fun isManualArtworkUri(artworkUri: String): Boolean {
+    val path = artworkUri.removePrefix("file://")
+    if (!artworkUri.startsWith("file://") || path == artworkUri) return false
+    val name = path.substringAfterLast("/")
+    return name.matches(Regex("manual_[A-Za-z0-9._-]+\\.jpg"))
+}
+
+/**
  * v1.0.17 (514/A1) — هل الرابط أحد ملفات ذاكرة الغلاف
  * الخاصة بنا؟ `file://…/art_<id>.jpg` أو `vthumb_<id>.jpg`
- * فقط. روابط غلاف الألبوم من MediaStore
+ * أو `manual_<id>.jpg` (v1.0.18، 521 — فالمسح الكلي يمسح
+ * روابط اليدوي مع ملفاتها، بلا روابط معلّقة بعده). روابط
+ * غلاف الألبوم من MediaStore
  * (`content://…/albumart/…`) وأي رابط آخر → false: لا
  * يُحكَم عليها هنا أبداً.
  */
@@ -77,7 +104,29 @@ fun isArtworkCacheFileUri(artworkUri: String): Boolean {
     val path = artworkUri.removePrefix("file://")
     if (!artworkUri.startsWith("file://") || path == artworkUri) return false
     val name = path.substringAfterLast("/")
-    return name.matches(Regex("(art|vthumb)_[A-Za-z0-9._-]+\\.jpg"))
+    return name.matches(Regex("(art|vthumb|manual)_[A-Za-z0-9._-]+\\.jpg"))
+}
+
+/**
+ * v1.0.18 (521) — هل ملف الذاكرة هذا قابل للإخلاء؟ التلقائي
+ * فقط (`art_` / `vthumb_`)؛ اليدوي (`manual_`) معفيّ —
+ * القرار الحاسم في تعارض 521 مع 514: المُخلي يحذف الأقدم
+ * أولاً بلا فحص «حيّ»، فلو خضع اليدوي له لحذف اختيار
+ * المستخدم صامتاً. أي اسم آخر → false أيضاً.
+ */
+fun isEvictableArtworkFile(fileName: String): Boolean =
+    fileName.matches(Regex("(art|vthumb)_[A-Za-z0-9._-]+\\.jpg"))
+
+/**
+ * v1.0.18 (521) — معرّف العنصر من اسم ملف ذاكرة
+ * (`manual_abc.jpg` / `art_abc.jpg` / `vthumb_abc.jpg` →
+ * `abc`)؛ اسم لا يطابق النمط → null. تُستعمل في الكنس
+ * اليتيم (فيشمل اليدوي: بلا عنصر حي يشير إليه يُكنس).
+ */
+fun artworkCacheFileId(fileName: String): String? {
+    val match = Regex("(art|vthumb|manual)_([A-Za-z0-9._-]+)\\.jpg")
+        .matchEntire(fileName) ?: return null
+    return match.groupValues[2]
 }
 
 /**
@@ -116,15 +165,21 @@ fun siblingCoverFileName(dirFileNames: List<String>): String? {
  * الشرطان معاً: العدد ≤ `maxFiles` والحجم الإجمالي ≤
  * `maxBytes`. يعيد الملفات المراد حذفها فقط — الحذف نفسه
  * في `ArtworkCache.evictArtworkIfNeeded`.
+ *
+ * v1.0.18 (521): المرشّحون للإخلاء هم القابلون له فقط
+ * ([isEvictableArtworkFile]) — اليدوي خارج الميزانية
+ * تماماً: لا يُحذف ولا يُحسَب في العدد/الحجم، فلا يجبر
+ * إخلاء ملف تلقائي إضافي.
  */
 fun selectArtworkEvictions(
     files: List<ArtworkCacheFile>,
     maxFiles: Int,
     maxBytes: Long
 ): List<ArtworkCacheFile> {
-    val sorted = files.sortedBy { it.lastModifiedMs }
-    var remainingCount = files.size
-    var remainingBytes = files.sumOf { it.sizeBytes }
+    val candidates = files.filter { isEvictableArtworkFile(it.name) }
+    val sorted = candidates.sortedBy { it.lastModifiedMs }
+    var remainingCount = candidates.size
+    var remainingBytes = candidates.sumOf { it.sizeBytes }
     val evicted = mutableListOf<ArtworkCacheFile>()
     for (file in sorted) {
         if (remainingCount <= maxFiles && remainingBytes <= maxBytes) break
@@ -133,4 +188,27 @@ fun selectArtworkEvictions(
         remainingBytes -= file.sizeBytes
     }
     return evicted
+}
+
+/**
+ * v1.0.18 (521) — يحفظ الأغلفة اليدوية عند إعادة استيراد/
+ * مزامنة مجلد: العناصر الجديدة تستبدل القديمة جملةً بمسح
+ * جديد يعيد تشغيل `cacheAudioArtwork` (فيمسح رابطاً يدوياً
+ * برابط مضمّن/مجاور/فارغ)؛ هنا يُعاد رابط كل عنصر كان
+ * يدوياً من القائمة القديمة إلى نظيره الجديد بالمعرّف نفسه.
+ * يعيد قائمة جديدة بلا تعديل للمدخلات؛ بلا يدوي في القديمة
+ * يعيد الجديدة نفسها.
+ */
+fun preserveManualArtwork(
+    oldItems: List<MediaItemData>,
+    newItems: List<MediaItemData>
+): List<MediaItemData> {
+    val oldManual = oldItems
+        .filter { isManualArtworkUri(it.artworkUri) }
+        .associateBy { it.id }
+    if (oldManual.isEmpty()) return newItems
+    return newItems.map { newItem ->
+        val old = oldManual[newItem.id]
+        if (old != null) newItem.copy(artworkUri = old.artworkUri) else newItem
+    }
 }
