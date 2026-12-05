@@ -33,8 +33,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -42,6 +44,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -90,10 +94,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.media.LibrarySort
 import com.example.media.MediaItemData
 import com.example.media.MediaType
 import com.example.media.OneShotGuard
 import com.example.media.SleepTimerMode
+import com.example.media.librarySortLabel
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
 import kotlin.math.PI
@@ -272,6 +278,61 @@ fun CategoryFilterRow(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.testTag("category_chip_$category")
             )
+        }
+    }
+}
+
+/**
+ * v1.0.18 (528) — قائمة فرز المكتبة الصغيرة، مشتركة بين
+ * شاشتي الموسيقى والفيديو (معيار الجودة: لا نسختين من
+ * القائمة نفسها). زر صغير يعرض الخيار الحالي («الفرز:
+ * العنوان») وقائمة منسدلة بالخيارات — الخيار الحالي بعلامة
+ * صح. حارس التفاف النص: الزر نص قصير + أيقونة بلا عرض
+ * ثابت، وعناصر القائمة قصيرة — لا نص في صف يُعصر.
+ */
+@Composable
+fun LibrarySortMenu(
+    currentSort: LibrarySort,
+    onSortSelected: (LibrarySort) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        FilledTonalButton(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("library_sort_button")
+        ) {
+            Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                "الفرز: ${librarySortLabel(currentSort)}",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            LibrarySort.entries.forEach { sort ->
+                DropdownMenuItem(
+                    text = { Text(librarySortLabel(sort), style = MaterialTheme.typography.bodyMedium) },
+                    leadingIcon = {
+                        if (sort == currentSort) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSortSelected(sort)
+                    },
+                    modifier = Modifier.testTag("library_sort_option_${sort.name}")
+                )
+            }
         }
     }
 }
@@ -1041,6 +1102,14 @@ fun ConfirmActionDialog(
  * المتصل يحتفظ بإطاره (الحجم والشكل والخلفية)؛ هذه الدالة تملأ
  * الإطار فقط (`modifier` يملأ إطار المتصل، و`artworkModifier`
  * لالتفافات خاصة بالصورة وحدها كدوران الفينيل).
+ *
+ * v1.0.18 (A7): `contentScale` لكل موضع استدعاء — الافتراضي
+ * `Crop` كما كان (صفوف صغيرة مربعة الشكل: القصّ فيها
+ * مقبول)؛ بطاقة الفيديو العريضة تمرّر `Fit` فيظهر الإطار
+ * كاملاً بأشرطة letterbox من خلفية البطاقة بدل شريط مقصوص
+ * من وسطه. التوليد نفسه كان fit-inside أصلاً (`scaleBitmapToFit`
+ * بـ `minOf`) — القصّ كان عند العرض لا عند التوليد، فالإصلاح
+ * هنا أيضاً: مصغّرات مخزَّنة قديماً تُصلَح به دون إعادة توليد.
  */
 @Composable
 fun MediaArtworkThumb(
@@ -1049,7 +1118,8 @@ fun MediaArtworkThumb(
     iconTint: Color,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    artworkModifier: Modifier = Modifier
+    artworkModifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
 ) {
     // عنصر null (لا مقطع قيد التشغيل) → أيقونة الصوت الافتراضية،
     // كما كانت نسخة الفينيل الأصلية تعرض النوتة عند null.
@@ -1066,7 +1136,7 @@ fun MediaArtworkThumb(
                 placeholder = fallbackPainter,
                 error = fallbackPainter,
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize().then(artworkModifier)
             )
         } else {
