@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -86,7 +89,9 @@ import com.example.media.MediaType
 import com.example.media.downloadItemToMediaItem
 import com.example.media.isInventedFallbackName
 import com.example.media.mediaTypeArabicLabel
+import com.example.media.selectBrowserPackages
 import com.example.media.shareMediaItem
+import com.example.media.shouldShowWaitingForNetwork
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
 
@@ -106,6 +111,10 @@ fun DownloaderScreen(
     val isInspecting by viewModel.isInspectingLink.collectAsState()
     val linkInspection by viewModel.linkInspection.collectAsState()
     val downloadDeleteNotice by viewModel.downloadDeleteNotice.collectAsState()
+    // v1.0.21 (الشريحة 4): حالة الشبكة الحية لملاحظة الانتظار.
+    val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsState()
+    // v1.0.21 (الشريحة 5.3): ملاحظة قصّ سقف الـ 50.
+    val downloadCapTrimNote by viewModel.downloadCapTrimNote.collectAsState()
     // v1.0.12 (192): تنزيل كبير معلّق بانتظار تأكيد المستخدم
     // على اتصال مقيد (بيانات هاتف).
     val pendingMeteredDownload by viewModel.pendingMeteredDownload.collectAsState()
@@ -286,18 +295,51 @@ fun DownloaderScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
+                            // v1.0.21 (الشريحة 5): السبب الدقيق بدل
+                            // النص العام الواحد («لا يمكن تنزيلها»)
+                            // — يقول ما يفعله التطبيق في هذه النسخة
+                            // ولماذا، لا ما «لا يمكن» عموماً.
                             Text(
-                                text = "روابط صفحات المنصات تمنع التحميل المباشر، ولذلك لا يمكن تنزيلها كملف مباشرةً لتجنب الأخطاء. يمكنك فتح الرابط بأمان في المتصفح أو استخدام رابط ملف وسائط مباشر.",
+                                text = info.refusalReason
+                                    ?: "هذا رابط صفحة فيديو على منصة خارجية، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
+                            // v1.0.21 (الشريحة 5): الرابط النهائي
+                            // بعد حلّ إعادة التوجيه — تسمية عربية
+                            // RTL في سطر، والرابط نفسه LTR في سطر
+                            // مستقل بملء العرض (حارس التفاف النص:
+                            // رابط طويل بلا فراغات داخل نص عربي
+                            // كان سيفيض من البطاقة؛ الفصل يبقي كلاً
+                            // في اتجاهه ويلتف الرابط بحرية).
+                            if (info.resolvedUrl != null && info.resolvedUrl != info.url) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "الرابط النهائي:",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = info.resolvedUrl,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                             Spacer(modifier = Modifier.height(12.dp))
                             FilledTonalButton(
                                 onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(info.url))
-                                        )
+                                    // v1.0.21 (الشريحة 3): فتح في
+                                    // متصفح فعلاً (تقاطع الاستعلامين)
+                                    // على الرابط المحلول إن وُجد،
+                                    // وإلا الملصوق؛ وبلا متصفح رسالة
+                                    // بدل الصمت.
+                                    openUrlInBrowser(context, info.resolvedUrl ?: info.url) {
+                                        Toast.makeText(
+                                            context,
+                                            "لا يوجد متصفح متاح لفتح هذا الرابط",
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     }
                                 },
                                 shape = RoundedCornerShape(14.dp),
@@ -307,7 +349,7 @@ fun DownloaderScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("فتح في المتصفح بأمان", style = MaterialTheme.typography.labelLarge)
+                                Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -361,6 +403,24 @@ fun DownloaderScreen(
                                     color = MaterialTheme.colorScheme.tertiary,
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                // v1.0.21 (الشريحة 2): إعادة فحص
+                                // صريحة — فشل عابر (مهلة 10 ثوانٍ
+                                // على 2G) كان يترك المستخدم عالقاً:
+                                // الأزرار الاحتياطية تختفي بعد الفحص،
+                                // والطريق الوحيد لإعادة الفحص كان
+                                // تحرير الرابط يدوياً (غير مكتشَف).
+                                Spacer(modifier = Modifier.height(12.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.setDownloadUrl(downloadUrl.ifBlank { info.url })
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("recheck_link_button")
+                                ) {
+                                    Text("إعادة فحص الرابط", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(12.dp))
@@ -455,6 +515,33 @@ fun DownloaderScreen(
                 style = MaterialTheme.typography.titleSmall
             )
 
+            // v1.0.21 (الشريحة 5.3): ملاحظة قصّ السقف — تظهر
+            // فقط عند قصّ فعلي (لا عند الجلوس عند 50)، تحت
+            // رأس القائمة، مع زر إغلاق. النص weight(1f) بلا
+            // maxLines=1 (حارس التفاف النص).
+            downloadCapTrimNote?.let { note ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = note,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.dismissDownloadCapNote() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "إغلاق",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
             if (activeDownloads.isEmpty()) {
@@ -517,6 +604,12 @@ fun DownloaderScreen(
                     items(activeDownloads, key = { it.id }) { download ->
                         DownloadCard(
                             download = download,
+                            // v1.0.21 (الشريحة 4): ملاحظة الانتظار
+                            // مشتقة حياً من حالة الاتصال.
+                            isWaitingForNetwork = shouldShowWaitingForNetwork(
+                                download.status,
+                                isNetworkAvailable
+                            ),
                             onPause = { viewModel.pauseDownload(download.id) },
                             onResume = {
                                 onRequestNotificationPermission()
@@ -628,7 +721,11 @@ fun DownloadCard(
     onResume: () -> Unit,
     onPlay: () -> Unit,
     onShare: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    // v1.0.21 (الشريحة 4): عنصر QUEUED بلا شبكة يعرض ملاحظة
+    // الانتظار تحت اسم الملف. تُمرَّر مشتقةً من المتصل (حالة
+    // الاتصال الحية)، لا محفوظة في العنصر نفسه.
+    isWaitingForNetwork: Boolean = false
 ) {
     val accentColor = when (download.status) {
         DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.primary
@@ -710,6 +807,18 @@ fun DownloadCard(
                 IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
+            }
+
+            // v1.0.21 (الشريحة 4): «بانتظار الاتصال بالإنترنت»
+            // تحت اسم الملف — للعنصر QUEUED بلا شبكة فقط.
+            if (isWaitingForNetwork) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "بانتظار الاتصال بالإنترنت",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -798,6 +907,64 @@ fun DownloadCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * v1.0.21 (الشريحة 3) — فتح رابط في متصفح فعلاً، لا في أي
+ * تطبيق يعلن الرابط (تطبيق فيسبوك مثلاً). `CATEGORY_BROWSABLE`
+ * وحدها لا تستبعد تطبيقاً — فالخوارزمية المثبَّتة: استعلام
+ * `queryIntentActivities` لرابط http عام يعطي مجموعة
+ * المتصفحات، واستعلامه للرابط المحدد يعطي كل المعالجين،
+ * والتقاطع ([selectBrowserPackages]) هو المتصفحات؛ متصفح
+ * واحد → `setPackage` عليه؛ عدة متصفحات → منتقٍ مقصور
+ * عليها؛ لا متصفح أو فشل الإطلاق → رسالة عبر onNoBrowser
+ * (لا ابتلاع صامت). يحتاج إدخال <queries> في البيان
+ * (API 30+) ليرى الاستعلام المتصفحات أصلاً.
+ */
+private fun openUrlInBrowser(
+    context: Context,
+    url: String,
+    onNoBrowser: () -> Unit
+) {
+    try {
+        val pm = context.packageManager
+        val genericIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val genericPackages = pm.queryIntentActivities(
+            genericIntent,
+            PackageManager.MATCH_DEFAULT_ONLY
+        ).map { it.activityInfo.packageName }
+        val specificIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val specific = pm.queryIntentActivities(
+            specificIntent,
+            PackageManager.MATCH_DEFAULT_ONLY
+        )
+        val browserPackages = selectBrowserPackages(
+            genericPackages,
+            specific.map { it.activityInfo.packageName }
+        )
+        if (browserPackages.isEmpty()) {
+            onNoBrowser()
+            return
+        }
+        if (browserPackages.size == 1) {
+            context.startActivity(specificIntent.setPackage(browserPackages.first()))
+            return
+        }
+        val browserIntents = browserPackages.map {
+            Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(it)
+        }
+        val chooser = Intent(Intent.ACTION_CHOOSER).apply {
+            putExtra(Intent.EXTRA_INTENT, browserIntents.first())
+            putExtra(Intent.EXTRA_INITIAL_INTENTS, browserIntents.drop(1).toTypedArray())
+        }
+        context.startActivity(chooser)
+    } catch (_: ActivityNotFoundException) {
+        onNoBrowser()
     }
 }
 
