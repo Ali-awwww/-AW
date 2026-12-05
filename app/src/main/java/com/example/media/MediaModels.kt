@@ -16,7 +16,21 @@ data class MediaItemData(
     val category: String = "General",
     val isFavorite: Boolean = false,
     val isLocal: Boolean = false,
-    val subtitleUri: String? = null
+    val subtitleUri: String? = null,
+    /**
+     * v1.0.19 (528) — الفنان وحده، بلا ألبوم (الألبوم يبقى
+     * في `artistOrDesc` «فنان — ألبوم» للعرض). للفيديو ""
+     * دائماً — وصفه وصفٌ لا فنان. فارغ إن غاب الفنان.
+     */
+    val artist: String = "",
+    /**
+     * v1.0.19 (528) — وقت أول ظهور للعنصر في المكتبة
+     * (مللي ثانية منذ الحقبة) — أساس فرز «الأحدث»
+     * (تعريف Poweramp: تاريخ الإضافة إلى المكتبة، لا
+     * `mtime` الملف). 0 = غير مسجّل (عنصر من مكتبة ما
+     * قبل الترقية) فيُفرَز أخيراً تحت «الأحدث».
+     */
+    val addedAtMs: Long = 0L
 )
 
 data class PlaylistCheckpoint(
