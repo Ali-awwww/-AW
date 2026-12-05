@@ -148,5 +148,24 @@ data class LinkInspectionResult(
      * الرفض العربي الدقيق لروابط المنصات (null لغيرها).
      */
     val resolvedUrl: String? = null,
-    val refusalReason: String? = null
+    val refusalReason: String? = null,
+    /**
+     * v1.0.22 (الشريحة B) — خيارات الوسائط المحلولة لفيديو
+     * فيسبوك (SD/HD بأحجامها المفحوصة)؛ فارغة لغيره. تُملأ
+     * عبر `inspectDirectUrl` بمعاملَيه الافتراضيين، فيبقى كل
+     * موقع إنشاء قائم بلا مساس.
+     */
+    val resolvedOptions: List<ResolvedMediaOption> = emptyList(),
+    /**
+     * v1.0.22 (الشريحة B) — عنوان الفيديو المحلول (P4)؛
+     * null لغير فيديو فيسبوك المحلول. يُستخدَم اسم ملف
+     * («العنوان.mp4») بدل اسم التجزئة في رابط fbcdn.
+     */
+    val resolvedTitle: String? = null,
+    /**
+     * v1.0.22 (الشريحة B) — هل تُعرض «إعادة فحص الرابط»
+     * على بطاقة الرفض؟ V-1 وF-5 وF-6 فقط (التصنيف §6).
+     * false افتراضياً فلا يتغير أي رفض قائم.
+     */
+    val showRecheck: Boolean = false
 )
