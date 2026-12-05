@@ -91,6 +91,71 @@ internal fun clearArtworkUpdates(items: List<MediaItemData>): Map<String, String
 }
 
 /**
+ * v1.0.19 (F1) — درز نقي: هل هذا الملف مستورد أصلاً في
+ * المكتبة؟ المطابقة بمفاتيح إزالة التكرار نفسها المستعملة
+ * في دمج المسح ([dedupeKeysForUri]) — الرابط نفسه، أو مسار
+ * الملف نفسه تحت صيغة رابط أخرى (مستند SAF مقابل
+ * `file://`). رابط فارغ لا يطابق أبداً. يعيد العنصر
+ * الموجود أو null.
+ */
+internal fun findSingleFileReimportTarget(
+    existing: List<MediaItemData>,
+    mediaUri: String
+): MediaItemData? {
+    val uri = mediaUri.trim()
+    if (uri.isBlank()) return null
+    val keys = dedupeKeysForUri(uri)
+    return existing.firstOrNull { item ->
+        dedupeKeys(item).any { it in keys }
+    }
+}
+
+/**
+ * v1.0.19 (F1) — دمج إعادة استيراد ملف واحد في عنصره
+ * الموجود: المعرّف يُحفَظ (فيبقى الغلاف اليدوي ومراجع
+ * السجل وقوائم التشغيل)، ووقت الإضافة الأول يُحفَظ (إلا
+ * أن يكون مجهولاً 0 فيؤخذ ختم الاستيراد الجديد)، وتُؤخذ
+ * من الاستيراد الجديد: العنوان والوصف والفنان والمدة
+ * والرابط والغلاف المحسوب. المفضلة والفئة والترجمة تبقى
+ * كما كانت (نسخة `copy`).
+ */
+internal fun reimportedItem(
+    existing: MediaItemData,
+    incoming: MediaItemData,
+    artworkUri: String
+): MediaItemData = existing.copy(
+    title = incoming.title,
+    artistOrDesc = incoming.artistOrDesc,
+    artist = incoming.artist,
+    durationMs = incoming.durationMs,
+    mediaUri = incoming.mediaUri,
+    artworkUri = artworkUri,
+    addedAtMs = if (existing.addedAtMs != 0L) existing.addedAtMs else incoming.addedAtMs
+)
+
+/**
+ * v1.0.19 (F2 / البند 514) — درز نقي: خريطة مسح للروابط
+ * المعلّقة — عنصر رابطه ملف ذاكرة لنا (`art_` / `vthumb_` /
+ * `manual_`) وملفه غير موجود فعلاً (أُخلي لبلوغ الحدّ، أو
+ * مسحه النظام من `cacheDir`) → "". روابط غير الذاكرة
+ * (غلاف ألبوم MediaStore) والفارغ لا تُمسّ أبداً.
+ * لا ردّ نداء من المُخلي هنا قصداً: الإخلاء يشتعل داخل
+ * الكتابة على IO من مسارات كثيرة بلا ViewModel في النطاق،
+ * وتمرير ردّ عبرها كلها غازٍ ومُتسابق؛ فالمصالحة عند نقطة
+ * التوحيد الموجودة أصلاً (بعد المسح، جوار الكنس) — انظر
+ * BUILD §7. العرض يعود للأيقونة أصلاً (Coil `error =
+ * fallbackPainter`)، والجلب يعدّ المفقود مرشحاً أصلاً —
+ * فهذا الدرز يصلح الحالة المخزّنة الكاذبة.
+ */
+internal fun danglingArtworkUpdates(items: List<MediaItemData>): Map<String, String> {
+    val updates = mutableMapOf<String, String>()
+    for (item in items) {
+        if (artworkCacheFileMissing(item.artworkUri)) updates[item.id] = ""
+    }
+    return updates
+}
+
+/**
  * البند 130 + 175 — درز نقي قابل للاختبار: يزيل مدخل تنزيل مكتمل
  * (`dl_<downloadId>`) من كل قوائم المكتبة الأربع — الفيديوهات
  * والصوتيات وقائمة «الملفات المحمّلة» المخزّنة وقائمة التحميلات —
@@ -217,6 +282,31 @@ internal sealed interface FolderPlaylistImport {
     data class Created(val playlist: Playlist) : FolderPlaylistImport
 }
 
+/**
+ * v1.0.19 (528) — يحفظ وقت الإضافة الأول عند إعادة
+ * استيراد/مزامنة مجلد: العناصر الجديدة تستبدل القديمة
+ * جملةً بمسح جديد يختم كل عنصر بـ «الآن»؛ هنا يُعاد ختم
+ * كل عنصر كان له ختم غير صفري من القائمة القديمة إلى
+ * نظيره الجديد بالمعرّف نفسه. ختم قديم صفري (غير مسجّل)
+ * يبقي ختم المسح الجديد (فأول ظهور حقيقي له هو هذا
+ * الاستيراد). يعيد قائمة جديدة بلا تعديل للمدخلات؛ بلا
+ * عناصر قديمة يعيد الجديدة نفسها.
+ */
+internal fun preserveAddedAtMs(
+    oldItems: List<MediaItemData>,
+    newItems: List<MediaItemData>
+): List<MediaItemData> {
+    if (oldItems.isEmpty()) return newItems
+    val oldStamps = oldItems
+        .filter { it.addedAtMs != 0L }
+        .associateBy { it.id }
+    if (oldStamps.isEmpty()) return newItems
+    return newItems.map { newItem ->
+        val old = oldStamps[newItem.id]
+        if (old != null) newItem.copy(addedAtMs = old.addedAtMs) else newItem
+    }
+}
+
 internal fun resolveFolderPlaylistImport(
     playlists: List<Playlist>,
     treeUriString: String,
@@ -229,8 +319,11 @@ internal fun resolveFolderPlaylistImport(
         // جديد — الأغلفة اليدوية تُحفَظ من القائمة القديمة
         // (المسح الجديد يعيد تشغيل سلسلة الغلاف التلقائية
         // فيمسحها لولا هذا).
+        // v1.0.19 (528): كما الأغلفة — وقت الإضافة الأول
+        // يُحفَظ هو الآخر (المسح الجديد يختم عناصره كلها
+        // بـ «الآن» فيصير كل شيء «الأحدث» لولا هذا).
         val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items
-        else preserveManualArtwork(existing.items, items)
+        else preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items))
         return FolderPlaylistImport.Reused(
             existing.copy(
                 name = "مجلد: $folderName",
@@ -1521,9 +1614,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * واحد لكل عنصر، على IO) لمن يطلبها صراحةً من الإعدادات.
      *
      * - المرشحون: صوت محلي بلا غلاف، أو بملف غلاف مفقود
-     *   (§3.1 — أُخلي أو مُسح)، من المكتبة ومن قوائم
-     *   التشغيل فقط، بلا تكرار، وبحدّ
-     *   `MAX_MISSING_ARTWORK_FETCH_ITEMS` لكل تشغيل.
+     *   (§3.1 — أُخلي أو مُسح)، من المكتبة وقوائم التشغيل
+     *   والسجل والتنزيلات (v1.0.19، F2 — السجل والتنزيلات
+     *   كانا خارج الجلب فلا يُستعاد غلافهما أبداً)، بلا
+     *   تكرار، وبحدّ `MAX_MISSING_ARTWORK_FETCH_ITEMS` لكل
+     *   تشغيل.
      * - البث مستثناة صراحةً (`isLocal`): لا ملف محلي
      *   يُفتح لها.
      * - السلسلة نفسها `cacheAudioArtwork` (مضمّن ثم
@@ -1539,7 +1634,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val byId = mutableMapOf<String, MediaItemData>()
-                (_allAudios.value + _playlists.value.flatMap { it.items })
+                // v1.0.19 (F2): السجل والتنزيلات مشمولان —
+                // غلاف صوتي مُخلى في سجلٍ فقط أو تنزيلٍ فقط
+                // كان لا يُستعاد أبداً؛ التكرار بالمعرّف يُدمج.
+                val downloaded = storage.loadDownloadedMedia()
+                (_allAudios.value + _playlists.value.flatMap { it.items } +
+                    _playbackHistory.value.map { it.item } + downloaded)
                     .filter { it.mediaType == MediaType.AUDIO && it.isLocal }
                     .forEach { byId[it.id] = it }
                 val candidates = byId.values.filter {
@@ -1640,6 +1740,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // البند 83: البيانات الوصفية تُقرأ خارج الخيط الرئيسي —
         // الاستخراج قد يقرأ من التخزين، فلا يصح على خيط الاستدعاء.
         viewModelScope.launch(Dispatchers.IO) {
+            // v1.0.19 (F1): البحث عن نسخة موجودة أولاً — على
+            // Main (القوائم هناك) قبل أي كتابة؛ الرابط معروف
+            // قبل الاستخراج، فلا حاجة لانتظاره.
+            val existing = withContext(Dispatchers.Main) {
+                findSingleFileReimportTarget(
+                    _allAudios.value + _allVideos.value, uri.toString()
+                )
+            }
             val metadata = extractImportMetadata(context, uri)
             val (title, desc, durationMs) = applyImportMetadata(fileName, metadata, isVideo)
             // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
@@ -1648,16 +1756,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // v1.0.17 (517/A4 + 255): السلسلة كاملة في
             // `cacheAudioArtwork` — مضمّن، ثم folder.jpg /
             // cover.jpg مجاور، ثم "".
-            val itemId = UUID.randomUUID().toString()
-            val artworkUri = if (!isVideo) {
-                cacheAudioArtwork(context, itemId, metadata, uri.toString())
+            // v1.0.19 (F1): معرّف موجود يُعاد استخدامه (لا
+            // UUID جديد) — فيبقى الغلاف اليدوي ومراجع السجل
+            // وقوائم التشغيل؛ والجديد وحده يأخذ UUID.
+            val itemId = existing?.id ?: UUID.randomUUID().toString()
+            // الغلاف: فيديو يحتفظ بمصغّره (إعادة الوسم لا
+            // تغيّر الإطارات)؛ وصوت بغلاف يدوي يحتفظ به بلا
+            // إعادة حساب؛ وإلا تُعاد السلسلة بالمعرّف نفسه
+            // (فالصورة المضمّنة بعد إعادة الوسم تُحدَّث)، وإن
+            // عادت فارغة حُذف ملف `art_` القديم البالي (كان
+            // صورة الوسم القديم) فلا يبقى ملف يتيم باسم معرّف
+            // حي. رابط غير ذاكرة (غلاف ألبوم MediaStore) لا
+            // يصل هنا أصلاً — عنصر ممسوح لا يطابقه استيراد
+            // ملف (روابطه `content://media` بلا مسار).
+            val artworkUri = if (isVideo) {
+                existing?.artworkUri ?: ""
+            } else if (existing != null && isManualArtworkUri(existing.artworkUri)) {
+                existing.artworkUri
             } else {
-                ""
+                val fresh = cacheAudioArtwork(context, itemId, metadata, uri.toString())
+                if (fresh.isBlank() && existing != null &&
+                    isArtworkCacheFileUri(existing.artworkUri) &&
+                    !isManualArtworkUri(existing.artworkUri)
+                ) {
+                    deleteArtworkFile(context, ArtworkKind.EMBEDDED, existing.id)
+                }
+                fresh
             }
-            val newItem = MediaItemData(
+            // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
+            // ووقت الإضافة الآن (أول ظهور لهذا العنصر).
+            val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
+            val incoming = MediaItemData(
                 id = itemId,
                 title = title,
                 artistOrDesc = desc,
+                artist = artist,
+                addedAtMs = System.currentTimeMillis(),
                 mediaUri = uri.toString(),
                 artworkUri = artworkUri,
                 durationMs = durationMs,
@@ -1665,21 +1799,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 category = "ملفات الجهاز",
                 isLocal = true
             )
+            // v1.0.19 (F1): موجود → دمج في عنصره (المعرّف
+            // ووقت الإضافة والمفضلة محفوظة)؛ جديد → كما كان.
+            val newItem = if (existing != null) {
+                reimportedItem(existing, incoming, artworkUri)
+            } else {
+                incoming
+            }
 
             withContext(Dispatchers.Main) {
-                if (isVideo) {
-                    _allVideos.value = listOf(newItem) + _allVideos.value
+                if (newItem.mediaType == MediaType.VIDEO) {
+                    // إعادة الاستيراد تستبدل في موضعها (لا
+                    // تُقدَّم) — ترتيب الإدخال (الافتراضي) يبقى.
+                    if (existing != null) {
+                        _allVideos.value = _allVideos.value.map {
+                            if (it.id == existing.id) newItem else it
+                        }
+                    } else {
+                        _allVideos.value = listOf(newItem) + _allVideos.value
+                    }
                     persistVideos()
                     playVideo(newItem)
                 } else {
-                    _allAudios.value = listOf(newItem) + _allAudios.value
+                    if (existing != null) {
+                        _allAudios.value = _allAudios.value.map {
+                            if (it.id == existing.id) newItem else it
+                        }
+                    } else {
+                        _allAudios.value = listOf(newItem) + _allAudios.value
+                    }
                     persistAudios()
                     playAudio(newItem)
                 }
             }
             // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
             // فور إضافته إلى القائمة (لا انتظار لأول عرض).
-            if (isVideo) ensureVideoThumbnail(newItem)
+            if (newItem.mediaType == MediaType.VIDEO) ensureVideoThumbnail(newItem)
         }
     }
 
@@ -1759,11 +1914,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     ""
                 }
+                // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
+                // ووقت الإضافة الآن؛ إعادة الاستيراد تحفظ
+                // الختم الأول عبر `preserveAddedAtMs`.
+                val artist = if (type == MediaType.VIDEO) "" else metadata?.artist?.trim().orEmpty()
                 items.add(
                     MediaItemData(
                         id = itemId,
                         title = title,
                         artistOrDesc = desc,
+                        artist = artist,
+                        addedAtMs = System.currentTimeMillis(),
                         mediaUri = fileUri.toString(),
                         artworkUri = artworkUri,
                         durationMs = durationMs,
@@ -1833,7 +1994,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         it.copy(
                             // v1.0.18 (521): كما في إعادة الاستيراد —
                             // الأغلفة اليدوية تُحفَظ عبر المزامنة.
-                            items = preserveManualArtwork(it.items, scanned),
+                            // v1.0.19 (528): ووقت الإضافة الأول كذلك.
+                            items = preserveAddedAtMs(
+                                it.items,
+                                preserveManualArtwork(it.items, scanned)
+                            ),
                             description = "${scanned.size} ملفات وسائط متزامنة"
                         )
                     } else it
@@ -1906,7 +2071,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     historyIds = _playbackHistory.value.map { it.item.id }
                 )
                 sweepStaleArtworkFiles(getApplication<Application>(), liveArtworkIds)
+                // v1.0.19 (F2 / 514): مصالحة الروابط المعلّقة
+                // بعد الكنس — الإخلاء يحذف الملف دون إخبار
+                // ViewModel، فتُصفَّر هنا روابط ملفات الذاكرة
+                // المفقودة فعلاً (كل الأماكن الأربعة: مكتبة +
+                // قوائم + سجل + تنزيلات)؛ الفيديو يعيد توليده
+                // كسولاً عند العرض، والصوت يعود عبر الجلب.
+                // فحص الملفات على IO هنا، والتطبيق على Main
+                // أدناه عبر `applyArtworkUpdates`.
+                val danglingUpdates = danglingArtworkUpdates(
+                    _allAudios.value + _allVideos.value +
+                        _playlists.value.flatMap { it.items } +
+                        _playbackHistory.value.map { it.item } +
+                        storage.loadDownloadedMedia()
+                )
                 withContext(Dispatchers.Main) {
+                    // v1.0.19 (528): ختم وقت أول ظهور — لحظة
+                    // واحدة للمسح كله، يمرَّر لدمجي الصوت
+                    // والفيديو؛ عناصر موجودة أصلاً لا تُعاد.
+                    val scanAddedAtMs = System.currentTimeMillis()
                     // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
                     // لحظة الكتابة، فيرى أي تعديل جرى أثناء الاستعلام
                     // (قلب مفضلة، استيراد، إضافة بث) فلا يكرره ولا
@@ -1922,11 +2105,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _allAudios.value, audios, outcome.dataPaths,
                         // v1.0.18 (527): شبكة الأمان الثانية بعد
                         // فلتر الصفوف في الماسح.
-                        exclusions = _exclusions.value
+                        exclusions = _exclusions.value,
+                        // v1.0.19 (528): ختم واحد لكل المسح —
+                        // وقت أول ظهور للعناصر الجديدة فعلاً.
+                        addedAtMs = scanAddedAtMs
                     )
                     val videoMerge = mergeScannedTracks(
                         _allVideos.value, videos, outcome.dataPaths,
-                        exclusions = _exclusions.value
+                        exclusions = _exclusions.value,
+                        addedAtMs = scanAddedAtMs
                     )
                     if (audioMerge.newItems.isNotEmpty()) {
                         _allAudios.value = _allAudios.value + audioMerge.newItems
@@ -1935,6 +2122,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     if (videoMerge.newItems.isNotEmpty()) {
                         _allVideos.value = _allVideos.value + videoMerge.newItems
                         persistVideos()
+                    }
+                    // v1.0.19 (F2): تطبيق مصالحة الروابط المعلّقة
+                    // (حُسبت على IO قبل الدمج — عناصر جديدة لا
+                    // تكون معلّقة أصلاً، فملفاتها كُتبت للتو).
+                    if (danglingUpdates.isNotEmpty()) {
+                        applyArtworkUpdates(danglingUpdates)
                     }
                     _mediaStoreScanState.value = MediaStoreScanState.Done(
                         addedAudios = audioMerge.newItems.size,
@@ -2021,11 +2214,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     ""
                 }
+                // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
+                // ووقت الإضافة الآن.
+                val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
                 items.add(
                     MediaItemData(
                         id = itemId,
                         title = title,
                         artistOrDesc = desc,
+                        artist = artist,
+                        addedAtMs = System.currentTimeMillis(),
                         mediaUri = uri.toString(),
                         artworkUri = artworkUri,
                         durationMs = durationMs,
@@ -2646,6 +2844,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             id = mediaId,
             title = fileName,
             artistOrDesc = "محمّل • مجلد التنزيلات",
+            // v1.0.19 (528): وقت الإضافة الآن (أول ظهور
+            // للتنزيل في المكتبة)؛ الفنان "" (بلا وسوم هنا).
+            addedAtMs = System.currentTimeMillis(),
             mediaUri = savedUri,
             artworkUri = "",
             durationMs = 0L,
