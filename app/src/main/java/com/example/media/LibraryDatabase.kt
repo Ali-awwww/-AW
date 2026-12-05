@@ -89,6 +89,15 @@ interface MediaItemDao {
     @Query("DELETE FROM media_items")
     fun deleteAll()
 
+    /**
+     * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
+     * عنصر واحد يُكتب بـ UPDATE موجَّه بدل `replaceList`
+     * (حذف القائمة كلها ثم إدراجها) — يعيد عدد الصفوف
+     * المتأثرة (1 عند وجود الصف، 0 عند غيابه).
+     */
+    @Query("UPDATE media_items SET artworkUri = :artworkUri WHERE id = :id AND `list` = :list")
+    fun updateArtworkUri(list: String, id: String, artworkUri: String): Int
+
     /** استبدال قائمة كاملة ذرياً: حذف القديم ثم إدراج الجديد. */
     @Transaction
     fun replaceList(list: String, items: List<MediaItemEntity>) {
@@ -102,11 +111,23 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists")
     fun getAll(): List<PlaylistEntity>
 
+    /** v1.0.18 (A2) — صف قائمة واحدة بالمعرّف (لتحديث عضو فيها). */
+    @Query("SELECT * FROM playlists WHERE id = :id")
+    fun getById(id: String): PlaylistEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertAll(items: List<PlaylistEntity>)
 
     @Query("DELETE FROM playlists")
     fun deleteAll()
+
+    /**
+     * v1.0.18 (A2) — تحديث صف قائمة واحد: عناصر القائمة
+     * مخزَّنة JSON في الصف نفسه، فتغيير غلاف عضو يعيد كتابة
+     * هذا الصف وحده — لا `replaceAll` لكل القوائم.
+     */
+    @Query("UPDATE playlists SET itemsJson = :itemsJson WHERE id = :id")
+    fun updateItemsJson(id: String, itemsJson: String): Int
 
     @Transaction
     fun replaceAll(items: List<PlaylistEntity>) {
@@ -126,6 +147,14 @@ interface HistoryDao {
 
     @Query("DELETE FROM history")
     fun deleteAll()
+
+    /**
+     * v1.0.18 (A2/O1) — تحديث مدخل سجل واحد: `itemJson`
+     * لصف بعينه (`rowId` المفتاح المولَّد) بدل `replaceAll`
+     * للسجل كله عند تحديث غلاف.
+     */
+    @Query("UPDATE history SET itemJson = :itemJson WHERE rowId = :rowId")
+    fun updateItemJson(rowId: Long, itemJson: String): Int
 
     @Transaction
     fun replaceAll(items: List<HistoryEntity>) {
