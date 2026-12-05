@@ -84,12 +84,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.DownloadItem
 import com.example.media.DownloadStatus
+import com.example.media.FACEBOOK_PERSONAL_USE_NOTE
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
+import com.example.media.audioSourceOption
 import com.example.media.downloadItemToMediaItem
+import com.example.media.facebookQualityLabel
 import com.example.media.isInventedFallbackName
 import com.example.media.mediaTypeArabicLabel
 import com.example.media.selectBrowserPackages
+import com.example.media.selectDefaultQualityOption
 import com.example.media.shareMediaItem
 import com.example.media.shouldShowWaitingForNetwork
 import com.example.ui.theme.MonoTextStyle
@@ -271,6 +275,15 @@ fun DownloaderScreen(
 
             linkInspection?.let { info ->
                 Spacer(modifier = Modifier.height(14.dp))
+                // v1.0.22 (الشريحة B، N5): الجودة المختارة —
+                // تُعاد إلى الافتراضي (SD) عند كل فحص جديد
+                // (مفتاح info.url)؛ null بلا خيارات محلولة.
+                var selectedQualityOption by remember(info.url) {
+                    mutableStateOf(
+                        selectDefaultQualityOption(info.resolvedOptions)
+                            ?: info.resolvedOptions.firstOrNull()
+                    )
+                }
                 if (info.isSupportedPlatformPage) {
                     ElevatedCard(
                         colors = CardDefaults.elevatedCardColors(
@@ -351,6 +364,23 @@ fun DownloaderScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
                             }
+                            // v1.0.22 (الشريحة B، حكم 11): إعادة
+                            // فحص الرابط — لـ V-1 وF-5 وF-6 فقط
+                            // (showRecheck)؛ وسائر الرفض بلا زر.
+                            if (info.showRecheck) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.setDownloadUrl(downloadUrl.ifBlank { info.url })
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("recheck_link_button")
+                                ) {
+                                    Text("إعادة فحص الرابط", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
                         }
                     }
                 } else {
@@ -396,6 +426,60 @@ fun DownloaderScreen(
                                 style = MaterialTheme.typography.labelSmall
                             )
 
+                            // v1.0.22 (الشريحة B، N5): ملاحظة
+                            // الاستخدام الشخصي + اختيار الجودة —
+                            // فقط حين حُلَّ فيديو فيسبوك فعلاً
+                            // (خيارات غير فارغة). الملاحظة سطر
+                            // مستقل يلتف، والخيارات صفوف بملء
+                            // العرض (حارس التفاف النص: لا Row
+                            // يحمل نصاً بلا weight، ولا maxLines=1).
+                            if (info.resolvedOptions.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = FACEBOOK_PERSONAL_USE_NOTE,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    info.resolvedOptions.forEach { option ->
+                                        val optionSize = if (option.sizeBytes > 0) {
+                                            formatSize(option.sizeBytes)
+                                        } else {
+                                            "حجم غير محدد"
+                                        }
+                                        val optionLabel = "${facebookQualityLabel(option.quality)} • $optionSize"
+                                        val isSelected = selectedQualityOption?.url == option.url
+                                        if (isSelected) {
+                                            FilledTonalButton(
+                                                onClick = { selectedQualityOption = option },
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
+                                            ) {
+                                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(optionLabel, style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = { selectedQualityOption = option },
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
+                                            ) {
+                                                Text(optionLabel, style = MaterialTheme.typography.labelLarge)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (!info.errorNote.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
@@ -431,7 +515,24 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName)
+                                        // v1.0.22 (الشريحة B، حكم 5):
+                                        // زر الفيديو ينزّل الخيار
+                                        // المختار لا الرابط المفحوص
+                                        // (الافتراضي SD)؛ ولغير
+                                        // فيسبوك كما كان.
+                                        if (info.resolvedOptions.isNotEmpty()) {
+                                            val chosen = selectedQualityOption
+                                                ?: info.resolvedOptions.first()
+                                            viewModel.requestDownload(
+                                                context,
+                                                chosen.url,
+                                                MediaType.VIDEO,
+                                                info.suggestedFileName,
+                                                knownTotalBytes = chosen.sizeBytes
+                                            )
+                                        } else {
+                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName)
+                                        }
                                     },
                                     enabled = info.errorNote == null,
                                     shape = RoundedCornerShape(14.dp),
@@ -447,7 +548,23 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName)
+                                        // v1.0.22 (الشريحة B، حكم 10):
+                                        // زر الصوت ينزّل MP4 الـ SD
+                                        // ثم يفصل AAC إلى .m4a عند
+                                        // الاكتمال؛ ولغير فيسبوك كما كان.
+                                        if (info.resolvedOptions.isNotEmpty()) {
+                                            val source = audioSourceOption(info.resolvedOptions)
+                                                ?: info.resolvedOptions.first()
+                                            viewModel.requestDownload(
+                                                context,
+                                                source.url,
+                                                MediaType.AUDIO,
+                                                info.suggestedFileName,
+                                                knownTotalBytes = source.sizeBytes
+                                            )
+                                        } else {
+                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName)
+                                        }
                                     },
                                     enabled = info.errorNote == null,
                                     colors = ButtonDefaults.buttonColors(
