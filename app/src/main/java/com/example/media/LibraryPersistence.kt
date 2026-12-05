@@ -213,9 +213,11 @@ class LibraryPersistence(
         internal const val MAX_HISTORY = 30
         private const val MAX_DOWNLOADS = 50
 
-        private const val LIST_AUDIOS = "audios"
-        private const val LIST_VIDEOS = "videos"
-        private const val LIST_DOWNLOADED = "downloaded"
+        // v1.0.18 (A2): أسماء القوائم `internal` — يستعملها
+        // MediaPlayerViewModel عند تحديث صف واحد بالاسم.
+        internal const val LIST_AUDIOS = "audios"
+        internal const val LIST_VIDEOS = "videos"
+        internal const val LIST_DOWNLOADED = "downloaded"
     }
 
     @Volatile
@@ -332,6 +334,76 @@ class LibraryPersistence(
         ensureMigrated()
         db.mediaItemDao().replaceList(list, items.map { it.toEntity(list) })
     }
+
+    /**
+     * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
+     * عنصر واحد في قائمة واحدة (`videos` / `audios` /
+     * `downloaded`) بـ UPDATE موجَّه — يعيد عدد الصفوف
+     * المتأثرة (1 عند وجود الصف، 0 عند غيابه)، بلا
+     * `replaceList` للقائمة كلها. يستعمله `updateItemArtwork`
+     * في MediaPlayerViewModel؛ المسار الدفعي
+     * (`applyArtworkUpdates`) يبقى على الحفظ مرة لكل قائمة
+     * متغيرة — وهو التصميم المثبَّت أصلاً لتمريرات تصل إلى
+     * 500 عنصر.
+     */
+    fun updateMediaItemArtwork(list: String, id: String, artworkUri: String): Int =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.mediaItemDao().updateArtworkUri(list, id, artworkUri)
+        }
+
+    /**
+     * v1.0.18 (A2) — تحديث غلاف عضو في قائمة تشغيل واحدة:
+     * عناصر القائمة JSON في الصف نفسه، فيُقرأ الصف بالمعرّف
+     * ويُحدَّث عضوه ويُكتب الصف وحده بـ UPDATE — لا
+     * `replaceAll` لكل القوائم. يعيد false إن لم توجد القائمة
+     * أو لم يحتوِ العضو.
+     */
+    fun updatePlaylistItemArtwork(playlistId: String, itemId: String, artworkUri: String): Boolean =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            val row = db.playlistDao().getById(playlistId) ?: return@runBlocking false
+            val (items, _) = parseMediaItemJsonArray(row.itemsJson)
+            if (items.none { it.id == itemId }) return@runBlocking false
+            val updated = items.map {
+                if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+            }
+            val itemsArr = JSONArray().apply { updated.forEach { put(it.toJsonObject()) } }
+            db.playlistDao().updateItemsJson(playlistId, itemsArr.toString())
+            true
+        }
+
+    /**
+     * v1.0.18 (A2/O1) — تحديث غلاف مدخل سجل واحد (العنصر
+     * نفسه) بـ UPDATE موجَّه على صفه (`rowId`) — يعيد عدد
+     * الصفوف المتأثرة. الدفعي [updateHistoryArtwork] للمزامنة
+     * مع خريطة مسح/جلب.
+     */
+    fun updateHistoryItemArtwork(itemId: String, artworkUri: String): Int =
+        updateHistoryArtwork(mapOf(itemId to artworkUri))
+
+    /**
+     * v1.0.18 (A2/O1) — تحديث دفعي لغلاف مدخلات السجل:
+     * كل مدخل يطابق معرّفاً في الخريطة يُكتب صفه وحده بـ
+     * UPDATE (برابطه الجديد) — يعيد عدد الصفوف المتغيرة.
+     * مدخل رابطه مساوٍ أصلاً للجديد لا يُكتب (بلا UPDATE).
+     */
+    fun updateHistoryArtwork(updates: Map<String, String>): Int =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            if (updates.isEmpty()) return@runBlocking 0
+            var changed = 0
+            for (entity in db.historyDao().getAll()) {
+                val item = runCatching {
+                    JSONObject(entity.itemJson).toMediaItemData()
+                }.getOrNull() ?: continue
+                val uri = updates[item.id] ?: continue
+                if (item.artworkUri == uri) continue
+                val newJson = item.copy(artworkUri = uri).toJsonObject().toString()
+                changed += db.historyDao().updateItemJson(entity.rowId, newJson)
+            }
+            changed
+        }
 
     // --- تحويلات كيان ↔ نموذج ---
 
