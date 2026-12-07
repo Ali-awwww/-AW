@@ -528,10 +528,13 @@ fun DownloaderScreen(
                                                 chosen.url,
                                                 MediaType.VIDEO,
                                                 info.suggestedFileName,
-                                                knownTotalBytes = chosen.sizeBytes
+                                                knownTotalBytes = chosen.sizeBytes,
+                                                // v1.0.23 (580): أصل فيسبوك
+                                                // يُحفَظ في العنصر للاستئناف.
+                                                originUrl = info.originUrl
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName)
+                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl)
                                         }
                                     },
                                     enabled = info.errorNote == null,
@@ -560,10 +563,13 @@ fun DownloaderScreen(
                                                 source.url,
                                                 MediaType.AUDIO,
                                                 info.suggestedFileName,
-                                                knownTotalBytes = source.sizeBytes
+                                                knownTotalBytes = source.sizeBytes,
+                                                // v1.0.23 (580): أصل فيسبوك
+                                                // يُحفَظ في العنصر للاستئناف.
+                                                originUrl = info.originUrl
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName)
+                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl)
                                         }
                                     },
                                     enabled = info.errorNote == null,
