@@ -26,10 +26,11 @@ import org.robolectric.annotation.Config
  * Gradle)؛ فالاختبار يبني ملف v2 بنفسه بـ SQL الخام من
  * `app/schemas/.../2.json` (جمل CREATE الأربع + جدول
  * `room_master_table` بهاش الهوية v2) — وهو بالضبط ما
- * يفعله MigrationTestHelper داخلياً — ثم يفتحه Room v3
- * مع `MIGRATION_1_2` + `MIGRATION_2_3` فيُنفَّذ الترحيل
- * الحقيقي ويُتحقَّق مخططه (Room يتحقق من TableInfo بعد
- * الترحيل، فيفشل الفتح نفسه إن خالف ALTER المخطط المتوقع).
+ * يفعله MigrationTestHelper داخلياً — ثم يفتحه Room v4
+ * مع `MIGRATION_1_2` + `MIGRATION_2_3` + `MIGRATION_3_4`
+ * فيُنفَّذ الترحيل الحقيقي مسلسلاً 2→3→4 ويُتحقَّق مخططه
+ * (Room يتحقق من TableInfo بعد الترحيل، فيفشل الفتح نفسه
+ * إن خالف ALTER المخطط المتوقع).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -59,7 +60,8 @@ class LibraryMigrationV3RobolectricTest {
      * مساعد SQLite ينشئ ملف قاعدة v2 حرفياً: جمل CREATE
      * من `2.json` + هاش الهوية v2 في `room_master_table`.
      * `user_version` = 2 من معامل الباني — فيرى Room عند
-     * الفتح قاعدة v2 ويشغّل `MIGRATION_2_3`.
+     * الفتح قاعدة v2 ويشغّل `MIGRATION_2_3` ثم
+     * `MIGRATION_3_4` مسلسلين (2→3→4).
      */
     private class V2OpenHelper(context: Context) :
         SQLiteOpenHelper(context, DB_NAME, null, 2) {
@@ -110,8 +112,16 @@ class LibraryMigrationV3RobolectricTest {
         wdb.close()
         helper.close()
 
+        // القاعدة الآن v4، وقاعدة v2 تحتاج المسلسل كاملاً 2→3→4:
+        // تسجيل `MIGRATION_1_2` + `MIGRATION_2_3` وحدهما يجعل
+        // Room لا يجد مساراً 3→4 فيفشل الفتح بـ
+        // `IllegalStateException: A migration from 3 to 4 was
+        // required but not found` — فشل CI #336 (بلا تفصيل
+        // تأكيد في السجل، لأن الفشل استثناء عند الفتح لا
+        // `ComparisonFailure`). كالباني الإنتاجي
+        // (`LibraryPersistence.kt:234`) واختبار v2.
         val db = Room.databaseBuilder(app, AWLibraryDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
         val storage = LibraryPersistence(app, db)
         try {

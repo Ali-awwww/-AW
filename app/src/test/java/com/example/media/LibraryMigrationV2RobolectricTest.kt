@@ -26,11 +26,11 @@ import org.robolectric.annotation.Config
  * Gradle)؛ فالاختبار يبني ملف v1 بنفسه بـ SQL الخام من
  * `app/schemas/.../1.json` (جمل CREATE الأربع + جدول
  * `room_master_table` بهاش الهوية v1) — وهو بالضبط ما
- * يفعله MigrationTestHelper داخلياً — ثم يفتحه Room v3
- * مع `MIGRATION_1_2` + `MIGRATION_2_3` فيُنفَّذ الترحيل
- * الحقيقي مسلسلاً 1→2→3 ويُتحقَّق مخططه (Room يتحقق من
- * TableInfo بعد الترحيل، فيفشل الفتح نفسه إن خالف ALTER
- * المخطط المتوقع).
+ * يفعله MigrationTestHelper داخلياً — ثم يفتحه Room v4
+ * مع `MIGRATION_1_2` + `MIGRATION_2_3` + `MIGRATION_3_4`
+ * فيُنفَّذ الترحيل الحقيقي مسلسلاً 1→2→3→4 ويُتحقَّق مخططه
+ * (Room يتحقق من TableInfo بعد الترحيل، فيفشل الفتح نفسه
+ * إن خالف ALTER المخطط المتوقع).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -59,7 +59,7 @@ class LibraryMigrationV2RobolectricTest {
      * من `1.json` + هاش الهوية v1 في `room_master_table`.
      * `user_version` = 1 من معامل الباني — فيرى Room عند
      * الفتح قاعدة v1 ويشغّل `MIGRATION_1_2` ثم
-     * `MIGRATION_2_3` مسلسلين (1→2→3).
+     * `MIGRATION_2_3` ثم `MIGRATION_3_4` مسلسلين (1→2→3→4).
      */
     private class V1OpenHelper(context: Context) :
         SQLiteOpenHelper(context, DB_NAME, null, 1) {
@@ -110,16 +110,19 @@ class LibraryMigrationV2RobolectricTest {
         wdb.close()
         helper.close()
 
-        // القاعدة الآن v3 (`LibraryDatabase.kt:278`)، وقاعدة v1
-        // تحتاج المسلسل كاملاً 1→2→3: تسجيل `MIGRATION_1_2`
+        // القاعدة الآن v4 (`LibraryDatabase.kt:301`)، وقاعدة v1
+        // تحتاج المسلسل كاملاً 1→2→3→4: تسجيل `MIGRATION_1_2`
         // وحده يجعل Room لا يجد مساراً 1→3 فيفشل الفتح بـ
         // `IllegalStateException: A migration from 1 to 3 was
         // required but not found` — فشل CI #314 (بلا تفصيل
         // تأكيد في السجل، لأن الفشل استثناء عند الفتح لا
-        // `ComparisonFailure`). كالباني الإنتاجي
-        // (`LibraryPersistence.kt:219`) واختبار v3.
+        // `ComparisonFailure`). وتسجيل `MIGRATION_1_2` +
+        // `MIGRATION_2_3` وحدهما يجعل Room لا يجد مساراً 3→4
+        // فيفشل الفتح بـ `IllegalStateException: A migration
+        // from 3 to 4 was required but not found` — فشل CI #336.
+        // كالباني الإنتاجي (`LibraryPersistence.kt:234`) واختبار v3.
         val db = Room.databaseBuilder(app, AWLibraryDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
         val storage = LibraryPersistence(app, db)
         try {
@@ -127,7 +130,7 @@ class LibraryMigrationV2RobolectricTest {
             assertEquals(listOf("Song One"), audios.map { it.title })
             assertEquals("", audios.first().artist)
             assertEquals(0L, audios.first().addedAtMs)
-            // حقول v3 الجديدة افتراضية بعد الترحيل 1→2→3
+            // حقول v3 الجديدة افتراضية بعد الترحيل 1→2→3→4
             // (أعمدة `ALTER ... DEFAULT` في `MIGRATION_2_3`).
             assertEquals("", audios.first().album)
             assertEquals(0, audios.first().trackNumber)
