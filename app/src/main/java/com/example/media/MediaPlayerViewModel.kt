@@ -26,6 +26,7 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -606,7 +607,10 @@ data class PendingMeteredDownload(
     val url: String,
     val mediaType: MediaType,
     val customFileName: String?,
-    val totalBytes: Long
+    val totalBytes: Long,
+    // v1.0.23 (580) — أصل فيسبوك يُمرَّر كما هو عند التأكيد،
+    // فلا يبدأ تنزيل مؤكَّد بلا أصل فيفقد الاستئناف التلقائي.
+    val originUrl: String = ""
 )
 
 /**
@@ -879,7 +883,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // (لخيار فيسبوك غير الافتراضي: البحث عن الفحص بمطابقة
         // الرابط يُفوِّت رابط HD المختار، فيُمرَّر حجمه هنا
         // ليُحذَّر على الاتصال المقيد قبل أن يبدأ). -1 = غير معروف.
-        knownTotalBytes: Long = -1L
+        knownTotalBytes: Long = -1L,
+        // v1.0.23 (580) — أصل فيسبوك ("" لغيره): يُمرَّر
+        // صراحةً (لا يُقرَأ من الفحص هنا — فهو يُفوِّت HD
+        // بالسبب نفسه المذكور أعلاه).
+        originUrl: String = ""
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -895,11 +903,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 url = cleanUrl,
                 mediaType = mediaType,
                 customFileName = customFileName,
-                totalBytes = totalBytes
+                totalBytes = totalBytes,
+                originUrl = originUrl
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -907,7 +916,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -955,6 +964,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var inspectJob: Job? = null
     private val activeWorkJobs = mutableMapOf<String, Job>()
+
+    /**
+     * v1.0.23 (580) — مهمات إعادة الاستخراج الجارية على
+     * الاستئناف (معرّف التنزيل → المهمة): خريطة مستقلة عن
+     * `activeWorkJobs` قصداً — فمهمة الاستخراج تُنهي نفسها
+     * بإدراج العامل، وإدراجه يلغي ما في `activeWorkJobs`
+     * فلو سُجِّلت فيه لألغت نفسها. يلغيها الإيقاف والحذف
+     * و`onCleared` مع مهمات العامل.
+     */
+    private val resumeExtractJobs = mutableMapOf<String, Job>()
 
     init {
         try {
@@ -2942,10 +2961,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         // تغذية الافتراضي إلى الفحص المباشر —
                         // هو يملأ البطاقة ويصفّر _isInspectingLink.
+                        // v1.0.23 (580): الأصل (`gate.url`) يُمرَّر
+                        // معه — هو ما يُحفَظ في العنصر عند التنزيل.
                         inspectDirectUrl(
                             defaultOption.url,
                             resolvedOptions = sizedOptions,
-                            resolvedTitle = outcome.title
+                            resolvedTitle = outcome.title,
+                            originUrl = gate.url
                         )
                     }
                     is FacebookPageOutcome.Failed -> {
@@ -3061,7 +3083,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun inspectDirectUrl(
         url: String,
         resolvedOptions: List<ResolvedMediaOption> = emptyList(),
-        resolvedTitle: String? = null
+        resolvedTitle: String? = null,
+        // v1.0.23 (580) — أصل فيسبوك ("gate.url")؛ "" لغيره.
+        originUrl: String = ""
     ) {
         _isInspectingLink.value = true
         val result = withContext(Dispatchers.IO) {
@@ -3126,7 +3150,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     detectedMediaType = if (isAudio) MediaType.AUDIO else MediaType.VIDEO,
                     errorNote = if (isHtml) "الرابط يشير إلى صفحة HTML وليس ملف فيديو أو صوت مباشر." else null,
                     resolvedOptions = resolvedOptions,
-                    resolvedTitle = resolvedTitle
+                    resolvedTitle = resolvedTitle,
+                    originUrl = originUrl
                 )
             } catch (_: Exception) {
                 // v1.0.21 (الشريحة 2): الخادم لم يُبلَغ أصلاً —
@@ -3143,7 +3168,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     url,
                     fallbackName,
                     if (isAudio) MediaType.AUDIO else MediaType.VIDEO
-                )
+                    // v1.0.23 (580): الأصل يُحمَل حتى في الفشل —
+                    // البطاقة نفسها لا تنزّل منه، لكنه لا يضيع بصمت.
+                ).copy(originUrl = originUrl)
             }
         }
         _linkInspection.value = result
@@ -3170,7 +3197,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // v1.0.22 — حجم معروف من الفحص (خيار فيسبوك مختار):
         // البحث عن الفحص بمطابقة الرابط يُفوِّت رابط HD،
         // فيُمرَّر حجمه هنا ليُحفَظ في العنصر. -1 = غير معروف.
-        knownTotalBytes: Long = -1L
+        knownTotalBytes: Long = -1L,
+        // v1.0.23 (580) — أصل فيسبوك ("" لغيره): يُحفَظ في
+        // العنصر ليُعاد الاستخراج منه عند الاستئناف.
+        originUrl: String = ""
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -3232,7 +3262,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             speedBytesPerSec = 0L,
             status = DownloadStatus.QUEUED,
             mediaType = mediaType,
-            supportsResume = inspection?.supportsRange ?: true
+            supportsResume = inspection?.supportsRange ?: true,
+            originUrl = originUrl
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
@@ -3263,6 +3294,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         downloadPrefs.edit().putBoolean("${DownloadWorker.PAUSED_FLAG_PREFIX}$id", true).apply()
         workManager?.cancelUniqueWork("dl_$id")
         activeWorkJobs.remove(id)?.cancel()
+        // v1.0.23 (580): إيقاف أثناء إعادة الاستخراج يلغي
+        // الجلب قبل أن يُدرِج — فلا يستأنف ما أُوقف.
+        resumeExtractJobs.remove(id)?.cancel()
         _activeDownloads.value = _activeDownloads.value.map {
             if (it.id == id) it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L) else it
         }
@@ -3277,7 +3311,113 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (it.id == id) it.copy(status = DownloadStatus.QUEUED, errorMessage = null) else it
         }
         persistDownloads()
-        enqueueDownloadWorker(item.id, item.url, item.fileName, item.mediaType)
+        // v1.0.23 (580): بلا أصل مخزَّن، أو رابط غير محلول
+        // (رابط مباشر) — المسار نفسه كما في v1.0.22: يُعاد
+        // إدراج الرابط المخزَّن كما هو.
+        if (item.originUrl.isBlank() || !isResolvedMediaUrl(item.url)) {
+            enqueueDownloadWorker(item.id, item.url, item.fileName, item.mediaType)
+            return
+        }
+        // فيسبوك بأصل مخزَّن: إعادة استخراج أولاً ثم الاستئناف.
+        // المهمة في خريطة مستقلة (`resumeExtractJobs`) لا في
+        // `activeWorkJobs` — فالإدراج اللاحق لا يلغي المهمة
+        // الجارية نفسها؛ والإيقاف/الحذف يلغيها من هناك.
+        // `extractFacebookVideo` يعيد مرة واحدة بالصيغة البديلة
+        // ولا يعيد على F-6/L-1/V-1 — بلا حلقة إعادة ثانية فوقه.
+        // قُتل التطبيق أثناء الجلب يعود العنصر PAUSED فيعيد
+        // الاستخراج من جديد — متماثلة بالبناء، ولا حالة جزئية
+        // تُحفَظ أبداً أثناء الاستخراج.
+        resumeExtractJobs.remove(item.id)?.cancel()
+        resumeExtractJobs[item.id] = viewModelScope.launch(Dispatchers.IO) {
+            val outcome = extractFacebookVideo(item.originUrl)
+            // أُلغيت أثناء الجلب (إيقاف/حذف) → إجهاض قبل أي
+            // تغيير حالة.
+            ensureActive()
+            withContext(Dispatchers.Main) {
+                applyResumeExtraction(item, outcome)
+            }
+        }
+    }
+
+    /**
+     * v1.0.23 (580) — تطبيق نتيجة إعادة الاستخراج على Main
+     * (بعد `ensureActive`): الملف نفسه → إعادة كتابة الرابط
+     * وإدراج العامل (الاستئناف من `.part` كما هو)؛ ملف آخر
+     * → حذف `.part` وتصفير العدّادات وإدراج من الصفر مع
+     * تنبيه واحد (إعادة صامتة ممنوعة)؛ بلا خيار / فشل →
+     * FAILED بالرسالة القابلة للفعل، و`.part` يبقى.
+     */
+    private fun applyResumeExtraction(item: DownloadItem, outcome: FacebookPageOutcome) {
+        resumeExtractJobs.remove(item.id)
+        when (outcome) {
+            is FacebookPageOutcome.Resolved -> {
+                when (val choice = selectResumeOption(outcome.options, item.url, item.mediaType)) {
+                    is ResumeChoice.SameFile -> {
+                        registerFacebookAudioSplitIfNeeded(item, choice.url)
+                        updateDownloadItem(item.id) { it.copy(url = choice.url) }
+                        persistDownloads()
+                        enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
+                    }
+                    is ResumeChoice.DifferentFile -> {
+                        // حذف `.part` — إعادة من الصفر، لا إلحاق
+                        // بايتات ملف آخر أبداً.
+                        try {
+                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.part").delete()
+                        } catch (_: Exception) {
+                        }
+                        val freshSize = outcome.options.firstOrNull { it.url == choice.url }
+                            ?.sizeBytes?.takeIf { it > 0 } ?: -1L
+                        registerFacebookAudioSplitIfNeeded(item, choice.url)
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                url = choice.url,
+                                bytesDownloaded = 0L,
+                                progress = 0f,
+                                totalBytes = freshSize
+                            )
+                        }
+                        persistDownloads()
+                        _downloadDeleteNotice.value = FACEBOOK_RESUME_RESTART_NOTICE
+                        enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
+                    }
+                    is ResumeChoice.NoOption -> {
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                status = DownloadStatus.FAILED,
+                                errorMessage = mapResumeFailure(FacebookFailureKind.NO_VIDEO_FOUND)
+                            )
+                        }
+                        persistDownloads()
+                    }
+                }
+            }
+            is FacebookPageOutcome.Failed -> {
+                updateDownloadItem(item.id) {
+                    it.copy(
+                        status = DownloadStatus.FAILED,
+                        errorMessage = mapResumeFailure(outcome.kind)
+                    )
+                }
+                persistDownloads()
+            }
+        }
+    }
+
+    /**
+     * v1.0.23 (580) — إعادة تسجيل فصل الصوت عند الاستئناف:
+     * الاشتقاق نفسه في `startDownload` (اسم .m4a من اسم
+     * الملف، وفحص الرابط المحلول) — عند النقطة التي يُعرَف
+     * فيها الرابط الجديد. نصف القتل-بين-الاكتمال-والفصل
+     * يبقى حداً مفتوحاً معروفاً (BUILD §8) ولا يُغلَق هنا.
+     */
+    private fun registerFacebookAudioSplitIfNeeded(item: DownloadItem, freshUrl: String) {
+        if (item.mediaType != MediaType.AUDIO || !isResolvedMediaUrl(freshUrl)) return
+        val m4aName = if (item.fileName.endsWith(".mp4", ignoreCase = true)) {
+            item.fileName.dropLast(4) + ".m4a"
+        } else {
+            "${item.fileName}.m4a"
+        }
+        facebookAudioSplits[item.id] = m4aName
     }
 
     fun removeDownload(id: String) {
@@ -3288,6 +3428,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         downloadPrefs.edit().remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id").apply()
         workManager?.cancelUniqueWork("dl_$id")
         activeWorkJobs.remove(id)?.cancel()
+        // v1.0.23 (580): حذف أثناء إعادة الاستخراج يلغي الجلب.
+        resumeExtractJobs.remove(id)?.cancel()
         try {
             File(getApplication<Application>().cacheDir, "partial_downloads/$id.part").delete()
         } catch (_: Exception) {
@@ -3502,7 +3644,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 it.copy(
                                     status = DownloadStatus.FAILED,
                                     speedBytesPerSec = 0L,
-                                    errorMessage = err ?: "تعذر إكمال التحميل"
+                                    // v1.0.23 (580): عنصر قديم بلا
+                                    // أصل فشل بـ HTTP 4xx → رسالة
+                                    // انتهاء الصلاحية القابلة للفعل
+                                    // بدل الرمز الخام؛ وغير ذلك
+                                    // الرسالة كما هي.
+                                    errorMessage = mapExpiredResumeError(err, it.url, it.originUrl)
+                                        ?: err ?: "تعذر إكمال التحميل"
                                 )
                             }
                         }
@@ -3773,6 +3921,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         super.onCleared()
         inspectJob?.cancel()
         activeWorkJobs.values.forEach { it.cancel() }
+        // v1.0.23 (580): إلغاء مهمات إعادة الاستخراج مع ViewModel.
+        resumeExtractJobs.values.forEach { it.cancel() }
         // v1.0.21 (الشريحة 4): إلغاء مستمع الشبكة مع ViewModel.
         try {
             val cm = getApplication<Application>()

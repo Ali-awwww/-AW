@@ -177,6 +177,9 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
                     savedUri = obj.optString("savedUri").takeIf { it.isNotBlank() },
                     errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
                     supportsResume = obj.optBoolean("supportsResume", true),
+                    // v1.0.23 (580) — JSON قديم بلا المفتاح يُعطي ""
+                    // (لا يعطّل الاستعادة ولا يُسقِط العنصر).
+                    originUrl = obj.optString("originUrl"),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                 )
             )
@@ -228,7 +231,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
     }
 
     companion object {
@@ -557,41 +560,54 @@ class LibraryPersistence(
         )
     }
 
-    private fun DownloadItem.toEntity() = DownloadTaskEntity(
+    // v1.0.23 (580): التعيينان `toEntity` / `toDownloadItem`
+    // دوال عليا `internal` في آخر الملف (لا عضوان خاصان) —
+    // ليختبر الحارس الذهاب والإياب مباشرةً، على نمط درز
+    // `extractFileName` الداخلي في ViewModel.
+}
+
+/**
+ * v1.0.23 (580) — عنصر تنزيل → صف Room (يحمل `originUrl`).
+ * دالة عليا `internal` لا عضوة خاصة: الحارس يختبر الذهاب
+ * والإياب مباشرةً بلا Context ولا قاعدة.
+ */
+internal fun DownloadItem.toEntity() = DownloadTaskEntity(
+    id = id,
+    url = url,
+    fileName = fileName,
+    progress = progress,
+    bytesDownloaded = bytesDownloaded,
+    totalBytes = totalBytes,
+    status = status.name,
+    mediaType = mediaType.name,
+    savedUri = savedUri,
+    errorMessage = errorMessage,
+    supportsResume = supportsResume,
+    timestamp = timestamp,
+    originUrl = originUrl
+)
+
+/** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). */
+internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
+    val savedStatus = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.FAILED)
+    val restoredStatus = when (savedStatus) {
+        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
+        else -> savedStatus
+    }
+    return DownloadItem(
         id = id,
         url = url,
         fileName = fileName,
         progress = progress,
         bytesDownloaded = bytesDownloaded,
         totalBytes = totalBytes,
-        status = status.name,
-        mediaType = mediaType.name,
+        speedBytesPerSec = 0L,
+        status = restoredStatus,
+        mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO),
         savedUri = savedUri,
         errorMessage = errorMessage,
         supportsResume = supportsResume,
+        originUrl = originUrl,
         timestamp = timestamp
     )
-
-    private fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
-        val savedStatus = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.FAILED)
-        val restoredStatus = when (savedStatus) {
-            DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
-            else -> savedStatus
-        }
-        return DownloadItem(
-            id = id,
-            url = url,
-            fileName = fileName,
-            progress = progress,
-            bytesDownloaded = bytesDownloaded,
-            totalBytes = totalBytes,
-            speedBytesPerSec = 0L,
-            status = restoredStatus,
-            mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO),
-            savedUri = savedUri,
-            errorMessage = errorMessage,
-            supportsResume = supportsResume,
-            timestamp = timestamp
-        )
-    }
 }

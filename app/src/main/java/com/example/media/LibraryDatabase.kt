@@ -109,7 +109,12 @@ data class DownloadTaskEntity(
     val savedUri: String?,
     val errorMessage: String?,
     val supportsResume: Boolean,
-    val timestamp: Long
+    val timestamp: Long,
+    // v1.0.23 (580) — آخر عمود قصداً (ترتيب الإعلان =
+    // ترتيب `createSql` = ما يضيفه ALTER TABLE في آخر
+    // الجدول): رابط صفحة فيسبوك الأصلي؛ "" لغيره وللصفوف
+    // القديمة (DEFAULT '' في الترحيل).
+    val originUrl: String
 )
 
 @Dao
@@ -273,9 +278,27 @@ val MIGRATION_2_3: Migration = object : Migration(2, 3) {
     }
 }
 
+/**
+ * v1.0.23 (580) — ترحيل v3→v4: عمود `originUrl` في
+ * `download_tasks` فقط؛ الجداول الثلاثة الأخرى بلا تغيير.
+ * `DEFAULT ''` يملأ صفوف مكتبة قائمة بالقيمة نفسها التي
+ * يعلنها الكيان (`''`) — فلا صف قديم يبقى بلا قيمة، ولا
+ * `NULL` يصل إلى حقل Kotlin غير قابل للغياب. مستخدم v1
+ * يمرّ 1→2→3→4 (Room يسلسل الترحيلات)، فالترحيلات السابقة
+ * تبقى كما هي بلا مساس. لا `fallbackToDestructiveMigration`
+ * أبداً (سياسة الترحيل أعلاه). ملف المخطط `4.json`
+ * يولَّده بناء CI (KSP) ويُثبَّت في المستودع بعده — انظر
+ * تقرير البناء؛ لا يُولَّد على هذه الآلة (بلا Gradle).
+ */
+val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN originUrl TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

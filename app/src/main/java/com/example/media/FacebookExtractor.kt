@@ -502,6 +502,201 @@ fun audioSourceOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? 
 }
 
 // ---------------------------------------------------------------------
+// الاستئناف بعد انتهاء صلاحية الرابط — v1.0.23 (الشريحة 580)
+// ---------------------------------------------------------------------
+
+/** v1.0.23 — تنبيه إعادة البدء من الصفر عند تغيّر الفيديو (يُعرَض عبر قناة التنبيهات). */
+const val FACEBOOK_RESUME_RESTART_NOTICE: String =
+    "تغيّر الفيديو على فيسبوك منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
+
+/** v1.0.23 — نتيجة اختيار خيار الاستئناف: الملف نفسه، أو ملف آخر، أو بلا خيار. */
+sealed interface ResumeChoice {
+    data class SameFile(val url: String) : ResumeChoice
+    data class DifferentFile(val url: String) : ResumeChoice
+    data object NoOption : ResumeChoice
+}
+
+/** قيمة حرف base64url واحد، أو null لغير الصالح. */
+private fun base64UrlValue(c: Char): Int? = when (c) {
+    in 'A'..'Z' -> c - 'A'
+    in 'a'..'z' -> c - 'a' + 26
+    in '0'..'9' -> c - '0' + 52
+    '-' -> 62
+    '_' -> 63
+    else -> null
+}
+
+/**
+ * فكّ ترميز base64url يدوياً (Kotlin خالص، بلا Android —
+ * `java.util.Base64` يتطلب API 26 و`minSdk = 24`):
+ * يقبل الحشو `=` أو غيابه، ويعيد null عند أي حرف غير
+ * صالح أو طول غير صالح (باقي 1) — لا يرمي أبداً.
+ */
+internal fun decodeBase64Url(encoded: String): ByteArray? {
+    val clean = encoded.trim().trimEnd('=')
+    if (clean.isEmpty() || clean.length % 4 == 1) return null
+    val out = ByteArrayOutputStream((clean.length * 3) / 4)
+    var i = 0
+    while (i + 4 <= clean.length) {
+        val a = base64UrlValue(clean[i]) ?: return null
+        val b = base64UrlValue(clean[i + 1]) ?: return null
+        val c = base64UrlValue(clean[i + 2]) ?: return null
+        val d = base64UrlValue(clean[i + 3]) ?: return null
+        out.write((a shl 2) or (b shr 4))
+        out.write(((b and 0x0F) shl 4) or (c shr 2))
+        out.write(((c and 0x03) shl 6) or d)
+        i += 4
+    }
+    when (clean.length - i) {
+        2 -> {
+            val a = base64UrlValue(clean[i]) ?: return null
+            val b = base64UrlValue(clean[i + 1]) ?: return null
+            out.write((a shl 2) or (b shr 4))
+        }
+        3 -> {
+            val a = base64UrlValue(clean[i]) ?: return null
+            val b = base64UrlValue(clean[i + 1]) ?: return null
+            val c = base64UrlValue(clean[i + 2]) ?: return null
+            out.write((a shl 2) or (b shr 4))
+            out.write(((b and 0x0F) shl 4) or (c shr 2))
+        }
+    }
+    return out.toByteArray()
+}
+
+/** فكّ ترميز base64url إلى نص UTF-8، أو null عند أي عيب — لا يرمي أبداً. */
+internal fun decodeBase64UrlToString(encoded: String): String? {
+    val bytes = decodeBase64Url(encoded) ?: return null
+    return String(bytes, Charsets.UTF_8)
+}
+
+/**
+ * قراءة حقل نصي من JSON صغير بتعبير نمطي (بلا محلِّل JSON —
+ * الحمولة مولَّدة آلياً بحقلين فقط): يجرَّب كل اسم بالترتيب،
+ * ويُفكّ تهريب `\/` و`\"` و`\\`؛ null عند الغياب — لا يرمي.
+ */
+private fun efgJsonStringField(json: String, vararg names: String): String? {
+    for (name in names) {
+        val match = Regex("\"$name\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json) ?: continue
+        return match.groupValues[1]
+            .replace("\\/", "/")
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    }
+    return null
+}
+
+/** قراءة حقل عددي صحيح من JSON صغير؛ null عند الغياب أو عدم الرقمية — لا يرمي. */
+private fun efgJsonLongField(json: String, vararg names: String): Long? {
+    for (name in names) {
+        val match = Regex("\"$name\"\\s*:\\s*(-?\\d+)").find(json) ?: continue
+        return match.groupValues[1].toLongOrNull() ?: continue
+    }
+    return null
+}
+
+/** JSON حمولة `efg` من الرابط، أو null عند أي عيب — لا يرمي أبداً. */
+private fun extractFacebookEfgJson(url: String): String? {
+    val encoded = facebookQueryParam(url, "efg") ?: return null
+    return decodeBase64UrlToString(encoded)
+}
+
+/**
+ * معرّف الملف من `efg`: `xpv_asset_id` (الصيغة المقتبسة
+ * في البحث) أو `xvp_asset_id` (المنقولة، كسابقة
+ * `xvp_progressive` — لم تُتحقَّق حياً لاقتطاع الـ base64
+ * قبلها، فيُقبلان معاً دفاعاً). null عند أي عيب — لا يرمي.
+ */
+fun extractFacebookAssetId(url: String): Long? {
+    val json = extractFacebookEfgJson(url) ?: return null
+    return efgJsonLongField(json, "xpv_asset_id", "xvp_asset_id")
+}
+
+/**
+ * مؤشر الترميز من `efg`: `vencode_tag` (الصيغة الحية —
+ * هكذا يفكّ الـ base64 المقتبس حياً في RESEARCH-1.0.22
+ * §2.3) أو `vencodetag` (صيغة نص البحث، بلا شرطة — تُقبَل
+ * دفاعاً). null عند أي عيب — لا يرمي.
+ */
+fun extractFacebookVencodetag(url: String): String? {
+    val json = extractFacebookEfgJson(url) ?: return null
+    return efgJsonStringField(json, "vencode_tag", "vencodetag")
+}
+
+/**
+ * اختيار خيار الاستئناف — الجودة أولاً ثم الملف نفسه
+ * (RESEARCH-1.0.23 §4.4):
+ * - الجودة الأصلية من `efg` الرابط المخزَّن (`…360p` →
+ *   SD، `…720p` → HD)؛ والصوت من SD أصلاً (نُزِّل من MP4
+ *   الـ SD). جودة مجهولة (فكّ مستحيل) → إعادة من الصفر.
+ * - الخيار من الجودة نفسها إن وُجد، وإلا المتاح (SD أولاً)
+ *   كملف آخر لا كـ «بلا خيار».
+ * - الملف نفسه يتطلب الجودة نفسها والمعرّف نفسه معاً:
+ *   معرّف متساوٍ بجودة مختلفة ملف آخر (SD وHD قد
+ *   يتشاركان المعرّف وهما ملفان مختلفان)، وأي طرف غير
+ *   قابل للفكّ ملف آخر — لا إلحاق على شكّ أبداً.
+ * - بلا خيارات فيديو أصلاً → `NoOption`.
+ */
+fun selectResumeOption(
+    options: List<ResolvedMediaOption>,
+    originalUrl: String,
+    mediaType: MediaType
+): ResumeChoice {
+    val video = options.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }
+    if (video.isEmpty()) return ResumeChoice.NoOption
+    val originalTag = if (mediaType == MediaType.AUDIO) null
+    else extractFacebookVencodetag(originalUrl)
+    val originalQuality: FacebookVideoQuality? = when (mediaType) {
+        MediaType.AUDIO -> FacebookVideoQuality.SD
+        MediaType.VIDEO -> when {
+            originalTag?.endsWith("720p") == true -> FacebookVideoQuality.HD
+            originalTag?.endsWith("360p") == true -> FacebookVideoQuality.SD
+            else -> null
+        }
+    }
+    val chosen = originalQuality?.let { quality ->
+        video.firstOrNull { it.quality == quality }
+    } ?: audioSourceOption(options) ?: video.first()
+    if (originalQuality == null || chosen.quality != originalQuality) {
+        return ResumeChoice.DifferentFile(chosen.url)
+    }
+    val originalAssetId = extractFacebookAssetId(originalUrl)
+    val chosenAssetId = extractFacebookAssetId(chosen.url)
+    return if (originalAssetId != null && originalAssetId == chosenAssetId) {
+        ResumeChoice.SameFile(chosen.url)
+    } else {
+        ResumeChoice.DifferentFile(chosen.url)
+    }
+}
+
+/**
+ * رسالة فشل إعادة الاستخراج على الاستئناف (§4.7): «فيديو
+ * ذهب» رسالته الخاصة الجديدة؛ والباقي نصوص التصنيف حرفياً.
+ */
+fun mapResumeFailure(kind: FacebookFailureKind): String = when (kind) {
+    FacebookFailureKind.NO_VIDEO_FOUND ->
+        "تعذّر العثور على الفيديو مجدداً — قد يكون حُذف من فيسبوك. الصق الرابط من جديد لتنزيله."
+    else -> facebookFailureMessage(kind)
+}
+
+/** نمط خطأ العامل الخام لغير 2xx: «خطأ من الخادم: HTTP 4xx». */
+private val EXPIRED_RESUME_HTTP_4XX_REGEX = Regex("خطأ من الخادم: HTTP 4\\d\\d")
+
+/**
+ * تعيين خطأ 403 القديم (§4.7): رابط محلول بلا أصل مخزَّن
+ * فشل بـ HTTP 4xx من موقع رمي العامل → رسالة انتهاء
+ * الصلاحية القابلة للفعل؛ وغير ذلك null (يُبقي الرسالة
+ * الخام). رابط مباشر، أو أصل مخزَّن (يمتلكه مسار إعادة
+ * الاستخراج)، أو خطأ غير 4xx → null.
+ */
+fun mapExpiredResumeError(rawError: String?, itemUrl: String, originUrl: String): String? {
+    if (originUrl.isNotBlank()) return null
+    if (!isResolvedMediaUrl(itemUrl)) return null
+    if (rawError == null || !EXPIRED_RESUME_HTTP_4XX_REGEX.containsMatchIn(rawError)) return null
+    return "انتهت صلاحية رابط هذا التنزيل — الصق رابط الفيديو من جديد لاستئنافه."
+}
+
+// ---------------------------------------------------------------------
 // درز نتيجة بوابة الفحص — يُحلَّل أولاً ثم يُستخرَج
 // ---------------------------------------------------------------------
 

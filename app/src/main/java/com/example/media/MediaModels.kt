@@ -129,6 +129,14 @@ data class DownloadItem(
     val savedUri: String? = null,
     val errorMessage: String? = null,
     val supportsResume: Boolean = true,
+    /**
+     * v1.0.23 (580) — رابط صفحة فيسبوك الأصلي (القانوني
+     * المطبَّع) الذي استُخرج منه الرابط الموقَّع؛ "" لغير
+     * فيسبوك ولعناصر ما قبل v1.0.23. يُعاد الاستخراج منه
+     * عند الاستئناف بعد انتهاء الصلاحية — الرابط الموقَّع
+     * نفسه لا يُحفَظ في أي مكان جديد.
+     */
+    val originUrl: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -167,5 +175,13 @@ data class LinkInspectionResult(
      * على بطاقة الرفض؟ V-1 وF-5 وF-6 فقط (التصنيف §6).
      * false افتراضياً فلا يتغير أي رفض قائم.
      */
-    val showRecheck: Boolean = false
+    val showRecheck: Boolean = false,
+    /**
+     * v1.0.23 (580) — رابط صفحة فيسبوك الأصلي (القانوني
+     * المطبَّع، `gate.url` من `inspectFacebookVideoUrl`)؛
+     * "" لغير فيديو فيسبوك المحلول. يُمرَّر صراحةً إلى
+     * `requestDownload` → `startDownload` (لا يُقرَأ من
+     * الفحص داخل `startDownload` — فهو يُفوِّت اختيار HD).
+     */
+    val originUrl: String = ""
 )
