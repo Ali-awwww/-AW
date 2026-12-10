@@ -35,8 +35,8 @@ import okhttp3.Response
  * عموماً. يوتيوب خارج هذه النسخة نهائياً.
  */
 
-/** v1.0.22 — إصدار المحلِّل (RESEARCH-1.0.22 §5): يُرفَع +1 مع كل تغيير في المحلِّل. */
-const val PARSER_VERSION: Int = 1
+/** v1.0.24 — إصدار المحلِّل (RESEARCH-1.0.22 §5): يُرفَع +1 مع كل تغيير في المحلِّل. */
+const val PARSER_VERSION: Int = 2
 
 /** مهلة الجلب الكاملة 10 ثوانٍ (سقف زمني حقيقي — `callTimeout`). */
 const val FACEBOOK_PAGE_FETCH_TIMEOUT_MS: Long = 10_000L
@@ -49,6 +49,9 @@ const val FACEBOOK_PAGE_BODY_CAP_BYTES: Int = 2 * 1024 * 1024
  * حياً: وكيل الجوال يعيد HTTP 400 من هذا الجهاز؛ وكيل المكتبة
  * يعيد 200 مع المفاتيح). تغييره تغييرٌ في المحلِّل — يرفع
  * `PARSER_VERSION`.
+ * v1.0.24 — مُستبدَل بـ `BROWSER_DESKTOP_UA` (Chrome 138 +
+ * ترويسات `sec-fetch-*` في `browserRequestHeaders`)؛ يُبقى
+ * هنا للتوافق فقط ولا يُستخدَم في أي طلب جديد.
  */
 const val FACEBOOK_DESKTOP_UA: String =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -65,13 +68,32 @@ const val FACEBOOK_PARSER_LAST_FAILURE_MS_KEY: String = "facebook_parser_structu
 enum class FacebookVideoQuality {
     SD,
     HD,
-    AUDIO_ONLY
+    AUDIO_ONLY,
+    /** v1.0.24 — درجات بيان DASH (SnapTube: 17 خياراً 108p–1080p؛ هنا الدرجات القياسية الأربع). */
+    P360,
+    P480,
+    P720,
+    P1080
 }
 
 data class ResolvedMediaOption(
     val quality: FacebookVideoQuality,
     val url: String,
-    val sizeBytes: Long = -1L
+    val sizeBytes: Long = -1L,
+    /**
+     * v1.0.24 — رابط الصوت المصاحب لخيارات DASH (فيديو بلا
+     * صوت + صوت منفصل — `needMixAudio` في SnapTube): يُنزَّل
+     * مع الفيديو ويُدمَج بعده (MediaMuxer). null للتقدمي.
+     */
+    val audioUrl: String? = null,
+    /** v1.0.24 — هل يحتاج هذا الخيار دمج صوت بعد التنزيل؟ */
+    val needsAudioMux: Boolean = false,
+    /**
+     * v1.0.24 — انتهاء صلاحية الرابط الموقَّع (مللي ثانية
+     * منذ الحقبة، من معامل `oe`)؛ 0 = غير معروف. يُعاد
+     * الاستخراج قبل الاستئناف عند انتهائه (خطة §8 خطوة 6).
+     */
+    val expiresAtMs: Long = 0L
 )
 
 enum class FacebookFailureKind {
@@ -130,6 +152,10 @@ fun facebookQualityLabel(quality: FacebookVideoQuality): String = when (quality)
     FacebookVideoQuality.SD -> "جودة عادية (SD)"
     FacebookVideoQuality.HD -> "جودة عالية (HD)"
     FacebookVideoQuality.AUDIO_ONLY -> "صوت فقط (M4A)"
+    FacebookVideoQuality.P360 -> "360p"
+    FacebookVideoQuality.P480 -> "480p"
+    FacebookVideoQuality.P720 -> "720p"
+    FacebookVideoQuality.P1080 -> "1080p"
 }
 
 // ---------------------------------------------------------------------
@@ -281,6 +307,16 @@ private val BROWSER_NATIVE_URL_REGEX =
     Regex("\"browser_native_(hd|sd)_url\":\"((?:[^\"\\\\]|\\\\.)*)\"")
 private val PLAYABLE_URL_REGEX =
     Regex("\"playable_url\":\"((?:[^\"\\\\]|\\\\.)*)\"")
+private val EMBED_VIDEO_URL_REGEX =
+    Regex("\"(hd_src|sd_src)\":\"((?:[^\"\\\\]|\\\\.)*)\"")
+private val DASH_MANIFEST_REGEX =
+    Regex("\"dash_manifest\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+private val DASH_REP_OBJECT_REGEX =
+    Regex("""\{[^{}]*"baseUrl"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*\}""")
+private val DASH_REP_WIDTH_REGEX = Regex(""""width"\s*:\s*(\d+)""")
+private val DASH_REP_HEIGHT_REGEX = Regex(""""height"\s*:\s*(\d+)""")
+private val DASH_REP_BANDWIDTH_REGEX = Regex(""""bandwidth"\s*:\s*(\d+)""")
+private val DASH_REP_AUDIO_MIME_REGEX = Regex(""""mimeType"\s*:\s*"audio/""")
 private val OG_VIDEO_REGEX =
     Regex("""<meta property="og:video(?::(?:url|secure_url))?" content="([^"]+)"""")
 private val OG_TITLE_REGEX =
@@ -329,6 +365,95 @@ fun extractFacebookVideoTitle(html: String, videoId: String?): String {
     return clean.ifBlank { fallback }
 }
 
+/**
+ * v1.0.24 — درجة DASH من الارتفاع: أقرب درجة قياسية لا
+ * تتجاوز 1080p؛ ما فوقها يُعامَل 1080p (سقف العرض).
+ */
+fun dashQualityRung(height: Int): FacebookVideoQuality = when {
+    height <= 360 -> FacebookVideoQuality.P360
+    height <= 480 -> FacebookVideoQuality.P480
+    height <= 720 -> FacebookVideoQuality.P720
+    else -> FacebookVideoQuality.P1080
+}
+
+/**
+ * v1.0.24 — استخراج خيارات بيان DASH من HTML الصفحة
+ * (SnapTube `FacebookCodec$FBVideo` + مفاتيح `dash_manifest`):
+ * يفكّ البيان المضمّن، ويقرأ تمثيلات الفيديو (عرض/ارتفاع/
+ * رابط) وتمثيل الصوت الأول، ويعيد سلّم 360p–1080p مرتباً
+ * تصاعدياً — كل خيار فيديو يحمل رابط صوته و`needsAudioMux`
+ * (فيديو DASH بلا صوت). بلا بيان أو بلا تمثيلات صالحة →
+ * قائمة فارغة (يسقط المتصل إلى P1–P3 التقدمية).
+ * لا يرمي أبداً على HTML مشوَّه — يعيد ما استطاع أو فارغة.
+ */
+fun parseFacebookDashOptions(html: String): List<ResolvedMediaOption> {
+    val manifestEscaped = DASH_MANIFEST_REGEX.find(html)?.groupValues?.getOrNull(1)
+        ?: return emptyList()
+    val manifest = try {
+        unescapeFacebookJsonString(manifestEscaped)
+    } catch (_: Exception) {
+        return emptyList()
+    }
+    var audioUrl: String? = null
+    val videoReps = mutableListOf<Triple<Int, Long, String>>()
+    for (match in DASH_REP_OBJECT_REGEX.findAll(manifest)) {
+        val obj = match.value
+        val url = unescapeFacebookJsonString(match.groupValues[1])
+        if (url.isBlank()) continue
+        val height = DASH_REP_HEIGHT_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val width = DASH_REP_WIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (height != null && height > 0 && width != null && width > 0) {
+            val bandwidth = DASH_REP_BANDWIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+            videoReps.add(Triple(height, bandwidth, url))
+        } else if (audioUrl == null && DASH_REP_AUDIO_MIME_REGEX.containsMatchIn(obj)) {
+            audioUrl = url
+        }
+    }
+    if (videoReps.isEmpty()) return emptyList()
+    // درجة واحدة لكل ارتفاع: الأعلى نطاقاً ترددياً عند التكرار.
+    val byRung = linkedMapOf<FacebookVideoQuality, Triple<Int, Long, String>>()
+    for (rep in videoReps.sortedBy { it.first }) {
+        val rung = dashQualityRung(rep.first)
+        val existing = byRung[rung]
+        if (existing == null || rep.second > existing.second) byRung[rung] = rep
+    }
+    return byRung.entries.sortedBy { it.key.ordinal }.map { (quality, rep) ->
+        ResolvedMediaOption(
+            quality = quality,
+            url = rep.third,
+            audioUrl = audioUrl,
+            needsAudioMux = audioUrl != null,
+            expiresAtMs = extractMediaUrlExpiryMs(rep.third) ?: 0L
+        )
+    }
+}
+
+/**
+ * v1.0.24 — الحالة الطرفية لصفحة فيسبوك (SnapTube
+ * `TerminalKind`): محذوف أو خاص — فشل نهائي لا تُعاد
+ * محاولته بصيغة بديلة. تُكتشَف من علامات الصفحة نفسها:
+ * `StoryAttachmentUnavailableStyleRenderer` أو عبارة
+ * "isn't available right now" → محذوف؛ `"privacy": true` → خاص.
+ */
+enum class TerminalFacebookState {
+    NONE,
+    DELETED,
+    PRIVATE
+}
+
+fun detectTerminalFacebookState(html: String): TerminalFacebookState {
+    if (html.contains("StoryAttachmentUnavailableStyleRenderer")) {
+        return TerminalFacebookState.DELETED
+    }
+    if (html.contains("isn't available right now", ignoreCase = true)) {
+        return TerminalFacebookState.DELETED
+    }
+    if (Regex(""""privacy"\s*:\s*true""").containsMatchIn(html)) {
+        return TerminalFacebookState.PRIVATE
+    }
+    return TerminalFacebookState.NONE
+}
+
 /** هل عنوان الصفحة (`og:title` أو `<title>`) عنوان تسجيل دخول؟ روابط «Log in» في الجسم لا تُحسَب. */
 private fun isLoginTitlePage(html: String): Boolean {
     val ogTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
@@ -341,13 +466,20 @@ private fun isLoginTitlePage(html: String): Boolean {
 // ---------------------------------------------------------------------
 
 /**
- * استخراج خيارات الفيديو من HTML الصفحة، بالترتيب P1→P2→P3،
- * ويُتوقَّف عند أول نمط يعطي رابطاً صالحاً. P1 يعطي SD ثم
- * HD (بهذا الترتيب دائماً، لا بترتيب ظهورهما في الصفحة)؛
- * وP2 وP3 يعطيان SD وحده. رابط غير صالح يُرفَض فيسقط
- * المحلِّل إلى النمط التالي؛ ومسحٌ عارٍ عن `.mp4` لا يُقبَل أبداً.
+ * استخراج خيارات الفيديو من HTML الصفحة، بالترتيب P0→P1→P2→P3→P4،
+ * ويُتوقَّف عند أول نمط يعطي رابطاً صالحاً.
+ * P0 (v1.0.24): بيان DASH — سلّم 360p–1080p الحقيقي مع صوت
+ * منفصل يُدمَج بعده (SnapTube `dash_manifest`).
+ * P1 يعطي SD ثم HD (بهذا الترتيب دائماً، لا بترتيب ظهورهما في الصفحة)؛
+ * وP2 وP3 يعطيان SD وحده؛ وP4 (v1.0.24) مفاتيح صفحة التضمين
+ * `hd_src`/`sd_src` (SnapTube `VideoDataKeys.EMBED`).
+ * رابط غير صالح يُرفَض فيسقط المحلِّل إلى النمط التالي؛ ومسحٌ عارٍ عن `.mp4` لا يُقبَل أبداً.
+ * ملاحظة: روابط DASH التقدمية نفسها تُقبَل هنا (fbcdn + `.mp4` +
+ * استعلام) — فالدالة لا تفرّق بين مصدرَي الرابط، بل بين الصيغ.
  */
 fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
+    val dashOptions = parseFacebookDashOptions(html)
+    if (dashOptions.isNotEmpty()) return dashOptions
     var sdUrl: String? = null
     var hdUrl: String? = null
     for (match in BROWSER_NATIVE_URL_REGEX.findAll(html)) {
@@ -361,23 +493,50 @@ fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
     }
     if (sdUrl != null || hdUrl != null) {
         return listOfNotNull(
-            sdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.SD, it) },
-            hdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.HD, it) }
+            sdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.SD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) },
+            hdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.HD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) }
         )
     }
     val playable = PLAYABLE_URL_REGEX.find(html)?.groupValues?.getOrNull(1)
     if (playable != null) {
         val url = unescapeFacebookJsonString(playable)
         if (isValidExtractedMediaUrl(url)) {
-            return listOf(ResolvedMediaOption(FacebookVideoQuality.SD, url))
+            return listOf(
+                ResolvedMediaOption(
+                    FacebookVideoQuality.SD, url,
+                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
+                )
+            )
         }
     }
     val ogVideo = OG_VIDEO_REGEX.find(html)?.groupValues?.getOrNull(1)
     if (ogVideo != null) {
         val url = unescapeHtmlEntities(ogVideo)
         if (isValidExtractedMediaUrl(url)) {
-            return listOf(ResolvedMediaOption(FacebookVideoQuality.SD, url))
+            return listOf(
+                ResolvedMediaOption(
+                    FacebookVideoQuality.SD, url,
+                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
+                )
+            )
         }
+    }
+    var embedSdUrl: String? = null
+    var embedHdUrl: String? = null
+    for (match in EMBED_VIDEO_URL_REGEX.findAll(html)) {
+        val url = unescapeFacebookJsonString(match.groupValues[2])
+        if (!isValidExtractedMediaUrl(url)) continue
+        if (match.groupValues[1] == "sd_src") {
+            if (embedSdUrl == null) embedSdUrl = url
+        } else {
+            if (embedHdUrl == null) embedHdUrl = url
+        }
+    }
+    if (embedSdUrl != null || embedHdUrl != null) {
+        return listOfNotNull(
+            embedSdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.SD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) },
+            embedHdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.HD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) }
+        )
     }
     return emptyList()
 }
@@ -440,8 +599,8 @@ fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
 fun capPageBodyBytes(bytes: ByteArray): ByteArray =
     if (bytes.size <= FACEBOOK_PAGE_BODY_CAP_BYTES) bytes else bytes.copyOf(FACEBOOK_PAGE_BODY_CAP_BYTES)
 
-/** قراءة مقيَّدة من تدفق: أول `capBytes` بايت فقط، ثم التوقف. */
-private fun readCappedBytes(stream: java.io.InputStream, capBytes: Int): ByteArray {
+/** قراءة مقيَّدة من تدفق: أول `capBytes` بايت فقط، ثم التوقف. (مشتركة مع مستخرجات المواقع الأخرى.) */
+fun readCappedBytes(stream: java.io.InputStream, capBytes: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     var remaining = capBytes
@@ -455,9 +614,16 @@ private fun readCappedBytes(stream: java.io.InputStream, capBytes: Int): ByteArr
 }
 
 /**
- * هل يستدعي وضع العدّاد تصعيداً؟ 3 إخفاقات F-4 أو أكثر، أو
- * أي إخفاق أقدم من 7 أيام (RESEARCH-1.0.22 §5).
+ * عنوان صفحة من `og:title` أو `<title>` — مشترك بين
+ * مستخرجات المواقع (فيسبوك/إنستغرام). null عند الغياب.
  */
+fun extractPageTitle(html: String): String? {
+    val og = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+    if (!og.isNullOrBlank()) return unescapeHtmlEntities(og)
+    val title = HTML_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+    if (!title.isNullOrBlank()) return unescapeHtmlEntities(title)
+    return null
+}
 fun facebookParserEscalationNeeded(failureCount: Int, daysSinceFirstFailure: Int): Boolean =
     failureCount >= 3 || daysSinceFirstFailure >= 7
 
@@ -508,6 +674,10 @@ fun audioSourceOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? 
 /** v1.0.23 — تنبيه إعادة البدء من الصفر عند تغيّر الفيديو (يُعرَض عبر قناة التنبيهات). */
 const val FACEBOOK_RESUME_RESTART_NOTICE: String =
     "تغيّر الفيديو على فيسبوك منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
+
+/** v1.0.24 — تنبيه فشل دمج صوت DASH (يُعرَض عبر قناة التنبيهات): الفيديو يبقى بلا صوت. */
+const val FACEBOOK_AUDIO_MUX_FAILED_NOTICE: String =
+    "تعذّر دمج الصوت مع الفيديو — الفيديو المحمّل بلا صوت."
 
 /** v1.0.23 — نتيجة اختيار خيار الاستئناف: الملف نفسه، أو ملف آخر، أو بلا خيار. */
 sealed interface ResumeChoice {
@@ -624,6 +794,20 @@ fun extractFacebookVencodetag(url: String): String? {
 }
 
 /**
+ * v1.0.24 — تكافؤ درجات الاستئناف: خيار DASH بدرجة P720
+ * هو HD نفسه بوجه آخر، وP360 هو SD نفسه — فاستئناف تنزيل
+ * HD الذي تعيد إعادة الاستخراج درجات DASH لا يُعيد من
+ * الصفر بلا سبب. P480/P1080 بلا مكافئ تقدّمي (ملف آخر).
+ */
+fun resumeQualityEquivalent(a: FacebookVideoQuality, b: FacebookVideoQuality): Boolean {
+    if (a == b) return true
+    return (a == FacebookVideoQuality.HD && b == FacebookVideoQuality.P720) ||
+        (a == FacebookVideoQuality.P720 && b == FacebookVideoQuality.HD) ||
+        (a == FacebookVideoQuality.SD && b == FacebookVideoQuality.P360) ||
+        (a == FacebookVideoQuality.P360 && b == FacebookVideoQuality.SD)
+}
+
+/**
  * اختيار خيار الاستئناف — الجودة أولاً ثم الملف نفسه
  * (RESEARCH-1.0.23 §4.4):
  * - الجودة الأصلية من `efg` الرابط المخزَّن (`…360p` →
@@ -631,7 +815,8 @@ fun extractFacebookVencodetag(url: String): String? {
  *   الـ SD). جودة مجهولة (فكّ مستحيل) → إعادة من الصفر.
  * - الخيار من الجودة نفسها إن وُجد، وإلا المتاح (SD أولاً)
  *   كملف آخر لا كـ «بلا خيار».
- * - الملف نفسه يتطلب الجودة نفسها والمعرّف نفسه معاً:
+ * - الملف نفسه يتطلب الجودة نفسها (أو مكافئها في v1.0.24:
+ *   P720≈HD وP360≈SD) والمعرّف نفسه معاً:
  *   معرّف متساوٍ بجودة مختلفة ملف آخر (SD وHD قد
  *   يتشاركان المعرّف وهما ملفان مختلفان)، وأي طرف غير
  *   قابل للفكّ ملف آخر — لا إلحاق على شكّ أبداً.
@@ -655,9 +840,9 @@ fun selectResumeOption(
         }
     }
     val chosen = originalQuality?.let { quality ->
-        video.firstOrNull { it.quality == quality }
+        video.firstOrNull { resumeQualityEquivalent(it.quality, quality) }
     } ?: audioSourceOption(options) ?: video.first()
-    if (originalQuality == null || chosen.quality != originalQuality) {
+    if (originalQuality == null || !resumeQualityEquivalent(chosen.quality, originalQuality)) {
         return ResumeChoice.DifferentFile(chosen.url)
     }
     val originalAssetId = extractFacebookAssetId(originalUrl)
@@ -720,6 +905,21 @@ fun facebookGateOutcome(platform: String?, url: String): FacebookGateOutcome {
     if (platform == "Facebook") {
         val normalized = normalizeFacebookUrl(url)
         if (isFacebookLoginWallUrl(normalized)) {
+            // v1.0.24 — فكّ قفل التسجيل (SnapTube `i.o`):
+            // صفحة `/login` تحمل `next` بالرابط الحقيقي —
+            // يُتَّبَع بدل الاستسلام للجدار. لقطة علي حياً:
+            // `m.facebook.com/login/?next=.../reel/145...`
+            // → الرابط القانوني نفسه. بلا `next` صالح أو
+            // ليس فيديو قانونياً يبقى الرفض L-1 كما كان.
+            val unwrapped = preferDesktopFacebookHost(
+                unwrapLoginNext(normalized)
+            )
+            val unwrappedNormalized = normalizeFacebookUrl(unwrapped)
+            if (unwrappedNormalized != normalized &&
+                isCanonicalVideoUrl("Facebook", unwrappedNormalized)
+            ) {
+                return FacebookGateOutcome.ResolveToDirect(unwrappedNormalized)
+            }
             return FacebookGateOutcome.Refuse(facebookFailureMessage(FacebookFailureKind.LOGIN_WALL_OR_PRIVATE))
         }
         if (isShareLinkUrl(normalized)) {
@@ -747,13 +947,18 @@ private sealed interface FacebookPageFetch {
 }
 
 /**
- * جلب صفحة فيسبوك العامة: عميل جديد، وكيل المكتب الثابت،
+ * جلب صفحة فيسبوك العامة: طلب متصفح كامل (v1.0.24 —
+ * `browserRequestHeaders`: وكيل سطح مكتب حديث + `sec-fetch-*`
+ * + `Accept` كامل)، وتحويل `m.facebook.com` إلى
+ * `www.facebook.com` قبل الطلب (صفحات الموبايل تُقفَل
+ * بالتسجيل أكثر)، وكوكيز جلسة المتصفح الداخلي إن وُجدت.
  * `callTimeout` 10 ثوانٍ سقفاً حقيقياً، والجسم مقصور على
  * أول 2 م.ب. أي ردّ غير ناجح (400/403/429 وغيرها) رفضٌ
  * من فيسبوك (F-5) لا فشل شبكة — الاتصال عمل والردّ خطأ.
  * الاستثناء (DNS، مهلة، انقطاع) فشل شبكة (F-6).
  */
-private fun fetchFacebookPageText(url: String): FacebookPageFetch {
+private fun fetchFacebookPageText(url: String, cookies: String? = null): FacebookPageFetch {
+    val desktopUrl = preferDesktopFacebookHost(url)
     return try {
         val client = OkHttpClient.Builder()
             .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -761,13 +966,11 @@ private fun fetchFacebookPageText(url: String): FacebookPageFetch {
             .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", FACEBOOK_DESKTOP_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .get()
-            .build()
+        val requestBuilder = Request.Builder().url(desktopUrl)
+        for ((name, value) in browserRequestHeaders(cookies)) {
+            requestBuilder.header(name, value)
+        }
+        val request = requestBuilder.get().build()
         val response = client.newCall(request).execute()
         try {
             if (!response.isSuccessful) return FacebookPageFetch.Blocked
@@ -783,50 +986,79 @@ private fun fetchFacebookPageText(url: String): FacebookPageFetch {
 }
 
 /**
- * الاستخراج الكامل لرابط قانوني: جلبٌ ثم تصنيف، مع إعادة
- * محاولة واحدة بالصيغة البديلة عند الرفض (400/صفحة خطأ)
- * أو صفحة 200 بلا مفاتيح (F-4/N-2). لا إعادة على فشل
- * الشبكة (F-6 نهائي)، ولا على L-1 وV-1 (صفحة بديلة لن
- * تجعل خاصاً عاماً ولا بثاً مكتملاً)، ولا محاولة ثالثة أبداً.
+ * v1.0.24 — جلب صفحة تضمين فيسبوك (`/plugins/video.php`):
+ * استراتيجية بديلة في سلسلة الاستخراج (SnapTube
+ * `VideoDataKeys.EMBED`): صفحة التضمين تخدم الفيديو العام
+ * غالباً دون تسجيل، بمفاتيح `hd_src`/`sd_src` الخاصة بها.
+ * تُقرَأ بنفس محلِّل الصفحة (P4)؛ ويُمرَّر `href` مرمَّزاً.
  */
-fun extractFacebookVideo(canonicalUrl: String): FacebookPageOutcome {
-    val normalized = normalizeFacebookUrl(canonicalUrl)
-    return when (val first = fetchFacebookPageText(normalized)) {
-        is FacebookPageFetch.NetworkError ->
-            FacebookPageOutcome.Failed(FacebookFailureKind.NETWORK_FAILURE)
-        is FacebookPageFetch.Blocked ->
-            retryFacebookExtraction(normalized)
-        is FacebookPageFetch.Html -> {
-            if (isFacebookErrorPage(first.html)) return retryFacebookExtraction(normalized)
-            val outcome = facebookPageOutcome(first.html, facebookVideoId(normalized))
-            if (outcome is FacebookPageOutcome.Failed &&
-                (outcome.kind == FacebookFailureKind.NO_VIDEO_FOUND ||
-                    outcome.kind == FacebookFailureKind.PAGE_STRUCTURE_CHANGED)
-            ) {
-                retryFacebookExtraction(normalized)
-            } else {
-                outcome
-            }
-        }
+private fun fetchFacebookEmbedPage(canonicalUrl: String, cookies: String? = null): FacebookPageFetch {
+    val encoded = try {
+        java.net.URLEncoder.encode(canonicalUrl, "UTF-8")
+    } catch (_: Exception) {
+        return FacebookPageFetch.Blocked
     }
+    val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false"
+    return fetchFacebookPageText(embedUrl, cookies)
 }
 
-private fun retryFacebookExtraction(normalizedUrl: String): FacebookPageOutcome {
-    val alternate = alternateFacebookCanonicalForm(normalizedUrl)
-        ?: return FacebookPageOutcome.Failed(FacebookFailureKind.FACEBOOK_BLOCKED)
-    return when (val retry = fetchFacebookPageText(alternate)) {
-        is FacebookPageFetch.NetworkError ->
-            FacebookPageOutcome.Failed(FacebookFailureKind.NETWORK_FAILURE)
-        is FacebookPageFetch.Blocked ->
-            FacebookPageOutcome.Failed(FacebookFailureKind.FACEBOOK_BLOCKED)
-        is FacebookPageFetch.Html -> {
-            if (isFacebookErrorPage(retry.html)) {
-                FacebookPageOutcome.Failed(FacebookFailureKind.FACEBOOK_BLOCKED)
-            } else {
-                facebookPageOutcome(retry.html, facebookVideoId(alternate))
+/**
+ * الاستخراج الكامل لرابط قانوني — سلسلة استراتيجيات
+ * (v1.0.24، خطة §8 خطوة 3): HTML القانونية، ثم صفحة
+ * التضمين، ثم HTML الصيغة البديلة، ثم تضمين الصيغة
+ * البديلة — بالترتيب، مع توقف واحد لكل فشل نهائي:
+ * - فشل الشبكة (F-6) نهائي فوراً (لا فائدة من محاولة أخرى).
+ * - صفحة محذوفة/خاصة (طرفية) نهائية فوراً (لا تُعاد محاولتها).
+ * - بث مباشر أو جدار تسجيل (V-1/L-1) نهائيان — صيغة
+ * بديلة لن تجعل خاصاً عاماً ولا بثاً مكتملاً.
+ * - رفض HTTP أو صفحة خطأ أو صفحة بلا مفاتيح (F-4/N-2)
+ *   تنتقل إلى الاستراتيجية التالية؛ ولا محاولة خامسة أبداً.
+ */
+fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): FacebookPageOutcome {
+    val normalized = normalizeFacebookUrl(canonicalUrl)
+    val alternate = alternateFacebookCanonicalForm(normalized)
+    val fetches = listOfNotNull(
+        { fetchFacebookPageText(normalized, cookies) },
+        { fetchFacebookEmbedPage(normalized, cookies) },
+        alternate?.let { alt -> { fetchFacebookPageText(alt, cookies) } },
+        alternate?.let { alt -> { fetchFacebookEmbedPage(alt, cookies) } }
+    )
+    var lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
+    for ((index, fetch) in fetches.withIndex()) {
+        val videoId = facebookVideoId(if (index < 2) normalized else alternate ?: normalized)
+        when (val result = fetch()) {
+            is FacebookPageFetch.NetworkError ->
+                return FacebookPageOutcome.Failed(FacebookFailureKind.NETWORK_FAILURE)
+            is FacebookPageFetch.Blocked -> {
+                lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
+            }
+            is FacebookPageFetch.Html -> {
+                if (isFacebookErrorPage(result.html)) {
+                    lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
+                    continue
+                }
+                when (detectTerminalFacebookState(result.html)) {
+                    TerminalFacebookState.DELETED ->
+                        return FacebookPageOutcome.Failed(FacebookFailureKind.NO_VIDEO_FOUND)
+                    TerminalFacebookState.PRIVATE ->
+                        return FacebookPageOutcome.Failed(FacebookFailureKind.LOGIN_WALL_OR_PRIVATE)
+                    TerminalFacebookState.NONE -> {
+                        val outcome = facebookPageOutcome(result.html, videoId)
+                        if (outcome is FacebookPageOutcome.Resolved) return outcome
+                        if (outcome is FacebookPageOutcome.Failed) {
+                            if (outcome.kind == FacebookFailureKind.LIVE_NOT_READY ||
+                                outcome.kind == FacebookFailureKind.LOGIN_WALL_OR_PRIVATE
+                            ) {
+                                return outcome
+                            }
+                            lastFailure = outcome.kind
+                        }
+                    }
+                }
             }
         }
     }
+    return FacebookPageOutcome.Failed(lastFailure)
 }
 
 // ---------------------------------------------------------------------
@@ -842,9 +1074,11 @@ fun probeFacebookOptionSize(url: String): Long {
             .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
-        val response = client.newCall(
-            Request.Builder().url(url).head().header("User-Agent", FACEBOOK_DESKTOP_UA).build()
-        ).execute()
+        val requestBuilder = Request.Builder().url(url).head()
+        for ((name, value) in browserRequestHeaders()) {
+            if (name != "Accept-Encoding") requestBuilder.header(name, value)
+        }
+        val response = client.newCall(requestBuilder.build()).execute()
         try {
             if (!response.isSuccessful) -1L
             else response.header("Content-Length")?.toLongOrNull() ?: -1L
@@ -865,14 +1099,83 @@ fun probeFacebookOptionSizes(options: List<ResolvedMediaOption>): List<ResolvedM
 // ---------------------------------------------------------------------
 
 /**
- * استخراج مسار الصوت (AAC) من MP4 فيسبوك إلى ملف .m4a،
- * بواجهات Android نفسها (`MediaExtractor`/`MediaMuxer`) —
- * نسخ أصلي بلا إعادة ترميز وبلا محرك خارجي. يعيد true عند
- * نجاح النسخ، وfalse عند أي فشل (بلا مسار صوتي، ملف تالف،
- * استثناء) — والمتصل يُبقي MP4 ويُظهر A-1، ولا يُسقِط
- * التنزيل أبداً بسبب الفصل. مخزن الإخراج المؤقت 1 م.ب
- * لإطار العينة — إطارات AAC أصغر منه بأمرٍ كبير.
+ * v1.0.24 — دمج فيديو DASH (بلا صوت) مع صوته المنفصل في
+ * ملف MP4 واحد، بواجهات Android نفسها (`MediaExtractor`/
+ * `MediaMuxer`) — نسخ أصلي بلا إعادة ترميز وبلا محرك خارجي.
+ * يعيد true عند نجاح الدمج، وfalse عند أي فشل (بلا مسار
+ * فيديو/صوت، ملف تالف، استثناء) — والمتصل يُبقي الفيديو
+ * بلا صوت ويُظهر تنبيه الفصل، ولا يُسقِط التنزيل أبداً
+ * بسبب الدمج. مخزن الإخراج المؤقت 1 م.ب لإطار العينة.
  */
+fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputFile: File): Boolean {
+    val videoExtractor = MediaExtractor()
+    val audioExtractor = MediaExtractor()
+    try {
+        videoExtractor.setDataSource(context, videoUri, null)
+        var videoTrack = -1
+        var videoFormat: MediaFormat? = null
+        for (i in 0 until videoExtractor.trackCount) {
+            val format = videoExtractor.getTrackFormat(i)
+            if (format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                videoTrack = i
+                videoFormat = format
+                break
+            }
+        }
+        if (videoTrack < 0 || videoFormat == null) return false
+        audioExtractor.setDataSource(audioFile.absolutePath)
+        var audioTrack = -1
+        var audioFormat: MediaFormat? = null
+        for (i in 0 until audioExtractor.trackCount) {
+            val format = audioExtractor.getTrackFormat(i)
+            if (format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                audioTrack = i
+                audioFormat = format
+                break
+            }
+        }
+        if (audioTrack < 0 || audioFormat == null) return false
+        videoExtractor.selectTrack(videoTrack)
+        audioExtractor.selectTrack(audioTrack)
+        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            val outVideoTrack = muxer.addTrack(videoFormat)
+            val outAudioTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = videoExtractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = videoExtractor.sampleTime
+                info.flags = videoExtractor.sampleFlags
+                muxer.writeSampleData(outVideoTrack, buffer, info)
+                videoExtractor.advance()
+            }
+            while (true) {
+                val size = audioExtractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = audioExtractor.sampleTime
+                info.flags = audioExtractor.sampleFlags
+                muxer.writeSampleData(outAudioTrack, buffer, info)
+                audioExtractor.advance()
+            }
+            muxer.stop()
+        } finally {
+            muxer.release()
+        }
+        return true
+    } catch (_: Exception) {
+        return false
+    } finally {
+        videoExtractor.release()
+        audioExtractor.release()
+    }
+}
 fun extractAacToM4a(context: Context, sourceUri: Uri, outputFile: File): Boolean {
     val extractor = MediaExtractor()
     try {

@@ -137,6 +137,14 @@ data class DownloadItem(
      * نفسه لا يُحفَظ في أي مكان جديد.
      */
     val originUrl: String = "",
+    /**
+     * v1.0.24 (خطة §8 خطوتا 5 و6) — رابط الصوت المنفصل
+     * لخيار DASH ("" بلا صوت منفصل)، وانتهاء صلاحية الرابط
+     * الموقَّع (مللي ثانية منذ الحقبة؛ 0 = غير معروف).
+     * يُعاد الاستخراج قبل الاستئناف عند انتهائه.
+     */
+    val audioUrl: String = "",
+    val expiresAtMs: Long = 0L,
     val timestamp: Long = System.currentTimeMillis()
 )
 

@@ -56,6 +56,16 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- v1.0.24 (خطة §8 خطوة 7) — مشاركة رابط نصي إلى
+                 التطبيق من أي تطبيق آخر (فيسبوك/إنستغرام/تيك
+                 توك/المتصفح)، كما في SnapTube. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <service

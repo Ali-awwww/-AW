@@ -517,10 +517,11 @@ class DownloadCenter1022Test {
         assertNull(audioSourceOption(emptyList()))
     }
 
-    // --- إصدار المحلِّل — 1 في v1.0.22 ---
+    // --- إصدار المحلِّل — 2 في v1.0.24 (بيان DASH + مفاتيح
+    // التضمين + الحالات الطرفية + ترويسات المتصفح الكامل) ---
 
     @Test
-    fun `parser version is one`() {
-        assertEquals(1, PARSER_VERSION)
+    fun `parser version is two`() {
+        assertEquals(2, PARSER_VERSION)
     }
 }

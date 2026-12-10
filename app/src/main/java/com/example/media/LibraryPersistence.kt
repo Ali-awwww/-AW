@@ -231,7 +231,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
     }
 
     companion object {
@@ -584,10 +584,12 @@ internal fun DownloadItem.toEntity() = DownloadTaskEntity(
     errorMessage = errorMessage,
     supportsResume = supportsResume,
     timestamp = timestamp,
-    originUrl = originUrl
+    originUrl = originUrl,
+    audioUrl = audioUrl,
+    expiresAtMs = expiresAtMs
 )
 
-/** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). */
+/** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). v1.0.24 — يحمل أيضاً `audioUrl` و`expiresAtMs`. */
 internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
     val savedStatus = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.FAILED)
     val restoredStatus = when (savedStatus) {
@@ -608,6 +610,8 @@ internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
         errorMessage = errorMessage,
         supportsResume = supportsResume,
         originUrl = originUrl,
+        audioUrl = audioUrl,
+        expiresAtMs = expiresAtMs,
         timestamp = timestamp
     )
 }
