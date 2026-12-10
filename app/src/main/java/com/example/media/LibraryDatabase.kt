@@ -114,7 +114,12 @@ data class DownloadTaskEntity(
     // ترتيب `createSql` = ما يضيفه ALTER TABLE في آخر
     // الجدول): رابط صفحة فيسبوك الأصلي؛ "" لغيره وللصفوف
     // القديمة (DEFAULT '' في الترحيل).
-    val originUrl: String
+    val originUrl: String,
+    // v1.0.24 — عمودان أخيران (الترتيب نفسه): رابط الصوت
+    // المنفصل لخيار DASH ("" بلا صوت منفصل)، وانتهاء
+    // صلاحية الرابط الموقَّع (0 = غير معروف).
+    val audioUrl: String,
+    val expiresAtMs: Long
 )
 
 @Dao
@@ -296,9 +301,28 @@ val MIGRATION_3_4: Migration = object : Migration(3, 4) {
     }
 }
 
+/**
+ * v1.0.24 — ترحيل v4→v5: عمودا `audioUrl` و`expiresAtMs`
+ * في `download_tasks` فقط؛ الجداول الثلاثة الأخرى بلا
+ * تغيير. القيم الافتراضية (`''` و`0`) هي نفسها التي
+ * يعلنها الكيان — فلا صف قديم يبقى بلا قيمة، ولا `NULL`
+ * يصل إلى حقل Kotlin غير قابل للغياب. مستخدم v1 يمرّ
+ * 1→2→3→4→5 (Room يسلسل الترحيلات)، فالترحيلات السابقة
+ * تبقى كما هي بلا مساس. لا `fallbackToDestructiveMigration`
+ * أبداً (سياسة الترحيل أعلاه). ملف المخطط `5.json`
+ * يولَّده بناء CI (KSP) ويُثبَّت في المستودع بعده — انظر
+ * تقرير البناء؛ لا يُولَّد على هذه الآلة (بلا Gradle).
+ */
+val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN audioUrl TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN expiresAtMs INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

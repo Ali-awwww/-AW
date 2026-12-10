@@ -1,6 +1,7 @@
 package com.example.media
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -610,7 +611,13 @@ data class PendingMeteredDownload(
     val totalBytes: Long,
     // v1.0.23 (580) — أصل فيسبوك يُمرَّر كما هو عند التأكيد،
     // فلا يبدأ تنزيل مؤكَّد بلا أصل فيفقد الاستئناف التلقائي.
-    val originUrl: String = ""
+    val originUrl: String = "",
+    // v1.0.24 (خطة §8 خطوة 5) — خيار DASH بصوت منفصل
+    // وانتهاء صلاحية الرابط: يُمرَّران كما هما عند التأكيد،
+    // فلا يبدأ تنزيل مؤكَّد بلا دمج ولا انتهاء معروف.
+    val audioUrl: String? = null,
+    val needsAudioMux: Boolean = false,
+    val expiresAtMs: Long = 0L
 )
 
 /**
@@ -837,7 +844,52 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private val facebookAudioSplits = mutableMapOf<String, String>()
 
-    /** هل الشبكة النشطة مقيدة (بيانات هاتف)؟ عبر نظام Android نفسه، لا تخمين. */
+    /**
+     * v1.0.24 (خطة §8 خطوة 5) — دمج صوت DASH المعلق:
+     * معرّف التنزيل → رابط الصوت المنفصل. في الذاكرة فقط —
+     * يُنسى بإغلاق التطبيق (حدّ صادق: الدمج الضائع يُعاد
+     * يدوياً والفيديو بلا صوت يبقى). يُستهلَك عند SUCCEEDED.
+     */
+    private val facebookAudioMuxes = mutableMapOf<String, String>()
+
+    /**
+     * v1.0.24 (خطة §8 خطوة 9) — كوكيز جلسة المتصفح
+     * الداخلي، يضعها المتصفح نفسه بعد زيارة المستخدم
+     * فيسبوك فيه (لا تُبنى من لا شيء ولا تُخزَّن على
+     * القرص)؛ تُرفَق بطلبات استخراج فيسبوك فقط، فتفتح
+     * روابط عامة تردّ بجدار تسجيل على طلب بلا جلسة.
+     * null = بلا جلسة (السلوك كما كان).
+     */
+    private var inAppBrowserCookies: String? = null
+
+    /** يضع المتصفح الداخلي كوكيز جلسته لاستخراج فيسبوك؛ null لمسحها. */
+    fun setInAppBrowserCookies(cookies: String?) {
+        inAppBrowserCookies = cookies?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * v1.0.24 (خطة §8 خطوة 7) — فحص الحافظة عند دخول
+     * مركز التحميل: إن احتوت نصاً فيه رابط منصة مدعومة
+     * (فيسبوك/إنستغرام/تيك توك) أو رابط مباشر، يُلصَق
+     * في حقل الرابط ويُفحَص تلقائياً — كما يراقب SnapTube
+     * الحافظة. بلا رابط صالح لا يحدث شيء (لا لصق نص
+     * عشوائي). يُستدعى من الشاشة عند الظهور، لا دورياً.
+     */
+    fun checkClipboardForShareableLink() {
+        val app = getApplication<Application>()
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return
+        val text = try {
+            clipboard.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val url = extractFirstHttpUrl(text) ?: return
+        if (_downloadUrl.value.trim() == url.trim()) return
+        val platform = detectExternalPlatform(url)
+        if (platform != null && !hasRegisteredExtractor(platform)) return
+        setDownloadUrl(url)
+    }
     private fun isActiveNetworkMetered(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         return try {
@@ -887,7 +939,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // v1.0.23 (580) — أصل فيسبوك ("" لغيره): يُمرَّر
         // صراحةً (لا يُقرَأ من الفحص هنا — فهو يُفوِّت HD
         // بالسبب نفسه المذكور أعلاه).
-        originUrl: String = ""
+        originUrl: String = "",
+        // v1.0.24 (خطة §8 خطوة 5) — خيار DASH بصوت منفصل
+        // وانتهاء صلاحية الرابط الموقَّع (0 = غير معروف).
+        audioUrl: String? = null,
+        needsAudioMux: Boolean = false,
+        expiresAtMs: Long = 0L
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -904,11 +961,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 mediaType = mediaType,
                 customFileName = customFileName,
                 totalBytes = totalBytes,
-                originUrl = originUrl
+                originUrl = originUrl,
+                audioUrl = audioUrl,
+                needsAudioMux = needsAudioMux,
+                expiresAtMs = expiresAtMs
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -916,7 +976,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -2824,6 +2884,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 inspectFacebookVideoUrl(url, finalUrl)
                 return
             }
+            if (finalPlatform == "Instagram") {
+                // v1.0.24 (خطة §8 خطوة 4): منشور إنستغرام
+                // يُستخرَج من HTML الصفحة العامة (بلا تسجيل
+                // دخول) — لا يُرفَض قبل المحاولة.
+                inspectInstagramMediaUrl(url, finalUrl)
+                return
+            }
+            if (finalPlatform == "TikTok") {
+                // v1.0.24 (خطة §8 خطوة 4): فيديو تيك توك
+                // يُستخرَج من HTML الصفحة العامة (بلا تسجيل
+                // دخول) — لا يُرفَض قبل المحاولة.
+                inspectTikTokVideoUrl(url, finalUrl)
+                return
+            }
             if (finalPlatform != null) {
                 _linkInspection.value = LinkInspectionResult(
                     url = url,
@@ -2933,7 +3007,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 return
             }
             is FacebookGateOutcome.ResolveToDirect -> {
-                val outcome = withContext(Dispatchers.IO) { extractFacebookVideo(gate.url) }
+                val outcome = withContext(Dispatchers.IO) {
+                    extractFacebookVideo(gate.url, inAppBrowserCookies)
+                }
                 when (outcome) {
                     is FacebookPageOutcome.Resolved -> {
                         val sizedOptions = withContext(Dispatchers.IO) {
@@ -2994,6 +3070,155 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * v1.0.24 (خطة §8 خطوة 4) — فحص منشور إنستغرام بعد
+     * حلّه: رابط منشور قانوني (`/p/` أو `/reel/` أو
+     * `/tv/`) يُستخرَج من HTML الصفحة العامة (بلا تسجيل
+     * دخول)؛ غير القانوني → بطاقة رفض بالسبب الدقيق.
+     * نجاح الاستخراج → تغذية الخيار الأول إلى
+     * `inspectDirectUrl` مع العنوان والأصل (للاستئناف)؛
+     * فشل الاستخراج → بطاقة رفض برسالة التصنيف، مع زر
+     * إعادة فحص لشبكة/رفض فقط. الاستخراج حاجب فيُستدعى
+     * من Dispatchers.IO.
+     */
+    private suspend fun inspectInstagramMediaUrl(pastedUrl: String, canonicalUrl: String) {
+        if (!isCanonicalVideoUrl("Instagram", canonicalUrl)) {
+            _linkInspection.value = LinkInspectionResult(
+                url = pastedUrl,
+                isSupportedPlatformPage = true,
+                platformName = "Instagram",
+                suggestedFileName = "",
+                mimeType = null,
+                contentLengthBytes = -1L,
+                supportsRange = false,
+                detectedMediaType = MediaType.VIDEO,
+                resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                refusalReason = instagramFailureMessage(InstagramFailureKind.NOT_SINGLE_MEDIA)
+            )
+            _isInspectingLink.value = false
+            return
+        }
+        val outcome = withContext(Dispatchers.IO) { extractInstagramMedia(canonicalUrl) }
+        when (outcome) {
+            is InstagramPageOutcome.Resolved -> {
+                val defaultOption = selectDefaultQualityOption(outcome.options)
+                    ?: outcome.options.firstOrNull()
+                if (defaultOption == null) {
+                    _linkInspection.value = LinkInspectionResult(
+                        url = pastedUrl,
+                        isSupportedPlatformPage = true,
+                        platformName = "Instagram",
+                        suggestedFileName = "",
+                        mimeType = null,
+                        contentLengthBytes = -1L,
+                        supportsRange = false,
+                        detectedMediaType = MediaType.VIDEO,
+                        resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                        refusalReason = instagramFailureMessage(InstagramFailureKind.NO_MEDIA_FOUND)
+                    )
+                    _isInspectingLink.value = false
+                    return
+                }
+                inspectDirectUrl(
+                    defaultOption.url,
+                    resolvedOptions = outcome.options,
+                    resolvedTitle = outcome.title,
+                    originUrl = canonicalUrl
+                )
+            }
+            is InstagramPageOutcome.Failed -> {
+                _linkInspection.value = LinkInspectionResult(
+                    url = pastedUrl,
+                    isSupportedPlatformPage = true,
+                    platformName = "Instagram",
+                    suggestedFileName = "",
+                    mimeType = null,
+                    contentLengthBytes = -1L,
+                    supportsRange = false,
+                    detectedMediaType = MediaType.VIDEO,
+                    resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                    refusalReason = instagramFailureMessage(outcome.kind),
+                    showRecheck = instagramFailureShowsRecheck(outcome.kind)
+                )
+                _isInspectingLink.value = false
+            }
+        }
+    }
+
+    /**
+     * v1.0.24 (خطة §8 خطوة 4) — فحص فيديو تيك توك بعد
+     * حلّه: رابط فيديو قانوني (`/@user/video/<id>`)
+     * يُستخرَج من HTML الصفحة العامة (بلا تسجيل دخول)؛
+     * غير القانوني → بطاقة رفض بالسبب الدقيق. نجاح
+     * الاستخراج → تغذية الخيار الأول إلى `inspectDirectUrl`
+     * مع العنوان والأصل (للاستئناف)؛ فشل الاستخراج →
+     * بطاقة رفض برسالة التصنيف، مع زر إعادة فحص لشبكة/
+     * رفض فقط. الاستخراج حاجب فيُستدعى من Dispatchers.IO.
+     */
+    private suspend fun inspectTikTokVideoUrl(pastedUrl: String, canonicalUrl: String) {
+        if (!isCanonicalVideoUrl("TikTok", canonicalUrl)) {
+            _linkInspection.value = LinkInspectionResult(
+                url = pastedUrl,
+                isSupportedPlatformPage = true,
+                platformName = "TikTok",
+                suggestedFileName = "",
+                mimeType = null,
+                contentLengthBytes = -1L,
+                supportsRange = false,
+                detectedMediaType = MediaType.VIDEO,
+                resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                refusalReason = tikTokFailureMessage(TikTokFailureKind.NOT_SINGLE_VIDEO)
+            )
+            _isInspectingLink.value = false
+            return
+        }
+        val outcome = withContext(Dispatchers.IO) { extractTikTokVideo(canonicalUrl) }
+        when (outcome) {
+            is TikTokPageOutcome.Resolved -> {
+                val defaultOption = selectDefaultQualityOption(outcome.options)
+                    ?: outcome.options.firstOrNull()
+                if (defaultOption == null) {
+                    _linkInspection.value = LinkInspectionResult(
+                        url = pastedUrl,
+                        isSupportedPlatformPage = true,
+                        platformName = "TikTok",
+                        suggestedFileName = "",
+                        mimeType = null,
+                        contentLengthBytes = -1L,
+                        supportsRange = false,
+                        detectedMediaType = MediaType.VIDEO,
+                        resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                        refusalReason = tikTokFailureMessage(TikTokFailureKind.NO_VIDEO_FOUND)
+                    )
+                    _isInspectingLink.value = false
+                    return
+                }
+                inspectDirectUrl(
+                    defaultOption.url,
+                    resolvedOptions = outcome.options,
+                    resolvedTitle = outcome.title,
+                    originUrl = canonicalUrl
+                )
+            }
+            is TikTokPageOutcome.Failed -> {
+                _linkInspection.value = LinkInspectionResult(
+                    url = pastedUrl,
+                    isSupportedPlatformPage = true,
+                    platformName = "TikTok",
+                    suggestedFileName = "",
+                    mimeType = null,
+                    contentLengthBytes = -1L,
+                    supportsRange = false,
+                    detectedMediaType = MediaType.VIDEO,
+                    resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                    refusalReason = tikTokFailureMessage(outcome.kind),
+                    showRecheck = tikTokFailureShowsRecheck(outcome.kind)
+                )
+                _isInspectingLink.value = false
+            }
+        }
+    }
+
     /** v1.0.21 (الشريحة 5) — نتيجة حلّ إعادة التوجيه: الرابط النهائي وعدد القفزات وهل تجاوز الحدّ. */
     private data class RedirectResolution(
         val finalUrl: String,
@@ -3040,6 +3265,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         var current = startUrl
         var hops = startHops
         while (hops < MAX_LINK_REDIRECTS) {
+            // v1.0.24 (خطة §8 خطوة 1) — فكّ تغليف الروابط
+            // القصيرة/المغلَّفة قبل كل قفزة: `share/r` و`l.php`
+            // وصفحة `/login` (معامل `next`) و`m.facebook.com` →
+            // `www`. كل فكّ يغيّر الرابط يُحسَب قفزة (فلا حلقة
+            // أبداً — الفكّ نفسه غير متكرر الأثر)، ثم يُعاد
+            // الطلب على الرابط المفكوك.
+            val unwrapped = preferDesktopFacebookHost(
+                unwrapLoginNext(unwrapShareUrl(current))
+            )
+            if (unwrapped != current) {
+                current = unwrapped
+                hops++
+                continue
+            }
             // سقف زمني حقيقي: مهلة القفزة = ما بقي من الميزانية.
             // 0 أو أقل تعني انتهاء الميزانية — نرمي قبل بناء
             // العميل، لأن callTimeout(0) في OkHttp تعني «بلا مهلة».
@@ -3056,7 +3295,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 .build()
             val requestBuilder = Request.Builder()
                 .url(current)
-                .header("User-Agent", "MediaPlayerAndroid/1.0")
+            // v1.0.24 — طلب متصفح كامل لا «MediaPlayerAndroid»:
+            // فيسبوك/إنستغرام/تيك توك تردّ على وكيل مجهول
+            // بصفحة تسجيل أو رفض؛ وكيل سطح مكتب + sec-fetch
+            // يعطي الصفحة العامة.
+            for ((name, value) in browserRequestHeaders()) {
+                requestBuilder.header(name, value)
+            }
             if (useGet) requestBuilder.get() else requestBuilder.head()
             val response = hopClient.newCall(requestBuilder.build()).execute()
             val code = response.code
@@ -3200,7 +3445,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         knownTotalBytes: Long = -1L,
         // v1.0.23 (580) — أصل فيسبوك ("" لغيره): يُحفَظ في
         // العنصر ليُعاد الاستخراج منه عند الاستئناف.
-        originUrl: String = ""
+        originUrl: String = "",
+        // v1.0.24 (خطة §8 خطوة 5) — خيار DASH بصوت منفصل:
+        // رابط الصوت وحاجة الدمج وانتهاء صلاحية الرابط
+        // الموقَّع (0 = غير معروف). تُحفَظ في العنصر.
+        audioUrl: String? = null,
+        needsAudioMux: Boolean = false,
+        expiresAtMs: Long = 0L
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -3263,13 +3514,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             status = DownloadStatus.QUEUED,
             mediaType = mediaType,
             supportsResume = inspection?.supportsRange ?: true,
-            originUrl = originUrl
+            originUrl = originUrl,
+            // v1.0.24 (خطة §8 خطوتا 5 و6): رابط الصوت
+            // المنفصل وانتهاء صلاحية الرابط الموقَّع.
+            audioUrl = audioUrl ?: "",
+            expiresAtMs = expiresAtMs
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
         persistDownloads()
         _downloadUrl.value = ""
         _linkInspection.value = null
+
+        // v1.0.24 (خطة §8 خطوة 5): خيار DASH بصوت منفصل —
+        // يُسجَّل رابط الصوت ليُدمَج بعد الاكتمال. (فصل
+        // الصوت .m4a أدناه يبقى لطلب الصوت وحده.)
+        if (mediaType == MediaType.VIDEO && needsAudioMux && !audioUrl.isNullOrBlank()) {
+            facebookAudioMuxes[id] = audioUrl
+        }
 
         // v1.0.22 (الشريحة B، حكم 10): طلب صوت على رابط
         // محلول = تنزيل MP4 الـ SD ثم فصل مسار AAC إلى .m4a
@@ -3329,7 +3591,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // تُحفَظ أبداً أثناء الاستخراج.
         resumeExtractJobs.remove(item.id)?.cancel()
         resumeExtractJobs[item.id] = viewModelScope.launch(Dispatchers.IO) {
-            val outcome = extractFacebookVideo(item.originUrl)
+            // v1.0.24 (خطة §8 خطوة 6): انتهاء صلاحية الرابط
+            // الموقَّع (`oe`) يُعاد الاستخراج عندها دائماً
+            // قبل الاستئناف — رابط منتهٍ يفشل حتماً بـ 4xx
+            // فلا معنى لإعادة إدراجه كما هو. الرابط بلا
+            // انتهاء معروف يُعامَل كما كان (إعادة استخراج
+            // لأنه فيسبوك بأصل مخزَّن).
+            val outcome = extractFacebookVideo(item.originUrl, inAppBrowserCookies)
             // أُلغيت أثناء الجلب (إيقاف/حذف) → إجهاض قبل أي
             // تغيير حالة.
             ensureActive()
@@ -3340,12 +3608,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * v1.0.23 (580) — تطبيق نتيجة إعادة الاستخراج على Main
+     * v1.0.24 (خطة §8 خطوة 5) — إعادة تسجيل دمج الصوت عند
+     * الاستئناف: الاشتقاق نفسه في `startDownload` — من
+     * الخيار المختار نفسه (رابط صوته و`needsAudioMux`)،
+     * عند النقطة التي يُعرَف فيها الرابط الجديد.
+     */
+    private fun registerFacebookAudioMuxIfNeeded(item: DownloadItem, chosenOption: ResolvedMediaOption?) {
+        if (item.mediaType != MediaType.VIDEO) return
+        val audio = chosenOption?.audioUrl
+        if (chosenOption?.needsAudioMux == true && !audio.isNullOrBlank()) {
+            facebookAudioMuxes[item.id] = audio
+        }
+    }
+
+    /**
+     * v1.0.24 (خطة §8 خطوة 6) — تطبيق نتيجة إعادة الاستخراج على Main
      * (بعد `ensureActive`): الملف نفسه → إعادة كتابة الرابط
      * وإدراج العامل (الاستئناف من `.part` كما هو)؛ ملف آخر
      * → حذف `.part` وتصفير العدّادات وإدراج من الصفر مع
      * تنبيه واحد (إعادة صامتة ممنوعة)؛ بلا خيار / فشل →
      * FAILED بالرسالة القابلة للفعل، و`.part` يبقى.
+     * انتهاء صلاحية الرابط (`expiresAtMs`) يُحدَّث من الخيار
+     * المختار عند الاستئناف — فالاستئناف التالي يعرف متى
+     * يُعاد الاستخراج ثانيةً.
      */
     private fun applyResumeExtraction(item: DownloadItem, outcome: FacebookPageOutcome) {
         resumeExtractJobs.remove(item.id)
@@ -3353,8 +3638,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             is FacebookPageOutcome.Resolved -> {
                 when (val choice = selectResumeOption(outcome.options, item.url, item.mediaType)) {
                     is ResumeChoice.SameFile -> {
+                        val chosenOption = outcome.options.firstOrNull { it.url == choice.url }
                         registerFacebookAudioSplitIfNeeded(item, choice.url)
-                        updateDownloadItem(item.id) { it.copy(url = choice.url) }
+                        registerFacebookAudioMuxIfNeeded(item, chosenOption)
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                url = choice.url,
+                                audioUrl = chosenOption?.audioUrl ?: "",
+                                expiresAtMs = chosenOption?.expiresAtMs ?: 0L
+                            )
+                        }
                         persistDownloads()
                         enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
                     }
@@ -3365,15 +3658,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.part").delete()
                         } catch (_: Exception) {
                         }
-                        val freshSize = outcome.options.firstOrNull { it.url == choice.url }
+                        val chosenOption = outcome.options.firstOrNull { it.url == choice.url }
+                        val freshSize = chosenOption
                             ?.sizeBytes?.takeIf { it > 0 } ?: -1L
                         registerFacebookAudioSplitIfNeeded(item, choice.url)
+                        registerFacebookAudioMuxIfNeeded(item, chosenOption)
                         updateDownloadItem(item.id) {
                             it.copy(
                                 url = choice.url,
                                 bytesDownloaded = 0L,
                                 progress = 0f,
-                                totalBytes = freshSize
+                                totalBytes = freshSize,
+                                audioUrl = chosenOption?.audioUrl ?: "",
+                                expiresAtMs = chosenOption?.expiresAtMs ?: 0L
                             )
                         }
                         persistDownloads()
@@ -3632,6 +3929,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 runFacebookAudioSplit(downloadId, savedUri, m4aName)
                             }
                         }
+                        // v1.0.24 (خطة §8 خطوة 5): فيديو DASH
+                        // بصوت منفصل — تنزيل الصوت ودمجه مع
+                        // الفيديو بعد الاكتمال، على IO؛ فشله
+                        // يُبقي الفيديو بلا صوت مع تنبيه، ولا
+                        // يُسقِط التنزيل أبداً.
+                        val muxAudioUrl = facebookAudioMuxes.remove(downloadId)
+                        if (muxAudioUrl != null && !savedUri.isNullOrBlank()) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                runFacebookAudioMux(downloadId, savedUri, muxAudioUrl)
+                            }
+                        }
                     }
                     WorkInfo.State.FAILED -> {
                         val err = workInfo.outputData.getString(DownloadWorker.KEY_ERROR_MESSAGE)
@@ -3672,6 +3980,195 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun updateDownloadItem(id: String, transform: (DownloadItem) -> DownloadItem) {
         _activeDownloads.value = _activeDownloads.value.map { item ->
             if (item.id == id) transform(item) else item
+        }
+    }
+
+    /**
+     * v1.0.24 (خطة §8 خطوة 5) — دمج صوت DASH بعد الاكتمال:
+     * تنزيل الصوت المنفصل إلى ملف مؤقت (طلب متصفح كامل)،
+     * ثم دمج الفيديو (بلا صوت) معه في MP4 واحد
+     * (`muxVideoAudioToMp4`)، ثم إدخال المدموج في مجلد
+     * التنزيلات بالنمط نفسه في `DownloadWorker`
+     * (IS_PENDING ثم 0)، ثم حذف الفيديو بلا صوت من
+     * MediaStore وتبديل العنصر والمكتبة إلى المدموج.
+     * أي فشل → يُبقي الفيديو بلا صوت ويُظهر تنبيه الدمج
+     * (قناة `downloadDeleteNotice` نفسها)، ولا يُسقِط
+     * التنزيل أبداً بسبب الدمج. تُستدعى من Dispatchers.IO.
+     */
+    private suspend fun runFacebookAudioMux(downloadId: String, videoUri: String, audioUrl: String) {
+        val app = getApplication<Application>()
+        val audioFile = File(app.cacheDir, "fb_mux_audio_$downloadId.m4a")
+        val mergedFile = File(app.cacheDir, "fb_mux_merged_$downloadId.mp4")
+        try {
+            audioFile.delete()
+            mergedFile.delete()
+            val audioOk = try {
+                downloadAudioToFile(audioUrl, audioFile)
+            } catch (_: Exception) {
+                false
+            }
+            if (!audioOk || !audioFile.exists() || audioFile.length() <= 0L) {
+                _downloadDeleteNotice.value = FACEBOOK_AUDIO_MUX_FAILED_NOTICE
+                return
+            }
+            val muxOk = try {
+                muxVideoAudioToMp4(app, Uri.parse(videoUri), audioFile, mergedFile)
+            } catch (_: Exception) {
+                false
+            }
+            if (!muxOk || !mergedFile.exists() || mergedFile.length() <= 0L) {
+                _downloadDeleteNotice.value = FACEBOOK_AUDIO_MUX_FAILED_NOTICE
+                return
+            }
+            val item = _activeDownloads.value.find { it.id == downloadId } ?: return
+            val mergedUri = insertMergedVideoIntoDownloads(app, mergedFile, item.fileName)
+            if (mergedUri == null) {
+                _downloadDeleteNotice.value = FACEBOOK_AUDIO_MUX_FAILED_NOTICE
+                return
+            }
+            // الفيديو بلا صوت يُحذَف من MediaStore بعد نجاح الإدخال.
+            try {
+                app.contentResolver.delete(Uri.parse(videoUri), null, null)
+            } catch (_: Exception) {
+            }
+            val mergedBytes = mergedFile.length()
+            withContext(Dispatchers.Main) {
+                replaceCompletedDownloadWithMergedVideo(downloadId, mergedUri, mergedBytes)
+            }
+        } finally {
+            try {
+                audioFile.delete()
+            } catch (_: Exception) {
+            }
+            try {
+                mergedFile.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** تنزيل ملف صوت منفصل (DASH) إلى ملف مؤقت — طلب متصفح كامل بمهلة 60 ثانية. */
+    private fun downloadAudioToFile(url: String, destFile: File): Boolean {
+        return try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .callTimeout(60, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .build()
+            val requestBuilder = Request.Builder().url(url)
+            for ((name, value) in browserRequestHeaders()) {
+                requestBuilder.header(name, value)
+            }
+            val response = client.newCall(requestBuilder.get().build()).execute()
+            try {
+                if (!response.isSuccessful) return false
+                val body = response.body ?: return false
+                body.byteStream().use { input ->
+                    destFile.outputStream().use { out -> input.copyTo(out) }
+                }
+                destFile.exists() && destFile.length() > 0L
+            } finally {
+                response.close()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * v1.0.24 — إدخال الفيديو المدموج في مجلد التنزيلات،
+     * بالنمط نفسه في `insertAudioM4aIntoDownloads` لكن
+     * بنوع MIME فيديو. ما قبل Q: المسار العام القديم.
+     */
+    private fun insertMergedVideoIntoDownloads(context: Context, sourceFile: File, fileName: String): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MediaPlayer")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return null
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(sourceFile).use { input -> input.copyTo(out) }
+                    } ?: run {
+                        resolver.delete(uri, null, null)
+                        return null
+                    }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri.toString()
+                } catch (_: Exception) {
+                    resolver.delete(uri, null, null)
+                    null
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val targetDir = File(publicDir, "MediaPlayer")
+                try {
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                    val destDir = if (targetDir.canWrite()) targetDir
+                    else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                    val dest = File(destDir, fileName)
+                    FileInputStream(sourceFile).use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    Uri.fromFile(dest).toString()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** v1.0.24 — تبديل تنزيل مكتمل إلى الفيديو المدموج (نفس الاسم والنوع — يتغير URI والحجم فقط). */
+    private fun replaceCompletedDownloadWithMergedVideo(
+        downloadId: String,
+        mergedUri: String,
+        mergedBytes: Long
+    ) {
+        val mediaId = "dl_$downloadId"
+        updateDownloadItem(downloadId) {
+            it.copy(
+                savedUri = mergedUri,
+                bytesDownloaded = mergedBytes,
+                totalBytes = mergedBytes
+            )
+        }
+        persistDownloads()
+        val newVideos = _allVideos.value.map {
+            if (it.id == mediaId) it.copy(mediaUri = mergedUri) else it
+        }
+        if (newVideos != _allVideos.value) {
+            _allVideos.value = newVideos
+            persistVideos()
+        }
+        val savedList = storage.loadDownloadedMedia()
+        val newSaved = savedList.map {
+            if (it.id == mediaId) it.copy(mediaUri = mergedUri) else it
+        }
+        if (newSaved != savedList) {
+            storage.saveDownloadedMedia(newSaved)
+        }
+        val newPlaylists = _playlists.value.map { pl ->
+            if (pl.items.any { it.id == mediaId }) {
+                pl.copy(items = pl.items.map {
+                    if (it.id == mediaId) it.copy(mediaUri = mergedUri) else it
+                })
+            } else pl
+        }
+        if (newPlaylists != _playlists.value) {
+            _playlists.value = newPlaylists
+            persistPlaylists()
         }
     }
 

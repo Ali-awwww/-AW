@@ -103,6 +103,19 @@ internal fun allocateDownloadNotificationIds(): Pair<Int, Int> {
 }
 
 /**
+ * v1.0.24 — درز نقي لكشف التوقف: نافذة كاملة مرّت (60 ث)
+ * وأقل من 1 ك.ب وصل فيها → توقف يستحق الإجهاض
+ * والاستئناف لاحقاً؛ وإلا تابع.
+ */
+fun isDownloadStalled(
+    nowMs: Long,
+    lastCheckMs: Long,
+    bytesSinceCheck: Long,
+    windowMs: Long = DownloadWorker.STALL_CHECK_WINDOW_MS,
+    minBytes: Long = DownloadWorker.STALL_MIN_BYTES
+): Boolean = nowMs - lastCheckMs >= windowMs && bytesSinceCheck < minBytes
+
+/**
  * البند 203 (v1.0.13) — درز نقي: تنظيف اسم ملف التنزيل.
  * الأحرف غير المسموح بها تُستبدَل بـ `_` كما كان؛ أما الاسم
  * الفارغ بعد التنظيف فامتداده من نوع الوسائط: صوت →
@@ -146,6 +159,18 @@ class DownloadWorker(
         const val EXTRA_OPEN_DOWNLOADS = "extra_open_downloads"
         const val PREFS_DOWNLOADS = "media_player_downloads_prefs"
         const val PAUSED_FLAG_PREFIX = "paused_"
+
+        /**
+         * v1.0.24 (خطة §8 خطوة 8) — كشف التوقف (stall):
+         * اتصال يتقاطر بايتاً كل 29 ثانية لا يُوقِفه مهلة
+         * القراءة (30 ثانية لكل قراءة) أبداً فيبقى التنزيل
+         * عالقاً في DOWNLOADING إلى الأبد. كل 60 ثانية بلا
+         * 1 ك.ب على الأقل → توقف: يُرمى ويُحفَظ الجزئي
+         * ويُستأنَف لاحقاً. النافذة والحدّ ثابتان هنا
+         * ليُختبرا باختبار وحدة دون عامل.
+         */
+        const val STALL_CHECK_WINDOW_MS: Long = 60_000L
+        const val STALL_MIN_BYTES: Long = 1024L
     }
 
     init {
@@ -232,7 +257,15 @@ class DownloadWorker(
                 // البند 86: الخطأ أثناء التحميل يُبقي الملف الجزئي —
                 // الاستئناف لاحقاً يكمل من `existingBytes`؛ ورسالة
                 // الخطأ تبقى رسالة الاستثناء نفسه.
-                val msg = e.localizedMessage ?: "تعذر تحميل الملف"
+                // v1.0.24 (خطوة 8): مهلة الاتصال/التوقف (SocketTimeout)
+                // رسالتها الخام («timeout») لا تُقال للمستخدم —
+                // تُستبدَل برسالة الاستئناف نفسها، والجزئي محفوظ
+                // كما في كل مسار خطأ هنا.
+                val msg = if (e is java.net.SocketTimeoutException) {
+                    "توقف التحميل — يمكنك استئنافه"
+                } else {
+                    e.localizedMessage ?: "تعذر تحميل الملف"
+                }
                 showFailureNotification(terminalNotificationId, fileName, msg)
                 Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
             }
@@ -295,6 +328,10 @@ class DownloadWorker(
             var totalBytesRead = offsetBytes
             var lastUpdateMs = System.currentTimeMillis()
             var lastBytesSnapshot = totalBytesRead
+            // v1.0.24 (خطوة 8): نافذة كشف التوقف — آخر فحص
+            // والبايتات عنده؛ تُحدَّث كل نافذة كاملة.
+            var lastStallCheckMs = lastUpdateMs
+            var lastStallBytes = totalBytesRead
 
             body.byteStream().use { input ->
                 FileOutputStream(partFile, isResumed206).use { output ->
@@ -321,6 +358,17 @@ class DownloadWorker(
 
                         val now = System.currentTimeMillis()
                         val elapsed = now - lastUpdateMs
+                        // v1.0.24 (خطوة 8): كشف التوقف — نافذة
+                        // كاملة (60 ث) بأقل من 1 ك.ب → إجهاض
+                        // برسالة قابلة للاستئناف، والجزئي يُحفَظ.
+                        if (isDownloadStalled(now, lastStallCheckMs, totalBytesRead - lastStallBytes)) {
+                            output.flush()
+                            throw java.net.SocketTimeoutException("توقف التحميل — يمكنك استئنافه")
+                        }
+                        if (now - lastStallCheckMs >= DownloadWorker.STALL_CHECK_WINDOW_MS) {
+                            lastStallCheckMs = now
+                            lastStallBytes = totalBytesRead
+                        }
                         if (elapsed >= 400L) {
                             val deltaBytes = totalBytesRead - lastBytesSnapshot
                             val speedBps = if (elapsed > 0) (deltaBytes * 1000L) / elapsed else 0L

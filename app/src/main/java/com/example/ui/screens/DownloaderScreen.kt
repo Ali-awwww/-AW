@@ -131,6 +131,28 @@ fun DownloaderScreen(
             viewModel.clearDownloadDeleteNotice()
         }
     }
+    // v1.0.24 (خطة §8 خطوة 7): فحص الحافظة عند دخول مركز
+    // التحميل مرة واحدة — رابط منصة مدعومة منسوخ يُلصَق
+    // ويُفحَص تلقائياً (كما يراقب SnapTube الحافظة).
+    LaunchedEffect(Unit) {
+        viewModel.checkClipboardForShareableLink()
+    }
+    // v1.0.24 (خطة §8 خطوة 9): رابط المتصفح الداخلي
+    // المفتوح حالياً؛ null = المركز نفسه.
+    var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
+    inAppBrowserUrl?.let { browserUrl ->
+        InAppBrowserScreen(
+            url = browserUrl,
+            onClose = { inAppBrowserUrl = null },
+            onVideoLinkFound = { videoUrl ->
+                inAppBrowserUrl = null
+                viewModel.setDownloadUrl(videoUrl)
+            },
+            onCookiesChanged = { viewModel.setInAppBrowserCookies(it) },
+            modifier = modifier.fillMaxSize()
+        )
+        return
+    }
     val clipboardManager = LocalClipboardManager.current
 
     // البند 130: تنزيل بانتظار تأكيد الحذف (حوار التأكيد أدناه).
@@ -364,6 +386,25 @@ fun DownloaderScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
                             }
+                            // v1.0.24 (خطة §8 خطوة 9): فتح في
+                            // متصفح التطبيق الداخلي — يعرض
+                            // الصفحة داخل التطبيق ويكتشف روابط
+                            // الفيديو فيها؛ وكوكيز جلسته (إن
+                            // سجّل المستخدم دخوله بنفسه) تُرفَق
+                            // باستخراج فيسبوك فتُفتَح روابط
+                            // عامة كانت تردّ بجدار تسجيل.
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { inAppBrowserUrl = info.resolvedUrl ?: info.url },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_in_app_browser_button")
+                            ) {
+                                Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("فتح في متصفح التطبيق", style = MaterialTheme.typography.labelLarge)
+                            }
                             // v1.0.22 (الشريحة B، حكم 11): إعادة
                             // فحص الرابط — لـ V-1 وF-5 وF-6 فقط
                             // (showRecheck)؛ وسائر الرفض بلا زر.
@@ -531,7 +572,13 @@ fun DownloaderScreen(
                                                 knownTotalBytes = chosen.sizeBytes,
                                                 // v1.0.23 (580): أصل فيسبوك
                                                 // يُحفَظ في العنصر للاستئناف.
-                                                originUrl = info.originUrl
+                                                originUrl = info.originUrl,
+                                                // v1.0.24 (خطة §8 خطوة 5):
+                                                // خيار DASH بصوت منفصل —
+                                                // يُدمَج بعد الاكتمال.
+                                                audioUrl = chosen.audioUrl,
+                                                needsAudioMux = chosen.needsAudioMux,
+                                                expiresAtMs = chosen.expiresAtMs
                                             )
                                         } else {
                                             viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl)

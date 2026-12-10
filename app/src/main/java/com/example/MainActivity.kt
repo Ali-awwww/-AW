@@ -325,6 +325,25 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
+        // v1.0.24 (خطة §8 خطوة 7) — مشاركة رابط إلى التطبيق
+        // (`ACTION_SEND` من فيسبوك/إنستغرام/تيك توك/المتصفح،
+        // كما في SnapTube): يُستخرَج أول رابط http(s) من
+        // النص المشارَك، ويُفتَح تبويب التنزيلات ويُلصَق
+        // الرابط ويُفحَص تلقائياً. نص بلا رابط يُتجاهَل
+        // بصمت. `singleTop` + `onNewIntent` يغطيان
+        // المشاركة والتطبيق مفتوح أيضاً.
+        if (intent.action == Intent.ACTION_SEND &&
+            intent.type?.startsWith("text/") == true
+        ) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val sharedUrl = sharedText?.let { com.example.media.extractFirstHttpUrl(it) }
+            if (sharedUrl != null) {
+                viewModel.setTab(AppTab.DOWNLOADER)
+                viewModel.setDownloadUrl(sharedUrl)
+            }
+            intent.action = null
+            intent.removeExtra(Intent.EXTRA_TEXT)
+        }
         if (intent.getBooleanExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, false)) {
             // v1.0.12 (180): إشعار اكتمال التحميل كان يعد
             // بالتشغيل («اضغط للتشغيل») ثم يفتح تبويب التنزيلات

@@ -93,7 +93,7 @@ class LibraryMigrationV4RobolectricTest {
         helper.close()
 
         val db = Room.databaseBuilder(app, AWLibraryDatabase::class.java, DB_NAME)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
         val storage = LibraryPersistence(app, db)
         try {
@@ -113,6 +113,10 @@ class LibraryMigrationV4RobolectricTest {
             assertEquals(DownloadStatus.PAUSED, old.status)
             assertEquals(MediaType.VIDEO, old.mediaType)
             assertEquals("", old.originUrl)
+            // v1.0.24 — عمودا v5 الجديدان بقيمهما الافتراضية
+            // للصفوف القديمة (بلا صوت منفصل، بلا انتهاء معروف).
+            assertEquals("", old.audioUrl)
+            assertEquals(0L, old.expiresAtMs)
             // صف الوسائط v3 بقي كما هو.
             val audios = storage.loadAudios()
             assertEquals(listOf("Song One"), audios.map { it.title })
@@ -121,10 +125,17 @@ class LibraryMigrationV4RobolectricTest {
             assertEquals(2, audios.first().discNumber)
 
             // وكتابة جديدة بالأصل تعود به (ذهاب وإياب).
-            val stamped = old.copy(originUrl = "https://www.facebook.com/watch/?v=123")
+            val stamped = old.copy(
+                originUrl = "https://www.facebook.com/watch/?v=123",
+                // v1.0.24 — وعمودا v5 الجديدان يعودان بهما أيضاً.
+                audioUrl = "https://scontent.xx.fbcdn.net/a/audio.mp4",
+                expiresAtMs = 1767510580000L
+            )
             storage.saveDownloads(listOf(stamped))
             val reloaded = storage.loadDownloads().first()
             assertEquals("https://www.facebook.com/watch/?v=123", reloaded.originUrl)
+            assertEquals("https://scontent.xx.fbcdn.net/a/audio.mp4", reloaded.audioUrl)
+            assertEquals(1767510580000L, reloaded.expiresAtMs)
             assertEquals("dl1", reloaded.id)
             assertEquals(1000L, reloaded.bytesDownloaded)
         } finally {
