@@ -258,7 +258,9 @@ fun CategoryFilterRow(
                 onClick = { onCategorySelected(category) },
                 label = {
                     Text(
-                        text = category,
+                        // «All» قيمة داخلية (حارس فلتر «عرض الكل» في
+                        // MediaPlayerViewModel)؛ العرض عربي فقط.
+                        text = if (category == "All") "الكل" else category,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     )
@@ -385,7 +387,7 @@ fun AddStreamDialog(
                         selected = selectedType == MediaType.VIDEO,
                         onClick = { selectedType = MediaType.VIDEO },
                         leadingIcon = { Icon(Icons.Default.Videocam, null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("فيديو (Video)") },
+                        label = { Text("فيديو") },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     )
@@ -393,7 +395,7 @@ fun AddStreamDialog(
                         selected = selectedType == MediaType.AUDIO,
                         onClick = { selectedType = MediaType.AUDIO },
                         leadingIcon = { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("صوت (Audio)") },
+                        label = { Text("صوت") },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     )
@@ -510,11 +512,6 @@ fun SleepTimerDialog(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "إيقاف الصوت تلقائياً بعد فترة محددة",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -539,7 +536,7 @@ fun SleepTimerDialog(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "نشط: يتوقف عند نهاية المقطع الحالي",
+                                    text = "يتوقف عند نهاية المقطع الحالي",
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.titleSmall
                                 )
@@ -655,11 +652,6 @@ fun SleepTimerDialog(
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.titleSmall
                         )
-                        Text(
-                            text = "إيقاف التشغيل تلقائياً بمجرد انتهاء المقطع",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
                     }
                 }
             }
@@ -753,7 +745,7 @@ fun SleepTimerDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "تفعيل (${customMinutes.toInt()} دقيقة)",
+                            text = "تفعيل",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

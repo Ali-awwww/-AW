@@ -467,7 +467,7 @@ fun MusicScreen(
                             ) {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("إضافة رابط صوت", style = MaterialTheme.typography.labelLarge)
+                                Text("إضافة رابط", style = MaterialTheme.typography.labelLarge)
                             }
                         }
 

@@ -123,11 +123,6 @@ fun EqualizerDialog(
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = if (eqState.isEnabled) "مفعل ومضبوط" else "معطل (صوت مباشر)",
-                            color = if (eqState.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium
-                        )
                     }
                 }
 
@@ -173,33 +168,6 @@ fun EqualizerDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelLarge
                     )
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { viewModel.selectEqualizerPreset("flat") }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "إعادة ضبط",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
 
                 LazyRow(
@@ -285,7 +253,7 @@ fun EqualizerDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "تضخيم الباس (Bass Boost)",
+                                text = "تضخيم الباس",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleSmall
                             )
@@ -327,7 +295,7 @@ fun EqualizerDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "مضخم الصوت الإضافي (Preamp Gain)",
+                            text = "مضخم الصوت الإضافي",
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.titleSmall
                         )
@@ -362,7 +330,7 @@ fun EqualizerDialog(
                     .fillMaxWidth()
                     .testTag("equalizer_done_button")
             ) {
-                Text("تم وحفظ الإعدادات", style = MaterialTheme.typography.labelLarge)
+                Text("تم", style = MaterialTheme.typography.labelLarge)
             }
         }
     }

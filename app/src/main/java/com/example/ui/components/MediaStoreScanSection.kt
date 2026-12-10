@@ -158,11 +158,6 @@ fun MediaStoreScanSection(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = "ابحث عن الصوت والفيديو في جهازك وأضفها للمكتبة",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -240,8 +235,7 @@ fun MediaStoreScanSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "لم يُمسح $deniedKinds — الإذن غير ممنوح؛ " +
-                                    "امنح الإذن ثم امسح مجدداً.",
+                                text = "لم يُمسح $deniedKinds — الإذن غير ممنوح.",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f)
@@ -273,8 +267,7 @@ fun MediaStoreScanSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "يلزم إذن الوصول إلى ملفات الوسائط لمسح الجهاز — " +
-                                "بدونه لا يرى التطبيق أي ملف.",
+                            text = "يلزم إذن الوصول إلى ملفات الوسائط لمسح الجهاز.",
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
@@ -317,10 +310,7 @@ fun MediaStoreScanSection(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "ملاحظة: المسح يعرض ما فهرسه النظام فقط — ملفات مجلدات ‎.nomedia‎ " +
-                    "أو صيغ لا يتعرّف عليها النظام قد لا تظهر؛ والمسح يضيف من الصوت " +
-                    "الموسيقى فقط — نغمات الرنين والمنبّهات والتسجيلات لا تُضاف، " +
-                    "استخدم «استيراد من الهاتف» لتلك الملفات؛ وإن أعاد النظام " +
-                    "فهرسة الوسائط فقد يتكرر ملف ممسوح سابقاً بمعرّف جديد.",
+                    "أو صيغ لا يتعرّف عليها النظام قد لا تظهر؛ استخدم «استيراد من الهاتف» لتلك الملفات.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall
             )

@@ -288,7 +288,7 @@ fun DownloaderScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "جاري فحص ترويسات الرابط...",
+                        text = "جاري فحص الرابط...",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -334,12 +334,13 @@ fun DownloaderScreen(
                             // النص العام الواحد («لا يمكن تنزيلها»)
                             // — يقول ما يفعله التطبيق في هذه النسخة
                             // ولماذا، لا ما «لا يمكن» عموماً.
-                            Text(
-                                text = info.refusalReason
-                                    ?: "هذا رابط صفحة فيديو على منصة خارجية، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            if (info.refusalReason != null) {
+                                Text(
+                                    text = info.refusalReason,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                             // v1.0.21 (الشريحة 5): الرابط النهائي
                             // بعد حلّ إعادة التوجيه — تسمية عربية
                             // RTL في سطر، والرابط نفسه LTR في سطر
@@ -436,12 +437,11 @@ fun DownloaderScreen(
                             Text(
                                 // v1.0.14 (203 — بقية): الاسم المخترَع
                                 // لا يُعرَض ملفَّقاً في البطاقة — بل
-                                // «اسم الملف غير معروف — سيُسمّى عند
-                                // اختيار النوع» حتى يختار المستخدم
+                                // «اسم الملف غير معروف» حتى يختار المستخدم
                                 // «فيديو» أو «صوت» فيُسمّى صحيحاً
                                 // بالآلية القائمة (retypeInventedFallbackName).
                                 text = if (isInventedFallbackName(info.suggestedFileName)) {
-                                    "اسم الملف غير معروف — سيُسمّى عند اختيار النوع"
+                                    "اسم الملف غير معروف"
                                 } else {
                                     info.suggestedFileName
                                 },
@@ -672,7 +672,7 @@ fun DownloaderScreen(
                     ) {
                         Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("تحميل موسيقى", style = MaterialTheme.typography.labelLarge)
+                        Text("تحميل صوت", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -757,7 +757,7 @@ fun DownloaderScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "الصق رابط ملف mp4 أو mp3 وسيبدأ التحميل مع إشعار حي",
+                                text = "ستظهر تحميلاتك هنا",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center
@@ -1034,7 +1034,7 @@ fun DownloadCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val statusText = when (download.status) {
-                    DownloadStatus.QUEUED -> "في الانتظار..."
+                    DownloadStatus.QUEUED -> if (isWaitingForNetwork) "بانتظار الاتصال بالإنترنت" else "في الانتظار..."
                     DownloadStatus.DOWNLOADING -> {
                         val sizePart = if (download.totalBytes > 0) {
                             "${formatSize(download.bytesDownloaded)} / ${formatSize(download.totalBytes)}"
@@ -1045,7 +1045,7 @@ fun DownloadCard(
                         "جاري التحميل • $sizePart$speedPart"
                     }
                     DownloadStatus.PAUSED -> "متوقف مؤقتاً (${formatSize(download.bytesDownloaded)})"
-                    DownloadStatus.COMPLETED -> "تم الحفظ في التنزيلات والمكتبة (${formatSize(download.bytesDownloaded)})"
+                    DownloadStatus.COMPLETED -> "تم الحفظ (${formatSize(download.bytesDownloaded)})"
                     DownloadStatus.FAILED -> download.errorMessage ?: "فشل التحميل"
                 }
 

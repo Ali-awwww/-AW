@@ -659,7 +659,7 @@ fun VideoPlayerScreen(
                                     playerView = playerViewRef,
                                     onResult = { saved ->
                                         doubleTapFeedback = if (saved) {
-                                            "تم حفظ لقطة الشاشة ✓"
+                                            "تم حفظ لقطة الشاشة"
                                         } else {
                                             "تعذر التقاط الشاشة"
                                         }
@@ -865,7 +865,7 @@ fun VideoPlayerScreen(
                             modifier = Modifier.testTag("video_ab_point_a")
                         ) {
                             Text(
-                                text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "تحديد A",
+                                text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
                                 color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
                                 style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -891,7 +891,7 @@ fun VideoPlayerScreen(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = if (abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "تحديد B",
+                                    text = if (abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "نقطة B",
                                     color = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
                                     style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 )
@@ -912,7 +912,7 @@ fun VideoPlayerScreen(
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "إلغاء التكرار", tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(13.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text("مسح", color = MaterialTheme.colorScheme.onTertiaryContainer, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Text("إلغاء التكرار", color = MaterialTheme.colorScheme.onTertiaryContainer, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

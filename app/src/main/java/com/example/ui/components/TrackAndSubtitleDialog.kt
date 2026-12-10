@@ -156,7 +156,7 @@ fun TrackAndSubtitleDialog(
             )
             val noneSelected = subtitleTracks.none { it.isSelected }
             TrackChoiceItem(
-                label = "بدون ترجمة (إيقاف)",
+                label = "بدون ترجمة",
                 selected = noneSelected,
                 accentColor = MaterialTheme.colorScheme.primary,
                 onClick = {

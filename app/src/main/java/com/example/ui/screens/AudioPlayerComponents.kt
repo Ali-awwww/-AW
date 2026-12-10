@@ -373,7 +373,7 @@ fun FullScreenAudioPlayer(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = currentItem?.category ?: "مشغل الوسائط",
+                            text = currentItem?.category ?: "",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -559,7 +559,7 @@ fun FullScreenAudioPlayer(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentItem?.title ?: "لا يوجد مقطع قيد التشغيل",
+                            text = currentItem?.title ?: "",
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.headlineSmall,
                             maxLines = 1,
