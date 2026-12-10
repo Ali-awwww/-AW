@@ -20,14 +20,14 @@ object DefaultEqualizerData {
     }
 
     val presets = listOf(
-        EqualizerPreset("flat", "Flat (متوازن)", listOf(0, 0, 0, 0, 0)),
-        EqualizerPreset("bass_boost", "Bass Boost (تضخيم الباس)", listOf(7, 5, 1, 0, 0)),
-        EqualizerPreset("electronic", "Electronic (إلكتروني)", listOf(5, 3, 0, 3, 5)),
-        EqualizerPreset("vocal", "Vocal (صوت غنائي)", listOf(-2, 1, 5, 2, -1)),
-        EqualizerPreset("rock", "Rock (روك ونبض)", listOf(4, 2, -1, 3, 5)),
-        EqualizerPreset("pop", "Pop (بوب وإيقاع)", listOf(-1, 2, 4, 2, -1)),
-        EqualizerPreset("treble", "Treble Boost (تضخيم التريبل)", listOf(-3, -1, 1, 4, 7)),
-        EqualizerPreset("custom", "Custom (مخصص)", listOf(0, 0, 0, 0, 0))
+        EqualizerPreset("flat", "متوازن", listOf(0, 0, 0, 0, 0)),
+        EqualizerPreset("bass_boost", "تضخيم الباس", listOf(7, 5, 1, 0, 0)),
+        EqualizerPreset("electronic", "إلكتروني", listOf(5, 3, 0, 3, 5)),
+        EqualizerPreset("vocal", "صوت غنائي", listOf(-2, 1, 5, 2, -1)),
+        EqualizerPreset("rock", "روك ونبض", listOf(4, 2, -1, 3, 5)),
+        EqualizerPreset("pop", "بوب وإيقاع", listOf(-1, 2, 4, 2, -1)),
+        EqualizerPreset("treble", "تضخيم التريبل", listOf(-3, -1, 1, 4, 7)),
+        EqualizerPreset("custom", "مخصص", listOf(0, 0, 0, 0, 0))
     )
 }
 

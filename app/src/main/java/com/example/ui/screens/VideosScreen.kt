@@ -222,7 +222,7 @@ fun VideosScreen(
                                 // لفيديوهات القائمة المعروضة. v1.0.16 (245):
                                 // مدة مجهولة (صفر) تعني نص العدد وحده.
                                 text = formatCountWithDurationSuffix(
-                                    "${videos.size} فيديو متاح",
+                                    "${videos.size} فيديو",
                                     videos.sumOf { it.durationMs }
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
@@ -242,7 +242,7 @@ fun VideosScreen(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("رابط بث", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Text("إضافة رابط", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
 
                     FilledTonalIconButton(
@@ -395,7 +395,7 @@ fun VideosScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "اضغط على زر الإضافة بالأسفل لاختيار فيديو من الهاتف أو أضف رابط بث",
+                                    text = "استورد ملفاتك من الهاتف أو أضف رابط بث",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -456,7 +456,7 @@ fun VideosScreen(
             shape = RoundedCornerShape(18.dp),
             elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
             icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-            text = { Text("من الهاتف", style = MaterialTheme.typography.labelLarge) },
+            text = { Text("استيراد من الهاتف", style = MaterialTheme.typography.labelLarge) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 16.dp)
@@ -487,7 +487,7 @@ fun RecentPlaybackStrip(
     if (showClearConfirm) {
         ConfirmActionDialog(
             title = "مسح السجل؟",
-            text = "سيُمسح سجل $clearTypeLabel فقط — ويبقى سجل $otherTypeLabel كما هو — مع كل نقاط الاستئناف السريع فيه، ولا يمكن التراجع. نقاط استئناف قوائم التشغيل نفسها لا تُمسح.",
+            text = "سيُمسح سجل $clearTypeLabel فقط مع نقاط الاستئناف فيه، ولا يمكن التراجع. سجل $otherTypeLabel وقوائم التشغيل لا تُمسّ.",
             confirmLabel = "مسح",
             onConfirm = {
                 onClear()
@@ -507,7 +507,7 @@ fun RecentPlaybackStrip(
                 Icon(Icons.Default.History, contentDescription = null, tint = accentColor, modifier = Modifier.size(17.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "متابعة التشغيل الأخيرة",
+                    text = "متابعة التشغيل",
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall
                 )

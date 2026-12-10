@@ -634,7 +634,7 @@ fun MainAppContent(
                                         icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "Videos") },
                                         label = {
                                             Text(
-                                                text = "فيديوهات",
+                                                text = "الفيديوهات",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium
                                             )
@@ -697,7 +697,7 @@ fun MainAppContent(
                                         icon = { Icon(Icons.Default.CloudDownload, contentDescription = "Downloader") },
                                         label = {
                                             Text(
-                                                text = "تحميل",
+                                                text = "مركز التحميل",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = if (currentTab == AppTab.DOWNLOADER) FontWeight.Bold else FontWeight.Medium
                                             )
@@ -757,7 +757,7 @@ fun MainAppContent(
                                     selected = currentTab == AppTab.VIDEOS,
                                     onClick = { viewModel.setTab(AppTab.VIDEOS) },
                                     icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "Videos") },
-                                    label = { Text("فيديوهات", style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text("الفيديوهات", style = MaterialTheme.typography.labelSmall) },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -802,7 +802,7 @@ fun MainAppContent(
                                     selected = currentTab == AppTab.DOWNLOADER,
                                     onClick = { viewModel.setTab(AppTab.DOWNLOADER) },
                                     icon = { Icon(Icons.Default.CloudDownload, contentDescription = "Downloader") },
-                                    label = { Text("تحميل", style = MaterialTheme.typography.labelSmall) },
+                                    label = { Text("مركز التحميل", style = MaterialTheme.typography.labelSmall) },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,

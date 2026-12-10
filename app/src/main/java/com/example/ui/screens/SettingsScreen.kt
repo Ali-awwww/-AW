@@ -122,7 +122,7 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "أغلفة المقاطع ومصغّرات الفيديو محفوظة في ذاكرة مؤقتة داخل التطبيق. إن ظهر غلاف قديم بعد إعادة وسم ملف، أو بقي مقطع بلا غلاف بعد المسح، فالإجراءان أدناه يصلحان ذلك دون مسح أي بيانات أخرى.",
+                    text = "الأغلفة ومصغّرات الفيديو محفوظة مؤقتاً داخل التطبيق.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(modifier = Modifier.height(12.dp))
@@ -173,7 +173,7 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                 if (clearedCount != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "تم مسح $clearedCount ملف غلاف — ستُعاد مصغّرات الفيديو عند العرض، وأغلفة الصوت عبر «جلب الأغلفة المفقودة».",
+                        text = "تم مسح $clearedCount ملف غلاف.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -276,7 +276,7 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                             TextButton(
                                 onClick = {
                                     viewModel.removeExclusion(entry)
-                                    Toast.makeText(context, "تم رفع الاستبعاد — أعد المسح ليعيد العنصر", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "تم رفع الاستبعاد", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.testTag("remove_exclusion_button")
                             ) {

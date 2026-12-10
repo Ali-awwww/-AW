@@ -109,7 +109,7 @@ fun QueueSheetDialog(
         // v1.0.17 (O7): عنوان الحوار عاد `titleMedium` كما
         // كان قبل الهجرة (الحوار المشترك افتراضيه `titleLarge`).
         ConfirmActionDialog(
-            title = "حفظ الطابور كقائمة تشغيل",
+            title = "حفظ كقائمة",
             confirmLabel = "حفظ",
             onConfirm = {
                 if (playlistName.isNotBlank()) {
@@ -182,7 +182,7 @@ fun QueueSheetDialog(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = if (isShuffle) "الترتيب المعروض هو ترتيب التشغيل الفعلي (مخلوط)" else "إعادة الترتيب أو التشغيل الفوري",
+                        text = if (isShuffle) "الترتيب المعروض هو ترتيب التشغيل الفعلي" else "إعادة الترتيب أو التشغيل الفوري",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )

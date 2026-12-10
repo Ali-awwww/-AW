@@ -236,7 +236,7 @@ fun PlaylistsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${playlists.size} قائمة محفوظة",
+                                    text = "${playlists.size} قائمة",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -399,7 +399,7 @@ fun PlaylistCardItem(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = playlist.description.ifBlank { "${playlist.items.size} عناصر" },
+                        text = playlist.description.ifBlank { "${playlist.items.size} مقاطع" },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
@@ -648,7 +648,7 @@ fun PlaylistDetailView(
                         Text(
                             // v1.0.13 (152): العدد + المدة الإجمالية
                             // لمقاطع القائمة في رأس التفاصيل.
-                            text = "${playlist.items.size} مقاطع مسجلة${formatTotalDurationSuffix(playlist.items.sumOf { it.durationMs })}",
+                            text = "${playlist.items.size} مقاطع${formatTotalDurationSuffix(playlist.items.sumOf { it.durationMs })}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -721,16 +721,6 @@ fun PlaylistDetailView(
                                         Text("استئناف", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
 
-                                    OutlinedButton(
-                                        onClick = onPlayFromStart,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("من البداية", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                    }
-
                                     FilledTonalIconButton(onClick = onShufflePlay) {
                                         Icon(Icons.Default.Shuffle, contentDescription = "تشغيل عشوائي")
                                     }
@@ -757,7 +747,7 @@ fun PlaylistDetailView(
                             ) {
                                 Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("عشوائي", style = MaterialTheme.typography.labelMedium)
+                                Text("تشغيل عشوائي", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -786,23 +776,10 @@ fun PlaylistDetailView(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "القائمة فارغة حالياً. أضف مقاطع من المكتبة!",
+                            text = "القائمة فارغة حالياً",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Button(
-                            onClick = { showAddFromLibraryDialog = true },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.tertiary,
-                                contentColor = MaterialTheme.colorScheme.onTertiary
-                            ),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(Icons.Default.LibraryAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("إضافة مقاطع الآن", fontWeight = FontWeight.Bold)
-                        }
                     }
                 }
             }
@@ -840,13 +817,6 @@ fun PlaylistDetailView(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "آخر نقطة توقف (${MediaTimeFormatter.formatMs(cp.positionMs)})",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -905,7 +875,7 @@ fun PlaylistDetailView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${if (item.mediaType == MediaType.VIDEO) "فيديو" else "صوت"} • ${item.artistOrDesc}",
+                                text = "${item.artistOrDesc}",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
@@ -914,7 +884,7 @@ fun PlaylistDetailView(
                         }
 
                         IconButton(onClick = { onAddToQueueNext(item) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "تشغيل تالٍ", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "تشغيل تالياً", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         }
 
                         IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(36.dp)) {
@@ -972,7 +942,6 @@ private fun AddFromLibrarySheet(
                 .navigationBarsPadding()
         ) {
             Text("إضافة مقاطع من المكتبة", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-            Text("اختر المقاطع لإضافتها إلى القائمة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(12.dp))
 
             if (availableItems.isEmpty()) {
@@ -1040,11 +1009,6 @@ private fun AddFromLibrarySheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = if (item.mediaType == MediaType.VIDEO) "فيديو" else "صوت",
-                                        color = if (item.mediaType == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
                                 }
                             }
                         }
@@ -1096,7 +1060,7 @@ fun CreatePlaylistDialog(
     // تنشئ النقرة المزدوجة قائمتين بالاسم نفسه. فحص الاسم
     // الفارغ يسبق الحارس (`isConfirmEnabled`).
     ConfirmActionDialog(
-        title = "إنشاء قائمة تشغيل جديدة",
+        title = "قائمة تشغيل جديدة",
         confirmLabel = "إنشاء",
         onConfirm = {
             if (name.isNotBlank()) {
