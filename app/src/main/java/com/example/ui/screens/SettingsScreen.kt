@@ -241,7 +241,7 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                     text = "المجلدات والمقاطع هنا لا تدخل المكتبة في المسح أو الدمج — وتبقى قوائم التشغيل والسجل كما هي، ولا يُحذف أي ملف. رفع الاستبعاد يعيد العنصر في المسح التالي.",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Button(
+                OutlinedButton(
                     onClick = { folderPickerLauncher.launch(null) },
                     modifier = Modifier
                         .fillMaxWidth()

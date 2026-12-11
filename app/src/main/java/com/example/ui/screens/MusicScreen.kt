@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -199,6 +200,11 @@ fun MusicScreen(
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
     val sleepSeconds by viewModel.sleepTimerSeconds.collectAsState()
     val isFadeOut by viewModel.isFadeOutEnabled.collectAsState()
+    val equalizerState by viewModel.equalizerState.collectAsState()
+    // المعادل يتلوّن فقط حين يؤثر فعلاً في الصوت (مفعّل وبضبط غير مسطّح).
+    val isEqualizerActive = equalizerState.isEnabled &&
+        (equalizerState.currentPresetId != "flat" || equalizerState.bassBoostStrength > 0 ||
+            equalizerState.preampGainPercent > 0)
 
     val recentAudios = remember(history) {
         history.filter { it.item.mediaType == MediaType.AUDIO }
@@ -337,6 +343,7 @@ fun MusicScreen(
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
+                modifier = Modifier.heightIn(min = 76.dp),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -384,12 +391,12 @@ fun MusicScreen(
                         onClick = onOpenBackgroundShield,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.primaryContainer
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             } else {
                                 MaterialTheme.colorScheme.tertiaryContainer
                             },
                             contentColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onTertiaryContainer
                             }
@@ -421,7 +428,7 @@ fun MusicScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Bedtime,
-                            contentDescription = "Sleep Timer",
+                            contentDescription = "مؤقت النوم",
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -429,8 +436,16 @@ fun MusicScreen(
                     FilledTonalIconButton(
                         onClick = { showEqualizerDialog = true },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            containerColor = if (isEqualizerActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (isEqualizerActive) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         ),
                         modifier = Modifier
                             .padding(end = 8.dp)
@@ -438,7 +453,7 @@ fun MusicScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.GraphicEq,
-                            contentDescription = "Equalizer",
+                            contentDescription = "معادل الصوت",
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -456,26 +471,8 @@ fun MusicScreen(
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = { showAddDialog = true },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("add_audio_stream_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("إضافة رابط", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-
-                                                // مسح الجهاز عبر MediaStore (البند 89).
-                                                                        MediaStoreScanSection(viewModel = viewModel)
-
+                        // ترتيب التركيز: العرض والبحث والفرز والمتابعة أولاً،
+                        // وإضافة رابط ومسح الجهاز (أداتان ثانويتان) أخيراً.
                         // v1.0.20 (557): مبدّل طرق العرض — أغانٍ /
                         // ألبومات / فنانون — فوق البحث والفرز.
                         MusicLibraryViewSwitch(
@@ -498,7 +495,7 @@ fun MusicScreen(
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(onClick = { viewModel.setAudioSearchQuery("") }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             },
@@ -517,15 +514,28 @@ fun MusicScreen(
                                 .testTag("search_audio_input")
                         )
 
-                        // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
-                        // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
-                        // v1.0.20 (557): الفرز للقائمة المسطحة وحدها
-                        // — داخل الألبوم الترتيب برقم المقطع دائماً،
-                        // فالقائمة تُخفى في عرضي الألبومات والفنانين.
-                        if (musicView == MusicLibraryView.SONGS) {
-                            LibrarySortMenu(
-                                currentSort = audioSort,
-                                onSortSelected = { viewModel.setAudioSort(it) }
+                        // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
+                            // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
+                            // v1.0.20 (557): الفرز للقائمة المسطحة وحدها
+                            // — داخل الألبوم الترتيب برقم المقطع دائماً،
+                            // فالقائمة تُخفى في عرضي الألبومات والفنانين.
+                            if (musicView == MusicLibraryView.SONGS) {
+                                LibrarySortMenu(
+                                    currentSort = audioSort,
+                                    onSortSelected = { viewModel.setAudioSort(it) }
+                                )
+                            }
+                            CategoryFilterRow(
+                                categories = categories,
+                                selectedCategory = selectedCategory,
+                                onCategorySelected = { viewModel.setAudioCategory(it) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
@@ -540,11 +550,25 @@ fun MusicScreen(
                             )
                         }
 
-                        CategoryFilterRow(
-                            categories = categories,
-                            selectedCategory = selectedCategory,
-                            onCategorySelected = { viewModel.setAudioCategory(it) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { showAddDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_audio_stream_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إضافة رابط", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+
+                        // مسح الجهاز عبر MediaStore (البند 89).
+                        MediaStoreScanSection(viewModel = viewModel)
 
                         Spacer(modifier = Modifier.height(2.dp))
                     }
@@ -854,7 +878,7 @@ fun AudioTrackRowItem(
             ) {
                 Icon(
                     imageVector = if (audio.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Favorite",
+                    contentDescription = "المفضلة",
                     tint = if (audio.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )

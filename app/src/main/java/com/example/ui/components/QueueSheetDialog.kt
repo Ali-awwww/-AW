@@ -338,7 +338,7 @@ fun QueueSheetDialog(
                                         onClick = { PlaybackManager.moveQueueItem(index, index - 1) },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = "نقل لأعلى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 if (index < queue.lastIndex) {
@@ -346,7 +346,7 @@ fun QueueSheetDialog(
                                         onClick = { PlaybackManager.moveQueueItem(index, index + 1) },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "نقل لأسفل", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 if (queue.size > 1 && !isCurrent) {
@@ -354,7 +354,7 @@ fun QueueSheetDialog(
                                         onClick = { PlaybackManager.removeFromQueue(index) },
                                         modifier = Modifier.size(34.dp)
                                     ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "إزالة من الطابور", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }

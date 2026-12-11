@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -160,6 +161,7 @@ fun DownloaderScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
+            modifier = Modifier.heightIn(min = 76.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent,
                 titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -203,12 +205,12 @@ fun DownloaderScreen(
                     onClick = onOpenBackgroundShield,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = if (isBatteryProtected) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.surfaceContainerHigh
                         } else {
                             MaterialTheme.colorScheme.tertiaryContainer
                         },
                         contentColor = if (isBatteryProtected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.onTertiaryContainer
                         }
@@ -248,7 +250,7 @@ fun DownloaderScreen(
                 leadingIcon = {
                     if (downloadUrl.isNotEmpty()) {
                         IconButton(onClick = { viewModel.setDownloadUrl("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Default.Close, contentDescription = "مسح الرابط", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else {
                         Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -258,7 +260,7 @@ fun DownloaderScreen(
                     IconButton(onClick = {
                         clipboardManager.getText()?.let { viewModel.setDownloadUrl(it.text) }
                     }) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.ContentPaste, contentDescription = "لصق الرابط", tint = MaterialTheme.colorScheme.primary)
                     }
                 },
                 singleLine = true,
@@ -958,11 +960,11 @@ fun DownloadCard(
 
                 if (download.status == DownloadStatus.DOWNLOADING || download.status == DownloadStatus.QUEUED) {
                     IconButton(onClick = onPause, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.Pause, contentDescription = "Pause", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Pause, contentDescription = "إيقاف مؤقت", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.FAILED) {
                     IconButton(onClick = onResume, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.PlayArrow, contentDescription = "استئناف", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -975,7 +977,7 @@ fun DownloadCard(
                 }
 
                 IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
 

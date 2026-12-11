@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -189,6 +190,7 @@ fun VideosScreen(
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
+                modifier = Modifier.heightIn(min = 76.dp),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -249,12 +251,12 @@ fun VideosScreen(
                         onClick = onOpenBackgroundShield,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.primaryContainer
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             } else {
                                 MaterialTheme.colorScheme.tertiaryContainer
                             },
                             contentColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onTertiaryContainer
                             }
@@ -285,9 +287,8 @@ fun VideosScreen(
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                // مسح الجهاز عبر MediaStore (البند 89).
-                                                MediaStoreScanSection(viewModel = viewModel)
-                                                
+                        // ترتيب التركيز: البحث والفرز والمتابعة أولاً،
+                        // ومسح الجهاز (أداة ثانوية) أخيراً قبل القائمة.
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setVideoSearchQuery(it) },
@@ -307,7 +308,7 @@ fun VideosScreen(
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(onClick = { viewModel.setVideoSearchQuery("") }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                             },
@@ -326,20 +327,33 @@ fun VideosScreen(
                                 .testTag("search_videos_input")
                         )
 
-                        // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
-                        // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
-                        // v1.0.19 (528): الفيديو بلا فنان — القائمة
-                        // بلا خيار «الفنان» (الفنان حقل صوتي).
-                        LibrarySortMenu(
-                            currentSort = videoSort,
-                            onSortSelected = { viewModel.setVideoSort(it) },
-                            options = listOf(
-                                LibrarySort.DEFAULT,
-                                LibrarySort.TITLE,
-                                LibrarySort.DURATION,
-                                LibrarySort.NEWEST
+                        // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
+                            // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
+                            // v1.0.19 (528): الفيديو بلا فنان — القائمة
+                            // بلا خيار «الفنان» (الفنان حقل صوتي).
+                            LibrarySortMenu(
+                                currentSort = videoSort,
+                                onSortSelected = { viewModel.setVideoSort(it) },
+                                options = listOf(
+                                    LibrarySort.DEFAULT,
+                                    LibrarySort.TITLE,
+                                    LibrarySort.DURATION,
+                                    LibrarySort.NEWEST
+                                )
                             )
-                        )
+                            CategoryFilterRow(
+                                categories = categories,
+                                selectedCategory = selectedCategory,
+                                onCategorySelected = { viewModel.setVideoCategory(it) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
 
                         if (recentVideos.isNotEmpty()) {
                             RecentPlaybackStrip(
@@ -352,11 +366,9 @@ fun VideosScreen(
                             )
                         }
 
-                        CategoryFilterRow(
-                            categories = categories,
-                            selectedCategory = selectedCategory,
-                            onCategorySelected = { viewModel.setVideoCategory(it) }
-                        )
+                        // مسح الجهاز عبر MediaStore (البند 89).
+                        MediaStoreScanSection(viewModel = viewModel)
+
                     }
                 }
 
@@ -671,7 +683,7 @@ fun VideoCardItem(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play",
+                            contentDescription = "تشغيل",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp)
                         )
@@ -742,7 +754,7 @@ fun VideoCardItem(
                 ) {
                     Icon(
                         imageVector = if (video.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorite",
+                        contentDescription = "المفضلة",
                         tint = if (video.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
