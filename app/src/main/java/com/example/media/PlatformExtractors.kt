@@ -1,0 +1,172 @@
+package com.example.media
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+/**
+ * دعم جميع المنصات العامة (أمر علي 2026-12-12): بنية
+ * مشتركة لمستخرجات المنصات الجديدة — يوتيوب وإكس
+ * وتيليغرام وريديت وفيميو وديلي موشن وساوند كلاود
+ * وبنترست وسناب شات وثريدز — فوق فيسبوك وإنستغرام
+ * وتيك توك القائمة.
+ *
+ * القواعد الثابتة في كل مسار:
+ * - محتوى عام فقط: لا تسجيل دخول، لا كوكيز، لا بيانات
+ *   اعتماد، لا تجاوز DRM أو محتوى خاص/مدفوع.
+ * - لا `Accept-Encoding` يدوياً أبداً (درس Brotli في
+ *   v1.0.28): OkHttp يضيف gzip ويفكّه شفافاً.
+ * - ما تعذّر يُصنَّف ويُقال بصدق، لا «لم يتم العثور» عامة.
+ */
+
+/** أنواع فشل استخراج المنصات العامة (رسائلها أدناه). */
+enum class PlatformFailureKind {
+    NOT_SINGLE_VIDEO,
+    NO_VIDEO_FOUND,
+    LOGIN_WALL_OR_PRIVATE,
+    AGE_RESTRICTED,
+    PAGE_STRUCTURE_CHANGED,
+    NETWORK_FAILURE,
+    PLATFORM_BLOCKED
+}
+
+/** رسالة الفشل العربية الدقيقة باسم المنصة. */
+fun platformFailureMessage(platformName: String, kind: PlatformFailureKind): String =
+    when (kind) {
+        PlatformFailureKind.NOT_SINGLE_VIDEO ->
+            "الرابط ليس فيديو واحداً على $platformName — الصق رابط الفيديو نفسه"
+        PlatformFailureKind.NO_VIDEO_FOUND ->
+            "لم أجد فيديو في هذا الرابط على $platformName — قد يكون محذوفاً أو غير متاح"
+        PlatformFailureKind.LOGIN_WALL_OR_PRIVATE ->
+            "هذا المحتوى خاص أو يحتاج تسجيل دخول في $platformName — التطبيق لا يطلب كلمة مرورك أبداً"
+        PlatformFailureKind.AGE_RESTRICTED ->
+            "هذا الفيديو مقيّد بالعمر في $platformName ويحتاج تسجيل دخول — لا يُنزَّل هنا"
+        PlatformFailureKind.PAGE_STRUCTURE_CHANGED ->
+            "غيّر $platformName شكل صفحته — أعد فحص الرابط بعد تحديث التطبيق"
+        PlatformFailureKind.NETWORK_FAILURE ->
+            "تعذّر الاتصال بـ$platformName — تحقق من الإنترنت ثم أعد المحاولة"
+        PlatformFailureKind.PLATFORM_BLOCKED ->
+            "رفض $platformName الطلب مؤقتاً — أعد المحاولة بعد قليل أو افتح الرابط في متصفح التطبيق"
+    }
+
+/** هل يعرض فحص إعادة المحاولة بعد هذا الفشل؟ (شبكة/رفض فقط). */
+fun platformFailureShowsRecheck(kind: PlatformFailureKind): Boolean = when (kind) {
+    PlatformFailureKind.NETWORK_FAILURE,
+    PlatformFailureKind.PLATFORM_BLOCKED -> true
+    else -> false
+}
+
+/**
+ * نتيجة استخراج منصة عامة: خيارات مع العنوان واسم
+ * القناة/الحساب والغلاف (يخدمان «مجلد الشخص»)، أو
+ * فشل مصنَّف.
+ */
+sealed class PlatformMediaOutcome {
+    data class Resolved(
+        val options: List<ResolvedMediaOption>,
+        val title: String?,
+        val author: String? = null,
+        val thumbnailUrl: String? = null
+    ) : PlatformMediaOutcome()
+
+    data class Failed(val kind: PlatformFailureKind) : PlatformMediaOutcome()
+}
+
+internal const val PLATFORM_FETCH_TIMEOUT_MS: Long = 12_000
+internal const val PLATFORM_BODY_CAP_BYTES: Int = 4 * 1024 * 1024
+
+internal fun platformHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .readTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .callTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+    .followRedirects(true)
+    .build()
+
+/** نتيجة جلب خام: جسم نصي مع حالة HTTP، أو فشل شبكة. */
+internal sealed class PlatformFetch {
+    data class Body(val code: Int, val text: String) : PlatformFetch()
+    object NetworkError : PlatformFetch()
+}
+
+/**
+ * جلب GET بترويسات متصفح (بلا Accept-Encoding يدوي —
+ * درس Brotli). الترويسات الإضافية فوق الافتراضية.
+ */
+internal fun fetchPlatformPage(
+    url: String,
+    extraHeaders: Map<String, String> = emptyMap()
+): PlatformFetch {
+    return try {
+        val builder = Request.Builder().url(url)
+        for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+        for ((name, value) in extraHeaders) builder.header(name, value)
+        val response = platformHttpClient().newCall(builder.get().build()).execute()
+        try {
+            val stream = response.body?.byteStream()
+            val text = if (stream == null) "" else
+                String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
+            PlatformFetch.Body(response.code, text)
+        } finally {
+            response.close()
+        }
+    } catch (_: Exception) {
+        PlatformFetch.NetworkError
+    }
+}
+
+/** جلب POST JSON (واجهات Innertube وأمثالها) بلا Accept-Encoding يدوي. */
+internal fun postPlatformJson(
+    url: String,
+    jsonBody: String,
+    headers: Map<String, String>
+): PlatformFetch {
+    return try {
+        val builder = Request.Builder().url(url)
+            .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        for ((name, value) in headers) builder.header(name, value)
+        val response = platformHttpClient().newCall(builder.build()).execute()
+        try {
+            val stream = response.body?.byteStream()
+            val text = if (stream == null) "" else
+                String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
+            PlatformFetch.Body(response.code, text)
+        } finally {
+            response.close()
+        }
+    } catch (_: Exception) {
+        PlatformFetch.NetworkError
+    }
+}
+
+/**
+ * اسم ملف المنزّل من القناة والعنوان: «القناة - العنوان»
+ * فيجمعه فارز الأشخاص في مجلد صاحبه؛ بلا قناة العنوان
+ * وحده؛ بلا أيهما null فيبقى اسم الرابط كما كان.
+ */
+fun platformDownloadTitle(author: String?, title: String?): String? {
+    val cleanAuthor = author?.trim()?.takeIf { it.isNotBlank() }
+    val cleanTitle = title?.trim()?.takeIf { it.isNotBlank() }
+    return when {
+        cleanAuthor != null && cleanTitle != null -> "$cleanAuthor - $cleanTitle"
+        cleanTitle != null -> cleanTitle
+        else -> cleanAuthor
+    }
+}
+
+/** توزيع الاستخراج على مستخرج المنصة المسجَّلة. */
+fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome =
+    when (platform) {
+        "YouTube" -> extractYouTubeVideo(url)
+        "X / Twitter" -> extractTwitterVideo(url)
+        "Telegram" -> extractTelegramVideo(url)
+        "Reddit" -> extractRedditVideo(url)
+        "Vimeo" -> extractVimeoVideo(url)
+        "Dailymotion" -> extractDailymotionVideo(url)
+        "SoundCloud" -> extractSoundCloudAudio(url)
+        "Pinterest" -> extractPinterestVideo(url)
+        "Snapchat" -> extractSnapchatVideo(url)
+        "Threads" -> extractThreadsVideo(url)
+        else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+    }
