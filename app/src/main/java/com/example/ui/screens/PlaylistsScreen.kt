@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -397,14 +398,18 @@ fun PlaylistCardItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = playlist.description.ifBlank { "${playlist.items.size} مقاطع" },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // الوصف فقط إن وُجد — سطر العدد أدناه يقول
+                    // «N مقاطع» فلا يتكرر العدد مرتين في البطاقة.
+                    if (playlist.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = playlist.description,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         // v1.0.13 (152): العدد + المدة الإجمالية
@@ -631,7 +636,7 @@ fun PlaylistDetailView(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
+                            contentDescription = "رجوع"
                         )
                     }
 
@@ -805,6 +810,7 @@ fun PlaylistDetailView(
             }
 
             Column {
+                var menuExpanded by remember(item.id) { mutableStateOf(false) }
                 if (isCheckpointTrack) {
                     Row(
                         modifier = Modifier
@@ -883,30 +889,68 @@ fun PlaylistDetailView(
                             )
                         }
 
-                        IconButton(onClick = { onAddToQueueNext(item) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "تشغيل تالياً", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
-
-                        IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(36.dp)) {
+                        // صف هادئ: المفضلة ظاهرة، وبقية الإجراءات
+                        // (تشغيل تالياً/مشاركة/إزالة) في قائمة خيارات —
+                        // النمط نفسه في صفوف الموسيقى والفيديو.
+                        IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(40.dp)) {
                             Icon(
-                                imageVector = Icons.Default.Favorite,
+                                imageVector = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "المفضلة",
                                 tint = if (item.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        // v1.0.14 (206 — بقية): مشاركة المقطع من
-                        // صف تفاصيل القائمة — الآلية المشتركة
-                        // shareMediaItem، كقائمة المقطع في
-                        // الموسيقى والفيديوهات.
-                        IconButton(onClick = { onShare(item) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
-
-                        if (playlist.id != "fav_playlist") {
-                            IconButton(onClick = { pendingRemoveItem = item }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.RemoveCircleOutline, contentDescription = "إزالة من القائمة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "خيارات المقطع",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("تشغيل تالياً", style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onAddToQueueNext(item)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("مشاركة", style = MaterialTheme.typography.bodyMedium) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShare(item)
+                                    }
+                                )
+                                if (playlist.id != "fav_playlist") {
+                                    DropdownMenuItem(
+                                        text = { Text("إزالة من القائمة", style = MaterialTheme.typography.bodyMedium) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.RemoveCircleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            pendingRemoveItem = item
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

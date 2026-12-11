@@ -146,7 +146,7 @@ fun BackgroundShieldDialog(
             )
 
             ProtectionStatusRow(
-                title = "قفل التنبيه والشبكة (WakeLock)",
+                title = "قفل التنبيه والشبكة",
                 subtitle = "مفعّل برمجياً لإبقاء البث الصوتي والمحمل يعملان",
                 isProtected = true,
                 icon = Icons.Default.Shield

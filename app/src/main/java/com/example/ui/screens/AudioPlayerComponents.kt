@@ -187,7 +187,7 @@ fun BottomMiniPlayer(
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Bedtime,
-                                contentDescription = "Sleep timer active",
+                                contentDescription = "مؤقت النوم مفعّل",
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(13.dp)
                             )
@@ -209,7 +209,7 @@ fun BottomMiniPlayer(
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
+                        contentDescription = "تشغيل أو إيقاف مؤقت",
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -222,7 +222,7 @@ fun BottomMiniPlayer(
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "التالي",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )
@@ -272,6 +272,10 @@ fun FullScreenAudioPlayer(
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
     val isFadeOut by viewModel.isFadeOutEnabled.collectAsState()
     val abLoop by PlaybackManager.abLoopState.collectAsState()
+    val equalizerState by viewModel.equalizerState.collectAsState()
+    val isEqualizerActive = equalizerState.isEnabled &&
+        (equalizerState.currentPresetId != "flat" || equalizerState.bassBoostStrength > 0 ||
+            equalizerState.preampGainPercent > 0)
 
     var showSleepDialog by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
@@ -360,7 +364,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Collapse",
+                            contentDescription = "طيّ المشغّل",
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -397,7 +401,7 @@ fun FullScreenAudioPlayer(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Bedtime,
-                                    contentDescription = "Sleep timer",
+                                    contentDescription = "مؤقت النوم",
                                     tint = if (isTimerActive) secondaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -428,8 +432,8 @@ fun FullScreenAudioPlayer(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Speed,
-                                    contentDescription = "Speed",
-                                    tint = primaryColor,
+                                    contentDescription = "سرعة التشغيل",
+                                    tint = if (speed != 1.0f) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -471,7 +475,7 @@ fun FullScreenAudioPlayer(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "طابور التشغيل",
-                                tint = secondaryColor,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -479,7 +483,11 @@ fun FullScreenAudioPlayer(
                         FilledTonalIconButton(
                             onClick = { showEqDialog = true },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
+                                containerColor = if (isEqualizerActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                }
                             ),
                             modifier = Modifier
                                 .size(40.dp)
@@ -487,8 +495,8 @@ fun FullScreenAudioPlayer(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.GraphicEq,
-                                contentDescription = "Equalizer",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                contentDescription = "معادل الصوت",
+                                tint = if (isEqualizerActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -582,7 +590,7 @@ fun FullScreenAudioPlayer(
                         ) {
                             Icon(
                                 imageVector = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = "Favorite",
+                                contentDescription = "المفضلة",
                                 tint = if (item.isFavorite) tertiaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(26.dp)
                             )
@@ -698,7 +706,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Shuffle,
-                            contentDescription = "Shuffle",
+                            contentDescription = "تشغيل عشوائي",
                             tint = if (isShuffle) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
@@ -715,7 +723,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "Previous",
+                            contentDescription = "السابق",
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -733,7 +741,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
                             modifier = Modifier.size(38.dp)
                         )
                     }
@@ -749,7 +757,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
-                            contentDescription = "Next",
+                            contentDescription = "التالي",
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -760,7 +768,7 @@ fun FullScreenAudioPlayer(
                     ) {
                         Icon(
                             imageVector = if (repeatMode == RepeatState.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                            contentDescription = "Repeat",
+                            contentDescription = "التكرار",
                             tint = if (repeatMode != RepeatState.OFF) secondaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )

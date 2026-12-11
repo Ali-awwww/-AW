@@ -1,7 +1,10 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -58,7 +61,16 @@ fun MyApplicationTheme(
     MaterialTheme(
         colorScheme = DarkColorScheme,
         typography = Typography,
-        shapes = AppShapes,
-        content = content
-    )
+        shapes = AppShapes
+    ) {
+        // Surface يضبط LocalContentColor على onBackground؛ بدونه
+        // يبقى الافتراضي أسود فتظهر عناوين الإعدادات شبه سوداء
+        // على الخلفية الداكنة (شوهد في لقطات «قبل»).
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            content = content
+        )
+    }
 }

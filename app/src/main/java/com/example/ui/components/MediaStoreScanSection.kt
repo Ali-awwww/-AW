@@ -23,9 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -128,13 +128,13 @@ fun MediaStoreScanSection(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("media_store_scan_section")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -147,7 +147,7 @@ fun MediaStoreScanSection(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -161,7 +161,9 @@ fun MediaStoreScanSection(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(
+                // المسح أداة ثانوية بجانب محتوى المكتبة — زر
+                // محدّد لا ممتلئ حتى لا ينافس التشغيل.
+                OutlinedButton(
                     onClick = onScanClick,
                     enabled = !isScanning,
                     modifier = Modifier.testTag("media_store_scan_button")
@@ -307,10 +309,9 @@ fun MediaStoreScanSection(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "ملاحظة: المسح يعرض ما فهرسه النظام فقط — ملفات مجلدات ‎.nomedia‎ " +
-                    "أو صيغ لا يتعرّف عليها النظام قد لا تظهر؛ استخدم «استيراد من الهاتف» لتلك الملفات.",
+                text = "يعرض ما فهرسه النظام فقط؛ ملفات ‎.nomedia‎ أو صيغ غير معروفة قد لا تظهر — استخدم «استيراد من الهاتف».",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall
             )

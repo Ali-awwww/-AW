@@ -466,7 +466,7 @@ fun VideoPlayerScreen(
                     .testTag("video_zoom_reset_chip")
             ) {
                 Text(
-                    text = "${String.format(Locale.US, "%.1fx", zoomScale)} • اضغط للإعادة 1x",
+                    text = "${String.format(Locale.US, "%.1fx", zoomScale)} • اضغط للعودة إلى 1x",
                     color = primaryColor,
                     style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -556,7 +556,7 @@ fun VideoPlayerScreen(
                 ),
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.Default.Lock, contentDescription = "Unlock screen")
+                Icon(Icons.Default.Lock, contentDescription = "إلغاء قفل الشاشة")
             }
         }
 
@@ -598,7 +598,7 @@ fun VideoPlayerScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
+                            contentDescription = "رجوع"
                         )
                     }
 
@@ -622,7 +622,9 @@ fun VideoPlayerScreen(
                     }
 
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -706,7 +708,7 @@ fun VideoPlayerScreen(
                             ),
                             modifier = Modifier.size(44.dp)
                         ) {
-                            Icon(Icons.Default.LockOpen, contentDescription = "Lock screen")
+                            Icon(Icons.Default.LockOpen, contentDescription = "قفل الشاشة")
                         }
 
                         FilledTonalIconButton(
@@ -723,7 +725,7 @@ fun VideoPlayerScreen(
                             ),
                             modifier = Modifier.size(44.dp)
                         ) {
-                            Icon(Icons.Default.AspectRatio, contentDescription = "Resize mode")
+                            Icon(Icons.Default.AspectRatio, contentDescription = "تغيير حجم العرض")
                         }
 
                         Box {
@@ -735,7 +737,7 @@ fun VideoPlayerScreen(
                                 ),
                                 modifier = Modifier.size(44.dp)
                             ) {
-                                Icon(Icons.Default.Speed, contentDescription = "Speed")
+                                Icon(Icons.Default.Speed, contentDescription = "سرعة التشغيل")
                             }
 
                             DropdownMenu(
@@ -780,7 +782,7 @@ fun VideoPlayerScreen(
                                 .size(44.dp)
                                 .testTag("video_fullscreen_button")
                         ) {
-                            Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate")
+                            Icon(Icons.Default.ScreenRotation, contentDescription = "تدوير الشاشة")
                         }
                     }
                 }
@@ -803,7 +805,7 @@ fun VideoPlayerScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.FastRewind,
-                            contentDescription = "Rewind 10s",
+                            contentDescription = "إرجاع 10 ثوانٍ",
                             modifier = Modifier.size(30.dp)
                         )
                     }
@@ -820,7 +822,7 @@ fun VideoPlayerScreen(
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
                             modifier = Modifier.size(42.dp)
                         )
                     }
@@ -837,7 +839,7 @@ fun VideoPlayerScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.FastForward,
-                            contentDescription = "Forward 10s",
+                            contentDescription = "تقديم 10 ثوانٍ",
                             modifier = Modifier.size(30.dp)
                         )
                     }
