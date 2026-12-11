@@ -52,6 +52,30 @@ import com.example.media.isCanonicalVideoUrl
  * وما عداها يُتجاهَل.
  */
 
+/**
+ * وجهة تنقّل متصفح التطبيق: روابط http/https كما هي؛
+ * وروابط فيسبوك الداخلية `fb://fullscreen_video/<id>`
+ * وأمثالها تُحوَّل إلى رابط ويب قانوني (بدونها يعرض
+ * WebView خطأ `ERR_UNKNOWN_URL_SCHEME`)؛ وأي مخطط مجهول
+ * آخر يُحجَب (null = ابقَ في الصفحة الحالية).
+ */
+fun resolveInAppBrowserNavigation(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed
+    if (trimmed.startsWith("fb://")) {
+        val rest = trimmed.removePrefix("fb://")
+        val segments = rest.split('/').filter { it.isNotEmpty() }
+        val id = segments.lastOrNull()?.substringBefore('?')?.takeIf { it.all { c -> c.isDigit() } }
+            ?: return null
+        return when (segments.firstOrNull()) {
+            "fullscreen_video", "video", "videos", "reel", "watch" ->
+                "https://www.facebook.com/reel/$id/"
+            else -> null
+        }
+    }
+    return null
+}
+
 /** هل الرابط رابط فيديو قانوني لموقع مدعوم (يُعرَض زر تنزيله)؟ */
 fun isDownloadableVideoLink(url: String): Boolean {
     val platform = detectExternalPlatform(url) ?: return false
@@ -116,11 +140,17 @@ fun InAppBrowserScreen(
                                 request: WebResourceRequest
                             ): Boolean {
                                 val target = request.url.toString()
-                                currentUrl = target
-                                if (isDownloadableVideoLink(target)) {
-                                    detectedVideoUrl = target
+                                val resolved = resolveInAppBrowserNavigation(target)
+                                    ?: return true // مخطط مجهول: حجب بلا صفحة خطأ.
+                                currentUrl = resolved
+                                if (isDownloadableVideoLink(resolved)) {
+                                    detectedVideoUrl = resolved
                                 }
-                                // كل الروابط تُفتَح داخل WebView نفسه.
+                                if (resolved != target) {
+                                    view.loadUrl(resolved)
+                                    return true
+                                }
+                                // روابط الويب تُفتَح داخل WebView نفسه.
                                 return false
                             }
 

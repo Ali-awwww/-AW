@@ -35,8 +35,8 @@ import okhttp3.Response
  * عموماً. يوتيوب خارج هذه النسخة نهائياً.
  */
 
-/** v1.0.24 — إصدار المحلِّل (RESEARCH-1.0.22 §5): يُرفَع +1 مع كل تغيير في المحلِّل. */
-const val PARSER_VERSION: Int = 2
+/** v1.0.24 — إصدار المحلِّل (RESEARCH-1.0.22 §5): يُرفَع +1 مع كل تغيير في المحلِّل. v3: قارئ MPD XML + تصنيف جدار الفحص. */
+const val PARSER_VERSION: Int = 3
 
 /** مهلة الجلب الكاملة 10 ثوانٍ (سقف زمني حقيقي — `callTimeout`). */
 const val FACEBOOK_PAGE_FETCH_TIMEOUT_MS: Long = 10_000L
@@ -104,6 +104,8 @@ enum class FacebookFailureKind {
     LIVE_NOT_READY,
     PAGE_STRUCTURE_CHANGED,
     FACEBOOK_BLOCKED,
+    /** صفحة جدار/فحص (تسجيل أو تحقق) بلا مفاتيح — البديل متصفح التطبيق، لا «لا فيديو». */
+    WALL_NEEDS_BROWSER,
     NETWORK_FAILURE,
     AUDIO_SPLIT_FAILED,
     YOUTUBE_REFUSED
@@ -125,6 +127,8 @@ fun facebookFailureMessage(kind: FacebookFailureKind): String = when (kind) {
         "غيّر فيسبوك شكل صفحته — سيُصلح ذلك في تحديث قادم."
     FacebookFailureKind.FACEBOOK_BLOCKED ->
         "رفض فيسبوك فتح الصفحة الآن — تحقق من الاتصال وحاول لاحقاً."
+    FacebookFailureKind.WALL_NEEDS_BROWSER ->
+        "فيسبوك يعرض صفحة تحقق بدل الفيديو — افتح الرابط في متصفح التطبيق ثم اضغط «تنزيل هذا الفيديو»."
     FacebookFailureKind.NETWORK_FAILURE ->
         // حكم إكمال 14: نص F-6 المثبَّت في RESEARCH-1.0.22 §6
         // وBUILD §1.4 ينتهي بنقطة («…مجدداً.»)، بينما
@@ -310,7 +314,13 @@ private val PLAYABLE_URL_REGEX =
 private val EMBED_VIDEO_URL_REGEX =
     Regex("\"(hd_src|sd_src)\":\"((?:[^\"\\\\]|\\\\.)*)\"")
 private val DASH_MANIFEST_REGEX =
-    Regex("\"dash_manifest\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+    Regex("\"dash_manifest(?:_xml_string)?\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+private val DASH_XML_REPRESENTATION_REGEX =
+    Regex("""<Representation\b([^>]*)>(.*?)</Representation>""", RegexOption.DOT_MATCHES_ALL)
+private val DASH_XML_BASE_URL_REGEX =
+    Regex("""<BaseURL>([^<]+)</BaseURL>""")
+private fun dashXmlAttr(attrs: String, name: String): String? =
+    Regex("""\b$name="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
 private val DASH_REP_OBJECT_REGEX =
     Regex("""\{[^{}]*"baseUrl"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*\}""")
 private val DASH_REP_WIDTH_REGEX = Regex(""""width"\s*:\s*(\d+)""")
@@ -370,9 +380,10 @@ fun extractFacebookVideoTitle(html: String, videoId: String?): String {
  * تتجاوز 1080p؛ ما فوقها يُعامَل 1080p (سقف العرض).
  */
 fun dashQualityRung(height: Int): FacebookVideoQuality = when {
-    height <= 360 -> FacebookVideoQuality.P360
-    height <= 480 -> FacebookVideoQuality.P480
-    height <= 720 -> FacebookVideoQuality.P720
+    // حدود منتصف بين الدرجات: بعد أقصر 540 (ريل عمودي) درجته 480p لا 720p.
+    height <= 420 -> FacebookVideoQuality.P360
+    height <= 600 -> FacebookVideoQuality.P480
+    height <= 900 -> FacebookVideoQuality.P720
     else -> FacebookVideoQuality.P1080
 }
 
@@ -386,6 +397,54 @@ fun dashQualityRung(height: Int): FacebookVideoQuality = when {
  * قائمة فارغة (يسقط المتصل إلى P1–P3 التقدمية).
  * لا يرمي أبداً على HTML مشوَّه — يعيد ما استطاع أو فارغة.
  */
+/** تمثيل DASH واحد: البعد الأقصر للدرجة، النطاق، الرابط، أولوية الترميز (الأقل أفضل). */
+private data class DashRep(val shortSide: Int, val bandwidth: Long, val url: String, val codecRank: Int)
+
+/** أولوية ترميز الفيديو للتوافق مع أجهزة أندرويد: AVC ثم VP9 ثم AV1 ثم غيرها. */
+private fun dashCodecRank(codecs: String?): Int = when {
+    codecs == null -> 3
+    codecs.startsWith("avc1") || codecs.startsWith("avc3") -> 0
+    codecs.startsWith("vp09") || codecs.startsWith("vp9") -> 1
+    codecs.startsWith("av01") -> 2
+    else -> 3
+}
+
+/**
+ * قراءة بيان DASH بصيغة MPD XML (الصيغة الحالية حياً:
+ * `dash_manifest_xml_string` في صفحة الريل و`dash_manifest`
+ * بقيمة `<?xml…<MPD>` في التضمين). الدرجة من البعد الأقصر
+ * (ريل عمودي 540×960 درجته 480p لا 1080p)، وعند تكرار
+ * الدرجة يُفضَّل الترميز الأكثر توافقاً ثم الأعلى نطاقاً.
+ */
+private fun parseDashXmlReps(manifest: String): Pair<List<DashRep>, String?> {
+    var audioUrl: String? = null
+    var audioBandwidth = -1L
+    val videoReps = mutableListOf<DashRep>()
+    for (match in DASH_XML_REPRESENTATION_REGEX.findAll(manifest)) {
+        val attrs = match.groupValues[1]
+        val baseUrl = DASH_XML_BASE_URL_REGEX.find(match.groupValues[2])
+            ?.groupValues?.getOrNull(1)?.trim() ?: continue
+        val url = unescapeHtmlEntities(baseUrl)
+        if (!url.startsWith("https://")) continue
+        val mime = dashXmlAttr(attrs, "mimeType").orEmpty()
+        val bandwidth = dashXmlAttr(attrs, "bandwidth")?.toLongOrNull() ?: 0L
+        if (mime.startsWith("audio/")) {
+            if (bandwidth > audioBandwidth) {
+                audioBandwidth = bandwidth
+                audioUrl = url
+            }
+            continue
+        }
+        val width = dashXmlAttr(attrs, "width")?.toIntOrNull()
+        val height = dashXmlAttr(attrs, "height")?.toIntOrNull()
+        if (width == null || height == null || width <= 0 || height <= 0) continue
+        videoReps.add(
+            DashRep(minOf(width, height), bandwidth, url, dashCodecRank(dashXmlAttr(attrs, "codecs")))
+        )
+    }
+    return videoReps to audioUrl
+}
+
 fun parseFacebookDashOptions(html: String): List<ResolvedMediaOption> {
     val manifestEscaped = DASH_MANIFEST_REGEX.find(html)?.groupValues?.getOrNull(1)
         ?: return emptyList()
@@ -394,38 +453,62 @@ fun parseFacebookDashOptions(html: String): List<ResolvedMediaOption> {
     } catch (_: Exception) {
         return emptyList()
     }
-    var audioUrl: String? = null
-    val videoReps = mutableListOf<Triple<Int, Long, String>>()
-    for (match in DASH_REP_OBJECT_REGEX.findAll(manifest)) {
-        val obj = match.value
-        val url = unescapeFacebookJsonString(match.groupValues[1])
-        if (url.isBlank()) continue
-        val height = DASH_REP_HEIGHT_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val width = DASH_REP_WIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (height != null && height > 0 && width != null && width > 0) {
-            val bandwidth = DASH_REP_BANDWIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-            videoReps.add(Triple(height, bandwidth, url))
-        } else if (audioUrl == null && DASH_REP_AUDIO_MIME_REGEX.containsMatchIn(obj)) {
-            audioUrl = url
+    val (videoReps, audioUrl) = if (manifest.contains("<MPD")) {
+        parseDashXmlReps(manifest)
+    } else {
+        var jsonAudioUrl: String? = null
+        val jsonReps = mutableListOf<DashRep>()
+        for (match in DASH_REP_OBJECT_REGEX.findAll(manifest)) {
+            val obj = match.value
+            val url = unescapeFacebookJsonString(match.groupValues[1])
+            if (url.isBlank()) continue
+            val height = DASH_REP_HEIGHT_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val width = DASH_REP_WIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (height != null && height > 0 && width != null && width > 0) {
+                val bandwidth = DASH_REP_BANDWIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val codecs = Regex(""""codecs"\s*:\s*"([^"]*)"""").find(obj)?.groupValues?.getOrNull(1)
+                jsonReps.add(DashRep(minOf(width, height), bandwidth, url, dashCodecRank(codecs)))
+            } else if (jsonAudioUrl == null && DASH_REP_AUDIO_MIME_REGEX.containsMatchIn(obj)) {
+                jsonAudioUrl = url
+            }
         }
+        jsonReps to jsonAudioUrl
     }
     if (videoReps.isEmpty()) return emptyList()
-    // درجة واحدة لكل ارتفاع: الأعلى نطاقاً ترددياً عند التكرار.
-    val byRung = linkedMapOf<FacebookVideoQuality, Triple<Int, Long, String>>()
-    for (rep in videoReps.sortedBy { it.first }) {
-        val rung = dashQualityRung(rep.first)
+    // درجة واحدة لكل بعد أقصر: الترميز الأكثر توافقاً أولاً، ثم الأعلى نطاقاً.
+    val byRung = linkedMapOf<FacebookVideoQuality, DashRep>()
+    for (rep in videoReps.sortedBy { it.shortSide }) {
+        val rung = dashQualityRung(rep.shortSide)
         val existing = byRung[rung]
-        if (existing == null || rep.second > existing.second) byRung[rung] = rep
+        if (existing == null || rep.codecRank < existing.codecRank ||
+            (rep.codecRank == existing.codecRank && rep.bandwidth > existing.bandwidth)
+        ) byRung[rung] = rep
     }
     return byRung.entries.sortedBy { it.key.ordinal }.map { (quality, rep) ->
         ResolvedMediaOption(
             quality = quality,
-            url = rep.third,
+            url = rep.url,
             audioUrl = audioUrl,
             needsAudioMux = audioUrl != null,
-            expiresAtMs = extractMediaUrlExpiryMs(rep.third) ?: 0L
+            expiresAtMs = extractMediaUrlExpiryMs(rep.url) ?: 0L
         )
     }
+}
+
+/**
+ * هل بيان DASH في الصفحة بترميز AV1 وحده؟ كثير من أجهزة
+ * أندرويد لا تشغّل AV1 ولا تدمجه — عندها يُفضَّل الملف
+ * التدريجي إن وُجد على سلّم DASH.
+ */
+fun facebookDashIsAv1Only(html: String): Boolean {
+    val manifestEscaped = DASH_MANIFEST_REGEX.find(html)?.groupValues?.getOrNull(1) ?: return false
+    val manifest = try {
+        unescapeFacebookJsonString(manifestEscaped)
+    } catch (_: Exception) {
+        return false
+    }
+    return manifest.contains("av01") && !manifest.contains("avc1") &&
+        !manifest.contains("vp09") && !manifest.contains("vp9")
 }
 
 /**
@@ -454,6 +537,26 @@ fun detectTerminalFacebookState(html: String): TerminalFacebookState {
     return TerminalFacebookState.NONE
 }
 
+/**
+ * هل الصفحة صفحة جدار/فحص من فيسبوك (نموذج تسجيل، نقطة
+ * تحقق، كابتشا)؟ علامات بنيوية لا عبارات عابرة — روابط
+ * «Log in» في جسم صفحة فيديو عادية لا تُحسَب جداراً.
+ */
+fun looksLikeFacebookWallPage(html: String): Boolean {
+    val markers = listOf(
+        "id=\"login_form\"",
+        "name=\"login\"",
+        "/checkpoint/",
+        "checkpoint_required",
+        "captcha",
+        "recaptcha",
+        "must log in to continue",
+        "confirm your identity",
+        "security check"
+    )
+    return markers.any { html.contains(it, ignoreCase = true) }
+}
+
 /** هل عنوان الصفحة (`og:title` أو `<title>`) عنوان تسجيل دخول؟ روابط «Log in» في الجسم لا تُحسَب. */
 private fun isLoginTitlePage(html: String): Boolean {
     val ogTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
@@ -479,7 +582,13 @@ private fun isLoginTitlePage(html: String): Boolean {
  */
 fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
     val dashOptions = parseFacebookDashOptions(html)
-    if (dashOptions.isNotEmpty()) return dashOptions
+    // سلّم AV1 وحده قد لا يُشغَّل ولا يُدمَج على الجهاز —
+    // إن وُجد ملف تدريجي يُفضَّل عليه؛ وبلا تدريجي يبقى السلّم.
+    val hasProgressive = BROWSER_NATIVE_URL_REGEX.containsMatchIn(html) ||
+        EMBED_VIDEO_URL_REGEX.containsMatchIn(html)
+    if (dashOptions.isNotEmpty() && !(facebookDashIsAv1Only(html) && hasProgressive)) {
+        return dashOptions
+    }
     var sdUrl: String? = null
     var hdUrl: String? = null
     for (match in BROWSER_NATIVE_URL_REGEX.findAll(html)) {
@@ -538,7 +647,8 @@ fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
             embedHdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.HD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) }
         )
     }
-    return emptyList()
+    // التدريجي الموعود لم يصلح — سلّم DASH (ولو AV1) خير من لا شيء.
+    return dashOptions
 }
 
 /** هل الصفحة صفحة خطأ فيسبوك (عنوانها «Error Facebook»)؟ تُعامَل كرفض F-5 لا كفشل شبكة. */
@@ -587,6 +697,9 @@ fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
     val ogTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
     if (!ogTitle.isNullOrBlank()) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.PAGE_STRUCTURE_CHANGED)
+    }
+    if (looksLikeFacebookWallPage(html)) {
+        return FacebookPageOutcome.Failed(FacebookFailureKind.WALL_NEEDS_BROWSER)
     }
     return FacebookPageOutcome.Failed(FacebookFailureKind.NO_VIDEO_FOUND)
 }

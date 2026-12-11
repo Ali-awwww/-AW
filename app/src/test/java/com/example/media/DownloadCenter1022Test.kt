@@ -522,6 +522,6 @@ class DownloadCenter1022Test {
 
     @Test
     fun `parser version is two`() {
-        assertEquals(2, PARSER_VERSION)
+        assertEquals(3, PARSER_VERSION)
     }
 }
