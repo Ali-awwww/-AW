@@ -45,7 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -103,7 +103,6 @@ import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
-import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
@@ -112,8 +111,7 @@ import com.example.ui.theme.MonoTextStyle
 @Composable
 fun VideosScreen(
     viewModel: MediaPlayerViewModel,
-    isBatteryProtected: Boolean = true,
-    onOpenBackgroundShield: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     headerNotice: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -220,7 +218,7 @@ fun VideosScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "الفيديوهات",
+                                text = "التشغيل",
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -254,26 +252,18 @@ fun VideosScreen(
                     }
 
                     FilledTonalIconButton(
-                        onClick = onOpenBackgroundShield,
+                        onClick = onOpenSettings,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            } else {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            },
-                            contentColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            }
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier
                             .padding(end = 8.dp)
-                            .testTag("videos_background_shield_button")
+                            .testTag("open_settings_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "حماية التشغيل في الخلفية",
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "الإعدادات",
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -346,8 +336,11 @@ fun VideosScreen(
                                 )
                             }
                         }
-                        // ترتيب التركيز: البحث والفرز والمتابعة أولاً،
-                        // ومسح الجهاز (أداة ثانوية) أخيراً قبل القائمة.
+                        // توحيد الهدف: أدوات القائمة (بحث/فرز/
+                        // فئات/متابعة) لعرض الفيديوهات وحده —
+                        // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
+                        // الجهاز في الإعدادات (المكتبة).
+                        if (!showPersonFolder) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setVideoSearchQuery(it) },
@@ -425,9 +418,7 @@ fun VideosScreen(
                             )
                         }
 
-                        // مسح الجهاز عبر MediaStore (البند 89).
-                        MediaStoreScanSection(viewModel = viewModel)
-
+                        }
                     }
                 }
 

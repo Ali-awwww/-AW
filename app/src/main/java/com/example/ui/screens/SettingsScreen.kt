@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.widget.Toast
@@ -15,9 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -39,13 +46,141 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.describeExclusion
 import com.example.media.relativePathFromDocId
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.UpdateSection
 
 /**
- * شاشة الإعدادات: تضم قسم «التحديثات» الذي يعرض الإصدار الحالي
- * وزر التحقق اليدوي من وجود تحديث، وقسم «ذاكرة الغلاف»
- * (v1.0.17، البندان 253/254).
+ * شاشة الإعدادات مرتبة بمجموعات حسب مهمة التطبيق
+ * (تحميل/استماع/تشغيل — علي 2026-12-12): «المكتبة»
+ * (مسح الجهاز، المستبعَدات، ذاكرة الغلاف)، «التشغيل
+ * والتحميل في الخلفية» (حماية البطارية)، «التطبيق»
+ * (التحديثات وتطبيقاتنا). لا إعداد حقيقي حُذف — نُقل
+ * مسح الجهاز وحماية الخلفية وتطبيقاتنا من الترويسات
+ * والتنقل السفلي إلى هنا.
  */
+@Composable
+fun SettingsScreen(
+    viewModel: MediaPlayerViewModel,
+    headerNotice: (@Composable () -> Unit)? = null,
+    onBack: () -> Unit = {},
+    isBatteryProtected: Boolean = true,
+    onOpenBackgroundShield: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        headerNotice?.invoke()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("settings_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "رجوع"
+                )
+            }
+            Text(
+                text = "الإعدادات",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        SettingsGroupTitle("المكتبة")
+        MediaStoreScanSection(viewModel = viewModel)
+        ExclusionsSection(viewModel = viewModel)
+        ArtworkCacheSection(viewModel = viewModel)
+
+        SettingsGroupTitle("التشغيل والتحميل في الخلفية")
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = if (isBatteryProtected) {
+                        "حماية الخلفية مفعّلة — التشغيل والتحميل يستمران عند إغلاق الشاشة."
+                    } else {
+                        "حماية الخلفية غير مفعّلة — قد يوقف النظام التشغيل أو التحميل عند إغلاق الشاشة."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onOpenBackgroundShield,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("background_shield_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Text("حماية التشغيل والتحميل في الخلفية")
+                }
+            }
+        }
+
+        SettingsGroupTitle("التطبيق")
+        UpdateSection()
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "بقية تطبيقاتنا في المعرض.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://apps-showcase.pages.dev")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("our_apps_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Apps,
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Text("تطبيقاتنا")
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+/** عنوان مجموعة إعدادات. */
+@Composable
+private fun SettingsGroupTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
 @Composable
 fun SettingsScreen(
     viewModel: MediaPlayerViewModel,
