@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import com.example.media.DownloadItem
 import com.example.media.DownloadStatus
 import com.example.media.FACEBOOK_PERSONAL_USE_NOTE
+import com.example.media.FacebookVideoQuality
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.audioSourceOption
@@ -605,7 +606,13 @@ fun DownloaderScreen(
                                         // ثم يفصل AAC إلى .m4a عند
                                         // الاكتمال؛ ولغير فيسبوك كما كان.
                                         if (info.resolvedOptions.isNotEmpty()) {
-                                            val source = audioSourceOption(info.resolvedOptions)
+                                            // خيار صوت فقط صريح
+                                            // (يوتيوب/ساوند كلاود)
+                                            // يُنزَّل مباشرة؛ وإلا
+                                            // مصدر الفصل كما كان.
+                                            val source = info.resolvedOptions.firstOrNull {
+                                                it.quality == FacebookVideoQuality.AUDIO_ONLY
+                                            } ?: audioSourceOption(info.resolvedOptions)
                                                 ?: info.resolvedOptions.first()
                                             viewModel.requestDownload(
                                                 context,

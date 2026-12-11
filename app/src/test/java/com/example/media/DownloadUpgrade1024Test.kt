@@ -247,11 +247,11 @@ class DownloadUpgrade1024Test {
     // ---------------------------------------------------------------
 
     @Test
-    fun `extractorSiteForPlatform maps the three supported sites`() {
+    fun `extractorSiteForPlatform maps the supported sites`() {
         assertEquals(ExtractorSite.FACEBOOK, extractorSiteForPlatform("Facebook"))
         assertEquals(ExtractorSite.INSTAGRAM, extractorSiteForPlatform("Instagram"))
         assertEquals(ExtractorSite.TIKTOK, extractorSiteForPlatform("TikTok"))
-        assertNull(extractorSiteForPlatform("YouTube"))
+        assertEquals(ExtractorSite.YOUTUBE, extractorSiteForPlatform("YouTube"))
         assertNull(extractorSiteForPlatform("X"))
         assertNull(extractorSiteForPlatform(null))
     }
@@ -261,7 +261,7 @@ class DownloadUpgrade1024Test {
         assertTrue(hasRegisteredExtractor("Facebook"))
         assertTrue(hasRegisteredExtractor("Instagram"))
         assertTrue(hasRegisteredExtractor("TikTok"))
-        assertFalse(hasRegisteredExtractor("YouTube"))
+        assertTrue(hasRegisteredExtractor("YouTube"))
     }
 
     @Test

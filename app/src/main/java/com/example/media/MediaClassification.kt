@@ -326,6 +326,16 @@ fun detectExternalPlatform(url: String): String? {
         isHostOrSubdomain(host, "facebook.com") || isHostOrSubdomain(host, "fb.watch") ||
             isHostOrSubdomain(host, "fb.com") -> "Facebook"
         isHostOrSubdomain(host, "twitter.com") || isHostOrSubdomain(host, "x.com") -> "X / Twitter"
+        // دعم جميع المنصات العامة (أمر علي 2026-12-12).
+        isHostOrSubdomain(host, "t.me") || isHostOrSubdomain(host, "telegram.me") -> "Telegram"
+        isHostOrSubdomain(host, "reddit.com") || isHostOrSubdomain(host, "redd.it") -> "Reddit"
+        isHostOrSubdomain(host, "vimeo.com") -> "Vimeo"
+        isHostOrSubdomain(host, "dailymotion.com") || isHostOrSubdomain(host, "dai.ly") -> "Dailymotion"
+        isHostOrSubdomain(host, "soundcloud.com") -> "SoundCloud"
+        isHostOrSubdomain(host, "pinterest.com") || isHostOrSubdomain(host, "pin.it") ||
+            host.startsWith("pinterest.") -> "Pinterest"
+        isHostOrSubdomain(host, "snapchat.com") -> "Snapchat"
+        isHostOrSubdomain(host, "threads.net") || isHostOrSubdomain(host, "threads.com") -> "Threads"
         else -> null
     }
 }
@@ -434,6 +444,18 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Instagram" -> segments.size >= 2 &&
             segments[0] in setOf("p", "reel", "reels", "tv")
         "X / Twitter" -> segments.size >= 3 && segments[1] == "status"
+        // دعم جميع المنصات العامة (2026-12-12).
+        "YouTube" -> extractYouTubeVideoId(url) != null
+        "Telegram" -> segments.size >= 2 && segments[1].all { it.isDigit() }
+        "Reddit" -> segments.contains("comments") || isHostOrSubdomain(extractUrlHost(url), "redd.it")
+        "Vimeo" -> segments.any { it.all { c -> c.isDigit() } && it.length >= 6 }
+        "Dailymotion" -> segments.firstOrNull() == "video" && segments.size >= 2 ||
+            isHostOrSubdomain(extractUrlHost(url), "dai.ly")
+        "SoundCloud" -> segments.size >= 2
+        "Pinterest" -> segments.firstOrNull() == "pin" && segments.size >= 2 ||
+            isHostOrSubdomain(extractUrlHost(url), "pin.it")
+        "Snapchat" -> segments.isNotEmpty()
+        "Threads" -> segments.size >= 3 && segments[1] == "post"
         else -> false
     }
 }
@@ -448,9 +470,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
  * المحلولة (A7(iii)).
  */
 fun selectPlatformRefusalReason(platform: String?, canonicalUrl: String): String {
-    if (platform == "YouTube") {
-        return "روابط يوتيوب لا تُنزَّل في هذه النسخة"
-    }
+    // يوتيوب لم يعد مرفوضاً (أمر علي 2026-12-12).
     if (isFacebookLoginWallUrl(canonicalUrl)) {
         return "هذا الرابط يحتاج تسجيل دخول في فيسبوك — التطبيق لا يطلب كلمة مرورك أبداً"
     }
@@ -458,9 +478,9 @@ fun selectPlatformRefusalReason(platform: String?, canonicalUrl: String): String
         return "هذا الرابط ليس فيديو واحداً — الصق رابط الفيديو نفسه"
     }
     if (platform != null) {
-        return "هذا رابط صفحة فيديو على $platform، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً."
+        return "هذا رابط صفحة فيديو على $platform — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل."
     }
-    return "هذا رابط صفحة فيديو على منصة خارجية، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً."
+    return "هذا رابط صفحة فيديو على منصة خارجية — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل."
 }
 
 /**

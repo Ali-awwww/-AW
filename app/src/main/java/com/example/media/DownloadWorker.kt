@@ -289,6 +289,17 @@ class DownloadWorker(
             if (!exists()) mkdirs()
         }
         val partFile = File(partialDir, "$downloadId.part")
+        // HLS (ديلي موشن/ساوند كلاود): مقاطع متسلسلة
+        // تُلصَق في ملف واحد؛ بلا استئناف جزئي.
+        if (isHlsPlaylistUrl(url)) {
+            return downloadHlsToScopedStorage(
+                url = url,
+                fileName = fileName,
+                mediaType = mediaType,
+                notificationId = notificationId,
+                partFile = partFile
+            )
+        }
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
 
         val client = OkHttpClient.Builder()
@@ -402,6 +413,113 @@ class DownloadWorker(
             partFile.delete()
             return DownloadOutcome(savedUri, totalBytesRead, resolvedMime)
         }
+    }
+
+
+    /**
+     * تنزيل HLS: القائمة الرئيسية تُختار منها أعلى درجة،
+     * ثم خريطة التهيئة والمقاطع بالترتيب في `.part` واحد.
+     * المشفَّر يُرفَض برسالة صادقة. التقدم بعدد المقاطع.
+     * لا Accept-Encoding يدوي (درس Brotli).
+     */
+    private fun downloadHlsToScopedStorage(
+        url: String,
+        fileName: String,
+        mediaType: String,
+        notificationId: Int,
+        partFile: File
+    ): DownloadOutcome {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        fun fetchText(target: String): String {
+            val builder = Request.Builder().url(target)
+            for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+            val response = client.newCall(builder.get().build()).execute()
+            response.use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                }
+                val stream = resp.body?.byteStream()
+                    ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                return String(
+                    stream.use { readCappedBytes(it, 4 * 1024 * 1024) },
+                    Charsets.UTF_8
+                )
+            }
+        }
+
+        var playlistUrl = url
+        var playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
+        if (playlist.variants.isNotEmpty()) {
+            val best = playlist.variants.maxWithOrNull(
+                compareBy({ it.height }, { it.bandwidth })
+            )!!
+            playlistUrl = best.url
+            playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
+        }
+        if (playlist.encrypted) {
+            throw IllegalStateException("هذا البث مشفَّر ولا يمكن تنزيله")
+        }
+        val segmentUrls = listOfNotNull(playlist.initSegmentUrl) + playlist.segmentUrls
+        if (segmentUrls.isEmpty()) {
+            throw IllegalStateException("لم أجد مقاطع في قائمة البث")
+        }
+        if (partFile.exists()) partFile.delete()
+        var totalBytesRead = 0L
+        val buffer = ByteArray(16 * 1024)
+        FileOutputStream(partFile, false).use { output ->
+            for ((index, segmentUrl) in segmentUrls.withIndex()) {
+                if (isStopped) {
+                    output.flush()
+                    return DownloadOutcome("", totalBytesRead, "application/octet-stream")
+                }
+                val builder = Request.Builder().url(segmentUrl)
+                for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+                val response = client.newCall(builder.get().build()).execute()
+                response.use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                    }
+                    val input = resp.body?.byteStream()
+                        ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                    input.use { stream ->
+                        var read: Int
+                        while (stream.read(buffer).also { read = it } != -1) {
+                            if (isStopped) {
+                                output.flush()
+                                return DownloadOutcome(
+                                    "", totalBytesRead, "application/octet-stream"
+                                )
+                            }
+                            output.write(buffer, 0, read)
+                            totalBytesRead += read
+                        }
+                    }
+                }
+                publishProgress(
+                    notificationId = notificationId,
+                    progress = ((index + 1) * 100 / segmentUrls.size).coerceIn(0, 100),
+                    indeterminate = false,
+                    bytesRead = totalBytesRead,
+                    totalBytes = -1L,
+                    speedBps = 0L,
+                    fileName = fileName
+                )
+            }
+            output.flush()
+        }
+        if (isStopped) {
+            return DownloadOutcome("", totalBytesRead, "application/octet-stream")
+        }
+        val mime = resolveMimeType(null, fileName, mediaType)
+        val savedUri = saveFileToDownloads(partFile, fileName, mime)
+        partFile.delete()
+        return DownloadOutcome(savedUri, totalBytesRead, mime)
     }
 
     private fun saveFileToDownloads(sourceFile: File, fileName: String, mimeType: String): String {

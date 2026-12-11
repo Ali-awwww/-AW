@@ -93,11 +93,11 @@ class DownloadCenter1021Test {
     @Test
     fun `facebook video page refusal names the platform and the version limit`() {
         assertEquals(
-            "هذا رابط صفحة فيديو على Facebook، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
+            "هذا رابط صفحة فيديو على Facebook — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
             selectPlatformRefusalReason("Facebook", "https://www.facebook.com/watch/?v=1")
         )
         assertEquals(
-            "هذا رابط صفحة فيديو على Facebook، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
+            "هذا رابط صفحة فيديو على Facebook — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
             selectPlatformRefusalReason("Facebook", "https://www.facebook.com/share/abc")
         )
     }
@@ -105,11 +105,11 @@ class DownloadCenter1021Test {
     @Test
     fun `tiktok and instagram video pages substitute the platform name`() {
         assertEquals(
-            "هذا رابط صفحة فيديو على TikTok، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
+            "هذا رابط صفحة فيديو على TikTok — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
             selectPlatformRefusalReason("TikTok", "https://www.tiktok.com/@user/video/123")
         )
         assertEquals(
-            "هذا رابط صفحة فيديو على Instagram، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
+            "هذا رابط صفحة فيديو على Instagram — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
             selectPlatformRefusalReason("Instagram", "https://www.instagram.com/p/abc/")
         )
     }
@@ -127,14 +127,14 @@ class DownloadCenter1021Test {
     }
 
     @Test
-    fun `youtube links always get the youtube refusal`() {
+    fun `youtube is supported now and refusal is honest`() {
         assertEquals(
-            "روابط يوتيوب لا تُنزَّل في هذه النسخة",
-            selectPlatformRefusalReason("YouTube", "https://www.youtube.com/watch?v=1")
+            "هذا رابط صفحة فيديو على YouTube — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
+            selectPlatformRefusalReason("YouTube", "https://www.youtube.com/watch?v=nFIJYshYQNE")
         )
         assertEquals(
-            "روابط يوتيوب لا تُنزَّل في هذه النسخة",
-            selectPlatformRefusalReason("YouTube", "https://www.youtube-nocookie.com/embed/abc")
+            "هذا رابط صفحة فيديو على YouTube — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
+            selectPlatformRefusalReason("YouTube", "https://www.youtube-nocookie.com/embed/nFIJYshYQNE")
         )
     }
 
@@ -152,8 +152,8 @@ class DownloadCenter1021Test {
         // أن يعرض سبب يوتيوب لا سبب فيسبوك — التصنيف يُعاد على
         // الرابط المحلول، لا الملصوق.
         assertEquals(
-            "روابط يوتيوب لا تُنزَّل في هذه النسخة",
-            selectPlatformRefusalReason("YouTube", "https://www.youtube.com/watch?v=1")
+            "هذا رابط صفحة فيديو على YouTube — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
+            selectPlatformRefusalReason("YouTube", "https://www.youtube.com/watch?v=nFIJYshYQNE")
         )
     }
 

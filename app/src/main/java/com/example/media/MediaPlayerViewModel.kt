@@ -2955,6 +2955,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 inspectTikTokVideoUrl(url, finalUrl)
                 return
             }
+            if (finalPlatform != null && hasRegisteredExtractor(finalPlatform)) {
+                // دعم جميع المنصات العامة (أمر علي
+                // 2026-12-12): يوتيوب وإكس وتيليغرام وريديت
+                // وفيميو وديلي موشن وساوند كلاود وبنترست
+                // وسناب شات وثريدز — استخراج عام بلا تسجيل
+                // دخول، ورسالة صادقة عند التعذر.
+                inspectGenericPlatformUrl(url, finalUrl, finalPlatform)
+                return
+            }
             if (finalPlatform != null) {
                 _linkInspection.value = LinkInspectionResult(
                     url = url,
@@ -3007,7 +3016,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // حالياً» الذي صار كاذباً بعد الشريحة B.
                 // غير القانوني يبقى على سبب v1.0.21 الدقيق.
                 val isOfflineCanonicalFacebookVideo =
-                    pastedPlatform == "Facebook" && isCanonicalVideoUrl("Facebook", url)
+                    hasRegisteredExtractor(pastedPlatform) &&
+                        isCanonicalVideoUrl(pastedPlatform, url)
                 _linkInspection.value = LinkInspectionResult(
                     url = url,
                     isSupportedPlatformPage = true,
@@ -3276,6 +3286,92 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+
+    /**
+     * دعم جميع المنصات العامة (أمر علي 2026-12-12): فحص
+     * رابط منصة عامة بعد حلّه. غير القانوني → رفض دقيق؛
+     * نجاح الاستخراج → تغذية الافتراضي إلى
+     * `inspectDirectUrl` باسم «القناة - العنوان» (يخدم
+     * مجلد الشخص) والأصل للاستئناف؛ الفشل → بطاقة
+     * برسالة التصنيف الصادقة.
+     */
+    private suspend fun inspectGenericPlatformUrl(
+        pastedUrl: String,
+        canonicalUrl: String,
+        platform: String
+    ) {
+        if (!isCanonicalVideoUrl(platform, canonicalUrl)) {
+            _linkInspection.value = LinkInspectionResult(
+                url = pastedUrl,
+                isSupportedPlatformPage = true,
+                platformName = platform,
+                suggestedFileName = "",
+                mimeType = null,
+                contentLengthBytes = -1L,
+                supportsRange = false,
+                detectedMediaType = MediaType.VIDEO,
+                resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                refusalReason = platformFailureMessage(
+                    platform, PlatformFailureKind.NOT_SINGLE_VIDEO
+                )
+            )
+            _isInspectingLink.value = false
+            return
+        }
+        val outcome = withContext(Dispatchers.IO) {
+            extractGenericPlatform(platform, canonicalUrl)
+        }
+        when (outcome) {
+            is PlatformMediaOutcome.Resolved -> {
+                val defaultOption = selectDefaultQualityOption(outcome.options)
+                    ?: outcome.options.firstOrNull()
+                if (defaultOption == null) {
+                    _linkInspection.value = LinkInspectionResult(
+                        url = pastedUrl,
+                        isSupportedPlatformPage = true,
+                        platformName = platform,
+                        suggestedFileName = "",
+                        mimeType = null,
+                        contentLengthBytes = -1L,
+                        supportsRange = false,
+                        detectedMediaType = MediaType.VIDEO,
+                        resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                        refusalReason = platformFailureMessage(
+                            platform, PlatformFailureKind.NO_VIDEO_FOUND
+                        )
+                    )
+                    _isInspectingLink.value = false
+                    return
+                }
+                inspectDirectUrl(
+                    defaultOption.url,
+                    resolvedOptions = outcome.options,
+                    resolvedTitle = platformDownloadTitle(outcome.author, outcome.title),
+                    originUrl = canonicalUrl,
+                    resolvedExtension = if (
+                        defaultOption.quality == FacebookVideoQuality.AUDIO_ONLY
+                    ) "m4a" else "mp4"
+                )
+            }
+            is PlatformMediaOutcome.Failed -> {
+                _linkInspection.value = LinkInspectionResult(
+                    url = pastedUrl,
+                    isSupportedPlatformPage = true,
+                    platformName = platform,
+                    suggestedFileName = "",
+                    mimeType = null,
+                    contentLengthBytes = -1L,
+                    supportsRange = false,
+                    detectedMediaType = MediaType.VIDEO,
+                    resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
+                    refusalReason = platformFailureMessage(platform, outcome.kind),
+                    showRecheck = platformFailureShowsRecheck(outcome.kind)
+                )
+                _isInspectingLink.value = false
+            }
+        }
+    }
+
     /** v1.0.21 (الشريحة 5) — نتيجة حلّ إعادة التوجيه: الرابط النهائي وعدد القفزات وهل تجاوز الحدّ. */
     private data class RedirectResolution(
         val finalUrl: String,
@@ -3387,7 +3483,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resolvedOptions: List<ResolvedMediaOption> = emptyList(),
         resolvedTitle: String? = null,
         // v1.0.23 (580) — أصل فيسبوك ("gate.url")؛ "" لغيره.
-        originUrl: String = ""
+        originUrl: String = "",
+        // امتداد اسم الملف المحلول: mp4 للفيديو، m4a
+        // لصوت فقط (ساوند كلاود).
+        resolvedExtension: String = "mp4"
     ) {
         _isInspectingLink.value = true
         val result = withContext(Dispatchers.IO) {
@@ -3444,7 +3543,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     platformName = if (isHtml) "صفحة ويب" else "رابط مباشر",
                     // v1.0.22: لرابط محلول يُسمَّى الملف بالعنوان
                     // لا بتجزئة fbcdn؛ ولغيره كما كان.
-                    suggestedFileName = resolvedTitle?.takeIf { it.isNotBlank() }?.let { "$it.mp4" }
+                    suggestedFileName = resolvedTitle?.takeIf { it.isNotBlank() }?.let { "$it.$resolvedExtension" }
                         ?: fileName,
                     mimeType = mime,
                     contentLengthBytes = length,
@@ -3463,7 +3562,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // v1.0.22: لرابط محلول يبقى الاسم عنواناً لا
                 // تجزئةً حتى في الفشل (الخيارات تسقط هنا —
                 // إعادة الفحص تعيد الاستخراج كاملاً).
-                val fallbackName = resolvedTitle?.takeIf { it.isNotBlank() }?.let { "$it.mp4" }
+                val fallbackName = resolvedTitle?.takeIf { it.isNotBlank() }?.let { "$it.$resolvedExtension" }
                     ?: extractFileName(url, null, null)
                 val isAudio = classifyMediaByExtension(fallbackName) == MediaType.AUDIO
                 probeFailureResult(
@@ -3633,6 +3732,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // v1.0.23 (580): بلا أصل مخزَّن، أو رابط غير محلول
         // (رابط مباشر) — المسار نفسه كما في v1.0.22: يُعاد
         // إدراج الرابط المخزَّن كما هو.
+        // منصات عامة (يوتيوب وغيرها، 2026-12-12): أصل
+        // مخزَّن يعني إعادة استخراج قبل الاستئناف.
+        val originPlatform = detectExternalPlatform(item.originUrl)
+        if (item.originUrl.isNotBlank() && originPlatform != null &&
+            originPlatform != "Facebook" && hasRegisteredExtractor(originPlatform)
+        ) {
+            resumeExtractJobs.remove(item.id)?.cancel()
+            resumeExtractJobs[item.id] = viewModelScope.launch(Dispatchers.IO) {
+                val outcome = extractGenericPlatform(originPlatform, item.originUrl)
+                ensureActive()
+                withContext(Dispatchers.Main) {
+                    applyGenericResumeExtraction(item, originPlatform, outcome)
+                }
+            }
+            return
+        }
         if (item.originUrl.isBlank() || !isResolvedMediaUrl(item.url)) {
             enqueueDownloadWorker(item.id, item.url, item.fileName, item.mediaType)
             return
@@ -3689,6 +3804,69 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * المختار عند الاستئناف — فالاستئناف التالي يعرف متى
      * يُعاد الاستخراج ثانيةً.
      */
+
+    /**
+     * تطبيق إعادة استخراج منصة عامة على الاستئناف: خيار
+     * جديد يُنزَّل من الصفر (حذف `.part` وتنبيه واحد)؛
+     * فشل → FAILED برسالة المنصة الصادقة و`.part` يبقى.
+     */
+    private fun applyGenericResumeExtraction(
+        item: DownloadItem,
+        platform: String,
+        outcome: PlatformMediaOutcome
+    ) {
+        resumeExtractJobs.remove(item.id)
+        when (outcome) {
+            is PlatformMediaOutcome.Resolved -> {
+                val chosen = selectDefaultQualityOption(outcome.options)
+                    ?: outcome.options.firstOrNull()
+                if (chosen == null) {
+                    updateDownloadItem(item.id) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = platformFailureMessage(
+                                platform, PlatformFailureKind.NO_VIDEO_FOUND
+                            )
+                        )
+                    }
+                    persistDownloads()
+                    return
+                }
+                try {
+                    File(
+                        getApplication<Application>().cacheDir,
+                        "partial_downloads/${item.id}.part"
+                    ).delete()
+                } catch (_: Exception) {
+                }
+                registerFacebookAudioMuxIfNeeded(item, chosen)
+                updateDownloadItem(item.id) {
+                    it.copy(
+                        url = chosen.url,
+                        bytesDownloaded = 0L,
+                        progress = 0f,
+                        totalBytes = chosen.sizeBytes.takeIf { s -> s > 0 } ?: -1L,
+                        audioUrl = chosen.audioUrl ?: "",
+                        expiresAtMs = chosen.expiresAtMs
+                    )
+                }
+                persistDownloads()
+                _downloadDeleteNotice.value =
+                    "تغيّر رابط الفيديو منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
+                enqueueDownloadWorker(item.id, chosen.url, item.fileName, item.mediaType)
+            }
+            is PlatformMediaOutcome.Failed -> {
+                updateDownloadItem(item.id) {
+                    it.copy(
+                        status = DownloadStatus.FAILED,
+                        errorMessage = platformFailureMessage(platform, outcome.kind)
+                    )
+                }
+                persistDownloads()
+            }
+        }
+    }
+
     private fun applyResumeExtraction(item: DownloadItem, outcome: FacebookPageOutcome) {
         resumeExtractJobs.remove(item.id)
         when (outcome) {

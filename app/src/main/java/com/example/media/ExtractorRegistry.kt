@@ -1,41 +1,52 @@
 package com.example.media
 
 /**
- * v1.0.24 — سجل المستخرجات (خطة SnapTube §8 خطوة 4):
- * مستخرج واحد لكل موقع، والمرسِل يجرّب المستخرجات
- * المسجَّلة بالترتيب (SnapTube `ExtractorRegistry`).
+ * سجل المستخرجات (خطة SnapTube §8 خطوة 4): مستخرج واحد
+ * لكل موقع، والمرسِل يجرّب المستخرجات المسجَّلة بالترتيب.
  *
- * المواقع المدعومة الآن:
- * - Facebook: `FacebookExtractor` (HTML + DASH + تضمين).
- * - Instagram: `InstagramExtractor` (HTML العامة).
- * - TikTok: `TikTokExtractor` (HTML العامة).
- * YouTube مرفوض صراحةً في هذا الإصدار (قرار v1.0.22 —
- * `YOUTUBE_REFUSED`)؛ وX/Twitter وصفحة منصة غير مدعومة
- * تُرفَضان برسالة المنصة نفسها.
+ * المواقع المدعومة:
+ * - Facebook / Instagram / TikTok (منذ v1.0.24).
+ * - YouTube وX وTelegram وReddit وVimeo وDailymotion
+ *   وSoundCloud وPinterest وSnapchat وThreads
+ *   (أمر علي 2026-12-12: «دعم جميع المنصات ليس فقط
+ *   فيس بوك» — يوتيوب كان مرفوضاً صراحةً ففُعِّل).
  *
  * التسجيل نفسه خالصٌ بلا شبكة — يُختبر باختبارات وحدة
- * عادية. الاستخراج الفعلي يجري في `MediaPlayerViewModel`
- * (فيسبوك/إنستغرام/تيك توك) أو في المستخرج نفسه.
+ * عادية. الاستخراج الفعلي في ملفات المستخرجات،
+ * والتوزيع في `MediaPlayerViewModel`.
  */
 
 enum class ExtractorSite {
     FACEBOOK,
     INSTAGRAM,
-    TIKTOK
+    TIKTOK,
+    YOUTUBE,
+    X_TWITTER,
+    TELEGRAM,
+    REDDIT,
+    VIMEO,
+    DAILYMOTION,
+    SOUNDCLOUD,
+    PINTEREST,
+    SNAPCHAT,
+    THREADS
 }
 
-/**
- * موقع الرابط من المنصة المكتشَفة: فيسبوك/إنستغرام/
- * تيك توك → مستخرجها؛ YouTube → `null` (مرفوض صراحةً
- * في هذا الإصدار)؛ X أو غيرها → `null` (غير مدعومة).
- * `fb.watch` و`ig.me` و`tt.site` روابط قصيرة تُحلّ
- * أولاً في `resolveLinkRedirects`، لكنها تُصنَّف هنا
- * أيضاً بالمنصة نفسها إن وصلت قبل الحلّ.
- */
+/** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
 fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform) {
     "Facebook" -> ExtractorSite.FACEBOOK
     "Instagram" -> ExtractorSite.INSTAGRAM
     "TikTok" -> ExtractorSite.TIKTOK
+    "YouTube" -> ExtractorSite.YOUTUBE
+    "X / Twitter" -> ExtractorSite.X_TWITTER
+    "Telegram" -> ExtractorSite.TELEGRAM
+    "Reddit" -> ExtractorSite.REDDIT
+    "Vimeo" -> ExtractorSite.VIMEO
+    "Dailymotion" -> ExtractorSite.DAILYMOTION
+    "SoundCloud" -> ExtractorSite.SOUNDCLOUD
+    "Pinterest" -> ExtractorSite.PINTEREST
+    "Snapchat" -> ExtractorSite.SNAPCHAT
+    "Threads" -> ExtractorSite.THREADS
     else -> null
 }
 
@@ -44,5 +55,4 @@ fun hasRegisteredExtractor(platform: String?): Boolean =
     extractorSiteForPlatform(platform) != null
 
 /** أسماء المواقع المسجَّلة في السجل (لعرضها في واجهة أو سجل). */
-fun registeredExtractorSites(): List<ExtractorSite> =
-    listOf(ExtractorSite.FACEBOOK, ExtractorSite.INSTAGRAM, ExtractorSite.TIKTOK)
+fun registeredExtractorSites(): List<ExtractorSite> = ExtractorSite.values().toList()

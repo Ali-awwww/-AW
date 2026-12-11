@@ -1,0 +1,291 @@
+package com.example.media
+
+import org.json.JSONObject
+import kotlin.math.PI
+
+/**
+ * مستخرجات إكس وثريدز وسناب شات العام (أمر علي
+ * 2026-12-12: دعم جميع المنصات). كل مسار مثبت حياً
+ * بلا كوكيز وبلا تسجيل دخول وبلا Accept-Encoding يدوي:
+ * - X: نقطة syndication العامة بتوكن مشتق من المعرّف.
+ * - Threads: HTML المنشور بوكيل زاحف — بوكيل متصفح
+ *   عادي تردّ Meta هيكل JS فارغاً (مثبت حياً)، والزاحف
+ *   يعطي SSR كاملة بمحتوى عام أصلاً.
+ * - Snapchat: `og:video` في صفحة Spotlight العامة.
+ */
+
+/** قيمة وسم og: meta من HTML؛ null عند الغياب. */
+fun extractOgMeta(html: String, property: String): String? {
+    val pattern = Regex(
+        """<meta[^>]+property=["']og:$property["'][^>]+content=["']([^"']*)["']""" +
+            """|<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:$property["']""",
+        RegexOption.IGNORE_CASE
+    )
+    val match = pattern.find(html) ?: return null
+    val value = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+        ?: match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+    return value?.let { unescapeHtmlEntities(it) }
+}
+
+private fun qualityForMinDimension(minDim: Int): FacebookVideoQuality = when {
+    minDim >= 1000 -> FacebookVideoQuality.P1080
+    minDim >= 700 -> FacebookVideoQuality.P720
+    minDim >= 460 -> FacebookVideoQuality.P480
+    minDim >= 340 -> FacebookVideoQuality.P360
+    else -> FacebookVideoQuality.SD
+}
+
+/** أبعاد من رابط فيديو إكس `.../480x848/...`؛ null عند الغياب. */
+fun twitterVariantMinDimension(url: String): Int? {
+    val match = Regex("""/(\d+)x(\d+)/""").find(url) ?: return null
+    val w = match.groupValues[1].toIntOrNull() ?: return null
+    val h = match.groupValues[2].toIntOrNull() ?: return null
+    return minOf(w, h)
+}
+
+/** توكن syndication المشتق من معرّف التغريدة (الصيغة المعروفة). */
+fun twitterSyndicationToken(tweetId: String): String {
+    val id = tweetId.toDoubleOrNull() ?: return ""
+    val value = (id / 1e15) * PI
+    var intPart = value.toLong()
+    val digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    val intStr = StringBuilder()
+    if (intPart == 0L) intStr.append('0')
+    while (intPart > 0) {
+        intStr.insert(0, digits[(intPart % 36).toInt()])
+        intPart /= 36
+    }
+    var fraction = value - value.toLong()
+    val fracStr = StringBuilder()
+    repeat(20) {
+        fraction *= 36
+        val digit = fraction.toInt()
+        fracStr.append(digits[digit.coerceIn(0, 35)])
+        fraction -= digit
+    }
+    return (intStr.toString() + fracStr.toString()).replace("0", "")
+}
+
+/** معرّف تغريدة من رابط status؛ null لغيره. */
+fun extractTweetId(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    val statusIndex = segments.indexOf("status")
+    if (statusIndex < 0 || statusIndex + 1 >= segments.size) return null
+    return segments[statusIndex + 1].takeIf { it.all { c -> c.isDigit() } }
+}
+
+/** تحليل ردّ syndication إلى خيارات — خالص للاختبار. */
+fun twitterSyndicationOutcome(jsonText: String): PlatformMediaOutcome {
+    val root = try {
+        JSONObject(jsonText)
+    } catch (_: Exception) {
+        return PlatformMediaOutcome.Failed(PlatformFailureKind.PAGE_STRUCTURE_CHANGED)
+    }
+    if (root.length() == 0) {
+        return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+    }
+    val title = root.optString("text").takeIf { it.isNotBlank() }
+    val user = root.optJSONObject("user")
+    val author = user?.optString("name")?.takeIf { it.isNotBlank() }
+        ?: user?.optString("screen_name")?.takeIf { it.isNotBlank() }
+    val mediaDetails = root.optJSONArray("mediaDetails")
+    val optionsByQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+    var thumbnail: String? = null
+    if (mediaDetails != null) {
+        for (i in 0 until mediaDetails.length()) {
+            val media = mediaDetails.optJSONObject(i) ?: continue
+            if (thumbnail == null) {
+                thumbnail = media.optString("media_url_https").takeIf { it.isNotBlank() }
+            }
+            val variants = media.optJSONObject("video_info")?.optJSONArray("variants")
+                ?: continue
+            for (j in 0 until variants.length()) {
+                val variant = variants.optJSONObject(j) ?: continue
+                if (!variant.optString("content_type").startsWith("video/mp4")) continue
+                val variantUrl = variant.optString("url").takeIf { it.isNotBlank() }
+                    ?: continue
+                val quality = qualityForMinDimension(
+                    twitterVariantMinDimension(variantUrl) ?: 0
+                )
+                if (quality !in optionsByQuality) {
+                    optionsByQuality[quality] = ResolvedMediaOption(quality, variantUrl)
+                }
+            }
+        }
+    }
+    if (optionsByQuality.isEmpty()) {
+        return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+    }
+    val order = listOf(
+        FacebookVideoQuality.SD, FacebookVideoQuality.P360,
+        FacebookVideoQuality.P480, FacebookVideoQuality.P720,
+        FacebookVideoQuality.P1080
+    )
+    return PlatformMediaOutcome.Resolved(
+        order.mapNotNull { optionsByQuality[it] }, title, author, thumbnail
+    )
+}
+
+fun extractTwitterVideo(url: String): PlatformMediaOutcome {
+    val tweetId = extractTweetId(url)
+        ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
+    val token = twitterSyndicationToken(tweetId)
+    val fetch = fetchPlatformPage(
+        "https://cdn.syndication.twimg.com/tweet-result?id=$tweetId&lang=en&token=$token"
+    )
+    return when (fetch) {
+        is PlatformFetch.NetworkError ->
+            PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+        is PlatformFetch.Body -> when {
+            fetch.code == 404 ->
+                PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+            fetch.code !in 200..299 ->
+                PlatformMediaOutcome.Failed(PlatformFailureKind.PLATFORM_BLOCKED)
+            else -> twitterSyndicationOutcome(fetch.text)
+        }
+    }
+}
+
+/** كود منشور ثريدز من الرابط؛ null لغيره. */
+fun extractThreadsPostCode(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    val postIndex = segments.indexOf("post")
+    if (postIndex < 0 || postIndex + 1 >= segments.size) return null
+    return segments[postIndex + 1].takeIf { it.isNotBlank() }
+}
+
+/**
+ * خيارات فيديو ثريدز من HTML: أقرب `video_versions`
+ * قبل `"code":"<shortcode>"` (الصفحة تحمل الردود أيضاً —
+ * أول ظهور عشوائي قد يكون رداً لا المنشور). خالص للاختبار.
+ */
+fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMediaOption> {
+    val codeIndex = html.indexOf("\"code\":\"$postCode\"")
+    val searchRegion = if (codeIndex >= 0) html.substring(0, codeIndex) else html
+    val versionsIndex = searchRegion.lastIndexOf("\"video_versions\":[")
+    if (versionsIndex < 0) return emptyList()
+    val arrayStart = searchRegion.indexOf('[', versionsIndex)
+    var depth = 0
+    var arrayEnd = -1
+    for (i in arrayStart until searchRegion.length) {
+        when (searchRegion[i]) {
+            '[' -> depth++
+            ']' -> {
+                depth--
+                if (depth == 0) {
+                    arrayEnd = i
+                    break
+                }
+            }
+        }
+    }
+    if (arrayEnd < 0) return emptyList()
+    val arrayText = searchRegion.substring(arrayStart, arrayEnd + 1)
+    val urlPattern = Regex(""""url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    val widthPattern = Regex(""""width"\s*:\s*(\d+)""")
+    val heightPattern = Regex(""""height"\s*:\s*(\d+)""")
+    val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+    for (chunk in arrayText.split("},{")) {
+        val rawUrl = urlPattern.find(chunk)?.groupValues?.getOrNull(1) ?: continue
+        val videoUrl = unescapeFacebookJsonString(rawUrl)
+        if (!videoUrl.startsWith("http")) continue
+        val width = widthPattern.find(chunk)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val height = heightPattern.find(chunk)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val quality = qualityForMinDimension(minOf(width, height))
+        if (quality !in byQuality) {
+            byQuality[quality] = ResolvedMediaOption(
+                quality, videoUrl,
+                expiresAtMs = extractMediaUrlExpiryMs(videoUrl) ?: 0L
+            )
+        }
+    }
+    val order = listOf(
+        FacebookVideoQuality.SD, FacebookVideoQuality.P360,
+        FacebookVideoQuality.P480, FacebookVideoQuality.P720,
+        FacebookVideoQuality.P1080
+    )
+    return order.mapNotNull { byQuality[it] }
+}
+
+fun extractThreadsVideo(url: String): PlatformMediaOutcome {
+    val postCode = extractThreadsPostCode(url)
+        ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
+    // بوكيل متصفح عادي تردّ Meta هيكل JS فارغاً (مثبت
+    // حياً)؛ وكيل الزاحف يعطي SSR للمحتوى العام نفسه.
+    val fetch = fetchPlatformPage(
+        url,
+        mapOf(
+            "User-Agent" to
+                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+        )
+    )
+    return when (fetch) {
+        is PlatformFetch.NetworkError ->
+            PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+        is PlatformFetch.Body -> {
+            if (fetch.code !in 200..299) {
+                PlatformMediaOutcome.Failed(PlatformFailureKind.PLATFORM_BLOCKED)
+            } else {
+                val options = extractThreadsVideoOptions(fetch.text, postCode)
+                if (options.isEmpty()) {
+                    PlatformMediaOutcome.Failed(
+                        if (fetch.text.contains("\"code\":\"$postCode\"")) {
+                            PlatformFailureKind.NO_VIDEO_FOUND
+                        } else {
+                            PlatformFailureKind.PLATFORM_BLOCKED
+                        }
+                    )
+                } else {
+                    val ogTitle = extractOgMeta(fetch.text, "title")
+                    val author = ogTitle
+                        ?.substringBefore(" (@")?.takeIf { it.isNotBlank() }
+                    PlatformMediaOutcome.Resolved(
+                        options = options,
+                        title = extractOgMeta(fetch.text, "description") ?: ogTitle,
+                        author = author,
+                        thumbnailUrl = extractOgMeta(fetch.text, "image")
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** نتيجة سناب شات من HTML صفحة Spotlight — خالصة للاختبار. */
+fun snapchatPageOutcome(html: String): PlatformMediaOutcome {
+    val videoUrl = extractOgMeta(html, "video")
+        ?: extractOgMeta(html, "video:url")
+        ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+    val width = extractOgMeta(html, "video:width")?.toIntOrNull() ?: 0
+    val height = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
+    val ogTitle = extractOgMeta(html, "title")
+    val titleParts = ogTitle?.split(" | ")?.map { it.trim() }.orEmpty()
+    val author = titleParts.firstOrNull { it.contains("(@") }
+        ?.substringBefore(" (@")?.takeIf { it.isNotBlank() }
+    val title = extractOgMeta(html, "description")
+        ?: titleParts.getOrNull(1)?.takeIf { it.isNotBlank() }
+        ?: ogTitle
+    return PlatformMediaOutcome.Resolved(
+        options = listOf(
+            ResolvedMediaOption(
+                qualityForMinDimension(minOf(width, height)), videoUrl
+            )
+        ),
+        title = title,
+        author = author,
+        thumbnailUrl = extractOgMeta(html, "image")
+    )
+}
+
+fun extractSnapchatVideo(url: String): PlatformMediaOutcome {
+    val fetch = fetchPlatformPage(url)
+    return when (fetch) {
+        is PlatformFetch.NetworkError ->
+            PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+        is PlatformFetch.Body -> if (fetch.code !in 200..299) {
+            PlatformMediaOutcome.Failed(PlatformFailureKind.PLATFORM_BLOCKED)
+        } else {
+            snapchatPageOutcome(fetch.text)
+        }
+    }
+}
