@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -192,6 +193,7 @@ fun MusicScreen(
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val audioSort by viewModel.audioSort.collectAsState()
+    val personOverrides by viewModel.personOverrides.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
@@ -662,7 +664,9 @@ fun MusicScreen(
                     MusicLibraryView.ARTISTS -> {
                         item {
                             ArtistsScreen(
-                                artists = remember(audios) { groupArtistAlbums(audios) },
+                                artists = remember(audios, personOverrides) {
+                                    groupArtistAlbums(audios, personOverrides)
+                                },
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
                                 onPlayTrack = playGroupedTrack,
@@ -677,7 +681,23 @@ fun MusicScreen(
                                 onPickManualArtwork = pickGroupedCover,
                                 onRemoveManualArtwork = removeGroupedCover,
                                 onExcludeTrack = excludeGroupedTrack,
-                                onExcludeFolder = excludeGroupedFolder
+                                onExcludeFolder = excludeGroupedFolder,
+                                onMergePersons = { fromName, intoName ->
+                                    viewModel.mergePersons(fromName, intoName)
+                                    Toast.makeText(
+                                        context,
+                                        "تم دمج «$fromName» في «$intoName»",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onMoveTrackToPerson = { track, intoName ->
+                                    viewModel.moveTrackToPerson(track, intoName)
+                                    Toast.makeText(
+                                        context,
+                                        "تم نقل المقطع إلى «$intoName»",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             )
                         }
                     }
@@ -721,6 +741,8 @@ fun AudioTrackRowItem(
     // v1.0.18 (527): استبعاد المقطع / مجلده من المكتبة.
     onExcludeTrack: () -> Unit,
     onExcludeFolder: () -> Unit,
+    // فرز الأشخاص: نقل المقطع إلى شخص آخر (شاشة الأشخاص فقط).
+    onMoveToPerson: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -923,6 +945,18 @@ fun AudioTrackRowItem(
                             onClick = {
                                 menuExpanded = false
                                 onRemoveManualArtwork()
+                            }
+                        )
+                    }
+                    if (onMoveToPerson != null) {
+                        DropdownMenuItem(
+                            text = { Text("نقل إلى شخص آخر", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onMoveToPerson()
                             }
                         )
                     }

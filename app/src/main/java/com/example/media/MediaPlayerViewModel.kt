@@ -663,6 +663,14 @@ private const val KEY_CAP_TRIM_COUNT = "download_cap_trimmed_count"
  */
 private const val KEY_LIBRARY_EXCLUSIONS = "library_exclusions"
 
+/**
+ * فرز الأشخاص (2026-12-11): مفتاح قرارات الدمج/النقل
+ * اليدوية في SharedPreferences نفسها: مجموعة نصية
+ * مرمّزة بـ [encodePersonOverrides]، تبقى بعد إعادة
+ * التشغيل ويحترمها [groupArtistAlbums] قبل أي تخمين.
+ */
+private const val KEY_PERSON_OVERRIDES = "person_overrides"
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -752,6 +760,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         prefs.getStringSet(KEY_LIBRARY_EXCLUSIONS, null)?.toSet() ?: emptySet()
     )
     val exclusions: StateFlow<Set<String>> = _exclusions.asStateFlow()
+
+    // فرز الأشخاص: قرارات دمج/نقل يدوية محفوظة (انظر
+    // KEY_PERSON_OVERRIDES)، تُقرأ عند البناء.
+    private val _personOverrides = MutableStateFlow(
+        decodePersonOverrides(
+            prefs.getStringSet(KEY_PERSON_OVERRIDES, null)?.toSet() ?: emptySet()
+        )
+    )
+    val personOverrides: StateFlow<PersonOverrides> = _personOverrides.asStateFlow()
 
     // Sleep Timer — الحالة والعدّاد يعيشان في SleepTimerManager (خدمة التشغيل)
     // حتى لا يموت المؤقّت بسحب الواجهة من قائمة التطبيقات (البند 80).
@@ -1358,6 +1375,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // v1.0.18 (527): قائمة الاستبعاد — كلها هنا في مكان واحد.
     private fun persistExclusions() {
         prefs.edit().putStringSet(KEY_LIBRARY_EXCLUSIONS, _exclusions.value).apply()
+    }
+
+    private fun persistPersonOverrides() {
+        prefs.edit()
+            .putStringSet(KEY_PERSON_OVERRIDES, encodePersonOverrides(_personOverrides.value))
+            .apply()
+    }
+
+    /** دمج شخص في آخر من شاشة الأشخاص؛ يُحفَظ فوراً. */
+    fun mergePersons(fromName: String, intoName: String) {
+        val updated = mergePersonOverrides(_personOverrides.value, fromName, intoName)
+        if (updated == _personOverrides.value) return
+        _personOverrides.value = updated
+        persistPersonOverrides()
+    }
+
+    /** نقل مقطع واحد إلى شخص آخر؛ يُحفَظ فوراً. */
+    fun moveTrackToPerson(item: MediaItemData, intoName: String) {
+        val updated = assignTrackToPerson(
+            _personOverrides.value, personTrackKey(item), intoName
+        )
+        if (updated == _personOverrides.value) return
+        _personOverrides.value = updated
+        persistPersonOverrides()
     }
 
     /** هل عنصر مكتبة مستبعَد بالقائمة الحالية؟ المجلد من

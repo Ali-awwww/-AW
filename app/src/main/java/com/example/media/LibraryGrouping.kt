@@ -156,15 +156,21 @@ fun groupArtists(items: List<MediaItemData>): List<ArtistGroup> {
  *    («Unknown» وأخواتها من المسح).
  * 2. مجلد الملف (آخر جزء من مساره النسبي) إن لم يكن
  *    مجلداً عاماً (Music/Download/قرآن/محاضرات…).
- * 3. نمط اسم الملف/العنوان «الشخص - العنوان» بفاصل
- *    صريح ومرشّح معقول الطول والحروف.
+ * 3. اسم الملف/العنوان: نمط «الشخص - العنوان» البادئ،
+ *    ثم علامة داخلية («بصوت…»/«للشيخ…») في أي موضع،
+ *    ثم مقطع أخير بعد فاصل يبدو اسماً وحده.
  * 4. «غير معروف» أخيراً دائماً — لا يُستبعَد مقطع.
+ *
+ * وتوسعة 2026-12-11 23:05: توحيد صيغ الاسم قبل
+ * التجميع ومطابقة تقريبية محافظة ودمج/نقل يدوي محفوظ
+ * (انظر [normalizePersonName] و[isFuzzyPersonNameMatch]
+ * و[PersonOverrides]).
  *
  * عرضاً فقط كسابقه: يُشتَق من قائمة الصوتيات لحظة
  * العرض، فيشمل المكتبة والمنزّلة (المنزّل يدخل
  * المكتبة بمعرّف dl_) ويتحدث تلقائياً عند الإضافة.
  */
-enum class ArtistNameSource { METADATA, FOLDER, FILE_NAME, UNKNOWN }
+enum class ArtistNameSource { MANUAL, METADATA, FOLDER, FILE_NAME, UNKNOWN }
 
 data class ArtistAlbumGroup(
     /** اسم الشخص؛ "" لمجموعة «غير معروف». */
@@ -196,6 +202,199 @@ private val GENERIC_FOLDER_NAMES = setOf(
     "صوتيات", "تسجيلات", "تلاوات", "مقاطع", "ملفات"
 )
 
+/**
+ * توحيد صيغ اسم الشخص قبل التجميع (بأمر علي 2026-12-11:
+ * محاضرات الشيخ سمير مصطفى منزّلة من أماكن عدة يجب أن
+ * تجتمع في مجلد واحد): «الشيخ سمير مصطفى» و«سمير مصطفى»
+ * و«سمير مصطفي» مفتاح واحد.
+ *
+ * التوحيد لمفتاح التجميع فقط — الاسم المعروض أنظف صيغة
+ * موجودة فعلاً (انظر [groupArtistAlbums])، لا صيغة مخترعة:
+ * - حذف التشكيل (U+064B–U+0652 وU+0670 وعلامات الوقف
+ *   القرآنية U+06D6–U+06ED) والتطويل (U+0640).
+ * - الهمزات: أ إ آ ٱ ← ا، ؤ ← و، ئ ← ي.
+ * - التاء المربوطة ← هاء، الألف المقصورة ← ياء،
+ *   والفارسية ی/ک ← ي/ك.
+ * - حذف الألقاب البادئة فقط (الشيخ/الدكتور/الأستاذ/
+ *   الإمام/القارئ/الحاج/المفتي/العلامة/الداعية/المنشد/
+ *   الفنان…، ولو تكررت: «فضيلة الشيخ…») — لقب في وسط
+ *   الاسم أو آخره قد يكون اسم عائلة («محمد الشيخ») فلا
+ *   يُحذف، محافظةً.
+ * - «بن» ← «ابن»، و«عبد X» تُدمج «عبدX» (عبد الرحمن =
+ *   عبدالرحمن)، وتوحيد المسافات وحذف الترقيم، وأحرف
+ *   لاتينية صغيرة.
+ */
+private val PERSON_TITLES = setOf(
+    "الشيخ", "شيخ", "الشيخه", "الدكتور", "دكتور", "الدكتوره",
+    "الاستاذ", "استاذ", "الاستاذه", "الامام", "امام",
+    "القاري", "قاري", "الحاج", "الحاجه", "المفتي", "مفتي",
+    "العلامه", "علامه", "فضيله", "سماحه", "الداعيه", "داعيه",
+    "المنشد", "منشد", "الفنان", "فنان", "المطرب", "مطرب",
+    "المعلم", "معلم", "د"
+)
+
+private fun normalizeArabicChars(text: String): String {
+    val builder = StringBuilder(text.length)
+    for (ch in text.lowercase(Locale.ROOT)) {
+        when {
+            ch in '\u064B'..'\u0652' || ch == '\u0670' ||
+                ch in '\u06D6'..'\u06ED' || ch == '\u0640' -> Unit
+            ch == 'أ' || ch == 'إ' || ch == 'آ' || ch == 'ٱ' -> builder.append('ا')
+            ch == 'ؤ' -> builder.append('و')
+            ch == 'ئ' || ch == 'ى' || ch == 'ی' -> builder.append('ي')
+            ch == 'ة' -> builder.append('ه')
+            ch == 'ک' -> builder.append('ك')
+            ch.isLetterOrDigit() || ch.isWhitespace() -> builder.append(ch)
+            else -> builder.append(' ')
+        }
+    }
+    return builder.toString()
+}
+
+/** مفتاح تجميع الشخص الموحَّد؛ فارغ إن لم يبقَ اسم. */
+fun normalizePersonName(name: String): String {
+    var tokens = normalizeArabicChars(name)
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+        .map { if (it == "بن") "ابن" else it }
+    while (tokens.size > 1 && tokens.first() in PERSON_TITLES) {
+        tokens = tokens.drop(1)
+    }
+    // أدعية لاحقة ليست من الاسم: «سمير مصطفى رحمه الله».
+    val honorificTails = listOf(
+        listOf("رحمه", "الله", "تعالي"), listOf("حفظه", "الله", "تعالي"),
+        listOf("رحمه", "الله"), listOf("حفظه", "الله"),
+        listOf("رضي", "الله", "عنه"), listOf("رضي", "الله", "عنها")
+    )
+    for (tail in honorificTails) {
+        if (tokens.size > tail.size && tokens.takeLast(tail.size) == tail) {
+            tokens = tokens.dropLast(tail.size)
+            break
+        }
+    }
+    val merged = mutableListOf<String>()
+    var i = 0
+    while (i < tokens.size) {
+        if (tokens[i] == "عبد" && i + 1 < tokens.size) {
+            merged.add("عبد" + tokens[i + 1])
+            i += 2
+        } else {
+            merged.add(tokens[i])
+            i++
+        }
+    }
+    return merged.joinToString(" ")
+}
+
+/**
+ * عقوبة «قذارة» صيغة الاسم المعروضة: الأقل أنظف. لقب
+ * بادئ وتشكيل وتطويل وشرطات سفلية تُعاقَب، والإملاء
+ * السليم (ة/ى/همزة) يُكافَأ قليلاً — فبين «سمير مصطفي»
+ * و«الشيخ سمير مصطفى» و«سمير مصطفى» تُعرَض الأخيرة.
+ */
+private fun displayNamePenalty(name: String): Int {
+    var penalty = 0
+    val firstToken = normalizeArabicChars(name).trim()
+        .split(Regex("\\s+")).firstOrNull().orEmpty()
+    if (firstToken in PERSON_TITLES) penalty += 100
+    penalty += name.count {
+        it in '\u064B'..'\u0652' || it == '\u0670' || it == '\u0640'
+    } * 10
+    if ('_' in name) penalty += 20
+    if ("  " in name) penalty += 5
+    if (name != name.trim()) penalty += 5
+    penalty -= name.count { it == 'ة' || it == 'ى' || it == 'أ' || it == 'إ' || it == 'آ' } * 2
+    return penalty
+}
+
+/** أنظف صيغة موجودة: عقوبة أقل، ثم تكرار أكثر، ثم أقصر. */
+private fun cleanestDisplayName(variants: List<String>): String {
+    val counts = variants.groupingBy { it }.eachCount()
+    return variants.distinct().minWithOrNull(
+        compareBy<String> { displayNamePenalty(it) }
+            .thenByDescending { counts.getValue(it) }
+            .thenBy { it.length }
+    ).orEmpty()
+}
+
+/**
+ * أسماء أولى شائعة: اختلاف أيٍّ منها عن آخر اختلافُ شخص
+ * لا خطأ إملائي، فلا تُدمج تقريبياً أبداً (محمد ≠ محمود،
+ * سليمان ≠ سلمان، أحمد ≠ محمد).
+ */
+private val COMMON_FIRST_NAMES = setOf(
+    "محمد", "محمود", "احمد", "ابراهيم", "اسماعيل", "اسحاق",
+    "يعقوب", "يوسف", "سليمان", "سلمان", "عثمان", "علي",
+    "حسن", "حسين", "عمر", "عمرو", "خالد", "سعيد", "سمير",
+    "مصطفي", "عبدالله", "عبدالرحمن", "كريم", "طارق", "زياد",
+    "ناصر", "حسان", "حسام", "رامي", "سامي", "هاني", "وليد",
+    "فادي", "شادي", "ماجد", "رائد", "فاطمه", "مريم", "خديجه",
+    "عائشه", "حفصه", "زينب", "رقيه", "امينه", "ساره", "هاجر"
+)
+
+/** هل يختلف النصان بعملية واحدة: إبدال/إدخال/حذف/قلب جارين؟ */
+private fun differsByOneEdit(a: String, b: String): Boolean {
+    if (a == b) return false
+    if (kotlin.math.abs(a.length - b.length) > 1) return false
+    if (a.length == b.length) {
+        val diffs = a.indices.filter { a[it] != b[it] }
+        if (diffs.size == 1) return true
+        if (diffs.size == 2) {
+            val (i, j) = diffs
+            return j == i + 1 && a[i] == b[j] && a[j] == b[i]
+        }
+        return false
+    }
+    val (shorter, longer) = if (a.length < b.length) a to b else b to a
+    var i = 0
+    var j = 0
+    var skipped = false
+    while (i < shorter.length && j < longer.length) {
+        if (shorter[i] == longer[j]) {
+            i++; j++
+        } else {
+            if (skipped) return false
+            skipped = true
+            j++
+        }
+    }
+    return true
+}
+
+/**
+ * مطابقة تقريبية محافظة بين مفتاحين موحَّدين — العتبة:
+ * اختلاف حرف واحد (إبدال/إدخال/حذف/قلب جارين) في كلمة
+ * واحدة فقط من اسم من كلمتين فأكثر، بشرط:
+ * - الكلمة المختلفة طولها 5 أحرف فأكثر في الصيغتين
+ *   (محمد/محمود وأحمد/محمد وحسن/حسين وعمر/عمرو كلها
+ *   دونه فلا تُدمج)،
+ * - الكلمات المطابقة الباقية مجموعها 4 أحرف فأكثر
+ *   (مرساة مميِّزة)،
+ * - الكلمتان المختلفتان ليستا اسمين أولين شائعين
+ *   مختلفين (سليمان/سلمان)، ولا إحداهما الأخرى + «ه»
+ *   (كريم/كريمة — شخصان)،
+ * - كلمة واحدة مختلفة فقط: اختلاف كلمتين لا يُدمج.
+ * اسم من كلمة واحدة لا يُدمج تقريبياً أبداً.
+ * مثال يندمج: «سمير مصطفي»/«سمير مصطفا». ولا يندمج:
+ * «سمير مصطفي»/«سمير محمود».
+ */
+fun isFuzzyPersonNameMatch(normalizedA: String, normalizedB: String): Boolean {
+    if (normalizedA == normalizedB) return false
+    val a = normalizedA.split(' ').filter { it.isNotBlank() }
+    val b = normalizedB.split(' ').filter { it.isNotBlank() }
+    if (a.size != b.size || a.size < 2) return false
+    val differing = a.indices.filter { a[it] != b[it] }
+    if (differing.size != 1) return false
+    val idx = differing.single()
+    val (wordA, wordB) = a[idx] to b[idx]
+    if (minOf(wordA.length, wordB.length) < 5) return false
+    val anchorLength = a.indices.filter { it != idx }.sumOf { a[it].length }
+    if (anchorLength < 4) return false
+    if (wordA in COMMON_FIRST_NAMES && wordB in COMMON_FIRST_NAMES) return false
+    if (wordA == wordB + "ه" || wordB == wordA + "ه") return false
+    return differsByOneEdit(wordA, wordB)
+}
+
 private fun isPlausiblePersonName(candidate: String): Boolean {
     val name = candidate.trim()
     if (name.length < 2 || name.length > 48) return false
@@ -215,27 +414,164 @@ private fun artistNameFromFolder(item: MediaItemData): String? {
     return leaf.takeIf { isPlausiblePersonName(it) }
 }
 
-/** اسم الشخص من نمط «الشخص - العنوان» في اسم الملف ثم العنوان. */
+/** كلمات محتوى لا أسماء أشخاص (بصيغتها الموحَّدة). */
+private val CONTENT_WORDS = setOf(
+    "سوره", "محاضره", "محاضرات", "درس", "دروس", "خطبه", "خطب",
+    "شرح", "تفسير", "تلاوه", "تلاوات", "سلسله", "الجزء", "جزء",
+    "الحلقه", "حلقه", "كتاب", "باب", "فصل", "مقدمه", "خاتمه",
+    "قصه", "حكايه", "روايه", "فوائد", "احكام", "مسائل", "اسئله",
+    "اجوبه", "فتاوي", "اناشيد", "نشيد", "اغنيه", "كلمات", "الحان",
+    "توزيع", "فرقه", "مجموعه", "قناه", "اذاعه", "استوديو", "انتاج", "الاول", "الثاني", "الثالث", "الرابع", "الخامس",
+    "الاخير", "كامل", "كامله", "جديد", "حصري", "مباشر", "تسجيل"
+)
+
+/** كلمات توقف جمع الاسم بعد علامة (بصيغتها الموحَّدة). */
+private val NAME_STOP_WORDS = CONTENT_WORDS + setOf(
+    "في", "عن", "من", "الي", "مع", "او", "ثم", "بعد", "قبل",
+    "عند", "لدي", "بين", "حول", "نحو", "ضد", "اذا", "لما",
+    "كل", "ما", "لا", "لم", "لن", "هو", "هي", "كان", "يكون",
+    "قال", "يقول", "رحمه", "حفظه", "رضي", "تعالي", "سبحانه",
+    "جزاه", "خيرا", "الله", "عنه", "عنها", "عليهما"
+)
+
+/** علامات تدل على أن ما بعدها اسم شخص (بصيغتها الموحَّدة). */
+private val PERSON_MARKERS = setOf(
+    "بصوت", "للشيخ", "الشيخ", "للدكتور", "الدكتور",
+    "للاستاذ", "الاستاذ", "للامام", "الامام", "للقاري", "القاري",
+    "للداعيه", "الداعيه", "للعلامه", "العلامه", "فضيله", "سماحه",
+    "للمنشد", "المنشد", "للفنان", "الفنان", "للمطرب", "المطرب",
+    "للحاج", "الحاج", "للمفتي", "المفتي"
+)
+
+private val NAME_SEPARATORS = listOf(" - ", " – ", " — ", " | ", " : ")
+
+/** تنظيف مرشّح اسم: ترقيم بادئ وأدعية لاحقة وأقواس. */
+private fun cleanPersonCandidate(raw: String): String {
+    var name = raw.trim().trim('(', ')', '[', ']', '{', '}', '«', '»', '"', '\'')
+        .replace(Regex("^\\d{1,3}[.\\-_)\\s]+"), "")
+        .trim()
+    val honorifics = listOf(
+        "رحمه الله", "حفظه الله", "رضي الله عنه", "رضي الله عنها",
+        "جزاه الله خيرا", "حفظه الله تعالى", "رحمه الله تعالى"
+    )
+    for (honorific in honorifics) {
+        if (name.endsWith(honorific)) {
+            name = name.removeSuffix(honorific).trim().trim('-', '،', ',')
+        }
+    }
+    return name.trim()
+}
+
+private fun nameTokens(text: String): List<String> =
+    text.replace('_', ' ')
+        .split(Regex("[\\s\\-–—|()\\[\\]{}:،,؛;._/\\\\]+"))
+        .filter { it.isNotBlank() }
+
+/** نمط «الشخص - العنوان» البادئ بفاصل صريح. */
+private fun leadingPersonName(text: String): String? {
+    for (sep in NAME_SEPARATORS) {
+        val idx = text.indexOf(sep)
+        if (idx <= 0) continue
+        val left = cleanPersonCandidate(text.substring(0, idx))
+        val tokens = nameTokens(left).map { normalizeArabicChars(it).trim() }
+        // بداية بعنوان محتوى أو علامة داخلية — لا تخمين هنا؛
+        // البحث الداخلي يتولى العلامات. لقب بادئ وحده مقبول.
+        if (tokens.any { it in CONTENT_WORDS }) continue
+        if (tokens.firstOrNull() in PERSON_MARKERS &&
+            tokens.firstOrNull() !in PERSON_TITLES
+        ) continue
+        if (tokens.drop(1).any { it in PERSON_MARKERS }) continue
+        if (tokens.size > 5) continue
+        // كلمة واحدة قبل «الجزء الأول» عنوان محتوى لا شخص:
+        // «الصبر - الجزء الأول» لا تُنسب، و«سمير مصطفى -
+        // الدرس الأول» تُنسب (كلمتان).
+        val rightFirst = nameTokens(text.substring(idx + sep.length))
+            .firstOrNull()?.let { normalizeArabicChars(it).trim() }
+        if (tokens.size == 1 && rightFirst in CONTENT_WORDS) continue
+        if (isPlausiblePersonName(left)) return left
+    }
+    return null
+}
+
+/**
+ * بحث الاسم داخل العنوان/اسم الملف لا في بدايته فقط:
+ * «محاضرة في الصبر - الشيخ سمير مصطفى» و«سورة الكهف
+ * بصوت مشاري العفاسي» و«شرح التوحيد للشيخ صالح الفوزان»
+ * تُنسب لأصحابها. العلامة (بصوت/للشيخ/الشيخ…) شرط —
+ * عنوان محتوى بلا علامة لا يُنسب لشخص خطأ. الجمع يقف
+ * عند كلمة محتوى/توقف أو رقم، وبحد أربع كلمات؛ واسم
+ * من كلمة واحدة يُقبل فقط بعد علامة صريحة (بصوت العفاسي).
+ */
+private fun embeddedPersonName(text: String): String? {
+    val tokens = nameTokens(text)
+    val normalized = tokens.map { normalizeArabicChars(it).trim() }
+    for (i in tokens.indices) {
+        if (normalized[i] !in PERSON_MARKERS) continue
+        // «قصة الشيخ والذئب» سرد لا نسبة — علامة بعد كلمة قصصية تُتخطى.
+        if (i > 0 && normalized[i - 1] in setOf("قصه", "حكايه", "روايه")) continue
+        val collected = mutableListOf<String>()
+        var j = i + 1
+        while (j < tokens.size && collected.size < 4) {
+            val token = tokens[j]
+            val norm = normalized[j]
+            if (collected.isEmpty() && norm in PERSON_TITLES) {
+                j++
+                continue
+            }
+            if (norm in PERSON_MARKERS) break
+            // «عبد الله» اسم لا توقف؛ الله وحدها بعد اسم تُقبل.
+            if (norm in NAME_STOP_WORDS && !(norm == "الله" && collected.isNotEmpty())) break
+            if (token.any { it.isDigit() }) break
+            if (token.length < 2 || token.any { !it.isLetter() && it !in '\u064B'..'\u0652' && it != '\u0640' }) break
+            if (norm.startsWith("وال")) break
+            collected.add(token)
+            j++
+        }
+        if (collected.size >= 2) {
+            val name = collected.joinToString(" ")
+            if (isPlausiblePersonName(name)) return name
+        } else if (collected.size == 1 && collected.single().length >= 4) {
+            return collected.single()
+        }
+    }
+    return null
+}
+
+/**
+ * مقطع أخير بعد فاصل يبدو اسم شخص وحده:
+ * «محاضرة في الصبر - سمير مصطفى». كلمتان إلى أربع، بلا
+ * أي كلمة محتوى — «سورة الكهف - تلاوة خاشعة» لا تُنسب.
+ */
+private fun trailingPersonName(text: String): String? {
+    for (sep in NAME_SEPARATORS) {
+        if (sep !in text) continue
+        val last = cleanPersonCandidate(text.substringAfterLast(sep))
+        val tokens = nameTokens(last)
+        if (tokens.size !in 2..4) continue
+        val normalized = tokens.map { normalizeArabicChars(it).trim() }
+        if (normalized.any { it in NAME_STOP_WORDS || it in PERSON_MARKERS }) continue
+        if (tokens.any { token ->
+                token.any { it.isDigit() || (!it.isLetter() && it !in '\u064B'..'\u0652' && it != '\u0640') }
+            }) continue
+        if (isPlausiblePersonName(last)) return last
+    }
+    return null
+}
+
+/**
+ * اسم الشخص من اسم الملف ثم العنوان، بثلاث تمريرات:
+ * النمط البادئ أولاً في النصين، ثم العلامة الداخلية،
+ * ثم المقطع الأخير — فلا يغلب تخمين أضعف نسبةً أوضح.
+ */
 private fun artistNameFromFileName(item: MediaItemData): String? {
     val path = extractMediaPath(item.mediaUri)
     val fileName = path?.substringAfterLast('/')
         ?.substringBeforeLast('.', "")
         ?.replace('_', ' ')
     val candidates = listOfNotNull(fileName, item.title)
-    val separators = listOf(" - ", " – ", " — ", " | ")
-    for (text in candidates) {
-        for (sep in separators) {
-            val idx = text.indexOf(sep)
-            if (idx <= 0) continue
-            // إزالة ترقيم مقطع سابق للاسم («01. الشيخ…»).
-            val left = text.substring(0, idx).trim()
-                .replace(Regex("^\\d{1,3}[.\\-_)\\s]+"), "")
-                .trim()
-            // بداية بعنوان محتوى لا باسم شخص — لا تخمين.
-            if (left.startsWith("سورة") || left.startsWith("محاضرة") ||
-                left.startsWith("درس") || left.startsWith("خطبة")
-            ) continue
-            if (isPlausiblePersonName(left)) return left
+    for (extract in listOf(::leadingPersonName, ::embeddedPersonName, ::trailingPersonName)) {
+        for (text in candidates) {
+            extract(text)?.let { return it }
         }
     }
     return null
@@ -256,34 +592,188 @@ fun resolveArtistName(item: MediaItemData): Pair<String, ArtistNameSource> {
 }
 
 /**
+ * قرارات المستخدم اليدوية في فرز الأشخاص: دمج شخص في
+ * آخر ([merges]: مفتاح موحَّد ← اسم الشخص الهدف كما
+ * اختاره المستخدم) ونقل مقطع بعينه ([trackAssignments]:
+ * مفتاح مقطع ← اسم الهدف). تُحفَظ محلياً
+ * ([encodePersonOverrides]) وتبقى بعد إعادة التشغيل،
+ * والتجميع يحترمها قبل أي تخمين — والهدف اليدوي لا
+ * يُدمج تقريبياً مع غيره أبداً.
+ */
+data class PersonOverrides(
+    val merges: Map<String, String> = emptyMap(),
+    val trackAssignments: Map<String, String> = emptyMap()
+)
+
+/** مفتاح مقطع ثابت عبر المسحات: رابط وسائطه، وإلا معرّفه. */
+fun personTrackKey(item: MediaItemData): String =
+    item.mediaUri.ifBlank { item.id }
+
+/** دمج [fromName] في [intoName]؛ إعادة توجيه ما كان يشير إليه. */
+fun mergePersonOverrides(
+    overrides: PersonOverrides,
+    fromName: String,
+    intoName: String
+): PersonOverrides {
+    val fromKey = normalizePersonName(fromName)
+    val into = intoName.trim()
+    if (fromKey.isBlank() || into.isBlank()) return overrides
+    if (fromKey == normalizePersonName(into)) return overrides
+    fun repoint(target: String): String =
+        if (normalizePersonName(target) == fromKey) into else target
+    val merges = overrides.merges
+        .filterKeys { it != normalizePersonName(into) }
+        .mapValues { (_, target) -> repoint(target) } + (fromKey to into)
+    val tracks = overrides.trackAssignments.mapValues { (_, target) -> repoint(target) }
+    return PersonOverrides(merges = merges, trackAssignments = tracks)
+}
+
+/** نقل مقطع واحد إلى شخص آخر بقرار يدوي. */
+fun assignTrackToPerson(
+    overrides: PersonOverrides,
+    trackKey: String,
+    intoName: String
+): PersonOverrides {
+    val into = intoName.trim()
+    if (trackKey.isBlank() || into.isBlank()) return overrides
+    return overrides.copy(
+        trackAssignments = overrides.trackAssignments + (trackKey to into)
+    )
+}
+
+/** ترميز القرارات لمجموعة نصوص SharedPreferences. */
+fun encodePersonOverrides(overrides: PersonOverrides): Set<String> {
+    fun clean(value: String) = value.replace('\t', ' ').replace('\n', ' ')
+    return overrides.merges.map { (key, target) -> "merge\t${clean(key)}\t${clean(target)}" }.toSet() +
+        overrides.trackAssignments.map { (key, target) -> "track\t${clean(key)}\t${clean(target)}" }
+}
+
+/** فك ترميز القرارات؛ سطر تالف يُتخطى لا يُسقط الكل. */
+fun decodePersonOverrides(encoded: Set<String>): PersonOverrides {
+    val merges = mutableMapOf<String, String>()
+    val tracks = mutableMapOf<String, String>()
+    for (line in encoded) {
+        val parts = line.split('\t', limit = 3)
+        if (parts.size != 3 || parts[1].isBlank() || parts[2].isBlank()) continue
+        when (parts[0]) {
+            "merge" -> merges[parts[1]] = parts[2]
+            "track" -> tracks[parts[1]] = parts[2]
+        }
+    }
+    return PersonOverrides(merges = merges, trackAssignments = tracks)
+}
+
+/** هدف الدمج اليدوي لمفتاح، متتبعاً السلسلة بحارس دورة. */
+private fun manualMergeTarget(overrides: PersonOverrides, key: String): String? {
+    var currentKey = key
+    var target: String? = null
+    val visited = mutableSetOf<String>()
+    while (visited.add(currentKey)) {
+        val next = overrides.merges[currentKey] ?: break
+        target = next
+        currentKey = normalizePersonName(next)
+    }
+    return target
+}
+
+/**
  * يجمّع كل الصوتيات في ألبوم لكل شخص: لا مقطع
  * يُستبعَد، و«غير معروف» أخيرة دائماً، والباقي بترتيب
- * اسم عربي. داخل كل شخص ألبوماته ([groupAlbums] مع
- * المجهول) ومقاطعها بترتيب المقطع. لا يعدّل المدخَلة.
+ * اسم عربي. صيغ الاسم الواحد تجتمع بمفتاحها الموحَّد
+ * ([normalizePersonName]) ثم بالمطابقة التقريبية
+ * المحافظة ([isFuzzyPersonNameMatch]) إن كان المرشح
+ * وحيداً للطرفين — مرشحان متنافسان يعني لا دمج، فلا
+ * سلسلة تدمج أشخاصاً مختلفين. الاسم المعروض أنظف صيغة
+ * موجودة، وقرار يدوي ([overrides]) يغلب الكل ويُعرَض
+ * كما اختاره المستخدم. داخل كل شخص ألبوماته
+ * ([groupAlbums] مع المجهول) ومقاطعها بترتيب المقطع.
+ * لا يعدّل المدخَلة.
  */
-fun groupArtistAlbums(items: List<MediaItemData>): List<ArtistAlbumGroup> {
+fun groupArtistAlbums(
+    items: List<MediaItemData>,
+    overrides: PersonOverrides = PersonOverrides()
+): List<ArtistAlbumGroup> {
     val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
-    val byName = linkedMapOf<String, MutableList<MediaItemData>>()
-    val displayName = mutableMapOf<String, String>()
-    val strongestSource = mutableMapOf<String, ArtistNameSource>()
+
+    class Bucket {
+        val tracks = mutableListOf<MediaItemData>()
+        val variants = mutableListOf<String>()
+        var manualDisplay: String? = null
+        var source: ArtistNameSource = ArtistNameSource.UNKNOWN
+    }
+
+    val buckets = linkedMapOf<String, Bucket>()
     for (item in items) {
         if (item.mediaType != MediaType.AUDIO) continue
-        val (name, source) = resolveArtistName(item)
-        val key = name.lowercase(Locale.ROOT)
-        if (key !in byName) {
-            byName[key] = mutableListOf()
-            displayName[key] = name
-            strongestSource[key] = source
-        } else if (source.ordinal < strongestSource.getValue(key).ordinal) {
-            strongestSource[key] = source
+        val assigned = overrides.trackAssignments[personTrackKey(item)]
+        val (rawName, rawSource) = resolveArtistName(item)
+        val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
+            ?.let { manualMergeTarget(overrides, normalizePersonName(it)) }
+        val key = when {
+            manualTarget != null -> normalizePersonName(manualTarget)
+            rawName.isBlank() -> ""
+            else -> normalizePersonName(rawName)
         }
-        byName.getValue(key).add(item)
+        val bucket = buckets.getOrPut(key) { Bucket() }
+        bucket.tracks.add(item)
+        if (rawName.isNotBlank()) bucket.variants.add(rawName)
+        if (manualTarget != null && bucket.manualDisplay == null) {
+            bucket.manualDisplay = manualTarget
+        }
+        val source = if (manualTarget != null) ArtistNameSource.MANUAL else rawSource
+        if (source.ordinal < bucket.source.ordinal) bucket.source = source
     }
-    return byName.entries.map { (key, tracks) ->
+
+    // مطابقة تقريبية: زوج وحيد المرشح للطرفين فقط،
+    // والهدف اليدوي والمجهول خارجها تماماً.
+    val manualKeys = (overrides.merges.values + overrides.trackAssignments.values)
+        .map { normalizePersonName(it) }.toSet()
+    val fuzzyKeys = buckets.keys.filter {
+        it.isNotBlank() && it !in manualKeys &&
+            buckets.getValue(it).manualDisplay == null
+    }
+    val candidates = mutableMapOf<String, MutableSet<String>>()
+    for (i in fuzzyKeys.indices) {
+        for (j in i + 1 until fuzzyKeys.size) {
+            val (a, b) = fuzzyKeys[i] to fuzzyKeys[j]
+            if (isFuzzyPersonNameMatch(a, b)) {
+                candidates.getOrPut(a) { mutableSetOf() }.add(b)
+                candidates.getOrPut(b) { mutableSetOf() }.add(a)
+            }
+        }
+    }
+    val parent = fuzzyKeys.associateWith { it }.toMutableMap()
+    fun root(key: String): String {
+        var current = key
+        while (parent.getValue(current) != current) current = parent.getValue(current)
+        return current
+    }
+    for ((a, partners) in candidates) {
+        val b = partners.singleOrNull() ?: continue
+        if (candidates[b]?.singleOrNull() != a) continue
+        val (rootA, rootB) = root(a) to root(b)
+        if (rootA != rootB) parent[rootB] = rootA
+    }
+
+    val merged = linkedMapOf<String, Bucket>()
+    for ((key, bucket) in buckets) {
+        val rootKey = if (key in parent) root(key) else key
+        val target = merged.getOrPut(rootKey) { Bucket() }
+        target.tracks.addAll(bucket.tracks)
+        target.variants.addAll(bucket.variants)
+        if (target.manualDisplay == null) target.manualDisplay = bucket.manualDisplay
+        if (bucket.source.ordinal < target.source.ordinal) target.source = bucket.source
+    }
+
+    return merged.entries.map { (key, bucket) ->
         ArtistAlbumGroup(
-            name = displayName.getValue(key),
-            source = strongestSource.getValue(key),
-            albums = groupAlbums(tracks, includeUnknown = true)
+            name = when {
+                key.isBlank() -> ""
+                bucket.manualDisplay != null -> bucket.manualDisplay!!
+                else -> cleanestDisplayName(bucket.variants)
+            },
+            source = bucket.source,
+            albums = groupAlbums(bucket.tracks, includeUnknown = true)
         )
     }.sortedWith(
         compareBy<ArtistAlbumGroup> { it.name.isBlank() }
