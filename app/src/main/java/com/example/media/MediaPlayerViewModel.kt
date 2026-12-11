@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -365,8 +367,11 @@ internal fun backfillScannedFields(
         val artist = old.artist.ifBlank { fresh.artist.trim() }
         val trackNumber = if (old.trackNumber == 0) fresh.trackNumber else old.trackNumber
         val discNumber = if (old.discNumber == 0) fresh.discNumber else old.discNumber
+        // مجلد الشخص: مسار مجلد الملف من المسح نفسه.
+        val folderPath = old.folderPath.ifBlank { fresh.folderPath.trim() }
         if (album == old.album && artist == old.artist &&
-            trackNumber == old.trackNumber && discNumber == old.discNumber
+            trackNumber == old.trackNumber && discNumber == old.discNumber &&
+            folderPath == old.folderPath
         ) {
             old
         } else {
@@ -374,7 +379,8 @@ internal fun backfillScannedFields(
                 album = album,
                 artist = artist,
                 trackNumber = trackNumber,
-                discNumber = discNumber
+                discNumber = discNumber,
+                folderPath = folderPath
             )
         }
     }
@@ -475,7 +481,8 @@ internal fun downloadItemToMediaItem(download: DownloadItem): MediaItemData? {
         durationMs = 0L,
         mediaType = download.mediaType,
         category = "التحميلات",
-        isLocal = true
+        isLocal = true,
+        sourceChannel = download.sourceChannel
     )
 }
 
@@ -617,7 +624,9 @@ data class PendingMeteredDownload(
     // فلا يبدأ تنزيل مؤكَّد بلا دمج ولا انتهاء معروف.
     val audioUrl: String? = null,
     val needsAudioMux: Boolean = false,
-    val expiresAtMs: Long = 0L
+    val expiresAtMs: Long = 0L,
+    // مجلد الشخص — اسم قناة المصدر يُمرَّر عند التأكيد.
+    val sourceChannel: String = ""
 )
 
 /**
@@ -670,6 +679,13 @@ private const val KEY_LIBRARY_EXCLUSIONS = "library_exclusions"
  * التشغيل ويحترمها [groupArtistAlbums] قبل أي تخمين.
  */
 private const val KEY_PERSON_OVERRIDES = "person_overrides"
+
+/**
+ * مجلد الشخص — مفتاح بصمات أغلفة المقاطع في
+ * SharedPreferences نفسها: مجموعة نصية «مفتاح مقطع\tبصمة»
+ * (البصمة وحدها تُخزَّن لا الصورة — انظر PersonFolder.kt).
+ */
+private const val KEY_COVER_HASHES = "person_cover_hashes"
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -769,6 +785,38 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     )
     val personOverrides: StateFlow<PersonOverrides> = _personOverrides.asStateFlow()
+
+    // مجلد الشخص: بصمات أغلفة محفوظة (مفتاح مقطع ← dHash)،
+    // تُقرأ عند البناء وتُستكمل عند فتح القسم
+    // (ensureCoverHashes) — لا فكّ صور عند بدء التطبيق.
+    private val _coverHashes = MutableStateFlow(
+        (prefs.getStringSet(KEY_COVER_HASHES, null) ?: emptySet())
+            .mapNotNull { line ->
+                val parts = line.split('\t', limit = 2)
+                val hash = parts.getOrNull(1)?.toLongOrNull()
+                if (parts.size == 2 && hash != null && hash != 0L) {
+                    parts[0] to hash
+                } else {
+                    null
+                }
+            }.toMap()
+    )
+    val coverHashes: StateFlow<Map<String, Long>> = _coverHashes.asStateFlow()
+
+    /**
+     * مجلد الشخص: تجميع الصوت والفيديو معاً بالإشارات
+     * الثلاث، مشتق لحظة تغيّر أي مدخل — بلا قائمة مخزَّنة
+     * ثانية، ومن القوائم الكاملة لا المفلترة ببحث/فئة
+     * (الفرز السابق كان على قائمة مفلترة فيختفي أشخاص).
+     */
+    val personFolders: StateFlow<PersonFolderResult> = combine(
+        _allAudios, _allVideos, _personOverrides, _coverHashes
+    ) { audios, videos, overrides, hashes ->
+        groupPersonFolders(audios + videos, overrides, hashes)
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000),
+        PersonFolderResult(emptyList(), emptyList())
+    )
 
     // Sleep Timer — الحالة والعدّاد يعيشان في SleepTimerManager (خدمة التشغيل)
     // حتى لا يموت المؤقّت بسحب الواجهة من قائمة التطبيقات (البند 80).
@@ -961,7 +1009,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // وانتهاء صلاحية الرابط الموقَّع (0 = غير معروف).
         audioUrl: String? = null,
         needsAudioMux: Boolean = false,
-        expiresAtMs: Long = 0L
+        expiresAtMs: Long = 0L,
+        // مجلد الشخص — اسم قناة المصدر ("" إن لم يُعرَف).
+        sourceChannel: String = ""
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -981,11 +1031,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 originUrl = originUrl,
                 audioUrl = audioUrl,
                 needsAudioMux = needsAudioMux,
-                expiresAtMs = expiresAtMs
+                expiresAtMs = expiresAtMs,
+                sourceChannel = sourceChannel
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -993,7 +1044,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -1088,6 +1139,37 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allAudios.value = mergedAudios
         _playbackHistory.value = storage.loadHistory()
         _activeDownloads.value = storage.loadDownloads()
+        // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
+        // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
+        // رابط أصله المحفوظ (اسم المستخدم فيه). بلا تغيير
+        // لا حفظ إضافي.
+        val channelByDownloadId = _activeDownloads.value.mapNotNull { download ->
+            val channel = download.sourceChannel.ifBlank {
+                tikTokChannelFromUrl(download.originUrl).orEmpty()
+            }
+            if (channel.isBlank()) null else "dl_${download.id}" to channel
+        }.toMap()
+        if (channelByDownloadId.isNotEmpty()) {
+            fun backfill(items: List<MediaItemData>): List<MediaItemData> =
+                items.map { item ->
+                    val channel = channelByDownloadId[item.id]
+                    if (channel != null && item.sourceChannel.isBlank()) {
+                        item.copy(sourceChannel = channel)
+                    } else {
+                        item
+                    }
+                }
+            val videos = backfill(_allVideos.value)
+            if (videos != _allVideos.value) {
+                _allVideos.value = videos
+                persistVideos()
+            }
+            val audios = backfill(_allAudios.value)
+            if (audios != _allAudios.value) {
+                _allAudios.value = audios
+                persistAudios()
+            }
+        }
         // v1.0.21 (الشريحة 5.3): استعادة ملاحظة السقف — فقط
         // إن كان القصّ مسجَّلاً وكانت القائمة ما زالت عند الحدّ؛
         // قائمة انكمشت دون 50 بعد إعادة التشغيل لا تستعيدها.
@@ -1399,6 +1481,135 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (updated == _personOverrides.value) return
         _personOverrides.value = updated
         persistPersonOverrides()
+    }
+
+    /**
+     * قبول اقتراح دمج في مجلد الشخص بضغطة واحدة: مجموعة
+     * مسمّاة تُدمج بقرار الدمج اليدوي القائم، ومجموعة بلا
+     * اسم (صورة/قناة) تُنقَل مقاطعها واحداً واحداً —
+     * القراران محفوظان ويُحترمان قبل أي تخمين.
+     */
+    fun acceptPersonMergeSuggestion(suggestion: PersonMergeSuggestion) {
+        var updated = _personOverrides.value
+        if (suggestion.fromName.isNotBlank()) {
+            updated = mergePersonOverrides(
+                updated, suggestion.fromName, suggestion.intoName
+            )
+        }
+        for (trackKey in suggestion.fromTrackKeys) {
+            updated = assignTrackToPerson(updated, trackKey, suggestion.intoName)
+        }
+        if (updated == _personOverrides.value) return
+        _personOverrides.value = updated
+        persistPersonOverrides()
+    }
+
+    /** دمج مجموعة مجلد شخص كاملة في شخص آخر (يدوي، محفوظ). */
+    fun mergePersonFolderGroup(group: PersonFolderGroup, intoName: String) {
+        acceptPersonMergeSuggestion(
+            PersonMergeSuggestion(
+                fromName = group.name,
+                fromTrackKeys = group.tracks.map { personTrackKey(it) },
+                intoName = intoName,
+                reason = ""
+            )
+        )
+    }
+
+    /**
+     * تشغيل مقطع من مجلد شخص بطابور المجلد نفسه (صوتاً
+     * وفيديو مختلطين بترتيب المجلد)؛ الفيديو يفتح مشغّله.
+     */
+    fun playPersonFolderTrack(track: MediaItemData, folderTracks: List<MediaItemData>) {
+        if (folderTracks.isEmpty()) return
+        if (track.mediaType == MediaType.VIDEO) {
+            _selectedVideo.value = track
+        }
+        playback.play(item = track, newQueue = folderTracks, playlistId = null)
+    }
+
+    /** خلط مجلد شخص كاملاً — كخلط ألبوم الشخص تماماً. */
+    fun shufflePersonFolder(folderTracks: List<MediaItemData>) {
+        if (folderTracks.isEmpty()) return
+        val shuffled = folderTracks.shuffled()
+        if (shuffled.first().mediaType == MediaType.VIDEO) {
+            _selectedVideo.value = shuffled.first()
+        }
+        playback.playShuffledQueue(
+            item = shuffled.first(),
+            shuffledQueue = shuffled,
+            originalOrder = folderTracks,
+            playlistId = null
+        )
+    }
+
+    private var coverHashJob: Job? = null
+
+    /**
+     * استكمال بصمات أغلفة المقاطع عند فتح قسم مجلد الشخص:
+     * غلاف محفوظ/مضمّن (artworkUri) يُفكّ مصغّراً على IO
+     * وتُحسَب بصمته وتُحفَظ؛ فيديو بلا غلاف يُطلَب مصغّره
+     * القائم فيُبصَم في فتح لاحق. تمريرة واحدة في المرة،
+     * وفشل مقطع لا يسقط الباقي.
+     */
+    fun ensureCoverHashes() {
+        if (coverHashJob?.isActive == true) return
+        val items = _allAudios.value + _allVideos.value
+        val known = _coverHashes.value
+        val missing = items.filter {
+            personTrackKey(it) !in known && it.artworkUri.isNotBlank()
+        }
+        items.filter {
+            it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
+        }.forEach { ensureVideoThumbnail(it) }
+        if (missing.isEmpty()) return
+        coverHashJob = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val computed = mutableMapOf<String, Long>()
+            for (item in missing) {
+                ensureActive()
+                val hash = runCatching {
+                    computeCoverHash(app, item.artworkUri)
+                }.getOrNull() ?: continue
+                if (!isGenericCoverHash(hash)) {
+                    computed[personTrackKey(item)] = hash
+                }
+            }
+            if (computed.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _coverHashes.value = _coverHashes.value + computed
+                    prefs.edit().putStringSet(
+                        KEY_COVER_HASHES,
+                        _coverHashes.value.map { (key, hash) -> "$key\t$hash" }.toSet()
+                    ).apply()
+                }
+            }
+        }
+    }
+
+    /** بصمة غلاف واحد من رابطه (ملف ذاكرة أو محتوى ألبوم). */
+    private fun computeCoverHash(context: Context, artworkUri: String): Long? {
+        val uri = Uri.parse(artworkUri)
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(
+                stream, null,
+                BitmapFactory.Options().apply { inSampleSize = 4 }
+            )
+        } ?: return null
+        val scaled = Bitmap.createScaledBitmap(bitmap, 9, 8, true)
+        val gray = IntArray(72)
+        for (y in 0 until 8) {
+            for (x in 0 until 9) {
+                val pixel = scaled.getPixel(x, y)
+                val r = android.graphics.Color.red(pixel)
+                val g = android.graphics.Color.green(pixel)
+                val b = android.graphics.Color.blue(pixel)
+                gray[y * 9 + x] = (r * 299 + g * 587 + b * 114) / 1000
+            }
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        bitmap.recycle()
+        return coverDifferenceHash(gray)
     }
 
     /** هل عنصر مكتبة مستبعَد بالقائمة الحالية؟ المجلد من
@@ -3100,7 +3311,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             defaultOption.url,
                             resolvedOptions = sizedOptions,
                             resolvedTitle = outcome.title,
-                            originUrl = gate.url
+                            originUrl = gate.url,
+                            sourceChannel = outcome.channel.orEmpty()
                         )
                     }
                     is FacebookPageOutcome.Failed -> {
@@ -3180,7 +3392,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     defaultOption.url,
                     resolvedOptions = outcome.options,
                     resolvedTitle = outcome.title,
-                    originUrl = canonicalUrl
+                    originUrl = canonicalUrl,
+                    sourceChannel = outcome.channel.orEmpty()
                 )
             }
             is InstagramPageOutcome.Failed -> {
@@ -3254,7 +3467,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     defaultOption.url,
                     resolvedOptions = outcome.options,
                     resolvedTitle = outcome.title,
-                    originUrl = canonicalUrl
+                    originUrl = canonicalUrl,
+                    // اسم مستخدم تيك توك في الرابط نفسه إن
+                    // لم تحمله الصفحة.
+                    sourceChannel = outcome.channel
+                        ?: tikTokChannelFromUrl(canonicalUrl).orEmpty()
                 )
             }
             is TikTokPageOutcome.Failed -> {
@@ -3387,7 +3604,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resolvedOptions: List<ResolvedMediaOption> = emptyList(),
         resolvedTitle: String? = null,
         // v1.0.23 (580) — أصل فيسبوك ("gate.url")؛ "" لغيره.
-        originUrl: String = ""
+        originUrl: String = "",
+        // مجلد الشخص — اسم قناة المصدر؛ "" إن لم يُعرَف.
+        sourceChannel: String = ""
     ) {
         _isInspectingLink.value = true
         val result = withContext(Dispatchers.IO) {
@@ -3453,7 +3672,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     errorNote = if (isHtml) "الرابط يشير إلى صفحة HTML وليس ملف فيديو أو صوت مباشر." else null,
                     resolvedOptions = resolvedOptions,
                     resolvedTitle = resolvedTitle,
-                    originUrl = originUrl
+                    originUrl = originUrl,
+                    sourceChannel = sourceChannel
                 )
             } catch (_: Exception) {
                 // v1.0.21 (الشريحة 2): الخادم لم يُبلَغ أصلاً —
@@ -3472,7 +3692,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     if (isAudio) MediaType.AUDIO else MediaType.VIDEO
                     // v1.0.23 (580): الأصل يُحمَل حتى في الفشل —
                     // البطاقة نفسها لا تنزّل منه، لكنه لا يضيع بصمت.
-                ).copy(originUrl = originUrl)
+                ).copy(originUrl = originUrl, sourceChannel = sourceChannel)
             }
         }
         _linkInspection.value = result
@@ -3508,7 +3728,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // الموقَّع (0 = غير معروف). تُحفَظ في العنصر.
         audioUrl: String? = null,
         needsAudioMux: Boolean = false,
-        expiresAtMs: Long = 0L
+        expiresAtMs: Long = 0L,
+        // مجلد الشخص — اسم قناة المصدر يُحفَظ في العنصر.
+        sourceChannel: String = ""
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -3575,7 +3797,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // v1.0.24 (خطة §8 خطوتا 5 و6): رابط الصوت
             // المنفصل وانتهاء صلاحية الرابط الموقَّع.
             audioUrl = audioUrl ?: "",
-            expiresAtMs = expiresAtMs
+            expiresAtMs = expiresAtMs,
+            sourceChannel = sourceChannel
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
@@ -4402,7 +4625,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             durationMs = 0L,
             mediaType = mediaType,
             category = "التحميلات",
-            isLocal = true
+            isLocal = true,
+            // مجلد الشخص: قناة المصدر من عنصر التنزيل نفسه.
+            sourceChannel = _activeDownloads.value
+                .firstOrNull { it.id == downloadId }?.sourceChannel.orEmpty()
         )
 
         if (mediaType == MediaType.VIDEO) {

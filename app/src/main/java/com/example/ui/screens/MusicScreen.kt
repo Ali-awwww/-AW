@@ -87,7 +87,6 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.groupAlbums
-import com.example.media.groupArtistAlbums
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
@@ -113,7 +112,7 @@ import com.example.ui.theme.MonoTextStyle
  * كانت ستزحم شريطي التنقل في MainActivity).
  */
 private enum class MusicLibraryView {
-    SONGS, ALBUMS, ARTISTS
+    SONGS, ALBUMS, PERSON_FOLDER
 }
 
 /**
@@ -135,7 +134,7 @@ private fun MusicLibraryViewSwitch(
         listOf(
             MusicLibraryView.SONGS to "الأغاني",
             MusicLibraryView.ALBUMS to "الألبومات",
-            MusicLibraryView.ARTISTS to "الأشخاص"
+            MusicLibraryView.PERSON_FOLDER to "مجلد الشخص"
         ).forEach { (view, label) ->
             val isSelected = view == currentView
             FilterChip(
@@ -169,7 +168,7 @@ private fun MusicLibraryViewSwitch(
                         when (view) {
                             MusicLibraryView.SONGS -> "music_view_songs"
                             MusicLibraryView.ALBUMS -> "music_view_albums"
-                            MusicLibraryView.ARTISTS -> "music_view_artists"
+                            MusicLibraryView.PERSON_FOLDER -> "music_view_person_folder"
                         }
                     )
             )
@@ -194,7 +193,7 @@ fun MusicScreen(
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val audioSort by viewModel.audioSort.collectAsState()
-    val personOverrides by viewModel.personOverrides.collectAsState()
+    val personFolders by viewModel.personFolders.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
@@ -685,32 +684,39 @@ fun MusicScreen(
                             )
                         }
                     }
-                    MusicLibraryView.ARTISTS -> {
+                    MusicLibraryView.PERSON_FOLDER -> {
                         item {
-                            ArtistsScreen(
-                                artists = remember(audios, personOverrides) {
-                                    groupArtistAlbums(audios, personOverrides)
-                                },
+                            // مجلد الشخص: صوت وفيديو معاً من
+                            // القوائم الكاملة (لا المفلترة
+                            // ببحث/فئة) وبالاسم والقناة والصورة.
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                viewModel.ensureCoverHashes()
+                            }
+                            PersonFolderScreen(
+                                result = personFolders,
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
-                                onPlayTrack = playGroupedTrack,
+                                onPlayTrack = { track, tracks ->
+                                    viewModel.playPersonFolderTrack(track, tracks)
+                                },
                                 onShufflePlay = { tracks ->
-                                    viewModel.shufflePlayAudioList(tracks)
+                                    viewModel.shufflePersonFolder(tracks)
                                 },
                                 onToggleFavorite = toggleGroupedFavorite,
-                                onPlayNext = playGroupedNext,
-                                onAddToQueue = addGroupedToQueue,
-                                onAddToPlaylist = addGroupedToPlaylist,
                                 onShare = shareGrouped,
-                                onPickManualArtwork = pickGroupedCover,
-                                onRemoveManualArtwork = removeGroupedCover,
-                                onExcludeTrack = excludeGroupedTrack,
-                                onExcludeFolder = excludeGroupedFolder,
-                                onMergePersons = { fromName, intoName ->
-                                    viewModel.mergePersons(fromName, intoName)
+                                onAcceptSuggestion = { suggestion ->
+                                    viewModel.acceptPersonMergeSuggestion(suggestion)
                                     Toast.makeText(
                                         context,
-                                        "تم دمج «$fromName» في «$intoName»",
+                                        "تم الدمج في «${suggestion.intoName}»",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onMergeGroup = { group, intoName ->
+                                    viewModel.mergePersonFolderGroup(group, intoName)
+                                    Toast.makeText(
+                                        context,
+                                        "تم دمج المجلد في «$intoName»",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },

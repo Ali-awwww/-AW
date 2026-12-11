@@ -155,7 +155,10 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         durationMs = durationMs.coerceAtLeast(0L),
         mediaType = mediaType,
         category = MEDIASTORE_CATEGORY,
-        isLocal = true
+        isLocal = true,
+        // مجلد الشخص: RELATIVE_PATH هو إشارة المجلد الوحيدة
+        // لمقطع مسح بلا مسار ملف — يُحفَظ كما هو.
+        folderPath = relativePath?.trim().orEmpty()
     )
 }
 

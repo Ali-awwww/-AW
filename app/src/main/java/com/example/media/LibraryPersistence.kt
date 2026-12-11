@@ -32,7 +32,10 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     // الافتراضيات ("" / 0 / 0) — كالمفتاحين أعلاه.
     album = optString("album", ""),
     trackNumber = optLong("trackNumber", 0L).toInt(),
-    discNumber = optLong("discNumber", 0L).toInt()
+    discNumber = optLong("discNumber", 0L).toInt(),
+    // مجلد الشخص: JSON قديم بلا المفتاحين → "".
+    sourceChannel = optString("sourceChannel", ""),
+    folderPath = optString("folderPath", "")
 )
 
 internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
@@ -57,6 +60,8 @@ internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
     put("album", album)
     put("trackNumber", trackNumber)
     put("discNumber", discNumber)
+    put("sourceChannel", sourceChannel)
+    put("folderPath", folderPath)
 }
 
 /**
@@ -180,6 +185,7 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
                     // v1.0.23 (580) — JSON قديم بلا المفتاح يُعطي ""
                     // (لا يعطّل الاستعادة ولا يُسقِط العنصر).
                     originUrl = obj.optString("originUrl"),
+                    sourceChannel = obj.optString("sourceChannel"),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                 )
             )
@@ -231,7 +237,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
     }
 
     companion object {
@@ -467,7 +473,9 @@ class LibraryPersistence(
         isFavorite = isFavorite,
         isLocal = isLocal,
         subtitleUri = subtitleUri,
-        list = list
+        list = list,
+        sourceChannel = sourceChannel,
+        folderPath = folderPath
     )
 
     private fun MediaItemEntity.toMediaItem() = MediaItemData(
@@ -486,7 +494,9 @@ class LibraryPersistence(
         category = category,
         isFavorite = isFavorite,
         isLocal = isLocal,
-        subtitleUri = subtitleUri
+        subtitleUri = subtitleUri,
+        sourceChannel = sourceChannel,
+        folderPath = folderPath
     )
 
     private fun Playlist.toEntity(): PlaylistEntity {
@@ -586,7 +596,8 @@ internal fun DownloadItem.toEntity() = DownloadTaskEntity(
     timestamp = timestamp,
     originUrl = originUrl,
     audioUrl = audioUrl,
-    expiresAtMs = expiresAtMs
+    expiresAtMs = expiresAtMs,
+    sourceChannel = sourceChannel
 )
 
 /** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). v1.0.24 — يحمل أيضاً `audioUrl` و`expiresAtMs`. */
@@ -612,6 +623,7 @@ internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
         originUrl = originUrl,
         audioUrl = audioUrl,
         expiresAtMs = expiresAtMs,
+        sourceChannel = sourceChannel,
         timestamp = timestamp
     )
 }

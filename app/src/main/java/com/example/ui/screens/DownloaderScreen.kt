@@ -580,10 +580,11 @@ fun DownloaderScreen(
                                                 // يُدمَج بعد الاكتمال.
                                                 audioUrl = chosen.audioUrl,
                                                 needsAudioMux = chosen.needsAudioMux,
-                                                expiresAtMs = chosen.expiresAtMs
+                                                expiresAtMs = chosen.expiresAtMs,
+                                                sourceChannel = info.sourceChannel
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl)
+                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
                                         }
                                     },
                                     enabled = info.errorNote == null,
@@ -615,10 +616,11 @@ fun DownloaderScreen(
                                                 knownTotalBytes = source.sizeBytes,
                                                 // v1.0.23 (580): أصل فيسبوك
                                                 // يُحفَظ في العنصر للاستئناف.
-                                                originUrl = info.originUrl
+                                                originUrl = info.originUrl,
+                                                sourceChannel = info.sourceChannel
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl)
+                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
                                         }
                                     },
                                     enabled = info.errorNote == null,

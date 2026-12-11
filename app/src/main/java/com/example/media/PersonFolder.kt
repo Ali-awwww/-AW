@@ -1,0 +1,576 @@
+package com.example.media
+
+import java.text.Collator
+import java.util.Locale
+
+/**
+ * «مجلد الشخص» — بأمر علي 2026-12-12: «الفارز او الموحد
+ * لم يعمل اضف قسم سميه مجلد الشخص يفرز المقاطع حسب
+ * الاسم حسب الصورة حسب اسم القناة لكي يحاول اي يجمع
+ * اكبر عدد للشخص ذاته».
+ *
+ * الفرز السابق ([groupArtistAlbums]) صوتي فقط داخل تبويب
+ * الموسيقى وبالاسم وحده — محاضرات منزّلة فيديو من فيسبوك
+ * لا تظهر فيه أصلاً. هنا تجميع واحد للصوت والفيديو معاً
+ * بثلاث إشارات مجتمعة، وبدرجة ثقة ومصدر معروضين بصدق:
+ *
+ * 1. الاسم: [resolveArtistName] (وسم/مجلد/اسم ملف/عنوان)
+ *    مع التوحيد [normalizePersonName] والمطابقة التقريبية
+ *    المحافظة، وبحث اسم شخص معروف داخل عنوان مقطع بلا
+ *    اسم («محاضرة الصبر سمير مصطفى» بلا علامة).
+ * 2. القناة: `sourceChannel` المحفوظة عند التنزيل —
+ *    قناة واحدة شخص واحد غالباً؛ تُربَط بالشخص إن طابق
+ *    اسمها اسمه، وتجمع مقاطعها بلا اسم تحت اسمها، ولا
+ *    تدمج شخصين مختلفين الاسم (اقتراح دمج بدلاً من ذلك).
+ * 3. الصورة: بصمة إدراكية (dHash) لغلاف المقطع — مقاطع
+ *    بنفس الغلاف/غلاف قناة متكرر تجتمع إن لم تعارض
+ *    اسماً أو قناة؛ غلاف عام (شبه موحّد، أو منتشر عند
+ *    أشخاص كثيرين) لا يُعدّ إشارة.
+ *
+ * الدمج/النقل اليدوي ([PersonOverrides]) يبقى ويُحترم
+ * قبل أي تخمين، والهدف اليدوي لا يُدمج تخميناً. عند الشك
+ * مجموعة منفصلة + اقتراح دمج بضغطة واحدة
+ * ([PersonMergeSuggestion]) لا دمج صامت.
+ *
+ * دوال نقية: تُشتَق من القوائم لحظة العرض كسابقتها.
+ */
+
+/** إشارة تجميع استُعملت أو حضرت في مجموعة. */
+enum class PersonSignal { MANUAL, NAME, CHANNEL, COVER }
+
+/** درجة ثقة التجميع كما تُعرَض على البطاقة. */
+enum class PersonFolderConfidence { HIGH, MEDIUM, LOW, UNKNOWN }
+
+/**
+ * مجلد شخص واحد: اسمه المعروض ("" لمجموعة صورة/غير
+ * معروف)، مقاطعه صوتاً وفيديو، إشاراته، ثقته، واسم
+ * القناة إن عُرفت. [key] مفتاح التجميع الموحَّد (لدمج
+ * يدوي لاحق)؛ فارغ للمجموعات بلا اسم ولا قناة.
+ */
+data class PersonFolderGroup(
+    val key: String,
+    val name: String,
+    val channelName: String,
+    val tracks: List<MediaItemData>,
+    val signals: Set<PersonSignal>,
+    val confidence: PersonFolderConfidence,
+    val nameSource: ArtistNameSource
+) {
+    val coverTrack: MediaItemData?
+        get() = tracks.firstOrNull { it.artworkUri.isNotBlank() }
+            ?: tracks.firstOrNull()
+
+    val audioCount: Int get() = tracks.count { it.mediaType == MediaType.AUDIO }
+    val videoCount: Int get() = tracks.count { it.mediaType == MediaType.VIDEO }
+
+    /** سطر مصدر التجميع الصادق على البطاقة. */
+    val signalLabel: String
+        get() = when {
+            PersonSignal.MANUAL in signals -> "بقرارك اليدوي"
+            PersonSignal.NAME !in signals &&
+                PersonSignal.COVER in signals &&
+                PersonSignal.CHANNEL !in signals ->
+                "بالصورة فقط — تأكد"
+            PersonSignal.NAME !in signals &&
+                PersonSignal.CHANNEL in signals ->
+                "بالقناة"
+            else -> {
+                val parts = mutableListOf<String>()
+                if (PersonSignal.NAME in signals) parts.add("بالاسم")
+                if (PersonSignal.CHANNEL in signals) parts.add("القناة")
+                if (PersonSignal.COVER in signals) parts.add("الصورة")
+                if (parts.isEmpty()) "بلا إشارة" else parts.joinToString(" و")
+            }
+        }
+}
+
+/**
+ * اقتراح دمج بضغطة واحدة: مجموعة [fromName] (أو مقاطع
+ * [fromTrackKeys] إن بلا اسم) قد تكون الشخص نفسه
+ * [intoName]، لسبب معروض [reason]. لا يُنفَّذ إلا بنقرة
+ * المستخدم، ويُحفَظ قراراً يدوياً.
+ */
+data class PersonMergeSuggestion(
+    val fromName: String,
+    val fromTrackKeys: List<String>,
+    val intoName: String,
+    val reason: String
+)
+
+/** نتيجة تجميع مجلد الشخص: المجموعات واقتراحات الدمج. */
+data class PersonFolderResult(
+    val groups: List<PersonFolderGroup>,
+    val suggestions: List<PersonMergeSuggestion>
+)
+
+// ---------------------------------------------------------------------
+// بصمة الغلاف الإدراكية (dHash)
+// ---------------------------------------------------------------------
+
+/**
+ * بصمة فرق (difference hash) من شبكة رمادية 9×8 (72 قيمة
+ * 0..255 بترتيب الصفوف): بتّ لكل مقارنة جارين أفقيين —
+ * 64 بتاً تصف بنية الصورة لا ألوانها، فتتقارب بصمتا
+ * الغلاف نفسه ولو أُعيد ضغطه أو صُغّر. مدخل ناقص → 0
+ * (لا بصمة). تُخزَّن البصمة لا الصورة.
+ */
+fun coverDifferenceHash(gray9x8: IntArray): Long {
+    if (gray9x8.size < 72) return 0L
+    var hash = 0L
+    var bit = 0
+    for (row in 0 until 8) {
+        for (col in 0 until 8) {
+            val left = gray9x8[row * 9 + col]
+            val right = gray9x8[row * 9 + col + 1]
+            if (left > right) hash = hash or (1L shl bit)
+            bit++
+        }
+    }
+    return hash
+}
+
+/** مسافة هامينغ بين بصمتين: 0 = بنية متطابقة. */
+fun coverHashDistance(a: Long, b: Long): Int =
+    java.lang.Long.bitCount(a xor b)
+
+/**
+ * عتبة «الغلاف نفسه»: إعادة ضغط/تصغير تغيّر بتات قليلة؛
+ * 6 من 64 محافظة — أغلفة مختلفة بنيوياً تبعد أكثر بكثير.
+ */
+const val COVER_HASH_MAX_DISTANCE = 6
+
+/**
+ * بصمة غلاف عام/افتراضي لا تُعدّ إشارة: صورة شبه موحّدة
+ * (أسود/أبيض/لون واحد — بتاتها كلها تقريباً 0 أو 1).
+ */
+fun isGenericCoverHash(hash: Long): Boolean {
+    if (hash == 0L) return true
+    val bits = java.lang.Long.bitCount(hash)
+    return bits <= 2 || bits >= 62
+}
+
+// ---------------------------------------------------------------------
+// التجميع
+// ---------------------------------------------------------------------
+
+/** عنقود عمل أثناء التجميع. */
+private class FolderCluster {
+    val tracks = mutableListOf<MediaItemData>()
+    val nameVariants = mutableListOf<String>()
+    val channelVariants = mutableListOf<String>()
+    var manualDisplay: String? = null
+    var nameKey: String = ""
+    var channelKey: String = ""
+    var nameSource: ArtistNameSource = ArtistNameSource.UNKNOWN
+    val signals = mutableSetOf<PersonSignal>()
+    val coverHashes = mutableListOf<Long>()
+    var joinedByCoverOnly = false
+
+    fun absorb(other: FolderCluster) {
+        tracks.addAll(other.tracks)
+        nameVariants.addAll(other.nameVariants)
+        channelVariants.addAll(other.channelVariants)
+        if (manualDisplay == null) manualDisplay = other.manualDisplay
+        if (nameKey.isBlank()) nameKey = other.nameKey
+        if (channelKey.isBlank()) channelKey = other.channelKey
+        if (other.nameSource.ordinal < nameSource.ordinal) {
+            nameSource = other.nameSource
+        }
+        signals.addAll(other.signals)
+        coverHashes.addAll(other.coverHashes)
+        val otherAnonymous = other.nameKey.isBlank() &&
+            other.channelKey.isBlank() && other.manualDisplay == null
+        joinedByCoverOnly = joinedByCoverOnly && otherAnonymous
+    }
+}
+
+/** كلمات نص موحَّدة للمقارنة (اسم داخل عنوان). */
+private fun normalizedTokens(text: String): List<String> =
+    normalizePersonName(text).split(' ').filter { it.isNotBlank() }
+
+/** هل [needle] متتالية متصلة داخل [haystack]؟ */
+private fun containsTokenSequence(haystack: List<String>, needle: List<String>): Boolean {
+    if (needle.isEmpty() || needle.size > haystack.size) return false
+    for (start in 0..haystack.size - needle.size) {
+        if (haystack.subList(start, start + needle.size) == needle) return true
+    }
+    return false
+}
+
+/**
+ * يجمّع الصوت والفيديو معاً في مجلد لكل شخص بالإشارات
+ * الثلاث. [coverHashes] بصمات أغلفة بمفتاح المقطع
+ * ([personTrackKey])؛ غائب/عام = لا إشارة صورة لذلك
+ * المقطع. لا يعدّل المدخَلة.
+ */
+fun groupPersonFolders(
+    items: List<MediaItemData>,
+    overrides: PersonOverrides = PersonOverrides(),
+    coverHashes: Map<String, Long> = emptyMap()
+): PersonFolderResult {
+    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
+
+    // ---- بذور: يدوي أولاً، ثم اسم، وإلا مقطع وحيد بانتظار إشارة.
+    val clusters = mutableListOf<FolderCluster>()
+    val bySeedKey = mutableMapOf<String, FolderCluster>()
+    fun seedCluster(key: String): FolderCluster =
+        bySeedKey.getOrPut(key) { FolderCluster().also { clusters.add(it) } }
+
+    for (item in items) {
+        val assigned = overrides.trackAssignments[personTrackKey(item)]
+        val (rawName, rawSource) = resolveArtistName(item)
+        val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
+            ?.let { manualMergeTarget(overrides, normalizePersonName(it)) }
+        val channel = item.sourceChannel.trim()
+        val channelKey = if (channel.isBlank()) "" else normalizePersonName(channel)
+        val cluster = when {
+            // مفتاح الهدف اليدوي هو مفتاح اسمه نفسه، فيجتمع
+            // مع مقاطع الشخص المسمّاة أصلاً في عنقود واحد.
+            manualTarget != null -> seedCluster("name:" + normalizePersonName(manualTarget))
+            rawName.isNotBlank() -> seedCluster("name:" + normalizePersonName(rawName))
+            else -> FolderCluster().also { clusters.add(it) }
+        }
+        cluster.tracks.add(item)
+        if (rawName.isNotBlank()) {
+            cluster.nameVariants.add(rawName)
+            if (cluster.nameKey.isBlank()) cluster.nameKey = normalizePersonName(rawName)
+            cluster.signals.add(PersonSignal.NAME)
+        }
+        // مقطع منقول يدوياً لا يجرّ قناته ولا صورته إلى
+        // الشخص الهدف فيبتلع مقاطع قناته الأصلية تخميناً.
+        if (assigned == null && channel.isNotBlank() && channelKey.isNotBlank()) {
+            cluster.channelVariants.add(channel)
+            if (cluster.channelKey.isBlank()) cluster.channelKey = channelKey
+            cluster.signals.add(PersonSignal.CHANNEL)
+        }
+        if (manualTarget != null) {
+            if (cluster.manualDisplay == null) cluster.manualDisplay = manualTarget
+            if (cluster.nameKey.isBlank()) {
+                cluster.nameKey = normalizePersonName(manualTarget)
+            }
+            cluster.signals.add(PersonSignal.MANUAL)
+        }
+        val source = if (manualTarget != null) ArtistNameSource.MANUAL else rawSource
+        if (source.ordinal < cluster.nameSource.ordinal) cluster.nameSource = source
+        val hash = if (assigned == null) {
+            coverHashes[personTrackKey(item)] ?: 0L
+        } else {
+            0L
+        }
+        if (!isGenericCoverHash(hash)) cluster.coverHashes.add(hash)
+    }
+
+    // غلاف منتشر عند أربعة أشخاص مسمّين فأكثر غلاف عام
+    // (شعار منصة/صورة افتراضية) — تُسقَط إشارته كلها.
+    val namedKeysByHash = mutableMapOf<Long, MutableSet<String>>()
+    for (cluster in clusters) {
+        if (cluster.nameKey.isBlank()) continue
+        for (hash in cluster.coverHashes) {
+            namedKeysByHash.getOrPut(hash) { mutableSetOf() }.add(cluster.nameKey)
+        }
+    }
+    val genericHashes = namedKeysByHash.filterValues { it.size >= 4 }.keys
+    if (genericHashes.isNotEmpty()) {
+        for (cluster in clusters) {
+            cluster.coverHashes.removeAll { hash ->
+                genericHashes.any { coverHashDistance(it, hash) <= COVER_HASH_MAX_DISTANCE }
+            }
+        }
+    }
+
+    fun mergeClusters(into: FolderCluster, from: FolderCluster) {
+        if (into === from) return
+        into.absorb(from)
+        clusters.remove(from)
+    }
+
+    val manualKeys = (overrides.merges.values + overrides.trackAssignments.values)
+        .map { normalizePersonName(it) }.toSet()
+
+    // ---- مطابقة تقريبية للاسم: زوج وحيد المرشح للطرفين فقط.
+    run {
+        val named = clusters.filter {
+            it.nameKey.isNotBlank() && it.manualDisplay == null &&
+                it.nameKey !in manualKeys
+        }
+        val candidates = mutableMapOf<FolderCluster, MutableSet<FolderCluster>>()
+        for (i in named.indices) {
+            for (j in i + 1 until named.size) {
+                val (a, b) = named[i] to named[j]
+                if (isFuzzyPersonNameMatch(a.nameKey, b.nameKey)) {
+                    candidates.getOrPut(a) { mutableSetOf() }.add(b)
+                    candidates.getOrPut(b) { mutableSetOf() }.add(a)
+                }
+            }
+        }
+        for ((a, partners) in candidates) {
+            val b = partners.singleOrNull() ?: continue
+            if (candidates[b]?.singleOrNull() != a) continue
+            if (a in clusters && b in clusters) mergeClusters(a, b)
+        }
+    }
+
+    // ---- اسم شخص معروف داخل عنوان/اسم ملف مقطع بلا اسم،
+    // أو اسم قناته يطابق اسم شخص/يحتويه. مرشح وحيد فقط.
+    run {
+        val named = clusters.filter { it.nameKey.isNotBlank() }
+        val unnamed = clusters.filter {
+            it.nameKey.isBlank() && it.manualDisplay == null
+        }
+        for (cluster in unnamed.toList()) {
+            if (cluster !in clusters) continue
+            val titleTokens = cluster.tracks.flatMap {
+                normalizedTokens(stripMediaExtension(it.title))
+            }
+            val channelTokens = normalizedTokens(cluster.channelKey)
+            val matches = named.filter { person ->
+                if (person !in clusters) return@filter false
+                val nameTokens = normalizedTokens(person.nameKey)
+                val inTitle = nameTokens.size >= 2 &&
+                    containsTokenSequence(titleTokens, nameTokens)
+                val channelMatch = cluster.channelKey.isNotBlank() &&
+                    (cluster.channelKey == person.nameKey ||
+                        (nameTokens.size >= 2 &&
+                            containsTokenSequence(channelTokens, nameTokens)) ||
+                        (channelTokens.size >= 2 &&
+                            containsTokenSequence(nameTokens, channelTokens)))
+                inTitle || channelMatch
+            }
+            val target = matches.singleOrNull() ?: continue
+            if (cluster.channelKey.isNotBlank()) {
+                target.signals.add(PersonSignal.CHANNEL)
+            }
+            target.signals.add(PersonSignal.NAME)
+            mergeClusters(target, cluster)
+        }
+    }
+
+    // ---- القناة: نفس القناة تجمع ما لم تعارض اسمين مختلفين.
+    val channelConflicts = mutableListOf<Pair<FolderCluster, FolderCluster>>()
+    run {
+        val byChannel = clusters
+            .filter { it.channelKey.isNotBlank() }
+            .groupBy { it.channelKey }
+        for ((_, group) in byChannel) {
+            if (group.size < 2) continue
+            val distinctNames = group.map { it.nameKey }
+                .filter { it.isNotBlank() }.distinct()
+            val fuzzySamePerson = distinctNames.size == 2 &&
+                isFuzzyPersonNameMatch(distinctNames[0], distinctNames[1])
+            if (distinctNames.size <= 1 || fuzzySamePerson) {
+                val target = group.firstOrNull { it.nameKey.isNotBlank() }
+                    ?: group.first()
+                for (other in group) {
+                    if (other !== target && other in clusters) {
+                        target.signals.add(PersonSignal.CHANNEL)
+                        mergeClusters(target, other)
+                    }
+                }
+            } else {
+                // قناة تنشر لأشخاص عدة: لا دمج — اقتراحات فقط.
+                val namedGroup = group.filter { it.nameKey.isNotBlank() }
+                for (i in namedGroup.indices) {
+                    for (j in i + 1 until namedGroup.size) {
+                        channelConflicts.add(namedGroup[i] to namedGroup[j])
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- الصورة: نفس الغلاف يجمع ما لم يعارض اسماً/قناة.
+    val coverConflicts = mutableListOf<Pair<FolderCluster, FolderCluster>>()
+    run {
+        var mergedAny = true
+        while (mergedAny) {
+            mergedAny = false
+            outer@ for (i in clusters.indices) {
+                for (j in i + 1 until clusters.size) {
+                    val (a, b) = clusters[i] to clusters[j]
+                    if (a.coverHashes.isEmpty() || b.coverHashes.isEmpty()) continue
+                    val near = a.coverHashes.any { ha ->
+                        b.coverHashes.any { hb ->
+                            coverHashDistance(ha, hb) <= COVER_HASH_MAX_DISTANCE
+                        }
+                    }
+                    if (!near) continue
+                    // حارس السلسلة: كل بصمات الطرفين متقاربة
+                    // نسبياً، فلا تنزلق الصورة تدريجياً لغيرها.
+                    val chained = a.coverHashes.any { ha ->
+                        b.coverHashes.any { hb -> coverHashDistance(ha, hb) > 12 }
+                    }
+                    if (chained) continue
+                    val nameConflict = a.nameKey.isNotBlank() &&
+                        b.nameKey.isNotBlank() && a.nameKey != b.nameKey &&
+                        !isFuzzyPersonNameMatch(a.nameKey, b.nameKey)
+                    val channelConflict = a.channelKey.isNotBlank() &&
+                        b.channelKey.isNotBlank() &&
+                        a.channelKey != b.channelKey
+                    if (nameConflict || channelConflict) {
+                        if (coverConflicts.none {
+                                (it.first === a && it.second === b) ||
+                                    (it.first === b && it.second === a)
+                            }
+                        ) {
+                            coverConflicts.add(a to b)
+                        }
+                        continue
+                    }
+                    val target = when {
+                        a.nameKey.isNotBlank() -> a
+                        b.nameKey.isNotBlank() -> b
+                        a.channelKey.isNotBlank() -> a
+                        else -> a
+                    }
+                    val from = if (target === a) b else a
+                    if (target.nameKey.isBlank() && target.channelKey.isBlank()) {
+                        target.joinedByCoverOnly = true
+                    }
+                    target.signals.add(PersonSignal.COVER)
+                    mergeClusters(target, from)
+                    mergedAny = true
+                    break@outer
+                }
+            }
+        }
+    }
+
+    // ---- المجهول الباقي: مجموعة «غير معروف» واحدة أخيرة.
+    run {
+        val unknown = clusters.filter {
+            it.nameKey.isBlank() && it.channelKey.isBlank() &&
+                it.manualDisplay == null && !it.joinedByCoverOnly
+        }
+        if (unknown.size > 1) {
+            val target = unknown.first()
+            for (other in unknown.drop(1)) mergeClusters(target, other)
+        }
+    }
+
+    // ---- بناء المجموعات المعروضة.
+    fun displayNameOf(cluster: FolderCluster): String = when {
+        cluster.manualDisplay != null -> cluster.manualDisplay!!
+        cluster.nameVariants.isNotEmpty() ->
+            cleanestDisplayName(cluster.nameVariants)
+        cluster.channelVariants.isNotEmpty() ->
+            cleanestDisplayName(cluster.channelVariants)
+        else -> ""
+    }
+
+    val groups = clusters.map { cluster ->
+        val name = displayNameOf(cluster)
+        val confidence = when {
+            PersonSignal.MANUAL in cluster.signals ->
+                PersonFolderConfidence.HIGH
+            cluster.nameKey.isNotBlank() &&
+                (PersonSignal.CHANNEL in cluster.signals ||
+                    PersonSignal.COVER in cluster.signals ||
+                    cluster.nameSource == ArtistNameSource.METADATA) ->
+                PersonFolderConfidence.HIGH
+            cluster.nameKey.isNotBlank() ||
+                PersonSignal.CHANNEL in cluster.signals ->
+                PersonFolderConfidence.MEDIUM
+            PersonSignal.COVER in cluster.signals ->
+                PersonFolderConfidence.LOW
+            else -> PersonFolderConfidence.UNKNOWN
+        }
+        PersonFolderGroup(
+            key = cluster.nameKey.ifBlank { cluster.channelKey },
+            name = name,
+            channelName = if (cluster.channelVariants.isEmpty()) {
+                ""
+            } else {
+                cleanestDisplayName(cluster.channelVariants)
+            },
+            tracks = cluster.tracks.sortedWith(
+                compareBy<MediaItemData> { it.mediaType != MediaType.AUDIO }
+                    .thenBy(collator) { stripMediaExtension(it.title) }
+            ),
+            signals = cluster.signals.toSet(),
+            confidence = confidence,
+            nameSource = cluster.nameSource
+        )
+    }.sortedWith(
+        compareBy<PersonFolderGroup> {
+            when {
+                it.name.isNotBlank() -> 0
+                it.confidence == PersonFolderConfidence.LOW -> 1
+                else -> 2
+            }
+        }.thenBy(collator) { it.name }
+    )
+
+    // ---- اقتراحات الدمج عند الشك.
+    val suggestions = mutableListOf<PersonMergeSuggestion>()
+    fun addSuggestion(
+        from: FolderCluster,
+        into: FolderCluster,
+        reason: String
+    ) {
+        if (from === into || from !in clusters || into !in clusters) return
+        val intoName = displayNameOf(into)
+        if (intoName.isBlank()) return
+        val fromName = displayNameOf(from)
+        val suggestion = PersonMergeSuggestion(
+            fromName = fromName,
+            fromTrackKeys = from.tracks.map { personTrackKey(it) },
+            intoName = intoName,
+            reason = reason
+        )
+        if (suggestions.none {
+                it.intoName == suggestion.intoName &&
+                    it.fromTrackKeys == suggestion.fromTrackKeys
+            }
+        ) {
+            suggestions.add(suggestion)
+        }
+    }
+
+    for ((a, b) in channelConflicts) {
+        // الأصغر يُقترح دمجه في الأكبر — قرار المستخدم.
+        val (small, big) = if (a.tracks.size <= b.tracks.size) a to b else b to a
+        addSuggestion(small, big, "نفس القناة لكن الاسم مختلف — قد تكون القناة تنشر لأشخاص عدة")
+    }
+    for ((a, b) in coverConflicts) {
+        val (small, big) = if (a.tracks.size <= b.tracks.size) a to b else b to a
+        addSuggestion(small, big, "نفس صورة الغلاف لكن الاسم أو القناة مختلف")
+    }
+    // اسم جزئي: «العفاسي» وحده و«مشاري العفاسي» — أو اسم
+    // داخل اسم أطول. مرشح وحيد فقط، واقتراح لا دمج.
+    run {
+        val named = clusters.filter {
+            it.nameKey.isNotBlank() && it.manualDisplay == null
+        }
+        for (small in named) {
+            val smallTokens = normalizedTokens(small.nameKey)
+            val containers = named.filter { big ->
+                big !== small &&
+                    normalizedTokens(big.nameKey).size > smallTokens.size &&
+                    containsTokenSequence(normalizedTokens(big.nameKey), smallTokens)
+            }
+            val target = containers.singleOrNull() ?: continue
+            addSuggestion(
+                small, target,
+                "الاسم جزء من اسم أطول — قد يكون الشخص نفسه"
+            )
+        }
+        // تقريبي غير وحيد: لم يُدمج، يُقترح أوضح مرشح.
+        for (cluster in named) {
+            val fuzzy = named.filter {
+                it !== cluster &&
+                    isFuzzyPersonNameMatch(cluster.nameKey, it.nameKey)
+            }
+            if (fuzzy.size >= 2) {
+                val biggest = fuzzy.maxByOrNull { it.tracks.size } ?: continue
+                if (cluster.tracks.size <= biggest.tracks.size) {
+                    addSuggestion(
+                        cluster, biggest,
+                        "اسم مشابه بحرف واحد لعدة أشخاص — تأكد قبل الدمج"
+                    )
+                }
+            }
+        }
+    }
+
+    return PersonFolderResult(groups = groups, suggestions = suggestions)
+}
