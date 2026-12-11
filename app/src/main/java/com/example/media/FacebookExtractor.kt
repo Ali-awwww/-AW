@@ -552,9 +552,29 @@ fun looksLikeFacebookWallPage(html: String): Boolean {
         "recaptcha",
         "must log in to continue",
         "confirm your identity",
-        "security check"
+        "security check",
+        "login_form",
+        "Log in to Facebook",
+        "تسجيل الدخول إلى فيسبوك",
+        "يجب تسجيل الدخول"
     )
     return markers.any { html.contains(it, ignoreCase = true) }
+}
+
+/**
+ * هل الجسم غير مقروء كنص HTML (ضغط لم يُفكّ مثل Brotli، أو
+ * ثنائي)؟ علامته كثافة أحرف الاستبدال U+FFFD أو غياب أي وسم
+ * HTML في جسم كبير. صفحة فيسبوك الحقيقية — ولو جداراً — HTML
+ * مقروء، فلا تُحسَب هنا.
+ */
+fun looksLikeUnreadableBody(html: String): Boolean {
+    if (html.isEmpty()) return true
+    val sample = if (html.length > 8192) html.substring(0, 8192) else html
+    val replacements = sample.count { it == '�' }
+    if (replacements > sample.length / 50) return true
+    return html.length > 512 && !html.contains("<html", ignoreCase = true) &&
+        !html.contains("<!DOCTYPE", ignoreCase = true) &&
+        !html.contains("<head", ignoreCase = true)
 }
 
 /** هل عنوان الصفحة (`og:title` أو `<title>`) عنوان تسجيل دخول؟ روابط «Log in» في الجسم لا تُحسَب. */
@@ -694,12 +714,19 @@ fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
     if (isLoginTitlePage(html)) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
-    val ogTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
-    if (!ogTitle.isNullOrBlank()) {
-        return FacebookPageOutcome.Failed(FacebookFailureKind.PAGE_STRUCTURE_CHANGED)
-    }
+    // الجدار قبل عنوان og: صفحات الجدار تحمل og:title عاماً
+    // («Facebook») فكانت تُصنَّف تغيّر بنية أو لا فيديو.
     if (looksLikeFacebookWallPage(html)) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.WALL_NEEDS_BROWSER)
+    }
+    // جسم غير مقروء (ضغط لم يُفكّ/ثنائي) ليس «لا فيديو» —
+    // هو رفض/حجب يُعاد فحصه، لا غياب مثبت.
+    if (looksLikeUnreadableBody(html)) {
+        return FacebookPageOutcome.Failed(FacebookFailureKind.FACEBOOK_BLOCKED)
+    }
+    val ogTitle = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
+    if (!ogTitle.isNullOrBlank() && !ogTitle.trim().equals("Facebook", ignoreCase = true)) {
+        return FacebookPageOutcome.Failed(FacebookFailureKind.PAGE_STRUCTURE_CHANGED)
     }
     return FacebookPageOutcome.Failed(FacebookFailureKind.NO_VIDEO_FOUND)
 }
@@ -1136,18 +1163,29 @@ fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): Faceboo
         alternate?.let { alt -> { fetchFacebookPageText(alt, cookies) } },
         alternate?.let { alt -> { fetchFacebookEmbedPage(alt, cookies) } }
     )
-    var lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
+    var lastFailure: FacebookFailureKind? = null
+    // أولوية الرسالة النهائية: الجدار أصدق من الحجب، والحجب
+    // أصدق من «لا فيديو» — استراتيجية أخيرة صامتة لا تمحو
+    // ما رأته سابقة.
+    fun noteFailure(kind: FacebookFailureKind) {
+        fun rank(k: FacebookFailureKind) = when (k) {
+            FacebookFailureKind.WALL_NEEDS_BROWSER -> 4
+            FacebookFailureKind.PAGE_STRUCTURE_CHANGED -> 3
+            FacebookFailureKind.FACEBOOK_BLOCKED -> 2
+            else -> 1
+        }
+        val current = lastFailure
+        if (current == null || rank(kind) >= rank(current)) lastFailure = kind
+    }
     for ((index, fetch) in fetches.withIndex()) {
         val videoId = facebookVideoId(if (index < 2) normalized else alternate ?: normalized)
         when (val result = fetch()) {
             is FacebookPageFetch.NetworkError ->
                 return FacebookPageOutcome.Failed(FacebookFailureKind.NETWORK_FAILURE)
-            is FacebookPageFetch.Blocked -> {
-                lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
-            }
+            is FacebookPageFetch.Blocked -> noteFailure(FacebookFailureKind.FACEBOOK_BLOCKED)
             is FacebookPageFetch.Html -> {
                 if (isFacebookErrorPage(result.html)) {
-                    lastFailure = FacebookFailureKind.FACEBOOK_BLOCKED
+                    noteFailure(FacebookFailureKind.FACEBOOK_BLOCKED)
                     continue
                 }
                 when (detectTerminalFacebookState(result.html)) {
@@ -1164,14 +1202,14 @@ fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): Faceboo
                             ) {
                                 return outcome
                             }
-                            lastFailure = outcome.kind
+                            noteFailure(outcome.kind)
                         }
                     }
                 }
             }
         }
     }
-    return FacebookPageOutcome.Failed(lastFailure)
+    return FacebookPageOutcome.Failed(lastFailure ?: FacebookFailureKind.FACEBOOK_BLOCKED)
 }
 
 // ---------------------------------------------------------------------

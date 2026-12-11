@@ -31,7 +31,11 @@ fun browserRequestHeaders(cookies: String? = null): Map<String, String> {
         "User-Agent" to BROWSER_DESKTOP_UA,
         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language" to "en-US,en;q=0.9",
-        "Accept-Encoding" to "gzip, deflate, br",
+        // لا Accept-Encoding يدوياً أبداً: إعلانه يعطّل فكّ gzip
+        // الشفاف في OkHttp، وإعلان br يجعل فيسبوك يردّ بجسم
+        // Brotli لا يفكّه OkHttp فيصل المحلِّل قمامة ثنائية
+        // (سبب فشل رابط علي على هاتفه في v1.0.28). بلا الترويسة
+        // يضيف OkHttp gzip ويفكّه بنفسه.
         "sec-fetch-site" to "none",
         "sec-fetch-mode" to "navigate",
         "sec-fetch-user" to "?1",
