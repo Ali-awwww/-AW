@@ -468,7 +468,7 @@ class DownloadCenter1022Test {
         val instagram = facebookGateOutcome("Instagram", "https://www.instagram.com/reel/abc/")
         assertTrue(instagram is FacebookGateOutcome.Refuse)
         assertEquals(
-            "هذا رابط صفحة فيديو على Instagram، وليس ملف فيديو مباشر. التطبيق لا يستخرج الفيديو من صفحات المنصات حالياً.",
+            "هذا رابط صفحة فيديو على Instagram — تعذّر استخراجه الآن، أعد فحص الرابط بعد قليل.",
             (instagram as FacebookGateOutcome.Refuse).reason
         )
         val direct = facebookGateOutcome(null, "https://example.com/v.mp4")
