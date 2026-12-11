@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalIconButton
@@ -39,7 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.media.ArtistGroup
+import com.example.media.ArtistAlbumGroup
+import com.example.media.ArtistNameSource
 import com.example.media.MediaItemData
 import com.example.media.formatCountWithDurationSuffix
 import com.example.ui.components.MediaArtworkThumb
@@ -62,10 +64,11 @@ import com.example.ui.components.MediaArtworkThumb
  */
 @Composable
 fun ArtistsScreen(
-    artists: List<ArtistGroup>,
+    artists: List<ArtistAlbumGroup>,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
     onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onShufflePlay: (List<MediaItemData>) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onPlayNext: (MediaItemData) -> Unit,
     onAddToQueue: (MediaItemData) -> Unit,
@@ -109,13 +112,13 @@ fun ArtistsScreen(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "لا يوجد فنانون بعد",
+                        text = "لا توجد ألبومات أشخاص بعد",
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "استورد موسيقى بوسوم الفنان أو امسح الجهاز",
+                        text = "استورد ملفات صوتية أو امسح الجهاز وستُفرز لكل شخص تلقائياً",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -129,6 +132,7 @@ fun ArtistsScreen(
                 currentPlayingItem = currentPlayingItem,
                 isPlaying = isPlaying,
                 onPlayTrack = onPlayTrack,
+                onShufflePlay = onShufflePlay,
                 onToggleFavorite = onToggleFavorite,
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue,
@@ -150,10 +154,11 @@ fun ArtistsScreen(
  */
 @Composable
 fun ArtistCard(
-    artist: ArtistGroup,
+    artist: ArtistAlbumGroup,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
     onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onShufflePlay: (List<MediaItemData>) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onPlayNext: (MediaItemData) -> Unit,
     onAddToQueue: (MediaItemData) -> Unit,
@@ -167,6 +172,13 @@ fun ArtistCard(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val firstTrack = artist.tracks.firstOrNull()
+    val displayName = artist.name.ifBlank { "غير معروف" }
+    val sourceLabel = when (artist.source) {
+        ArtistNameSource.METADATA -> null
+        ArtistNameSource.FOLDER -> "من مجلد الملفات"
+        ArtistNameSource.FILE_NAME -> "من اسم الملف"
+        ArtistNameSource.UNKNOWN -> "بلا اسم معروف"
+    }
 
     ElevatedCard(
         onClick = { expanded = !expanded },
@@ -177,7 +189,7 @@ fun ArtistCard(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
-            .testTag("artist_card_${artist.artist}")
+            .testTag("artist_card_$displayName")
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
             Row(
@@ -190,14 +202,13 @@ fun ArtistCard(
                     modifier = Modifier.size(52.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        // رأس الفنان بلا غلاف ألبوم: أيقونة
-                        // الفنان — فلا غلاف أول ألبوم يُقدَّم
-                        // كغلاف للفنان كله.
+                        // غلاف الشخص: غلاف أول مقطع له
+                        // غلاف في ألبومه، وإلا أيقونة صوت.
                         MediaArtworkThumb(
-                            item = null,
+                            item = artist.coverTrack,
                             iconSize = 26.dp,
                             iconTint = MaterialTheme.colorScheme.secondary,
-                            contentDescription = artist.artist,
+                            contentDescription = displayName,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -207,7 +218,7 @@ fun ArtistCard(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = artist.artist,
+                        text = displayName,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
@@ -227,6 +238,20 @@ fun ArtistCard(
                 }
 
                 if (firstTrack != null) {
+                    IconButton(
+                        onClick = { onShufflePlay(artist.tracks) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("artist_shuffle_$displayName")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = "تشغيل عشوائي لألبوم $displayName",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
                     FilledTonalIconButton(
                         onClick = { onPlayTrack(firstTrack, artist.tracks) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -234,12 +259,12 @@ fun ArtistCard(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         modifier = Modifier
-                            .size(40.dp)
-                            .testTag("artist_play_${artist.artist}")
+                            .size(48.dp)
+                            .testTag("artist_play_$displayName")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "تشغيل الفنان",
+                            contentDescription = "تشغيل ألبوم $displayName كاملاً",
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -247,11 +272,11 @@ fun ArtistCard(
 
                 IconButton(
                     onClick = { expanded = !expanded },
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (expanded) "طيّ الفنان" else "فتح الفنان",
+                        contentDescription = if (expanded) "طيّ ألبوم $displayName" else "فتح ألبوم $displayName",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )

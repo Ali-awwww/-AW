@@ -1505,6 +1505,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         playback.play(item = tracks[index], newQueue = tracks, playlistId = null)
     }
 
+    /**
+     * خلط ألبوم شخص: طابور مخلوط بعلامة خلط متسقة
+     * وترتيب أصلي محفوظ — كخلط قائمة التشغيل تماماً
+     * ([shufflePlayPlaylist]) لكن لقائمة مقاطع جاهزة.
+     */
+    fun shufflePlayAudioList(tracks: List<MediaItemData>) {
+        if (tracks.isEmpty()) return
+        val shuffled = tracks.shuffled()
+        playback.playShuffledQueue(
+            item = shuffled.first(),
+            shuffledQueue = shuffled,
+            originalOrder = tracks,
+            playlistId = null
+        )
+    }
+
     fun resumePlaylist(playlistId: String) {
         val playlist = _playlists.value.find { it.id == playlistId } ?: return
         if (playlist.items.isEmpty()) return

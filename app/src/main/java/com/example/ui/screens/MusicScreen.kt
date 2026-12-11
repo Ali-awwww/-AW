@@ -85,7 +85,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.groupAlbums
-import com.example.media.groupArtists
+import com.example.media.groupArtistAlbums
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
@@ -133,7 +133,7 @@ private fun MusicLibraryViewSwitch(
         listOf(
             MusicLibraryView.SONGS to "الأغاني",
             MusicLibraryView.ALBUMS to "الألبومات",
-            MusicLibraryView.ARTISTS to "الفنانون"
+            MusicLibraryView.ARTISTS to "الأشخاص"
         ).forEach { (view, label) ->
             val isSelected = view == currentView
             FilterChip(
@@ -662,10 +662,13 @@ fun MusicScreen(
                     MusicLibraryView.ARTISTS -> {
                         item {
                             ArtistsScreen(
-                                artists = remember(audios) { groupArtists(audios) },
+                                artists = remember(audios) { groupArtistAlbums(audios) },
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
                                 onPlayTrack = playGroupedTrack,
+                                onShufflePlay = { tracks ->
+                                    viewModel.shufflePlayAudioList(tracks)
+                                },
                                 onToggleFavorite = toggleGroupedFavorite,
                                 onPlayNext = playGroupedNext,
                                 onAddToQueue = addGroupedToQueue,
