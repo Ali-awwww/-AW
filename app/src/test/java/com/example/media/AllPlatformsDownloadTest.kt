@@ -115,7 +115,7 @@ class AllPlatformsDownloadTest {
         )) {
             assertTrue(platform, hasRegisteredExtractor(platform))
         }
-        assertEquals(21, registeredExtractorSites().size)
+        assertEquals(22, registeredExtractorSites().size)
     }
 
     @Test

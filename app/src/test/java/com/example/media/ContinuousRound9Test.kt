@@ -12,8 +12,8 @@ import org.junit.Test
 class ContinuousRound9Test {
 
     @Test
-    fun `registry has 21 platforms`() {
-        assertEquals(21, registeredExtractorSites().size)
+    fun `registry has 22 platforms`() {
+        assertEquals(22, registeredExtractorSites().size)
         assertEquals(
             ExtractorSite.LINKEDIN,
             extractorSiteForPlatform("LinkedIn")

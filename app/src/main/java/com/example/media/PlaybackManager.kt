@@ -85,6 +85,28 @@ internal fun shouldResetShuffleOnNewQueue(
     oldQueueIds: List<String>
 ): Boolean = newQueueIds != oldQueueIds
 
+
+/**
+ * الجولة 10 — درز نقي: هل يكفي القفز داخل الطابور نفسه
+ * بدل إعادة بناء عناصر المشغّل كلها؟ الطابور قد يكون
+ * المكتبة كلها (آلاف المقاطع)، وكل نقرة كانت تعيد
+ * setMediaItems بالكل فتقطع التخزين المؤقت وتبطئ بدء
+ * التشغيل. القفز آمن فقط إن تطابقت المعرّفات بالترتيب،
+ * وعدد عناصر المشغّل يساوي الطابور، وبيانات المقطع
+ * المطلوب لم تتغيّر (ترجمة/غلاف جديدان يحتاجان إعادة
+ * بناء عنصره).
+ */
+internal fun shouldSeekSameQueue(
+    newQueueIds: List<String>,
+    oldQueueIds: List<String>,
+    playerItemCount: Int,
+    targetItemUnchanged: Boolean
+): Boolean =
+    targetItemUnchanged &&
+        newQueueIds.isNotEmpty() &&
+        newQueueIds == oldQueueIds &&
+        playerItemCount == newQueueIds.size
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -393,7 +415,8 @@ object PlaybackManager {
             else -> listOf(item)
         }
 
-        val oldQueueIds = _queue.value.map { it.id }
+        val oldQueue = _queue.value
+        val oldQueueIds = oldQueue.map { it.id }
         _queue.value = currentQueue
         val index = currentQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         _queueIndex.value = index
@@ -415,7 +438,6 @@ object PlaybackManager {
             _isShuffle.value = false
         }
 
-        val mediaItems = currentQueue.map { toMedia3Item(it) }
         // البند 154 — حارس احتياطي: حتى لو وصل موضع نهاية من مسار لم
         // يمرّ بالحارس في ViewModel، يُصحَّح هنا قبل التمرير للمشغّل.
         // بلا أثر عندما تكون مدة العنصر غير معروفة (0).
@@ -423,6 +445,27 @@ object PlaybackManager {
         // v1.0.12 (181): الخلط مصدره الوحيد ترتيب _queue — لا
         // خلط ثانٍ في ExoPlayer يبدّل ترتيب التشغيل خلف ظهره.
         player.shuffleModeEnabled = false
+        // الجولة 10: الطابور نفسه (قد يكون المكتبة كلها) —
+        // قفز داخلي بدل إعادة بناء آلاف العناصر وقطع
+        // التخزين المؤقت عند كل نقرة.
+        val oldTarget = oldQueue.getOrNull(index)
+        if (shouldSeekSameQueue(
+                newQueueIds = currentQueue.map { it.id },
+                oldQueueIds = oldQueueIds,
+                playerItemCount = player.mediaItemCount,
+                targetItemUnchanged = oldTarget == item
+            )
+        ) {
+            player.seekTo(index, safeStartPositionMs)
+            if (player.playbackState == Player.STATE_IDLE ||
+                player.playbackState == Player.STATE_ENDED
+            ) {
+                player.prepare()
+            }
+            player.play()
+            return
+        }
+        val mediaItems = currentQueue.map { toMedia3Item(it) }
         player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
         player.play()

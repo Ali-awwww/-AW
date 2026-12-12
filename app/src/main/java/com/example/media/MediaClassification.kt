@@ -368,6 +368,9 @@ fun detectExternalPlatform(url: String): String? {
         // الجولة 9: توسعة المنصات — LinkedIn وBandcamp.
         isHostOrSubdomain(host, "linkedin.com") -> "LinkedIn"
         isHostOrSubdomain(host, "bandcamp.com") -> "Bandcamp"
+        // الجولة 10: توسعة المنصات — Google Drive (ملف عام).
+        host == "drive.google.com" ||
+            host == "drive.usercontent.google.com" -> "Google Drive"
         else -> null
     }
 }
@@ -511,6 +514,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Kwai" -> extractKwaiVideoId(url) != null
         "LinkedIn" -> isLinkedInPostUrl(url)
         "Bandcamp" -> isBandcampTrackUrl(url)
+        "Google Drive" -> extractGoogleDriveFileId(url) != null
         else -> false
     }
 }
