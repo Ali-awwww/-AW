@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -205,7 +207,7 @@ fun PlaylistsScreen(
             onSyncFolder = { viewModel.syncFolderPlaylist(selectedPlaylist.id) },
             onAddItems = { items -> viewModel.addItemsToPlaylist(selectedPlaylist.id, items) },
             onRemoveItem = { itemId -> viewModel.removeItemFromPlaylist(selectedPlaylist.id, itemId) },
-            onPlayItem = { item -> viewModel.playItemInPlaylist(selectedPlaylist.id, item) },
+            onPlayItem = { item, index -> viewModel.playItemInPlaylist(selectedPlaylist.id, item, index) },
             onAddToQueueNext = { item -> PlaybackManager.addToQueueNext(item) },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             // v1.0.14 (206 — بقية): مشاركة المقطع من صف تفاصيل
@@ -581,7 +583,7 @@ fun PlaylistDetailView(
     onSyncFolder: () -> Unit,
     onAddItems: (List<MediaItemData>) -> Unit,
     onRemoveItem: (String) -> Unit,
-    onPlayItem: (MediaItemData) -> Unit,
+    onPlayItem: (MediaItemData, Int) -> Unit,
     onAddToQueueNext: (MediaItemData) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onShare: (MediaItemData) -> Unit,
@@ -744,24 +746,41 @@ fun PlaylistDetailView(
                                     Button(
                                         onClick = onResume,
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("playlist_resume")
                                     ) {
                                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("استئناف", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
 
+                                    // الجولة 15 (تدقيق 38): «تشغيل
+                                    // الكل» حاضرة حتى مع نقطة
+                                    // توقف — بدء القائمة من أولها
+                                    // لا يختفي خلف الاستئناف.
                                     FilledTonalButton(
                                         onClick = onPlayFromStart,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("playlist_play_all")
                                     ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            "من البداية",
+                                            "تشغيل الكل",
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1
                                         )
                                     }
-                                    FilledTonalIconButton(onClick = onShufflePlay) {
+                                    FilledTonalIconButton(
+                                        onClick = onShufflePlay,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("playlist_shuffle")
+                                    ) {
                                         Icon(Icons.Default.Shuffle, contentDescription = "تشغيل عشوائي")
                                     }
                                 }
@@ -775,7 +794,10 @@ fun PlaylistDetailView(
                             Button(
                                 onClick = onPlayFromStart,
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("playlist_play_all")
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -783,7 +805,10 @@ fun PlaylistDetailView(
                             }
                             FilledTonalButton(
                                 onClick = onShufflePlay,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("playlist_shuffle")
                             ) {
                                 Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -825,7 +850,7 @@ fun PlaylistDetailView(
             }
         }
 
-        items(playlist.items, key = { it.id }) { item ->
+        itemsIndexed(playlist.items, key = { index, item -> "${index}_${item.id}" }) { index, item ->
             val isCheckpointTrack = cp?.trackId == item.id
             val isSelected = currentPlaying?.id == item.id
 
@@ -863,7 +888,7 @@ fun PlaylistDetailView(
                 }
 
                 ElevatedCard(
-                    onClick = { onPlayItem(item) },
+                    onClick = { onPlayItem(item, index) },
                     colors = CardDefaults.elevatedCardColors(
                         containerColor = if (isSelected) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)

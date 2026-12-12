@@ -167,7 +167,14 @@ fun AlbumCard(
     onExcludeFolder: (MediaItemData) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    // الجولة 15: حالة التوسيع بمفتاح المجموعة الفريد —
+    // بلا مفتاح كانت تنتقل لبطاقة أخرى بعد إعادة التجميع
+    // (تدقيق 22)، وباسم الألبوم وحده تتصادم بطاقتا
+    // الاسم نفسه لفنانين.
+    val cardKey = album.groupKey.ifBlank {
+        album.album + "|" + album.artistDisplay
+    }
+    var expanded by remember(cardKey) { mutableStateOf(false) }
     val firstTrack = album.tracks.firstOrNull()
     val displayName = album.album.ifBlank { "بدون ألبوم" }
 
@@ -180,7 +187,7 @@ fun AlbumCard(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
-            .testTag("album_card_${album.album}")
+            .testTag("album_card_$cardKey")
             // حالة التوسيع لقارئ الشاشة على البطاقة نفسها —
             // السهم مؤشر بصري فقط لا زر مكرر (U3).
             .semantics { stateDescription = if (expanded) "موسّع" else "مطوي" }
@@ -244,8 +251,8 @@ fun AlbumCard(
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         modifier = Modifier
-                            .size(40.dp)
-                            .testTag("album_play_${album.album}")
+                            .size(48.dp)
+                            .testTag("album_play_$cardKey")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,

@@ -249,7 +249,9 @@ fun MusicScreen(
     LaunchedEffect(allAudios, musicView) {
         if (musicView == MusicLibraryView.ALBUMS) {
             albums = withContext(Dispatchers.Default) {
-                groupAlbums(allAudios)
+                // الجولة 15 (تدقيق 46): «بدون ألبوم» أخيرة
+                // فلا تختفي مقاطع بلا وسم ألبوم من العرض.
+                groupAlbums(allAudios, includeUnknown = true)
             }
         }
     }

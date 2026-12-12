@@ -411,6 +411,15 @@ internal fun backfillScannedFields(
     }
 }
 
+/**
+ * الجولة 15 (تدقيق 39): اسم قائمة مقصوص المسافات أو
+ * null إن لم يبقَ اسم — قاعدة واحدة للإنشاء وإعادة
+ * التسمية وحفظ الطابور والاستيراد، فلا قائمة باسم
+ * «  دروس  » وأخرى «دروس» تبدوان مختلفتين وهما واحد.
+ */
+internal fun normalizedPlaylistName(name: String): String? =
+    name.trim().takeIf { it.isNotEmpty() }
+
 internal fun resolveFolderPlaylistImport(
     playlists: List<Playlist>,
     treeUriString: String,
@@ -430,7 +439,7 @@ internal fun resolveFolderPlaylistImport(
         else preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items))
         return FolderPlaylistImport.Reused(
             existing.copy(
-                name = "مجلد: $folderName",
+                name = "مجلد: ${folderName.trim()}",
                 items = syncedItems,
                 description = "${syncedItems.size} ملفات وسائط متزامنة"
             )
@@ -439,7 +448,7 @@ internal fun resolveFolderPlaylistImport(
     return FolderPlaylistImport.Created(
         Playlist(
             id = UUID.randomUUID().toString(),
-            name = "مجلد: $folderName",
+            name = "مجلد: ${folderName.trim()}",
             description = "${items.size} ملفات وسائط مستوردة",
             items = items,
             checkpoint = null,
@@ -1927,12 +1936,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _videoSort
     ) { videos, query, selectedCategory, sort ->
         val category = effectiveLibraryCategory(selectedCategory, videos)
+        // الجولة 15 (تدقيق 36): بحث بتوحيد عربي يشمل
+        // الألبوم/الفنان/القناة/المجلد لا العنوان والوصف
+        // فقط؛ الكلمات توحَّد مرة لا لكل مقطع.
+        val searchTokens = librarySearchTokens(query)
         val filtered = videos.filter { video ->
             val matchesCategory = category == "All" || video.category.equals(category, ignoreCase = true)
-            val matchesQuery = query.isBlank() ||
-                video.title.contains(query, ignoreCase = true) ||
-                video.artistOrDesc.contains(query, ignoreCase = true)
-            matchesCategory && matchesQuery
+            matchesCategory && matchesLibrarySearch(video, searchTokens)
         }
         // v1.0.18 (528): الفرز على النسخة المعروضة بعد
         // البحث والفئة — لا على القائمة المخزّنة.
@@ -1947,12 +1957,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _audioSort
     ) { audios, query, selectedCategory, sort ->
         val category = effectiveLibraryCategory(selectedCategory, audios)
+        val searchTokens = librarySearchTokens(query)
         val filtered = audios.filter { audio ->
             val matchesCategory = category == "All" || audio.category.equals(category, ignoreCase = true)
-            val matchesQuery = query.isBlank() ||
-                audio.title.contains(query, ignoreCase = true) ||
-                audio.artistOrDesc.contains(query, ignoreCase = true)
-            matchesCategory && matchesQuery
+            matchesCategory && matchesLibrarySearch(audio, searchTokens)
         }
         // v1.0.18 (528): كما في الفيديوهات — عرضي فقط.
         sortLibraryItems(filtered, sort)
@@ -2591,7 +2599,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (videos.isEmpty()) return
         val index = startIndex.coerceIn(0, videos.lastIndex)
         _selectedVideo.value = videos[index]
-        playback.play(item = videos[index], newQueue = videos, playlistId = null)
+        playback.play(item = videos[index], newQueue = videos, playlistId = null, startIndex = index)
     }
 
     fun closeVideoPlayer() {
@@ -2629,7 +2637,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun playAudioList(tracks: List<MediaItemData>, startIndex: Int) {
         if (tracks.isEmpty()) return
         val index = startIndex.coerceIn(0, tracks.lastIndex)
-        playback.play(item = tracks[index], newQueue = tracks, playlistId = null)
+        playback.play(item = tracks[index], newQueue = tracks, playlistId = null, startIndex = index)
     }
 
     /**
@@ -2712,7 +2720,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    fun playItemInPlaylist(playlistId: String, item: MediaItemData) {
+    fun playItemInPlaylist(playlistId: String, item: MediaItemData, itemIndex: Int? = null) {
         val playlist = _playlists.value.find { it.id == playlistId } ?: return
         if (item.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = item
@@ -2721,7 +2729,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             item = item,
             newQueue = playlist.items,
             playlistId = playlist.id,
-            startPositionMs = 0L
+            startPositionMs = 0L,
+            // موضع الصف المنقور: نسخة مكررة تُشغَّل من
+            // ظهورها لا من أول ظهور (جولة 15 بند 26).
+            startIndex = itemIndex
         )
     }
 
@@ -4167,7 +4178,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _playlists.value, resolved
                     ) == null
                 ) {
-                    val playlistName = customName?.ifBlank { null }
+                    val playlistName = customName
+                        ?.let { normalizedPlaylistName(it) }
                         ?: "ملفات الجهاز (${resolved.size})"
                     val newPl = Playlist(
                         id = UUID.randomUUID().toString(),
@@ -4193,11 +4205,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * قائمة فارغة يبحث عنها المستخدم بنفسه (تدقيق P1).
      */
     fun createPlaylist(name: String, description: String): Playlist? {
-        if (name.isBlank()) return null
+        val trimmedName = normalizedPlaylistName(name) ?: return null
         val newPl = Playlist(
             id = UUID.randomUUID().toString(),
-            name = name.trim(),
-            description = description,
+            name = trimmedName,
+            description = description.trim(),
             items = emptyList(),
             checkpoint = null
         )
@@ -4207,9 +4219,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun renamePlaylist(playlistId: String, newName: String) {
-        if (newName.isBlank()) return
+        val trimmedName = normalizedPlaylistName(newName) ?: return
         _playlists.value = _playlists.value.map { pl ->
-            if (pl.id == playlistId) pl.copy(name = newName.trim()) else pl
+            if (pl.id == playlistId) pl.copy(name = trimmedName) else pl
         }
         persistPlaylists()
     }
@@ -4299,10 +4311,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun saveQueueAsPlaylist(name: String) {
         val currentQueue = playback.queue.value
-        if (name.isBlank() || currentQueue.isEmpty()) return
+        val trimmedName = normalizedPlaylistName(name) ?: return
+        if (currentQueue.isEmpty()) return
         val newPl = Playlist(
             id = UUID.randomUUID().toString(),
-            name = name.trim(),
+            name = trimmedName,
             description = "محفوظة من طابور التشغيل (${currentQueue.size} مقاطع)",
             items = currentQueue
         )

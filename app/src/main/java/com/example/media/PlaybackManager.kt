@@ -2,6 +2,7 @@ package com.example.media
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -107,6 +108,197 @@ internal fun shouldSeekSameQueue(
         newQueueIds == oldQueueIds &&
         playerItemCount == newQueueIds.size
 
+/**
+ * الجولة 15 (حزمة B، تدقيق P2 بند 27) — خيارات سرعة
+ * واحدة للصوت والفيديو، فيها 0.5x التي كانت غائبة عن
+ * قائمة الصوت وحدها.
+ */
+internal val PLAYBACK_SPEED_OPTIONS: List<Float> =
+    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+/** سرعة/تكرار/خلط محفوظة تُستعاد عند إقلاع التطبيق. */
+internal data class PersistedPlaybackSettings(
+    val speed: Float,
+    val repeat: RepeatState,
+    val shuffle: Boolean
+)
+
+/**
+ * درز نقي: قيم محفوظة فاسدة/خارج النطاق لا تُستعاد كما
+ * هي — السرعة تُقيَّد بنطاق القائمة، واسم تكرار مجهول
+ * يعود OFF، وغياب أي قيمة يعني الافتراضي الطبيعي.
+ */
+internal fun resolvePersistedPlaybackSettings(
+    speed: Float?,
+    repeatName: String?,
+    shuffle: Boolean
+): PersistedPlaybackSettings = PersistedPlaybackSettings(
+    speed = (speed ?: 1.0f).coerceIn(0.5f, 2.0f),
+    repeat = RepeatState.entries.firstOrNull { it.name == repeatName }
+        ?: RepeatState.OFF,
+    shuffle = shuffle
+)
+
+/**
+ * الجولة 15 (بند 24) — تبديل خلط لم يغيّر ترتيب
+ * المعرّفات فعلاً (مقطع واحد، الجاري آخر الطابور، ذيل
+ * من مقطع واحد، أو استعادة أصلية مطابقة) لا يعيد بناء
+ * عناصر المشغّل: setMediaItems+prepare فجوة بلا سبب.
+ */
+internal fun shuffleToggleNeedsResync(
+    oldQueueIds: List<String>,
+    newQueueIds: List<String>
+): Boolean = oldQueueIds != newQueueIds
+
+/**
+ * الجولة 15 (بند 25) — إيقاف الخلط بعد إضافة/حذف أثناءه:
+ * المشترك بين الأصلي والجاري يعود بترتيبه الأصلي،
+ * والمضاف أثناء الخلط يبقى ملحقاً بترتيبه الجاري،
+ * والمحذوف يغيب. التكرارات تُطابَق بالعدد لا بالمجموعة:
+ * نسختان من مقطع في الأصلي ونسخة واحدة جارية تعنيان
+ * ظهوراً واحداً في النتيجة. بيانات العنصر من الجاري
+ * (مفضلة محدّثة مثلاً) لا من نسخة الأصلي البالية.
+ */
+internal fun <T> restoreOriginalOrder(
+    original: List<T>,
+    current: List<T>,
+    idOf: (T) -> String
+): List<T> {
+    val remainingById = HashMap<String, ArrayDeque<T>>()
+    for (item in current) {
+        remainingById.getOrPut(idOf(item)) { ArrayDeque() }.addLast(item)
+    }
+    val restored = ArrayList<T>(current.size)
+    for (item in original) {
+        val bucket = remainingById[idOf(item)]
+        if (bucket != null && bucket.isNotEmpty()) {
+            restored.add(bucket.removeFirst())
+        }
+    }
+    // المضاف أثناء الخلط: آخر ظهورات كل معرّف زائدة عن
+    // عدد الأصلي، بترتيبها النسبي في الجاري.
+    val seenFromEnd = HashMap<String, Int>()
+    val added = ArrayList<T>()
+    for (item in current.asReversed()) {
+        val id = idOf(item)
+        val totalLeft = remainingById[id]?.size ?: 0
+        val seen = seenFromEnd[id] ?: 0
+        if (seen < totalLeft) {
+            added.add(item)
+            seenFromEnd[id] = seen + 1
+        }
+    }
+    restored.addAll(added.asReversed())
+    return restored
+}
+
+/** رقم ظهور العنصر عند [index] بين مكررات معرّفه (0 للأول). */
+internal fun occurrenceOrdinalAt(ids: List<String>, index: Int): Int {
+    if (index !in ids.indices) return 0
+    return ids.subList(0, index).count { it == ids[index] }
+}
+
+/** مؤشر الظهور رقم [occurrence] لمعرّف، أو -1 إن غاب. */
+internal fun indexOfOccurrence(
+    ids: List<String>,
+    id: String,
+    occurrence: Int
+): Int {
+    var seen = 0
+    for ((index, candidate) in ids.withIndex()) {
+        if (candidate == id) {
+            if (seen == occurrence) return index
+            seen++
+        }
+    }
+    return -1
+}
+
+/**
+ * الجولة 15 (بند 26) — موضع التشغيل داخل طابور فيه
+ * نسخ مكررة: موضع صريح من المتصل (نقرة صف بعينه) يفوز
+ * إن طابق معرّفه، ثم تطابق العنصر الكامل (نسخ تختلف
+ * ببياناتها)، ثم أول ظهور أخيراً.
+ */
+internal fun resolvePlayIndex(
+    queue: List<MediaItemData>,
+    item: MediaItemData,
+    startIndex: Int?
+): Int {
+    if (startIndex != null && startIndex in queue.indices &&
+        queue[startIndex].id == item.id
+    ) {
+        return startIndex
+    }
+    val exact = queue.indexOf(item)
+    if (exact >= 0) return exact
+    return queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+}
+
+/**
+ * الجولة 15 (بند 41) — بحث قبل الجاهزية: مدة مجهولة
+ * (<= 0) لا تقيّد الموضع بـ 1ms فيضيع موضع السحب؛
+ * يُمرَّر كما هو (مقيّداً بـ 0) والمشغّل يطبّقه عند
+ * الجاهزية ويقيّده بمدته الحقيقية.
+ */
+internal fun resolveSeekTarget(positionMs: Long, durationMs: Long): Long {
+    val safe = positionMs.coerceAtLeast(0L)
+    return if (durationMs > 0L) safe.coerceAtMost(durationMs) else safe
+}
+
+/**
+ * الجولة 15 (بند 42) — وجهة تخطي خطأ تشغيل: التالي إن
+ * وُجد، ومع تكرار الكل يلتف آخر الطابور إلى بدايته
+ * صراحة (لا اعتماداً على وضع تكرار المشغّل الداخلي
+ * الذي قد لا يكون مضبوطاً بعد إعادة إنشائه). مقطع
+ * وحيد تالف لا يُعاد محاولته ولو مع تكرار الكل.
+ */
+internal fun errorSkipTargetIndex(
+    currentIndex: Int,
+    queueSize: Int,
+    repeat: RepeatState
+): Int? {
+    if (queueSize <= 1 || currentIndex !in 0 until queueSize) return null
+    if (currentIndex < queueSize - 1) return currentIndex + 1
+    return if (repeat == RepeatState.ALL) 0 else null
+}
+
+/**
+ * الجولة 15 (بند 40) — ضغط B بلا A لا يبدأ حلقة من 0
+ * صامتاً، وB ليست بعد A بفارق كافٍ تُرفض أيضاً؛
+ * null تعني رفضاً يُعلَن للمستخدم لا ابتلاعاً.
+ */
+internal fun resolveABLoopOnB(current: ABLoopState, positionMs: Long): ABLoopState? {
+    val start = current.pointAMs ?: return null
+    if (positionMs <= start + 300L) return null
+    return ABLoopState(pointAMs = start, pointBMs = positionMs, isActive = true)
+}
+
+/** رسالة رفض B الصادقة بحسب السبب. */
+internal fun abLoopRejectionMessage(current: ABLoopState): String =
+    if (current.pointAMs == null) {
+        "حدّد نقطة A أولاً ثم نقطة B"
+    } else {
+        "نقطة B يجب أن تكون بعد نقطة A"
+    }
+
+/**
+ * الجولة 15 (بند 40) — فحص حلقة A-B أدق من نبضة
+ * 250ms ثابتة تتجاوز B: النوم حتى B نفسه (مقسوماً
+ * على السرعة) بسقف 250ms وأرضية 25ms حتى لا يدور
+ * الفحص بلا نوم.
+ */
+internal fun abLoopCheckDelayMs(
+    positionMs: Long,
+    pointBMs: Long,
+    speed: Float
+): Long {
+    val remainingMs = pointBMs - positionMs
+    if (remainingMs <= 0L) return 25L
+    val safeSpeed = speed.takeIf { it > 0f } ?: 1.0f
+    return (remainingMs / safeSpeed).toLong().coerceIn(25L, 250L)
+}
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -156,6 +348,90 @@ object PlaybackManager {
      * الحالي (أو أن طابوراً جديداً بدأ بعد الخلط فصار هو الأساس).
      */
     private var queueOriginalOrder: List<MediaItemData>? = null
+
+    /**
+     * الجولة 15 (بند 27) — سرعة/تكرار/خلط محفوظة في
+     * تفضيلات خاصة بالتشغيل وتُستعاد عند أول سياق.
+     * ضبط قبل وجود مشغّل/سياق لا يُبتلع: الحالة تتحدث
+     * فوراً، وإن لم تكن التفضيلات محمّلة بعد تُكتب
+     * الحالة الجارية عند تحميلها بدل أن تُدهس بها.
+     */
+    private var playbackPrefs: SharedPreferences? = null
+    private var playbackSettingsLoaded = false
+    // كل ضبط على حدة: ضبط سرعة قبل التحميل لا يدهس
+    // تكراراً/خلطاً محفوظين من جلسة سابقة.
+    private var speedChangedBeforeLoad = false
+    private var repeatChangedBeforeLoad = false
+    private var shuffleChangedBeforeLoad = false
+
+    /**
+     * خلط مستعاد من جلسة سابقة ينتظر أول طابور جديد
+     * ليُطبَّق على ذيله (الطابور فارغ عند الإقلاع فلا
+     * معنى لعلم خلط وحده).
+     */
+    private var pendingRestoredShuffle = false
+
+    private fun loadPlaybackSettings(context: Context) {
+        if (playbackSettingsLoaded) return
+        playbackSettingsLoaded = true
+        val prefs = context.getSharedPreferences(
+            "vibe_player_playback", Context.MODE_PRIVATE
+        )
+        playbackPrefs = prefs
+        val restored = resolvePersistedPlaybackSettings(
+            speed = if (prefs.contains("playback_speed")) {
+                prefs.getFloat("playback_speed", 1.0f)
+            } else {
+                null
+            },
+            repeatName = prefs.getString("repeat_mode", null),
+            shuffle = prefs.getBoolean("shuffle", false)
+        )
+        if (!speedChangedBeforeLoad) {
+            _playbackSpeed.value = restored.speed
+        }
+        if (!repeatChangedBeforeLoad) {
+            _repeatMode.value = restored.repeat
+        }
+        if (!shuffleChangedBeforeLoad) {
+            _isShuffle.value = restored.shuffle
+            pendingRestoredShuffle = restored.shuffle
+        }
+        if (speedChangedBeforeLoad || repeatChangedBeforeLoad ||
+            shuffleChangedBeforeLoad
+        ) {
+            speedChangedBeforeLoad = false
+            repeatChangedBeforeLoad = false
+            shuffleChangedBeforeLoad = false
+            persistPlaybackSettings()
+        }
+    }
+
+    private enum class PlaybackSetting { SPEED, REPEAT, SHUFFLE }
+
+    private fun persistPlaybackSettings(
+        changed: PlaybackSetting? = null
+    ) {
+        val prefs = playbackPrefs
+        if (prefs == null) {
+            when (changed) {
+                PlaybackSetting.SPEED -> speedChangedBeforeLoad = true
+                PlaybackSetting.REPEAT -> repeatChangedBeforeLoad = true
+                PlaybackSetting.SHUFFLE -> shuffleChangedBeforeLoad = true
+                null -> {
+                    speedChangedBeforeLoad = true
+                    repeatChangedBeforeLoad = true
+                    shuffleChangedBeforeLoad = true
+                }
+            }
+            return
+        }
+        prefs.edit()
+            .putFloat("playback_speed", _playbackSpeed.value)
+            .putString("repeat_mode", _repeatMode.value.name)
+            .putBoolean("shuffle", _isShuffle.value)
+            .apply()
+    }
 
     private val _queueIndex = MutableStateFlow(-1)
     val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
@@ -208,6 +484,7 @@ object PlaybackManager {
     fun getOrCreatePlayer(context: Context): ExoPlayer? {
         val application = context.applicationContext
         appContext = application
+        loadPlaybackSettings(application)
         if (equalizerManager == null) {
             equalizerManager = AudioEqualizerManager(application)
         }
@@ -319,18 +596,21 @@ object PlaybackManager {
                         _isBuffering.value = false
                         val q = _queue.value
                         val idx = _queueIndex.value
-                        // الجولة 13 (تدقيق P1): مع تكرار الكل
-                        // يوجد تالٍ دائماً (يلتف الطابور) ولو
-                        // كان الجاري آخره — التخطي لا يتوقف.
-                        val hasNext = idx < q.size - 1 ||
-                            (_repeatMode.value == RepeatState.ALL &&
-                                q.size > 1)
+                        // الجولة 15 (بند 42): وجهة التخطي
+                        // صريحة بالمؤشر — آخر مقطع مع تكرار
+                        // الكل يلتف للبداية حتى لو لم يكن
+                        // وضع تكرار المشغّل الداخلي مضبوطاً
+                        // (مشغّل أُعيد إنشاؤه مثلاً)، فلا
+                        // seekToNextMediaItem صامت بلا حركة.
+                        val skipTarget = errorSkipTargetIndex(
+                            idx, q.size, _repeatMode.value
+                        )
                         if (consecutivePlaybackErrors <= MAX_ERROR_SKIPS &&
-                            hasNext
+                            skipTarget != null
                         ) {
                             _errorMessage.value =
                                 playbackErrorMessage(skipped = true)
-                            seekToNextMediaItem()
+                            seekTo(skipTarget, 0L)
                             prepare()
                             play()
                         } else {
@@ -345,6 +625,17 @@ object PlaybackManager {
 
         exoPlayer?.let { player ->
             equalizerManager?.attachToSession(player.audioSessionId)
+            // الجولة 15 (بند 27): سرعة/تكرار مضبوطان قبل
+            // وجود المشغّل أو مستعادان من جلسة سابقة أو
+            // باقيان بعد release() — يُطبَّقان على كل
+            // مشغّل جديد لا يُتركان حالة واجهة فقط.
+            player.playbackParameters =
+                PlaybackParameters(_playbackSpeed.value)
+            player.repeatMode = when (_repeatMode.value) {
+                RepeatState.OFF -> Player.REPEAT_MODE_OFF
+                RepeatState.ALL -> Player.REPEAT_MODE_ALL
+                RepeatState.ONE -> Player.REPEAT_MODE_ONE
+            }
         }
         return exoPlayer
     }
@@ -425,7 +716,11 @@ object PlaybackManager {
         item: MediaItemData,
         newQueue: List<MediaItemData>? = null,
         playlistId: String? = null,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        // الجولة 15 (بند 26): موضع الظهور المقصود عند
+        // تكرار المقطع نفسه في القائمة — بلا موضع كان
+        // التشغيل يقفز لأول ظهور دائماً.
+        startIndex: Int? = null
     ) {
         val ctx = appContext
         val player = exoPlayer ?: (ctx?.let { getOrCreatePlayer(it) }) ?: return
@@ -441,8 +736,24 @@ object PlaybackManager {
 
         val oldQueue = _queue.value
         val oldQueueIds = oldQueue.map { it.id }
-        _queue.value = currentQueue
-        val index = currentQueue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+        val index = resolvePlayIndex(currentQueue, item, startIndex)
+        // الجولة 15 (بند 27): خلط مستعاد يُطبَّق على ذيل
+        // أول طابور جديد بعد الإقلاع ويُحفَظ ترتيبه
+        // الأصلي، فإيقافه يعيد ترتيب القائمة فعلاً.
+        val isNewQueue = shouldResetShuffleOnNewQueue(
+            currentQueue.map { it.id }, oldQueueIds
+        )
+        val effectiveQueue = if (isNewQueue && pendingRestoredShuffle &&
+            currentQueue.size > 1
+        ) {
+            queueOriginalOrder = currentQueue
+            _isShuffle.value = true
+            pendingRestoredShuffle = false
+            shuffledQueue(currentQueue, index)
+        } else {
+            currentQueue
+        }
+        _queue.value = effectiveQueue
         _queueIndex.value = index
         _currentMediaItem.value = item
         _activePlaylistId.value = playlistId
@@ -457,9 +768,19 @@ object PlaybackManager {
         // استدعاء play() على الطابور نفسه (مثل next() عند
         // نهاية القائمة) فيُبقي الترتيب المحفوظ والعلامة حتى
         // يعيد إيقاف الخلط الترتيب الأصلي فعلاً.
-        if (shouldResetShuffleOnNewQueue(currentQueue.map { it.id }, oldQueueIds)) {
-            queueOriginalOrder = null
-            _isShuffle.value = false
+        if (isNewQueue && effectiveQueue === currentQueue) {
+            if (pendingRestoredShuffle && currentQueue.size <= 1) {
+                // خلط مستعاد وطابور مقطع واحد: يبقى
+                // الخلط معلّقاً لأول طابور أكبر، ولا
+                // يُدهس المحفوظ بتشغيل عابر.
+                queueOriginalOrder = null
+                _isShuffle.value = true
+            } else {
+                queueOriginalOrder = null
+                _isShuffle.value = false
+                pendingRestoredShuffle = false
+                persistPlaybackSettings(PlaybackSetting.SHUFFLE)
+            }
         }
 
         // البند 154 — حارس احتياطي: حتى لو وصل موضع نهاية من مسار لم
@@ -474,7 +795,7 @@ object PlaybackManager {
         // التخزين المؤقت عند كل نقرة.
         val oldTarget = oldQueue.getOrNull(index)
         if (shouldSeekSameQueue(
-                newQueueIds = currentQueue.map { it.id },
+                newQueueIds = effectiveQueue.map { it.id },
                 oldQueueIds = oldQueueIds,
                 playerItemCount = player.mediaItemCount,
                 targetItemUnchanged = oldTarget == item
@@ -489,7 +810,7 @@ object PlaybackManager {
             player.play()
             return
         }
-        val mediaItems = currentQueue.map { toMedia3Item(it) }
+        val mediaItems = effectiveQueue.map { toMedia3Item(it) }
         player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
         player.play()
@@ -511,9 +832,16 @@ object PlaybackManager {
         originalOrder: List<MediaItemData>,
         playlistId: String? = null
     ) {
-        play(item = item, newQueue = shuffledQueue, playlistId = playlistId, startPositionMs = 0L)
+        play(
+            item = item, newQueue = shuffledQueue,
+            playlistId = playlistId, startPositionMs = 0L,
+            // أول المخلوط هو المقصود ولو تكرر لاحقاً.
+            startIndex = 0
+        )
         queueOriginalOrder = originalOrder
         _isShuffle.value = true
+        pendingRestoredShuffle = false
+        persistPlaybackSettings(PlaybackSetting.SHUFFLE)
     }
 
     // Dynamic Queue Operations (Musicolet / Poweramp style)
@@ -607,6 +935,8 @@ object PlaybackManager {
         // هو الأساس، فلا «مخلوط» على طابور مقصوص.
         queueOriginalOrder = null
         _isShuffle.value = false
+        pendingRestoredShuffle = false
+        persistPlaybackSettings(PlaybackSetting.SHUFFLE)
     }
     // A-B Repeat Loop
     fun togglePointA() {
@@ -622,11 +952,16 @@ object PlaybackManager {
     fun togglePointB() {
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _currentPositionMs.value
         val cur = _abLoopState.value
-        val start = cur.pointAMs ?: 0L
-        if (pos > start + 300L) {
-            _abLoopState.value = ABLoopState(pointAMs = start, pointBMs = pos, isActive = true)
-            exoPlayer?.seekTo(start)
+        // الجولة 15 (بند 40): B بلا A كانت تبدأ حلقة
+        // من 0 صامتاً — الآن تُرفض برسالة معلنة ولا
+        // حلقة، وB قبل A أو قريبة منها كذلك.
+        val loop = resolveABLoopOnB(cur, pos)
+        if (loop == null) {
+            _errorMessage.value = abLoopRejectionMessage(cur)
+            return
         }
+        _abLoopState.value = loop
+        exoPlayer?.seekTo(loop.pointAMs ?: pos)
     }
 
     fun clearABLoop() {
@@ -741,8 +1076,12 @@ object PlaybackManager {
 
     fun seekTo(positionMs: Long) {
         val player = exoPlayer ?: return
-        val maxDur = _durationMs.value.coerceAtLeast(1L)
-        val safePos = positionMs.coerceIn(0L, maxDur)
+        // الجولة 15 (بند 41): مدة مجهولة قبل الجاهزية
+        // لا تقيّد البحث بـ 1ms — الموضع يُمرَّر كما هو
+        // والمشغّل يطبّقه عند الجاهزية.
+        val knownDuration = player.duration.takeIf { it > 0L }
+            ?: _durationMs.value
+        val safePos = resolveSeekTarget(positionMs, knownDuration)
         player.seekTo(safePos)
         _currentPositionMs.value = safePos
     }
@@ -778,7 +1117,10 @@ object PlaybackManager {
         // ورقة الطابور مع ما سيُشغَّل فعلاً.
         val currentIdx = _queueIndex.value
         val nextIdx = (currentIdx + 1) % q.size
-        play(q[nextIdx], playlistId = _activePlaylistId.value)
+        play(
+            q[nextIdx], playlistId = _activePlaylistId.value,
+            startIndex = nextIdx
+        )
     }
 
     fun previous() {
@@ -796,28 +1138,39 @@ object PlaybackManager {
         }
         val currentIdx = _queueIndex.value
         val prevIdx = if (currentIdx - 1 < 0) q.size - 1 else currentIdx - 1
-        play(q[prevIdx], playlistId = _activePlaylistId.value)
+        play(
+            q[prevIdx], playlistId = _activePlaylistId.value,
+            startIndex = prevIdx
+        )
     }
 
-    fun setPlaybackSpeed(speed: Float) {
-        val player = exoPlayer ?: return
-        _playbackSpeed.value = speed
-        player.playbackParameters = PlaybackParameters(speed)
+    /**
+     * الجولة 15 (بند 27): ضبط السرعة قبل وجود مشغّل لا
+     * يُبتلع — الحالة تُحفظ وتُطبَّق عند إنشاء المشغّل.
+     * [persist] false لسرعة الضغط المطوّل المؤقتة حتى
+     * لا تُحفظ 2x إن ماتت العملية وسط الضغط.
+     */
+    fun setPlaybackSpeed(speed: Float, persist: Boolean = true) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        _playbackSpeed.value = clamped
+        exoPlayer?.playbackParameters = PlaybackParameters(clamped)
+        if (persist) persistPlaybackSettings(PlaybackSetting.SPEED)
     }
 
+    /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */
     fun cycleRepeatMode() {
-        val player = exoPlayer ?: return
         val nextMode = when (_repeatMode.value) {
             RepeatState.OFF -> RepeatState.ALL
             RepeatState.ALL -> RepeatState.ONE
             RepeatState.ONE -> RepeatState.OFF
         }
         _repeatMode.value = nextMode
-        player.repeatMode = when (nextMode) {
+        exoPlayer?.repeatMode = when (nextMode) {
             RepeatState.OFF -> Player.REPEAT_MODE_OFF
             RepeatState.ALL -> Player.REPEAT_MODE_ALL
             RepeatState.ONE -> Player.REPEAT_MODE_ONE
         }
+        persistPlaybackSettings(PlaybackSetting.REPEAT)
     }
 
     /**
@@ -836,30 +1189,55 @@ object PlaybackManager {
         val shuffle = !_isShuffle.value
         _isShuffle.value = shuffle
         val q = _queue.value
-        val currentId = _currentMediaItem.value?.id
+        if (q.isEmpty()) {
+            // بلا طابور بعد: الخلط تفضيل محفوظ يُطبَّق
+            // على أول طابور، لا علم يُبتلع.
+            pendingRestoredShuffle = shuffle
+            queueOriginalOrder = null
+            persistPlaybackSettings(PlaybackSetting.SHUFFLE)
+            return
+        }
+        pendingRestoredShuffle = false
+        val currentIdx = _queueIndex.value
+        val currentId = q.getOrNull(currentIdx)?.id
+            ?: _currentMediaItem.value?.id
+        val currentOccurrence = occurrenceOrdinalAt(
+            q.map { it.id }, currentIdx
+        )
         val newQueue = if (shuffle) {
             if (queueOriginalOrder == null) queueOriginalOrder = q
-            shuffledQueue(q, _queueIndex.value)
+            shuffledQueue(q, currentIdx)
         } else {
             val original = queueOriginalOrder
             queueOriginalOrder = null
-            // يُستعاد الترتيب الأصلي فقط إن كان يحوي المقاطع
-            // نفسها (بلا إضافة/حذف أثناء الخلط)؛ وإلا يبقى
-            // الطابور الحالي كما هو.
-            if (original != null && original.map { it.id }.toSet() == q.map { it.id }.toSet()) {
-                original
+            // الجولة 15 (بند 25): إضافة/حذف أثناء الخلط
+            // لا ينسى الأصلي — المشترك يعود بترتيبه
+            // الأصلي والمضاف يبقى ملحقاً والمحذوف يغيب،
+            // بالمطابقة بالعدد لا بالمجموعة.
+            if (original != null) {
+                restoreOriginalOrder(original, q) { it.id }
             } else {
                 q
             }
         }
-        if (newQueue !== q) {
+        // الجولة 15 (بند 24): ترتيب لم يتغير فعلاً لا
+        // يعيد بناء عناصر المشغّل بلا سبب.
+        if (shuffleToggleNeedsResync(
+                q.map { it.id }, newQueue.map { it.id }
+            )
+        ) {
             _queue.value = newQueue
-            if (!shuffle) {
-                val idx = newQueue.indexOfFirst { it.id == currentId }
+            if (!shuffle && currentId != null) {
+                val idx = indexOfOccurrence(
+                    newQueue.map { it.id }, currentId,
+                    currentOccurrence
+                ).takeIf { it >= 0 }
+                    ?: newQueue.indexOfFirst { it.id == currentId }
                 if (idx >= 0) _queueIndex.value = idx
             }
+            resyncPlayerToQueue()
         }
-        resyncPlayerToQueue()
+        persistPlaybackSettings(PlaybackSetting.SHUFFLE)
     }
 
     /** يعيد بناء عناصر ExoPlayer من _queue مع الحفاظ على الموضع وحالة التشغيل. */
@@ -935,6 +1313,7 @@ object PlaybackManager {
         stopProgressUpdates()
         progressJob = scope.launch {
             while (isActive) {
+                var nextDelayMs = 250L
                 exoPlayer?.let { player ->
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     _currentPositionMs.value = pos
@@ -942,12 +1321,21 @@ object PlaybackManager {
                     _bufferedPositionMs.value = player.bufferedPosition.coerceAtLeast(0L)
 
                     val loop = _abLoopState.value
-                    if (loop.isActive && loop.pointAMs != null && loop.pointBMs != null && pos >= loop.pointBMs) {
-                        player.seekTo(loop.pointAMs)
-                        _currentPositionMs.value = loop.pointAMs
+                    if (loop.isActive && loop.pointAMs != null && loop.pointBMs != null) {
+                        if (pos >= loop.pointBMs) {
+                            player.seekTo(loop.pointAMs)
+                            _currentPositionMs.value = loop.pointAMs
+                        } else {
+                            // الجولة 15 (بند 40): النوم حتى
+                            // B نفسه لا نبضة 250ms تتجاوزه.
+                            nextDelayMs = abLoopCheckDelayMs(
+                                pos, loop.pointBMs,
+                                _playbackSpeed.value
+                            )
+                        }
                     }
                 }
-                delay(250)
+                delay(nextDelayMs)
             }
         }
     }

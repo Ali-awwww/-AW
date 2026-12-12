@@ -22,9 +22,14 @@ class AudioEqualizerManager(private val context: Context) {
     val equalizerState: StateFlow<EqualizerState> = _equalizerState.asStateFlow()
 
     private fun loadInitialState(): EqualizerState {
-        val isEnabled = prefs.getBoolean("eq_enabled", true)
+        // الجولة 15 (حزمة B، تدقيق P2 بند 29): جديد لم
+        // يطلب شيئاً لا يُفعَّل له معادل ولا باس 20% —
+        // الصوت كما هو حتى يضبطه بنفسه. الافتراضي
+        // يتغير فقط؛ أي ضبط محفوظ صراحة (eq_enabled/
+        // eq_bass_boost موجودان) يبقى كما اختاره.
+        val isEnabled = prefs.getBoolean("eq_enabled", false)
         val presetId = prefs.getString("eq_preset", "flat") ?: "flat"
-        val bassBoost = prefs.getInt("eq_bass_boost", 20)
+        val bassBoost = prefs.getInt("eq_bass_boost", 0)
         val preampGain = prefs.getInt("eq_preamp_gain", 0)
 
         val bands = DefaultEqualizerData.defaultFrequencies.mapIndexed { index, freq ->
