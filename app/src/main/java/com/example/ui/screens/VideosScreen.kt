@@ -127,6 +127,10 @@ fun VideosScreen(
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
     val videoSort by viewModel.videoSort.collectAsState()
     val personFolders by viewModel.personFolders.collectAsState()
+    val speakerAlbums by viewModel.speakerAlbums.collectAsState()
+    val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
+    val voiceprintEngineAvailable by
+        viewModel.voiceprintEngineAvailable.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     var showPersonFolder by remember { mutableStateOf(false) }
@@ -456,7 +460,10 @@ fun VideosScreen(
 
                 if (showPersonFolder) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        LaunchedEffect(Unit) { viewModel.ensureCoverHashes() }
+                        LaunchedEffect(Unit) {
+                            viewModel.ensureCoverHashes()
+                            viewModel.ensureVoiceprintsLoaded()
+                        }
                         PersonFolderScreen(
                             result = personFolders,
                             currentPlayingItem = currentPlayingItem,
@@ -492,6 +499,48 @@ fun VideosScreen(
                                     "تم نقل المقطع إلى \u00ab$intoName\u00bb",
                                     Toast.LENGTH_SHORT
                                 ).show()
+                            },
+                            speakerAlbums = speakerAlbums,
+                            scanState = voiceprintScanState,
+                            engineAvailable = voiceprintEngineAvailable,
+                            onStartScan = { viewModel.startVoiceprintScan() },
+                            onStopScan = { viewModel.stopVoiceprintScan() },
+                            onAcceptAlbumSuggestion = { assignment ->
+                                viewModel.acceptSpeakerAlbumSuggestion(
+                                    assignment
+                                )
+                            },
+                            onRejectAlbumSuggestion = { assignment ->
+                                viewModel.rejectSpeakerAlbumSuggestion(
+                                    assignment
+                                )
+                            },
+                            onRenameAlbum = { albumId, name ->
+                                viewModel.renameSpeakerAlbum(albumId, name)
+                            },
+                            onCreateAlbum = { name ->
+                                viewModel.createSpeakerAlbum(name)
+                            },
+                            onMergeAlbums = { fromId, intoId ->
+                                viewModel.mergeSpeakerAlbums(fromId, intoId)
+                            },
+                            onDeleteAlbum = { albumId ->
+                                viewModel.deleteSpeakerAlbum(albumId)
+                            },
+                            onMoveTrackToAlbum = { track, toId, fromId ->
+                                viewModel.moveTrackToSpeakerAlbum(
+                                    track, toId, fromId
+                                )
+                                Toast.makeText(
+                                    context,
+                                    "تم النقل — سيتعلّم التطبيق منه",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onRemoveTrackFromAlbum = { track, albumId ->
+                                viewModel.removeTrackFromSpeakerAlbum(
+                                    track, albumId
+                                )
                             }
                         )
                     }

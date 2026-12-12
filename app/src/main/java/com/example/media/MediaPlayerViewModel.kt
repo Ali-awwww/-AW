@@ -736,6 +736,15 @@ private const val KEY_PERSON_OVERRIDES = "person_overrides"
  */
 private const val KEY_COVER_HASHES = "person_cover_hashes"
 
+/**
+ * الجولة 13 (حزمة A) — مفتاح حالة ألبومات بصمة الصوت
+ * في SharedPreferences نفسها: قرارات المستخدم فقط
+ * (أسماء ألبومات/نقولات/رفض اقتراحات، مرمّزة بـ
+ * [encodeSpeakerAlbumState]) — البصمات نفسها في جدول
+ * Room محلي مستثنى من النسخ الاحتياطي، لا هنا أبداً.
+ */
+private const val KEY_SPEAKER_ALBUM_STATE = "speaker_album_state"
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -882,6 +891,91 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope, SharingStarted.WhileSubscribed(5000),
         PersonFolderResult(emptyList(), emptyList())
     )
+
+    // ---- الجولة 13 (حزمة A): مجلد الشخص ببصمة صوت المتحدث ----
+
+    // حالة الألبومات (قرارات المستخدم) تُقرأ عند البناء.
+    private val _speakerAlbumState = MutableStateFlow(
+        decodeSpeakerAlbumState(
+            prefs.getStringSet(KEY_SPEAKER_ALBUM_STATE, null)?.toSet()
+                ?: emptySet()
+        )
+    )
+    val speakerAlbumState: StateFlow<SpeakerAlbumState> =
+        _speakerAlbumState.asStateFlow()
+
+    // بصمات الصوت المحمّلة من Room (مفتاح مقطع ← بصمة)؛
+    // تُحمَّل عند فتح القسم وبعد كل مسح، لا عند بدء
+    // التطبيق. null = لم تُحمَّل بعد في هذه الجلسة.
+    private val _voiceprints =
+        MutableStateFlow<Map<String, TrackVoiceprint>?>(null)
+    val voiceprints: StateFlow<Map<String, TrackVoiceprint>?> =
+        _voiceprints.asStateFlow()
+
+    private val _voiceprintScanState =
+        MutableStateFlow(VoiceprintScanUiState())
+    val voiceprintScanState: StateFlow<VoiceprintScanUiState> =
+        _voiceprintScanState.asStateFlow()
+
+    // هل محرك البصمة الأصلي متاح على هذا الجهاز؟ null =
+    // لم يُفحص بعد. جهاز بلا مكتبة يبقى على الفرز النصي.
+    private val _voiceprintEngineAvailable = MutableStateFlow<Boolean?>(null)
+    val voiceprintEngineAvailable: StateFlow<Boolean?> =
+        _voiceprintEngineAvailable.asStateFlow()
+
+    // معايرة عتبة مخزّنة مؤقتاً بمفتاح البصمات حتى لا
+    // تُعاد حسابات الأزواج مع كل تغيّر مكتبة.
+    private var calibrationCacheKey: Int = Int.MIN_VALUE
+    private var calibrationCache: VoiceThresholds = VoiceThresholds()
+
+    /**
+     * ألبومات الصوت مشتقة لحظة تغيّر أي مدخل: إسناد
+     * بثلاث مناطق ([assignSpeakerAlbums]) بعتبة معايَرة
+     * ذاتياً من إشارات النص. بلا بصمات محمّلة النتيجة
+     * null فتعرض الواجهة الفرز النصي سقوطاً.
+     */
+    val speakerAlbums: StateFlow<SpeakerAlbumsResult?> = combine(
+        _allAudios, _allVideos, _voiceprints, _speakerAlbumState
+    ) { audios, videos, voiceprints, albumState ->
+        if (voiceprints == null) {
+            null
+        } else {
+            val items = (audios + videos).distinctBy { personTrackKey(it) }
+            val thresholds = calibratedThresholds(items, voiceprints)
+            assignSpeakerAlbums(items, voiceprints, albumState, thresholds)
+        }
+    }.flowOn(Dispatchers.Default).catch {
+        emit(null)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** عتبة معايَرة من أزواج نفس الاسم+القناة/أسماء مختلفة. */
+    private fun calibratedThresholds(
+        items: List<MediaItemData>,
+        voiceprints: Map<String, TrackVoiceprint>
+    ): VoiceThresholds {
+        val embedded = voiceprints.values.filter { it.embedding != null }
+        val cacheKey = embedded.size * 31 +
+            embedded.sumOf { it.trackKey.hashCode() }
+        if (cacheKey == calibrationCacheKey) return calibrationCache
+        val itemByKey = items.associateBy { personTrackKey(it) }
+        fun nameKey(trackKey: String): String {
+            val item = itemByKey[trackKey] ?: return ""
+            val (rawName, _) = resolveArtistName(item)
+            return if (rawName.isBlank()) "" else normalizePersonName(rawName)
+        }
+        fun channelKey(trackKey: String): String {
+            val channel = itemByKey[trackKey]?.sourceChannel?.trim()
+                ?: return ""
+            return if (channel.isBlank()) "" else normalizePersonName(channel)
+        }
+        val (same, different) = calibrationPairScores(
+            embedded, ::nameKey, ::channelKey
+        )
+        val thresholds = calibrateVoiceThresholds(same, different)
+        calibrationCacheKey = cacheKey
+        calibrationCache = thresholds
+        return thresholds
+    }
 
     // Sleep Timer — الحالة والعدّاد يعيشان في SleepTimerManager (خدمة التشغيل)
     // حتى لا يموت المؤقّت بسحب الواجهة من قائمة التطبيقات (البند 80).
@@ -1736,6 +1830,282 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (scaled !== bitmap) scaled.recycle()
         bitmap.recycle()
         return coverDifferenceHash(gray)
+    }
+
+    // ---- الجولة 13 (حزمة A): أفعال ألبومات بصمة الصوت ----
+
+    private fun persistSpeakerAlbumState() {
+        prefs.edit()
+            .putStringSet(
+                KEY_SPEAKER_ALBUM_STATE,
+                encodeSpeakerAlbumState(_speakerAlbumState.value)
+            )
+            .apply()
+    }
+
+    private fun updateSpeakerAlbumState(updated: SpeakerAlbumState) {
+        if (updated == _speakerAlbumState.value) return
+        _speakerAlbumState.value = updated
+        persistSpeakerAlbumState()
+    }
+
+    /**
+     * عند فتح قسم مجلد الشخص: فحص توفر المحرك مرة،
+     * تحميل البصمات من Room، ومراقبة مسح جارٍ (من جلسة
+     * سابقة أو بدأه تنزيل) فتظهر حالته بصدق.
+     */
+    fun ensureVoiceprintsLoaded() {
+        if (_voiceprintEngineAvailable.value == null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                _voiceprintEngineAvailable.value =
+                    SherpaSpeakerEngine.isNativeAvailable()
+            }
+        }
+        if (_voiceprints.value == null) {
+            refreshVoiceprints()
+        }
+        observeVoiceprintScan()
+    }
+
+    /** إعادة تحميل البصمات من Room واقتراح ألبومات إن لزم. */
+    fun refreshVoiceprints() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = runCatching {
+                storage.loadVoiceprints()
+                    .filter { it.modelVersion == VOICEPRINT_MODEL_VERSION }
+                    .associate { it.trackKey to it.toTrackVoiceprint() }
+            }.getOrDefault(emptyMap())
+            withContext(Dispatchers.Main) {
+                _voiceprints.value = loaded
+                proposeSpeakerAlbumsIfNeeded(loaded)
+            }
+        }
+    }
+
+    /**
+     * اقتراح البدء البارد مرة واحدة: تجميع هرمي لبصمات
+     * المكتبة وأكبر ≤10 عناقيد ألبومات باسم مقترح من
+     * النص، بعد ترحيل قرارات الدمج/النقل القائمة
+     * (أسماؤها ألبومات ومقاطعها مؤكدة). لا اقتراح فوق
+     * قرارات قائمة ولا إعادة اقتراح بعد أول مرة.
+     */
+    private fun proposeSpeakerAlbumsIfNeeded(
+        voiceprints: Map<String, TrackVoiceprint>
+    ) {
+        val state = _speakerAlbumState.value
+        if (state.seeded && state.albums.isNotEmpty()) return
+        val embedded = voiceprints.values.filter { it.embedding != null }
+        if (embedded.size < MIN_ALBUM_CLUSTER_SIZE) return
+        viewModelScope.launch(Dispatchers.Default) {
+            val items = (_allAudios.value + _allVideos.value)
+                .distinctBy { personTrackKey(it) }
+            val itemByKey = items.associateBy { personTrackKey(it) }
+            fun dominantName(memberKeys: List<String>): String {
+                val names = memberKeys.mapNotNull { itemByKey[it] }
+                    .map { resolveArtistName(it).first }
+                    .filter { it.isNotBlank() }
+                if (names.isNotEmpty()) return cleanestDisplayName(names)
+                val channels = memberKeys.mapNotNull { itemByKey[it] }
+                    .map { it.sourceChannel.trim() }
+                    .filter { it.isNotBlank() }
+                return if (channels.isEmpty()) {
+                    ""
+                } else {
+                    cleanestDisplayName(channels)
+                }
+            }
+            val clusters = clusterVoiceprints(embedded)
+            val proposed = proposeSpeakerAlbums(clusters, ::dominantName)
+            withContext(Dispatchers.Main) {
+                val current = _speakerAlbumState.value
+                if (current.seeded && current.albums.isNotEmpty()) {
+                    return@withContext
+                }
+                var updated = seedAlbumsFromPersonOverrides(
+                    current, _personOverrides.value
+                )
+                if (updated.albums.isEmpty()) {
+                    updated = updated.copy(albums = proposed)
+                } else {
+                    // ألبومات قرارات سابقة موجودة: تُضاف
+                    // المقترحة بلا تصادم معرّفات حتى السقف.
+                    val existingIds = updated.albums.map { it.id }.toSet()
+                    val additions = proposed
+                        .filter { it.id !in existingIds }
+                        .take(
+                            (MAX_AUTO_ALBUMS - updated.albums.size)
+                                .coerceAtLeast(0)
+                        )
+                    updated = updated.copy(albums = updated.albums + additions)
+                }
+                updateSpeakerAlbumState(updated.copy(seeded = true))
+            }
+        }
+    }
+
+    private var voiceprintScanJob: Job? = null
+
+    /** مراقبة عمل المسح الفريد: تقدم/انتهاء/فشل محرك. */
+    private fun observeVoiceprintScan() {
+        if (voiceprintScanJob?.isActive == true) return
+        val wm = workManager ?: return
+        voiceprintScanJob = viewModelScope.launch {
+            wm.getWorkInfosForUniqueWorkFlow(VoiceprintWorker.UNIQUE_SCAN_WORK)
+                .collect { infos ->
+                    val info = infos.firstOrNull() ?: return@collect
+                    val progress = info.progress
+                    val output = info.outputData
+                    fun intOf(key: String): Int =
+                        progress.getInt(key, output.getInt(key, 0))
+                    when (info.state) {
+                        WorkInfo.State.RUNNING,
+                        WorkInfo.State.ENQUEUED,
+                        WorkInfo.State.BLOCKED -> {
+                            _voiceprintScanState.value = VoiceprintScanUiState(
+                                running = true,
+                                done = intOf(VoiceprintWorker.KEY_DONE),
+                                total = intOf(VoiceprintWorker.KEY_TOTAL),
+                                embedded = intOf(VoiceprintWorker.KEY_EMBEDDED),
+                                failed = intOf(VoiceprintWorker.KEY_FAILED)
+                            )
+                        }
+                        WorkInfo.State.SUCCEEDED -> {
+                            val wasRunning =
+                                _voiceprintScanState.value.running
+                            _voiceprintScanState.value = VoiceprintScanUiState(
+                                running = false,
+                                done = intOf(VoiceprintWorker.KEY_DONE),
+                                total = intOf(VoiceprintWorker.KEY_TOTAL),
+                                embedded = intOf(VoiceprintWorker.KEY_EMBEDDED),
+                                failed = intOf(VoiceprintWorker.KEY_FAILED),
+                                finished = true
+                            )
+                            if (wasRunning) refreshVoiceprints()
+                        }
+                        WorkInfo.State.FAILED -> {
+                            _voiceprintScanState.value = VoiceprintScanUiState(
+                                running = false,
+                                engineUnavailable = output.getString(
+                                    VoiceprintWorker.KEY_ERROR
+                                ) == VoiceprintWorker.ERROR_ENGINE_UNAVAILABLE,
+                                finished = true
+                            )
+                            refreshVoiceprints()
+                        }
+                        WorkInfo.State.CANCELLED -> {
+                            _voiceprintScanState.value =
+                                _voiceprintScanState.value.copy(
+                                    running = false, finished = true
+                                )
+                            refreshVoiceprints()
+                        }
+                    }
+                }
+        }
+    }
+
+    /** بدء مسح بصمات المكتبة بطلب المستخدم. */
+    fun startVoiceprintScan() {
+        val app = getApplication<Application>()
+        _voiceprintScanState.value = VoiceprintScanUiState(running = true)
+        VoiceprintWorker.enqueueScan(app)
+        observeVoiceprintScan()
+    }
+
+    /** إيقاف المسح الجاري؛ ما حُسب يبقى ويُستأنف لاحقاً. */
+    fun stopVoiceprintScan() {
+        VoiceprintWorker.cancelScan(getApplication<Application>())
+    }
+
+    /** نقل مقطع لألبوم بضغطة — يتعلّم منه التطبيق. */
+    fun moveTrackToSpeakerAlbum(
+        item: MediaItemData,
+        toAlbumId: String,
+        fromAlbumId: String?
+    ) {
+        updateSpeakerAlbumState(
+            moveTrackToAlbum(
+                _speakerAlbumState.value,
+                personTrackKey(item), toAlbumId, fromAlbumId
+            )
+        )
+    }
+
+    /** قبول اقتراح «يبدو أنه X» بضغطة. */
+    fun acceptSpeakerAlbumSuggestion(assignment: AlbumTrackAssignment) {
+        val albumId = assignment.suggestedAlbumId ?: return
+        moveTrackToSpeakerAlbum(assignment.track, albumId, null)
+    }
+
+    /** رفض اقتراح — لا يتكرر أبداً (cannot-link). */
+    fun rejectSpeakerAlbumSuggestion(assignment: AlbumTrackAssignment) {
+        val albumId = assignment.suggestedAlbumId ?: return
+        updateSpeakerAlbumState(
+            rejectAlbumSuggestion(
+                _speakerAlbumState.value,
+                personTrackKey(assignment.track), albumId
+            )
+        )
+    }
+
+    /** إخراج مقطع من ألبومه إلى «غير مصنّف». */
+    fun removeTrackFromSpeakerAlbum(item: MediaItemData, albumId: String) {
+        updateSpeakerAlbumState(
+            removeTrackFromAlbum(
+                _speakerAlbumState.value, personTrackKey(item), albumId
+            )
+        )
+    }
+
+    /** تسمية ألبوم مرة واحدة أو تصحيح اسمه. */
+    fun renameSpeakerAlbum(albumId: String, name: String) {
+        updateSpeakerAlbumState(
+            renameSpeakerAlbum(_speakerAlbumState.value, albumId, name)
+        )
+    }
+
+    /** إنشاء ألبوم يدوي جديد؛ يعيد معرّفه أو null. */
+    fun createSpeakerAlbum(name: String): String? {
+        val (updated, id) = createSpeakerAlbum(_speakerAlbumState.value, name)
+        updateSpeakerAlbumState(updated)
+        return id
+    }
+
+    /** دمج ألبومين بقرار المستخدم. */
+    fun mergeSpeakerAlbums(fromAlbumId: String, intoAlbumId: String) {
+        updateSpeakerAlbumState(
+            mergeSpeakerAlbums(
+                _speakerAlbumState.value, fromAlbumId, intoAlbumId
+            )
+        )
+    }
+
+    /** حذف ألبوم؛ مقاطعه تعود «غير مصنّف». */
+    fun deleteSpeakerAlbum(albumId: String) {
+        updateSpeakerAlbumState(
+            deleteSpeakerAlbum(_speakerAlbumState.value, albumId)
+        )
+    }
+
+    /**
+     * حذف كل بصمات الصوت (الإعدادات): جدول Room يُمسح،
+     * وقرارات الألبومات (أسماء/نقولات) تبقى، واقتراح
+     * البدء البارد يُفتح من جديد لمسح قادم إن لم توجد
+     * ألبومات. المكتبة نفسها لا تُمسّ.
+     */
+    fun deleteAllVoiceprints() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { storage.clearVoiceprints() }
+            withContext(Dispatchers.Main) {
+                _voiceprints.value = emptyMap()
+                calibrationCacheKey = Int.MIN_VALUE
+                val state = _speakerAlbumState.value
+                if (state.albums.isEmpty() && state.seeded) {
+                    updateSpeakerAlbumState(state.copy(seeded = false))
+                }
+                _voiceprintScanState.value = VoiceprintScanUiState()
+            }
+        }
     }
 
     /** هل عنصر مكتبة مستبعَد بالقائمة الحالية؟ المجلد من
@@ -2656,6 +3026,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     _personOverrides.value = decodePersonOverrides(
                         prefs.getStringSet(KEY_PERSON_OVERRIDES, null)?.toSet()
                             ?: emptySet()
+                    )
+                    // الجولة 13: قرارات ألبومات الصوت
+                    // تُستعاد مع الإعدادات؛ البصمات نفسها
+                    // ليست في النسخ أصلاً (محلية فقط).
+                    _speakerAlbumState.value = decodeSpeakerAlbumState(
+                        prefs.getStringSet(KEY_SPEAKER_ALBUM_STATE, null)
+                            ?.toSet() ?: emptySet()
                     )
                     _coverHashes.value =
                         (prefs.getStringSet(KEY_COVER_HASHES, null) ?: emptySet())
@@ -5124,6 +5501,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         persistDownloads()
                         if (!savedUri.isNullOrBlank()) {
                             addCompletedDownloadToLibrary(downloadId, fileName, savedUri, mediaType)
+                            // الجولة 13 (حزمة A): بصمة صوت
+                            // المقطع المنزَّل تزايدياً في
+                            // الخلفية إن كان المحرك متاحاً على
+                            // الجهاز — فينضم لألبومه بلا مسح
+                            // كامل. فشلها لا يمسّ التنزيل.
+                            runCatching {
+                                if (SherpaSpeakerEngine.isNativeAvailable()) {
+                                    VoiceprintWorker.enqueueTrack(
+                                        getApplication<Application>(), savedUri
+                                    )
+                                }
+                            }
                         }
                         // v1.0.22 (الشريحة B، حكم 10): صوت
                         // فيسبوك — فصل AAC إلى .m4a بعد

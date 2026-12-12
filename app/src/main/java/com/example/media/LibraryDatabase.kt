@@ -142,6 +142,77 @@ data class DownloadTaskEntity(
     val sourceChannel: String
 )
 
+/**
+ * الجولة 13 (حزمة A) — بصمة صوت متحدث لمقطع واحد
+ * («مجلد الشخص» ببصمة الصوت): مفتاح المقطع
+ * ([personTrackKey])، بصمة ملف (حجم+مدة) لكشف تغيّر
+ * الملف، إصدار النموذج، البصمة نفسها fp16 (192 قيمة =
+ * 384 بايت) أو سبب فشل صادق، وجودة اتفاق العيّنات.
+ *
+ * خصوصية صريحة: هذا الجدول محلي فقط — مستثنى من النسخ
+ * الاحتياطي والمشاركة (AppBackup لا يقرأه أصلاً، وحارس
+ * مفاتيح فيه يمنع أي مفتاح بصمة)، وزر «حذف بصمات
+ * الصوت» في الإعدادات يمسحه كله. لا مسار شبكة في
+ * الميزة: النموذج مضمّن في APK والاستخراج على الجهاز.
+ */
+@Entity(tableName = "voiceprints")
+data class VoiceprintEntity(
+    @PrimaryKey val trackKey: String,
+    /** «حجم:مدة» الملف وقت الاستخراج؛ تغيّره = إعادة حساب. */
+    val fileFingerprint: String,
+    /** إصدار نموذج البصمة؛ تبديله يعيد حساب الكل. */
+    val modelVersion: String,
+    /** بصمة fp16؛ null عند فشل الاستخراج. */
+    val embedding: ByteArray?,
+    /** اتفاق العيّنات الثلاث 0..1؛ 0 عند الفشل. */
+    val quality: Float,
+    /** سبب الفشل الصادق للعرض؛ null عند النجاح. */
+    val failureReason: String?,
+    val updatedAtMs: Long
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VoiceprintEntity) return false
+        return trackKey == other.trackKey &&
+            fileFingerprint == other.fileFingerprint &&
+            modelVersion == other.modelVersion &&
+            quality == other.quality &&
+            failureReason == other.failureReason &&
+            updatedAtMs == other.updatedAtMs &&
+            (embedding?.contentEquals(other.embedding ?: ByteArray(0))
+                ?: (other.embedding == null))
+    }
+
+    override fun hashCode(): Int {
+        var result = trackKey.hashCode()
+        result = 31 * result + fileFingerprint.hashCode()
+        result = 31 * result + modelVersion.hashCode()
+        result = 31 * result + (embedding?.contentHashCode() ?: 0)
+        result = 31 * result + quality.hashCode()
+        result = 31 * result + (failureReason?.hashCode() ?: 0)
+        result = 31 * result + updatedAtMs.hashCode()
+        return result
+    }
+}
+
+@Dao
+interface VoiceprintDao {
+    @Query("SELECT * FROM voiceprints")
+    fun getAll(): List<VoiceprintEntity>
+
+    @Query("SELECT * FROM voiceprints WHERE trackKey = :trackKey")
+    fun get(trackKey: String): VoiceprintEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insert(entity: VoiceprintEntity)
+
+    @Query("DELETE FROM voiceprints")
+    fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM voiceprints WHERE embedding IS NOT NULL")
+    fun countEmbedded(): Int
+}
+
 @Dao
 interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE `list` = :list")
@@ -382,9 +453,25 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
     }
 }
 
+/**
+ * الجولة 13 (حزمة A) — ترحيل v7→v8: جدول `voiceprints`
+ * جديد فقط (بصمات صوت المتحدث لمجلد الشخص)؛ الجداول
+ * الأربعة القائمة بلا مساس فمكتبة المستخدم تنتقل كما
+ * هي. لا `fallbackToDestructiveMigration` أبداً (سياسة
+ * الترحيل أعلاه). ملف المخطط `8.json` يولّده البناء
+ * (KSP) ويُثبَّت في المستودع مع هذا التغيير.
+ */
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `voiceprints` (`trackKey` TEXT NOT NULL, `fileFingerprint` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `embedding` BLOB, `quality` REAL NOT NULL, `failureReason` TEXT, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`trackKey`))"
+        )
+    }
+}
+
 @Database(
-    entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 7,
+    entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class],
+    version = 8,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {
@@ -392,4 +479,5 @@ abstract class AWLibraryDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun historyDao(): HistoryDao
     abstract fun downloadTaskDao(): DownloadTaskDao
+    abstract fun voiceprintDao(): VoiceprintDao
 }

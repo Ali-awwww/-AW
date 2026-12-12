@@ -23,6 +23,11 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
@@ -39,8 +44,10 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,23 +64,31 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.media.AlbumAssignReason
+import com.example.media.AlbumTrackAssignment
 import com.example.media.MediaItemData
 import com.example.media.MediaType
 import com.example.media.PersonFolderConfidence
 import com.example.media.PersonFolderGroup
 import com.example.media.PersonFolderResult
 import com.example.media.PersonMergeSuggestion
+import com.example.media.SpeakerAlbumView
+import com.example.media.SpeakerAlbumsResult
+import com.example.media.VoiceprintScanUiState
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.stripMediaExtension
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
 
 /**
- * «مجلد الشخص» — قسم يجمع مقاطع الشخص ذاته صوتاً وفيديو
- * بالاسم والقناة والصورة (انظر PersonFolder.kt). بطاقة
- * لكل شخص بمصدر التجميع ودرجته بصدق، واقتراحات دمج عند
- * الشك بضغطة واحدة لا دمج صامت. يعيش كعنصر واحد في قائمة
- * الشاشة المضيفة (موسيقى/فيديوهات) فلا تداخل قوائم كسولة.
+ * «مجلد الشخص» — قسم يجمع مقاطع الشخص ذاته صوتاً وفيديو.
+ * الجولة 13 (حزمة A): الأساس بصمة صوت المتحدث على
+ * الجهاز (نحو 10 ألبومات + «غير مصنّف» عند الشك،
+ * اقتراح قبول/رفض، نقل بضغطة يتعلّم، سبب صادق على كل
+ * مقطع)؛ وقبل المسح أو على جهاز بلا محرك بصمة يبقى
+ * الفرز بالاسم والقناة والصورة سقوطاً كما كان. يعيش
+ * كعنصر واحد في قائمة الشاشة المضيفة فلا تداخل قوائم
+ * كسولة.
  */
 @Composable
 fun PersonFolderScreen(
@@ -87,25 +102,78 @@ fun PersonFolderScreen(
     onAcceptSuggestion: (PersonMergeSuggestion) -> Unit,
     onMergeGroup: (PersonFolderGroup, intoName: String) -> Unit,
     onMoveTrackToPerson: (MediaItemData, intoName: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    speakerAlbums: SpeakerAlbumsResult? = null,
+    scanState: VoiceprintScanUiState = VoiceprintScanUiState(),
+    engineAvailable: Boolean? = null,
+    onStartScan: () -> Unit = {},
+    onStopScan: () -> Unit = {},
+    onAcceptAlbumSuggestion: (AlbumTrackAssignment) -> Unit = {},
+    onRejectAlbumSuggestion: (AlbumTrackAssignment) -> Unit = {},
+    onRenameAlbum: (albumId: String, name: String) -> Unit = { _, _ -> },
+    onCreateAlbum: (name: String) -> Unit = {},
+    onMergeAlbums: (fromAlbumId: String, intoAlbumId: String) -> Unit =
+        { _, _ -> },
+    onDeleteAlbum: (albumId: String) -> Unit = {},
+    onMoveTrackToAlbum: (
+        track: MediaItemData, toAlbumId: String, fromAlbumId: String?
+    ) -> Unit = { _, _, _ -> },
+    onRemoveTrackFromAlbum: (track: MediaItemData, albumId: String) -> Unit =
+        { _, _ -> }
 ) {
     var mergeGroup by remember { mutableStateOf<PersonFolderGroup?>(null) }
     var moveTrack by remember { mutableStateOf<MediaItemData?>(null) }
     var moveFromName by remember { mutableStateOf("") }
     val namedPersons = result.groups.map { it.name }.filter { it.isNotBlank() }
+    val showAlbums = speakerAlbums != null && speakerAlbums.albums.isNotEmpty()
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "مجلد الشخص — يجمع مقاطع الشخص ذاته بالاسم والقناة والصورة",
+            text = if (showAlbums) {
+                "مجلد الشخص — ألبومات بصوت المتحدث على جهازك، و«غير مصنّف» عند الشك"
+            } else {
+                "مجلد الشخص — يجمع مقاطع الشخص ذاته بالاسم والقناة والصورة"
+            },
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("person_folder_intro")
         )
 
-        if (result.groups.isEmpty()) {
+        VoiceprintScanCard(
+            scanState = scanState,
+            engineAvailable = engineAvailable,
+            diagnostics = speakerAlbums?.diagnostics,
+            hasAlbums = showAlbums,
+            onStartScan = onStartScan,
+            onStopScan = onStopScan
+        )
+
+        if (showAlbums && speakerAlbums != null) {
+            SpeakerAlbumsSection(
+                result = speakerAlbums,
+                currentPlayingItem = currentPlayingItem,
+                isPlaying = isPlaying,
+                onPlayTrack = onPlayTrack,
+                onShufflePlay = onShufflePlay,
+                onToggleFavorite = onToggleFavorite,
+                onShare = onShare,
+                onAcceptSuggestion = onAcceptAlbumSuggestion,
+                onRejectSuggestion = onRejectAlbumSuggestion,
+                onRenameAlbum = onRenameAlbum,
+                onCreateAlbum = onCreateAlbum,
+                onMergeAlbums = onMergeAlbums,
+                onDeleteAlbum = onDeleteAlbum,
+                onMoveTrackToAlbum = onMoveTrackToAlbum,
+                onRemoveTrackFromAlbum = onRemoveTrackFromAlbum
+            )
+        }
+
+        // الفرز النصي سقوط قبل المسح/بلا محرك — لا يُعرَض
+        // مع الألبومات حتى لا يتشتت الفرز بين طريقتين.
+        if (!showAlbums && result.groups.isEmpty()) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = MaterialTheme.shapes.large,
@@ -147,14 +215,14 @@ fun PersonFolderScreen(
             }
         }
 
-        result.suggestions.forEach { suggestion ->
+        if (!showAlbums) result.suggestions.forEach { suggestion ->
             SuggestionCard(
                 suggestion = suggestion,
                 onAccept = { onAcceptSuggestion(suggestion) }
             )
         }
 
-        result.groups.forEach { group ->
+        if (!showAlbums) result.groups.forEach { group ->
             PersonFolderCard(
                 group = group,
                 currentPlayingItem = currentPlayingItem,
@@ -449,7 +517,9 @@ private fun PersonFolderTrackRow(
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
-    onMoveToPerson: () -> Unit
+    onMoveToPerson: () -> Unit,
+    reasonLabel: String? = null,
+    onRemoveFromAlbum: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     ElevatedCard(
@@ -524,6 +594,7 @@ private fun PersonFolderTrackRow(
                                 null
                             },
                             track.sourceChannel.takeIf { it.isNotBlank() },
+                            reasonLabel,
                             if (isPlaying) "يُشغَّل الآن" else null
                         ).joinToString(" • "),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -561,6 +632,21 @@ private fun PersonFolderTrackRow(
                             onMoveToPerson()
                         }
                     )
+                    if (onRemoveFromAlbum != null) {
+                        DropdownMenuItem(
+                            text = { Text("إخراج من الألبوم") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveFromAlbum()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -668,6 +754,810 @@ internal fun PersonPickerDialog(
             ) {
                 Text("إلغاء")
             }
+        }
+    )
+}
+
+// ---------------------------------------------------------------------
+// الجولة 13 (حزمة A): ألبومات بصمة صوت المتحدث
+// ---------------------------------------------------------------------
+
+/**
+ * بطاقة مسح بصمات الصوت: الحالة والتقدم بصدق، بدء/
+ * إيقاف، وأرقام القياس (مصنّف/غير مصنّف/تغطية). بلا
+ * محرك على الجهاز رسالة صادقة والفرز النصي يعمل.
+ */
+@Composable
+private fun VoiceprintScanCard(
+    scanState: VoiceprintScanUiState,
+    engineAvailable: Boolean?,
+    diagnostics: com.example.media.SpeakerDiagnostics?,
+    hasAlbums: Boolean,
+    onStartScan: () -> Unit,
+    onStopScan: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("voiceprint_scan_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "فرز بصوت المتحدث",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = when {
+                    engineAvailable == false || scanState.engineUnavailable ->
+                        "غير متاح على هذا الجهاز — الفرز بالاسم والقناة " +
+                            "والصورة يعمل كالمعتاد."
+                    scanState.running && scanState.total > 0 ->
+                        "جارٍ مسح أصوات المكتبة: ${scanState.done} من " +
+                            "${scanState.total} مقطعاً…"
+                    scanState.running ->
+                        "جارٍ بدء مسح أصوات المكتبة…"
+                    diagnostics != null && diagnostics.voiceprintedTracks > 0 ->
+                        "مصنّف ${diagnostics.classifiedTracks} من " +
+                            "${diagnostics.totalTracks} مقطعاً " +
+                            "(${diagnostics.coveragePercent}٪) في " +
+                            "${diagnostics.albumCount} ألبوماً، وغير مصنّف " +
+                            "${diagnostics.unclassifiedTracks}" +
+                            if (diagnostics.suggestedTracks > 0) {
+                                " — منها ${diagnostics.suggestedTracks} " +
+                                    "باقتراح ينتظر تأكيدك."
+                            } else {
+                                "."
+                            }
+                    else ->
+                        "امسح مكتبتك مرة واحدة فيُجمَع كل شخص بصوته في " +
+                            "نحو 10 ألبومات تسمّيها مرة واحدة. الحساب على " +
+                            "جهازك فقط بلا إنترنت، والبصمات لا تُشارك ولا " +
+                            "تدخل النسخ الاحتياطي."
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("voiceprint_scan_status")
+            )
+            if (scanState.running && scanState.total > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = {
+                        scanState.done.toFloat() /
+                            scanState.total.coerceAtLeast(1)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (engineAvailable != false && !scanState.engineUnavailable) {
+                Spacer(modifier = Modifier.height(8.dp))
+                if (scanState.running) {
+                    OutlinedButton(
+                        onClick = onStopScan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voiceprint_scan_stop")
+                    ) {
+                        Text("إيقاف المسح")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onStartScan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("voiceprint_scan_start")
+                    ) {
+                        Text(
+                            if (hasAlbums ||
+                                (diagnostics?.voiceprintedTracks ?: 0) > 0
+                            ) {
+                                "مسح المقاطع الجديدة"
+                            } else {
+                                "مسح المكتبة بصوت المتحدث"
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * قسم الألبومات: اقتراحات قبول/رفض أولاً، ثم الألبومات
+ * (≤10 تلقائية + يدوية)، ثم «غير مصنّف» بسبب كل مقطع،
+ * وزر إنشاء ألبوم يدوي.
+ */
+@Composable
+private fun SpeakerAlbumsSection(
+    result: SpeakerAlbumsResult,
+    currentPlayingItem: MediaItemData?,
+    isPlaying: Boolean,
+    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onShufflePlay: (List<MediaItemData>) -> Unit,
+    onToggleFavorite: (MediaItemData) -> Unit,
+    onShare: (MediaItemData) -> Unit,
+    onAcceptSuggestion: (AlbumTrackAssignment) -> Unit,
+    onRejectSuggestion: (AlbumTrackAssignment) -> Unit,
+    onRenameAlbum: (albumId: String, name: String) -> Unit,
+    onCreateAlbum: (name: String) -> Unit,
+    onMergeAlbums: (fromAlbumId: String, intoAlbumId: String) -> Unit,
+    onDeleteAlbum: (albumId: String) -> Unit,
+    onMoveTrackToAlbum: (
+        track: MediaItemData, toAlbumId: String, fromAlbumId: String?
+    ) -> Unit,
+    onRemoveTrackFromAlbum: (track: MediaItemData, albumId: String) -> Unit
+) {
+    var renameAlbum by remember { mutableStateOf<SpeakerAlbumView?>(null) }
+    var mergeAlbum by remember { mutableStateOf<SpeakerAlbumView?>(null) }
+    var deleteAlbum by remember { mutableStateOf<SpeakerAlbumView?>(null) }
+    var createAlbum by remember { mutableStateOf(false) }
+    var moveAssignment by remember {
+        mutableStateOf<AlbumTrackAssignment?>(null)
+    }
+    val albumNameById = result.albums.associate {
+        it.def.id to it.def.displayName.ifBlank { "ألبوم بلا اسم" }
+    }
+
+    result.suggestions.forEach { assignment ->
+        AlbumSuggestionCard(
+            assignment = assignment,
+            albumName = albumNameById[assignment.suggestedAlbumId]
+                ?: "ألبوم",
+            onAccept = { onAcceptSuggestion(assignment) },
+            onReject = { onRejectSuggestion(assignment) }
+        )
+    }
+
+    result.albums.forEach { album ->
+        SpeakerAlbumCard(
+            album = album,
+            currentPlayingItem = currentPlayingItem,
+            isPlaying = isPlaying,
+            onPlayTrack = onPlayTrack,
+            onShufflePlay = onShufflePlay,
+            onToggleFavorite = onToggleFavorite,
+            onShare = onShare,
+            onRenameRequest = { renameAlbum = album },
+            onMergeRequest = { mergeAlbum = album },
+            onDeleteRequest = { deleteAlbum = album },
+            onMoveTrackRequest = { moveAssignment = it },
+            onRemoveTrack = { track ->
+                onRemoveTrackFromAlbum(track, album.def.id)
+            }
+        )
+    }
+
+    if (result.unclassified.isNotEmpty()) {
+        UnclassifiedCard(
+            assignments = result.unclassified,
+            currentPlayingItem = currentPlayingItem,
+            isPlaying = isPlaying,
+            onPlayTrack = onPlayTrack,
+            onToggleFavorite = onToggleFavorite,
+            onShare = onShare,
+            onMoveTrackRequest = { moveAssignment = it }
+        )
+    }
+
+    OutlinedButton(
+        onClick = { createAlbum = true },
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("speaker_album_create")
+    ) {
+        Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("إنشاء ألبوم جديد")
+    }
+
+    renameAlbum?.let { album ->
+        AlbumNameDialog(
+            title = "اسم الألبوم",
+            explanation = "سمِّ الألبوم مرة واحدة وسيبقى — المقترح من " +
+                "أسماء مقاطعه، صحّحه إن لم يكن الشخص نفسه.",
+            initialName = album.def.displayName,
+            confirmLabel = "حفظ الاسم",
+            onConfirm = { name ->
+                onRenameAlbum(album.def.id, name)
+                renameAlbum = null
+            },
+            onDismiss = { renameAlbum = null }
+        )
+    }
+
+    if (createAlbum) {
+        AlbumNameDialog(
+            title = "ألبوم جديد",
+            explanation = "أنشئ ألبوماً باسم شخص ثم انقل مقاطعه إليه " +
+                "بضغطة من كل مقطع — ويتعلّم التطبيق من نقلك.",
+            initialName = "",
+            confirmLabel = "إنشاء",
+            onConfirm = { name ->
+                onCreateAlbum(name)
+                createAlbum = false
+            },
+            onDismiss = { createAlbum = false }
+        )
+    }
+
+    mergeAlbum?.let { album ->
+        AlbumPickerDialog(
+            title = "دمج هذا الألبوم مع ألبوم آخر",
+            explanation = "ستنتقل مقاطع «${album.def.displayName}» كلها " +
+                "إلى الألبوم المختار ويُحذف هذا الألبوم.",
+            albums = result.albums.filter { it.def.id != album.def.id },
+            onPick = { targetId ->
+                onMergeAlbums(album.def.id, targetId)
+                mergeAlbum = null
+            },
+            onDismiss = { mergeAlbum = null }
+        )
+    }
+
+    deleteAlbum?.let { album ->
+        AlertDialog(
+            onDismissRequest = { deleteAlbum = null },
+            title = { Text("حذف الألبوم؟") },
+            text = {
+                Text(
+                    "سيُحذف ألبوم «${album.def.displayName}» وتعود " +
+                        "مقاطعه «غير مصنّف». المقاطع نفسها لا تُحذف."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteAlbum(album.def.id)
+                        deleteAlbum = null
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("speaker_album_delete_confirm")
+                ) { Text("حذف الألبوم") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteAlbum = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("إلغاء") }
+            }
+        )
+    }
+
+    moveAssignment?.let { assignment ->
+        AlbumPickerDialog(
+            title = "نقل المقطع إلى ألبوم",
+            explanation = "«${stripMediaExtension(assignment.track.title)}» " +
+                "سينتقل إلى الألبوم المختار، ويتعلّم التطبيق من نقلك " +
+                "فلا يعود إلى ألبومه السابق وحده.",
+            albums = result.albums.filter { it.def.id != assignment.albumId },
+            onPick = { targetId ->
+                onMoveTrackToAlbum(
+                    assignment.track, targetId, assignment.albumId
+                )
+                moveAssignment = null
+            },
+            onDismiss = { moveAssignment = null }
+        )
+    }
+}
+
+/** بطاقة اقتراح «يبدو أنه X»: قبول ورفض — الرفض لا يتكرر. */
+@Composable
+private fun AlbumSuggestionCard(
+    assignment: AlbumTrackAssignment,
+    albumName: String,
+    onAccept: () -> Unit,
+    onReject: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("album_suggestion_${assignment.track.id}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "«${stripMediaExtension(assignment.track.title)}» " +
+                    "يبدو أنه «$albumName»",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "صوته قريب لكن غير مؤكد — تأكد بنفسك، ورفضك " +
+                    "يُحفَظ فلا يتكرر الاقتراح.",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onAccept,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "album_suggestion_accept_${assignment.track.id}"
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("نعم، هو")
+                }
+                OutlinedButton(
+                    onClick = onReject,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "album_suggestion_reject_${assignment.track.id}"
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("ليس هو")
+                }
+            }
+        }
+    }
+}
+
+/** بطاقة ألبوم صوت: رأس وسبب، توسع بالمقاطع وأسبابها. */
+@Composable
+private fun SpeakerAlbumCard(
+    album: SpeakerAlbumView,
+    currentPlayingItem: MediaItemData?,
+    isPlaying: Boolean,
+    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onShufflePlay: (List<MediaItemData>) -> Unit,
+    onToggleFavorite: (MediaItemData) -> Unit,
+    onShare: (MediaItemData) -> Unit,
+    onRenameRequest: () -> Unit,
+    onMergeRequest: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    onMoveTrackRequest: (AlbumTrackAssignment) -> Unit,
+    onRemoveTrack: (MediaItemData) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    val displayName = album.def.displayName.ifBlank { "ألبوم بلا اسم" }
+    val unnamed = album.def.name.isBlank()
+    val counts = buildList {
+        if (album.audioCount > 0) add("${album.audioCount} صوتي")
+        if (album.videoCount > 0) add("${album.videoCount} فيديو")
+    }.joinToString(" • ")
+    val firstTrack = album.tracks.firstOrNull()
+
+    ElevatedCard(
+        onClick = { expanded = !expanded },
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("speaker_album_card_${album.def.id}")
+            .semantics { stateDescription = if (expanded) "موسّع" else "مطوي" }
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        MediaArtworkThumb(
+                            item = album.coverTrack,
+                            iconSize = 26.dp,
+                            iconTint = MaterialTheme.colorScheme.secondary,
+                            contentDescription = displayName,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = formatCountWithDurationSuffix(
+                            counts,
+                            album.tracks.sumOf { it.durationMs }
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            "بصوت المتحدث",
+                            if (unnamed) "اسم مقترح — سمِّه مرة واحدة" else null,
+                            if (album.confirmedCount > 0) {
+                                "${album.confirmedCount} بنقلك"
+                            } else {
+                                null
+                            }
+                        ).joinToString(" • "),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (firstTrack != null) {
+                    IconButton(
+                        onClick = { onShufflePlay(album.tracks) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("speaker_album_shuffle_${album.def.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = "تشغيل عشوائي لألبوم $displayName",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = { onPlayTrack(firstTrack, album.tracks) },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor =
+                                MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor =
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("speaker_album_play_${album.def.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "تشغيل ألبوم $displayName كاملاً",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("speaker_album_menu_${album.def.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "خيارات الألبوم",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("تسمية الألبوم") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Edit, contentDescription = null)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRenameRequest()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("دمج مع ألبوم آخر") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.CallMerge,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onMergeRequest()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("حذف الألبوم") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDeleteRequest()
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (expanded) {
+                Spacer(modifier = Modifier.height(10.dp))
+                if (unnamed) {
+                    OutlinedButton(
+                        onClick = onRenameRequest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("speaker_album_name_${album.def.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تسمية هذا الألبوم")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+                album.assignments.forEach { assignment ->
+                    PersonFolderTrackRow(
+                        track = assignment.track,
+                        isCurrent = currentPlayingItem?.id ==
+                            assignment.track.id,
+                        isPlaying = isPlaying &&
+                            currentPlayingItem?.id == assignment.track.id,
+                        onClick = {
+                            onPlayTrack(assignment.track, album.tracks)
+                        },
+                        onToggleFavorite = {
+                            onToggleFavorite(assignment.track)
+                        },
+                        onShare = { onShare(assignment.track) },
+                        onMoveToPerson = { onMoveTrackRequest(assignment) },
+                        reasonLabel = assignment.reasonLabel(displayName),
+                        onRemoveFromAlbum = {
+                            onRemoveTrack(assignment.track)
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+/** بطاقة «غير مصنّف»: كل مقطع بسببه الصادق ونقل بضغطة. */
+@Composable
+private fun UnclassifiedCard(
+    assignments: List<AlbumTrackAssignment>,
+    currentPlayingItem: MediaItemData?,
+    isPlaying: Boolean,
+    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onToggleFavorite: (MediaItemData) -> Unit,
+    onShare: (MediaItemData) -> Unit,
+    onMoveTrackRequest: (AlbumTrackAssignment) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val tracks = assignments.map { it.track }
+    ElevatedCard(
+        onClick = { expanded = !expanded },
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("speaker_album_unclassified")
+            .semantics { stateDescription = if (expanded) "موسّع" else "مطوي" }
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "غير مصنّف",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${assignments.size} مقطعاً لم يقترب صوته " +
+                            "من ألبوم بيقين — انقل أيّاً منها بضغطة " +
+                            "فيتعلّم التطبيق.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Default.ExpandLess
+                    } else {
+                        Icons.Default.ExpandMore
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(10.dp))
+                assignments.forEach { assignment ->
+                    PersonFolderTrackRow(
+                        track = assignment.track,
+                        isCurrent = currentPlayingItem?.id ==
+                            assignment.track.id,
+                        isPlaying = isPlaying &&
+                            currentPlayingItem?.id == assignment.track.id,
+                        onClick = { onPlayTrack(assignment.track, tracks) },
+                        onToggleFavorite = {
+                            onToggleFavorite(assignment.track)
+                        },
+                        onShare = { onShare(assignment.track) },
+                        onMoveToPerson = { onMoveTrackRequest(assignment) },
+                        reasonLabel = if (
+                            assignment.reason == AlbumAssignReason.SUGGESTED
+                        ) {
+                            "باقتراح ينتظر تأكيدك أعلاه"
+                        } else {
+                            assignment.note ?: "غير مصنّف"
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+/** حوار اسم ألبوم (تسمية مرة واحدة/إنشاء يدوي). */
+@Composable
+private fun AlbumNameDialog(
+    title: String,
+    explanation: String,
+    initialName: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = explanation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("اسم الشخص") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("speaker_album_name_field")
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name) },
+                enabled = name.isNotBlank(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("speaker_album_name_confirm")
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("إلغاء") }
+        }
+    )
+}
+
+/** حوار اختيار ألبوم هدف للنقل/الدمج بأهداف لمس 56dp. */
+@Composable
+private fun AlbumPickerDialog(
+    title: String,
+    explanation: String,
+    albums: List<SpeakerAlbumView>,
+    onPick: (albumId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = explanation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (albums.isEmpty()) {
+                    Text(
+                        text = "لا يوجد ألبوم آخر للاختيار منه بعد.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                albums.forEach { album ->
+                    Surface(
+                        onClick = { onPick(album.def.id) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("album_picker_${album.def.id}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = album.def.displayName
+                                    .ifBlank { "ألبوم بلا اسم" } +
+                                    " (${album.assignments.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("إلغاء") }
         }
     )
 }

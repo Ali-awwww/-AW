@@ -249,4 +249,41 @@ class AppBackupTest {
         val collected = AppBackup.collectManualArtwork(app)
         assertTrue(jpegBytes.contentEquals(collected["manual_a1.jpg"]))
     }
+
+    @Test
+    fun `voiceprint keys never enter backup but album decisions do`() {
+        // الجولة 13 (حزمة A): بصمات صوت المتحدث مستثناة
+        // صراحة من النسخ — حتى لو ظهر مفتاح بصمة في
+        // التفضيلات — وقرارات الألبومات (أسماء/نقولات)
+        // تُنسخ كقرارات الدمج اليدوية.
+        val json = AppBackup.buildJson(
+            audios = emptyList(),
+            videos = emptyList(),
+            downloaded = emptyList(),
+            playlists = emptyList(),
+            history = emptyList(),
+            settings = mapOf(
+                "vibe_player_checkpoints" to mapOf(
+                    "voiceprint_embeddings" to "سر-بصمة",
+                    "speaker_embedding_cache" to "سر-آخر",
+                    "speaker_album_state" to setOf("seeded\t1"),
+                    "person_overrides" to setOf("merge\tأ\tب")
+                )
+            ),
+            manualArtwork = emptyMap(),
+            appVersion = "1.0.44",
+            exportedAtMs = 456L
+        )
+        assertFalse(json.contains("سر-بصمة"))
+        assertFalse(json.contains("voiceprint_embeddings"))
+        val parsed = AppBackup.parse(json)
+        assertNotNull(parsed)
+        val settings = parsed!!.settings["vibe_player_checkpoints"]!!
+        assertFalse(settings.containsKey("voiceprint_embeddings"))
+        assertFalse(settings.containsKey("speaker_embedding_cache"))
+        assertTrue(settings.containsKey("speaker_album_state"))
+        assertTrue(settings.containsKey("person_overrides"))
+        assertTrue(AppBackup.isVoiceprintSettingKey("voiceprint_x"))
+        assertFalse(AppBackup.isVoiceprintSettingKey("speaker_album_state"))
+    }
 }

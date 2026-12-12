@@ -245,7 +245,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
     }
 
     companion object {
@@ -440,6 +440,34 @@ class LibraryPersistence(
         val dropped = countDownloadsTrimmed(items.size)
         db.downloadTaskDao().replaceAll(items.take(MAX_DOWNLOADS).map { it.toEntity() })
         dropped
+    }
+
+    /**
+     * الجولة 13 (حزمة A) — بصمات صوت المتحدث: جدول Room
+     * محلي فقط، مستثنى من النسخ الاحتياطي (AppBackup لا
+     * يقرأه). الواجهة متزامنة كسائر هذا الملف؛ المتصلون
+     * على خيوط خلفية (عامل المسح/تدفق ViewModel).
+     */
+    fun loadVoiceprints(): List<VoiceprintEntity> = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.voiceprintDao().getAll()
+    }
+
+    fun loadVoiceprint(trackKey: String): VoiceprintEntity? =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.voiceprintDao().get(trackKey)
+        }
+
+    fun saveVoiceprint(entity: VoiceprintEntity) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.voiceprintDao().insert(entity)
+    }
+
+    /** حذف كل بصمات الصوت (زر الإعدادات) — لا يمسّ المكتبة. */
+    fun clearVoiceprints() = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        db.voiceprintDao().deleteAll()
     }
 
     private fun loadMediaList(list: String): List<MediaItemData> = runBlocking(Dispatchers.IO) {

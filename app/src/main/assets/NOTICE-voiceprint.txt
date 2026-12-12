@@ -1,0 +1,28 @@
+Speaker voiceprint («مجلد الشخص» ببصمة صوت المتحدث) — provenance
+
+Model: campplus_sv_zh_en_fp16.onnx
+  CAM++ speaker-verification model
+  3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced
+  from 3D-Speaker, via csukuangfj/speaker-embedding-models
+  (Hugging Face). Original fp32 file sha256:
+  53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b
+  (28,281,165 bytes). Converted to fp16 weights with fp32
+  input/output kept (onnxruntime float16 converter,
+  keep_io_types) on 2026-12-12; fp16 file sha256:
+  bc6e8942e1e0e3d45067b7c636f5bcd1223eec829527997e4708cc3735d51d84
+  (14,664,992 bytes). Embedding cosine fp32 vs fp16 on a
+  synthetic fbank input measured 0.999996.
+  License: Apache License 2.0 (3D-Speaker).
+
+Runtime: sherpa-onnx v2.0.4 (k2-fsa/sherpa-onnx GitHub
+  release sherpa-onnx-v2.0.4-android.tar.bz2), native
+  libraries libsherpa-onnx-jni.so + libonnxruntime.so for
+  arm64-v8a and armeabi-v7a only, and the Kotlin API subset
+  under com.k2fsa.sherpa.onnx.
+  License: Apache License 2.0 (sherpa-onnx, ONNX Runtime).
+
+Privacy: extraction runs entirely on-device; the model is
+bundled in the APK and no network path exists in this
+feature. Voiceprints are stored only in the local Room
+table `voiceprints`, are excluded from backup and sharing,
+and can be deleted from Settings («حذف بصمات الصوت»).

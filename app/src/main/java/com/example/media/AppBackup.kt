@@ -50,6 +50,19 @@ object AppBackup {
         "aw_player_banners_prefs"
     )
 
+    /**
+     * الجولة 13 (حزمة A) — بصمات صوت المتحدث مستثناة
+     * صراحة من النسخ الاحتياطي والمشاركة: تعيش في جدول
+     * Room محلي فقط (`voiceprints`) ولا تُقرأ هنا أصلاً،
+     * وهذا الحارس دفاع ثانٍ يمنع أي مفتاح تفضيلات يحمل
+     * بصمة من التصدير أو الاستعادة لو ظهر مستقبلاً.
+     * قرارات ألبومات الصوت (أسماء/نقولات/رفض) ليست
+     * بصمات — تُنسخ كقرارات الدمج اليدوية القائمة.
+     */
+    fun isVoiceprintSettingKey(key: String): Boolean =
+        key.contains("voiceprint", ignoreCase = true) ||
+            key.contains("speaker_embedding", ignoreCase = true)
+
     data class Parsed(
         val audios: List<MediaItemData>,
         val videos: List<MediaItemData>,
@@ -123,6 +136,7 @@ object AppBackup {
             if (file !in SETTINGS_PREFS) continue
             val fileObj = JSONObject()
             for ((key, value) in values) {
+                if (isVoiceprintSettingKey(key)) continue
                 encodeSetting(value)?.let { fileObj.put(key, it) }
             }
             settingsObj.put(file, fileObj)
@@ -281,6 +295,7 @@ object AppBackup {
                 val keys = fileObj.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (isVoiceprintSettingKey(key)) continue
                     val encoded = fileObj.optJSONObject(key) ?: continue
                     decodeSetting(encoded)?.let { values[key] = it }
                 }
@@ -401,6 +416,7 @@ object AppBackup {
     fun collectSettings(context: Context): Map<String, Map<String, Any>> =
         SETTINGS_PREFS.associateWith { file ->
             context.getSharedPreferences(file, Context.MODE_PRIVATE).all
+                .filterKeys { !isVoiceprintSettingKey(it) }
                 .filterValues { it != null }
                 .mapValues { it.value as Any }
         }
@@ -412,6 +428,7 @@ object AppBackup {
             val editor = context.getSharedPreferences(file, Context.MODE_PRIVATE)
                 .edit().clear()
             for ((key, value) in values) {
+                if (isVoiceprintSettingKey(key)) continue
                 when (value) {
                     is String -> editor.putString(key, value)
                     is Int -> editor.putInt(key, value)

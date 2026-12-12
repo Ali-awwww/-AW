@@ -21,6 +21,25 @@ android {
     versionName = "1.0.44"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    // الجولة 13 (حزمة A) — بصمة صوت المتحدث: مكتبتا
+    // sherpa-onnx/ONNX Runtime الأصليتان لمعماريتين فقط
+    // (arm64-v8a + armeabi-v7a) في jniLibs؛ جهاز بمعمارية
+    // أخرى يبقى على الفرز النصي بصدق معروض لا انهيار.
+    // قياس خطوة 0: .so مضغوطة ≈10.7MB (arm64) + 9.8MB
+    // (v7a) ونموذج CAM++ fp16 مضغوط ≈12.9MB.
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
+  }
+
+  packaging {
+    jniLibs {
+      // ضغط .so داخل APK واستخراجها عند التثبيت: بلا هذا
+      // تُخزَّن غير مضغوطة (49.6MB خاماً للمعماريتين)
+      // فيتجاوز APK سقف 55MB المقاس في خطوة 0.
+      useLegacyPackaging = true
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

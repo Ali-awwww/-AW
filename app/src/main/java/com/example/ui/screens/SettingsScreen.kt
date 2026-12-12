@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,7 @@ fun SettingsScreen(
         ExclusionsSection(viewModel = viewModel)
         ArtworkCacheSection(viewModel = viewModel)
         BackupSection(viewModel = viewModel)
+        VoiceprintSection(viewModel = viewModel)
 
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
         Card(
@@ -203,6 +205,7 @@ fun SettingsScreen(
         UpdateSection()
         ArtworkCacheSection(viewModel = viewModel)
         BackupSection(viewModel = viewModel)
+        VoiceprintSection(viewModel = viewModel)
         ExclusionsSection(viewModel = viewModel)
         Spacer(modifier = Modifier.height(8.dp))
     }
@@ -529,6 +532,88 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("backup_result_text")
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * الجولة 13 (حزمة A) — بصمات صوت المتحدث في الإعدادات:
+ * عددها وحذفها الكامل. البصمات محلية فقط على الجهاز،
+ * مستثناة من النسخ الاحتياطي والمشاركة، وحذفها لا يمسّ
+ * المكتبة ولا أسماء الألبومات وقرارات النقل.
+ */
+@Composable
+private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
+    val voiceprints by viewModel.voiceprints.collectAsState()
+    val engineAvailable by viewModel.voiceprintEngineAvailable.collectAsState()
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { viewModel.ensureVoiceprintsLoaded() }
+
+    if (confirmDelete) {
+        ConfirmActionDialog(
+            title = "حذف بصمات الصوت؟",
+            text = "ستُحذف كل بصمات صوت المتحدث من هذا الهاتف. مكتبتك " +
+                "وأسماء ألبوماتك وقرارات النقل تبقى، ويمكنك إعادة " +
+                "المسح من قسم «مجلد الشخص» متى شئت.",
+            confirmLabel = "حذف البصمات",
+            onConfirm = {
+                viewModel.deleteAllVoiceprints()
+                confirmDelete = false
+            },
+            onDismiss = { confirmDelete = false }
+        )
+    }
+
+    Column(modifier = Modifier.testTag("voiceprint_section")) {
+        Text(
+            text = "بصمات صوت المتحدث",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                val embedded = voiceprints?.values
+                    ?.count { it.embedding != null }
+                Text(
+                    text = when {
+                        engineAvailable == false ->
+                            "فرز «مجلد الشخص» ببصمة الصوت غير متاح على " +
+                                "هذا الجهاز — الفرز بالاسم والقناة والصورة " +
+                                "يعمل كالمعتاد."
+                        embedded == null ->
+                            "بصمات صوت لفرز «مجلد الشخص» تُحسب على " +
+                                "جهازك فقط بلا إنترنت، ولا تدخل النسخ " +
+                                "الاحتياطي ولا تُشارك أبداً."
+                        embedded == 0 ->
+                            "لا بصمات صوت بعد. امسح مكتبتك من قسم " +
+                                "«مجلد الشخص» لتجميع مقاطع كل شخص بصوته. " +
+                                "البصمات على جهازك فقط ولا تدخل النسخ " +
+                                "الاحتياطي."
+                        else ->
+                            "$embedded بصمة صوت محفوظة على هذا الهاتف " +
+                                "فقط — لا إنترنت ولا نسخ احتياطي ولا مشاركة."
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if ((embedded ?: 0) > 0) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_voiceprints_button")
+                    ) {
+                        Text("حذف بصمات الصوت")
+                    }
                 }
             }
         }

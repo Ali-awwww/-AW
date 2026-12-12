@@ -1,0 +1,1019 @@
+package com.example.media
+
+import kotlin.math.sqrt
+
+/**
+ * «مجلد الشخص» ببصمة صوت المتحدث — الجولة 13 (حزمة A)،
+ * تنفيذ تصميم `person-folder-stronger-method.md` الملزم
+ * (قرار علي 2026-12-12): نحو 10 ألبومات، بصمة لكل مقطع
+ * من ثلاث عيّنات حول المنتصف، «غير مصنّف» عند الشك لا
+ * إسناد قسري، نقل بضغطة يتعلّم منه التطبيق، تسمية مرة
+ * واحدة، على الجهاز بلا إنترنت.
+ *
+ * هذا الملف منطق نقي على بصمات جاهزة: تجميع بدء بارد،
+ * درجة ألبوم (مركز + أمثلة مؤكدة)، مناطق إسناد ثلاث،
+ * cannot-link، معايرة ذاتية للعتبة، وحالة الألبومات
+ * (قرارات المستخدم) بترميزها. لا نموذج ولا أندرويد هنا —
+ * الاستخراج في [VoiceprintExtractor] والفك في
+ * [AudioWindowDecoder]، والفرز النصي الحالي
+ * ([groupPersonFolders]) يبقى سقوطاً وإشارة تسمية/كسر
+ * تعادل، لا أساساً.
+ *
+ * الخصوصية: البصمات نفسها لا تعيش هنا ولا في
+ * SharedPreferences ولا في النسخ الاحتياطي — جدول Room
+ * محلي فقط (انظر LibraryDatabase). ما يُحفَظ في الحالة
+ * أدناه قرارات: أسماء ألبومات ونقولات ورفض اقتراحات،
+ * كقرارات الدمج اليدوية القائمة تماماً.
+ */
+
+/** سقف الألبومات التلقائية المقترحة (قرار علي: نحو 10). */
+const val MAX_AUTO_ALBUMS = 10
+
+/** أصغر عنقود بدء بارد يُقترح ألبوماً. */
+const val MIN_ALBUM_CLUSTER_SIZE = 3
+
+/** عتبة إسناد تلقائي بدايةً لـ CAM++ — تُعايَر ذاتياً. */
+const val VOICE_AUTO_THRESHOLD = 0.40f
+
+/** عتبة منطقة الاقتراح بدايةً — دونها «غير مصنّف» صامت. */
+const val VOICE_SUGGEST_THRESHOLD = 0.28f
+
+/** هامش لازم عن ثاني ألبوم للإسناد التلقائي. */
+const val VOICE_ASSIGN_MARGIN = 0.06f
+
+/**
+ * عتبة ربط التجميع الهرمي (متوسط الربط) عند البدء
+ * البارد: ألين من عتبة الإسناد لأن متوسط أزواج العنقود
+ * أخفض من تشابه مقطع بمركز ألبومه عادة.
+ */
+const val VOICE_CLUSTER_LINKAGE = 0.35f
+
+/** مكافأة نص كاسر تعادل: اسم مطابق / قناة الألبوم. */
+const val VOICE_NAME_BONUS = 0.05f
+const val VOICE_CHANNEL_BONUS = 0.035f
+
+/** أمثلة ملف ألبوم قصوى (بذور + مؤكدة) لحساب الدرجة. */
+const val MAX_ALBUM_EXEMPLARS = 50
+
+/** بصمة مقطع جاهزة: متجه مُطبَّع L2، أو فشل بسبب صادق. */
+data class TrackVoiceprint(
+    val trackKey: String,
+    val embedding: FloatArray?,
+    /** اتفاق العيّنات الثلاث 0..1 (جودة)؛ 0 عند الفشل. */
+    val quality: Float = 0f,
+    /** سبب الفشل الصادق للعرض؛ null عند النجاح. */
+    val failureReason: String? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TrackVoiceprint) return false
+        return trackKey == other.trackKey &&
+            quality == other.quality &&
+            failureReason == other.failureReason &&
+            embedding.contentEqualsNullable(other.embedding)
+    }
+
+    override fun hashCode(): Int {
+        var result = trackKey.hashCode()
+        result = 31 * result + quality.hashCode()
+        result = 31 * result + (failureReason?.hashCode() ?: 0)
+        result = 31 * result + (embedding?.contentHashCode() ?: 0)
+        return result
+    }
+}
+
+private fun FloatArray?.contentEqualsNullable(other: FloatArray?): Boolean =
+    if (this == null || other == null) this === other else contentEquals(other)
+
+/** تعريف ألبوم: اسم علي مرة واحدة، واسم مقترح من النص. */
+data class SpeakerAlbumDef(
+    val id: String,
+    /** اسم سمّاه المستخدم؛ "" لم يُسمَّ بعد. */
+    val name: String = "",
+    /** اسم مقترح من إشارة النص الغالبة على مقاطعه. */
+    val suggestedName: String = "",
+    /** أنشأه المستخدم يدوياً (يجوز فوق سقف العشرة). */
+    val manual: Boolean = false,
+    /**
+     * مقاطع بذرة العنقود المقترح (مفاتيح، حتى
+     * [MAX_ALBUM_EXEMPLARS]): أساس ملف الألبوم قبل أي
+     * تأكيد، وتُحذف منها مقاطع أخرجها المستخدم.
+     */
+    val seedTrackKeys: List<String> = emptyList()
+) {
+    val displayName: String
+        get() = name.ifBlank { suggestedName }
+}
+
+/**
+ * حالة ألبومات الصوت المحفوظة: قرارات المستخدم فقط.
+ * [confirmed] نقل/قبول بضغطة (مفتاح مقطع ← ألبوم) لا
+ * يتحرك تلقائياً أبداً؛ [cannotLink] رفض اقتراح أو نقل
+ * بعيداً عن ألبوم (مفتاح مقطع ← ألبوم) فلا يعود إليه
+ * تلقائياً ولا يُقترح له؛ [seeded] اقتُرحت الألبومات
+ * مرة فلا يعيد المسح التالي اقتراحها فوق قراراته.
+ */
+data class SpeakerAlbumState(
+    val albums: List<SpeakerAlbumDef> = emptyList(),
+    val confirmed: Map<String, String> = emptyMap(),
+    val cannotLink: Set<Pair<String, String>> = emptySet(),
+    val seeded: Boolean = false
+) {
+    fun album(id: String): SpeakerAlbumDef? = albums.firstOrNull { it.id == id }
+}
+
+// ---------------------------------------------------------------------
+// رياضيات المتجهات
+// ---------------------------------------------------------------------
+
+/** تطبيع L2؛ متجه صفري يعود كما هو (لا قسمة على صفر). */
+fun l2Normalize(vector: FloatArray): FloatArray {
+    var sum = 0.0
+    for (v in vector) sum += v.toDouble() * v
+    val norm = sqrt(sum).toFloat()
+    if (norm <= 0f || !norm.isFinite()) return vector.copyOf()
+    return FloatArray(vector.size) { vector[it] / norm }
+}
+
+/** جيب تمام متجهين (يُطبَّعان ضمنياً)؛ أبعاد مختلفة = 0. */
+fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
+    if (a.size != b.size || a.isEmpty()) return 0f
+    var dot = 0.0
+    var na = 0.0
+    var nb = 0.0
+    for (i in a.indices) {
+        dot += a[i].toDouble() * b[i]
+        na += a[i].toDouble() * a[i]
+        nb += b[i].toDouble() * b[i]
+    }
+    if (na <= 0.0 || nb <= 0.0) return 0f
+    return (dot / sqrt(na * nb)).toFloat()
+}
+
+/** مركز مجموعة بصمات: متوسط مُطبَّع؛ فارغة = null. */
+fun embeddingCentroid(embeddings: List<FloatArray>): FloatArray? {
+    val first = embeddings.firstOrNull() ?: return null
+    val sum = FloatArray(first.size)
+    var count = 0
+    for (embedding in embeddings) {
+        if (embedding.size != first.size) continue
+        for (i in sum.indices) sum[i] += embedding[i]
+        count++
+    }
+    if (count == 0) return null
+    return l2Normalize(sum)
+}
+
+/**
+ * درجة مقطع لألبوم: 0.7×جيب التمام مع المركز +
+ * 0.3×متوسط أعلى 3 أمثلة — الشخص نفسه بأنماط (محاضرة/
+ * تلاوة) يلتقطه أقرب مثال، ومركز وحده يذيب الأنماط،
+ * ومثال مؤكد واحد خاطئ لا يجرّ العنقود وحده.
+ */
+fun albumVoiceScore(
+    embedding: FloatArray,
+    centroid: FloatArray?,
+    exemplars: List<FloatArray>
+): Float {
+    if (centroid == null && exemplars.isEmpty()) return 0f
+    val centerScore = centroid?.let { cosineSimilarity(embedding, it) } ?: 0f
+    if (exemplars.isEmpty()) return centerScore
+    val top = exemplars
+        .map { cosineSimilarity(embedding, it) }
+        .sortedDescending()
+        .take(3)
+    val exemplarScore = top.average().toFloat()
+    return 0.7f * centerScore + 0.3f * exemplarScore
+}
+
+// ---------------------------------------------------------------------
+// معايرة ذاتية للعتبة
+// ---------------------------------------------------------------------
+
+/** عتبتا إسناد/اقتراح بعد المعايرة (أو الافتراضيتان). */
+data class VoiceThresholds(
+    val auto: Float = VOICE_AUTO_THRESHOLD,
+    val suggest: Float = VOICE_SUGGEST_THRESHOLD,
+    val calibrated: Boolean = false
+)
+
+/**
+ * معايرة ذاتية على مكتبة المستخدم: أزواج بنفس الاسم
+ * والقناة المؤكدين نصياً «نفس الشخص» زائفاً، وأسماء
+ * مختلفة «مختلف». العتبة بين ذيلَي التوزيعين (المئوي
+ * 10 لنفس الشخص والمئوي 90 للمختلف) ضمن حدود آمنة —
+ * لا تُخترع عتبة من فراغ ولا تنزلق مع بيانات شحيحة:
+ * أقل من 20 زوجاً في أي طرف = الافتراضيتان كما هما.
+ * تبديل النموذج يعيد المعايرة حتماً (مقياس كل نموذج
+ * مختلف) لأن البصمات نفسها تُعاد.
+ */
+fun calibrateVoiceThresholds(
+    sameSpeakerScores: List<Float>,
+    differentSpeakerScores: List<Float>
+): VoiceThresholds {
+    if (sameSpeakerScores.size < 20 || differentSpeakerScores.size < 20) {
+        return VoiceThresholds()
+    }
+    fun percentile(sorted: List<Float>, fraction: Float): Float {
+        val index = (fraction * (sorted.size - 1)).toInt()
+            .coerceIn(0, sorted.size - 1)
+        return sorted[index]
+    }
+    val sameLow = percentile(sameSpeakerScores.sorted(), 0.10f)
+    val diffHigh = percentile(differentSpeakerScores.sorted(), 0.90f)
+    val auto = ((sameLow + diffHigh) / 2f).coerceIn(0.30f, 0.55f)
+    val suggest = (auto - 0.12f).coerceIn(0.20f, 0.45f)
+    return VoiceThresholds(auto = auto, suggest = suggest, calibrated = true)
+}
+
+/**
+ * درجات أزواج المعايرة من إشارات النص: [nameKeyOf] و
+ * [channelKeyOf] مفاتيح موحَّدة ("" = غير معروف).
+ * الأزواج تُعيَّن بسقف لكل طرف حتى لا تنفجر مكتبة
+ * آلاف تربيعياً — عيّنة منتظمة بخطوة ثابتة حتمية.
+ */
+fun calibrationPairScores(
+    voiceprints: List<TrackVoiceprint>,
+    nameKeyOf: (String) -> String,
+    channelKeyOf: (String) -> String,
+    maxPairsPerSide: Int = 400
+): Pair<List<Float>, List<Float>> {
+    val usable = voiceprints.filter { it.embedding != null }
+    val same = mutableListOf<Float>()
+    val different = mutableListOf<Float>()
+    // خطوة تعيين حتمية: كل زوج برقمه التسلسلي، يُؤخذ
+    // واحد من كل `stride` — بلا عشوائية فالنتيجة ثابتة
+    // بين التشغيلات وقابلة للاختبار.
+    val totalPairs = usable.size.toLong() * (usable.size - 1) / 2
+    val stride = maxOf(1L, totalPairs / (maxPairsPerSide * 4L))
+    var pairIndex = 0L
+    for (i in usable.indices) {
+        val a = usable[i]
+        val nameA = nameKeyOf(a.trackKey)
+        val channelA = channelKeyOf(a.trackKey)
+        for (j in i + 1 until usable.size) {
+            pairIndex++
+            if (pairIndex % stride != 0L) continue
+            val b = usable[j]
+            val nameB = nameKeyOf(b.trackKey)
+            val channelB = channelKeyOf(b.trackKey)
+            val isSame = nameA.isNotBlank() && nameA == nameB &&
+                channelA.isNotBlank() && channelA == channelB
+            val isDifferent = nameA.isNotBlank() && nameB.isNotBlank() &&
+                nameA != nameB
+            when {
+                isSame && same.size < maxPairsPerSide ->
+                    same.add(cosineSimilarity(a.embedding!!, b.embedding!!))
+                isDifferent && different.size < maxPairsPerSide ->
+                    different.add(cosineSimilarity(a.embedding!!, b.embedding!!))
+            }
+            if (same.size >= maxPairsPerSide &&
+                different.size >= maxPairsPerSide
+            ) {
+                return same to different
+            }
+        }
+    }
+    return same to different
+}
+
+// ---------------------------------------------------------------------
+// تجميع البدء البارد (متوسط الربط الهرمي)
+// ---------------------------------------------------------------------
+
+/**
+ * تجميع هرمي بمتوسط الربط (average-linkage) لبصمات
+ * المكتبة: يُدمج أقرب عنقودين ما دام متوسط تشابه
+ * أزواجهما ≥ [linkageThreshold]. التحديث بصيغة
+ * Lance-Williams الدقيقة لمتوسط الربط، وأقرب شريك لكل
+ * عنقود يُحفَظ ويُحدَّث عند الدمج — O(n²) لا O(n³)،
+ * فمكتبة ألف مقطع لا تجمّد الواجهة (يعمل أصلاً على
+ * خيط خلفي). يعيد عناقيد بمفاتيح مقاطع، الأكبر أولاً.
+ */
+fun clusterVoiceprints(
+    voiceprints: List<TrackVoiceprint>,
+    linkageThreshold: Float = VOICE_CLUSTER_LINKAGE
+): List<List<String>> {
+    val usable = voiceprints.filter { it.embedding != null }
+    val n = usable.size
+    if (n == 0) return emptyList()
+    if (n == 1) return listOf(listOf(usable[0].trackKey))
+
+    // مصفوفة تشابه/ربط بين العناقيد الحية بمؤشراتها
+    // الأصلية؛ العنقود المدموج يُعطَّل بـ alive=false.
+    val linkage = Array(n) { FloatArray(n) }
+    for (i in 0 until n) {
+        for (j in i + 1 until n) {
+            val sim = cosineSimilarity(
+                usable[i].embedding!!, usable[j].embedding!!
+            )
+            linkage[i][j] = sim
+            linkage[j][i] = sim
+        }
+    }
+    val members = Array(n) { mutableListOf(it) }
+    val alive = BooleanArray(n) { true }
+    var aliveCount = n
+
+    // أقرب شريك لكل عنقود حي وقيمة ربطه.
+    val bestPartner = IntArray(n) { -1 }
+    val bestValue = FloatArray(n) { Float.NEGATIVE_INFINITY }
+    fun recomputeBest(cluster: Int) {
+        var partner = -1
+        var value = Float.NEGATIVE_INFINITY
+        for (other in 0 until n) {
+            if (other == cluster || !alive[other]) continue
+            val v = linkage[cluster][other]
+            if (v > value) {
+                value = v
+                partner = other
+            }
+        }
+        bestPartner[cluster] = partner
+        bestValue[cluster] = value
+    }
+    for (i in 0 until n) recomputeBest(i)
+
+    while (aliveCount > 1) {
+        // أفضل زوج حي: أكبر قيمة ربط بين أفضل شركاء.
+        var mergeA = -1
+        var mergeValue = Float.NEGATIVE_INFINITY
+        for (i in 0 until n) {
+            if (alive[i] && bestValue[i] > mergeValue) {
+                mergeValue = bestValue[i]
+                mergeA = i
+            }
+        }
+        if (mergeA < 0 || mergeValue < linkageThreshold) break
+        val mergeB = bestPartner[mergeA]
+        if (mergeB < 0 || !alive[mergeB]) {
+            recomputeBest(mergeA)
+            continue
+        }
+        // دمج B في A: ربط A الجديد بكل حي C متوسطٌ موزون
+        // بحجمي العنقودين (Lance-Williams لمتوسط الربط).
+        val sizeA = members[mergeA].size
+        val sizeB = members[mergeB].size
+        for (c in 0 until n) {
+            if (c == mergeA || c == mergeB || !alive[c]) continue
+            val updated = (sizeA * linkage[mergeA][c] +
+                sizeB * linkage[mergeB][c]) / (sizeA + sizeB)
+            linkage[mergeA][c] = updated
+            linkage[c][mergeA] = updated
+        }
+        members[mergeA].addAll(members[mergeB])
+        members[mergeB].clear()
+        alive[mergeB] = false
+        aliveCount--
+        recomputeBest(mergeA)
+        // من كان شريكه الأفضل A أو B قد تغيّر ربطه.
+        for (c in 0 until n) {
+            if (!alive[c] || c == mergeA) continue
+            if (bestPartner[c] == mergeA || bestPartner[c] == mergeB) {
+                recomputeBest(c)
+            } else if (linkage[c][mergeA] > bestValue[c]) {
+                bestPartner[c] = mergeA
+                bestValue[c] = linkage[c][mergeA]
+            }
+        }
+    }
+
+    return (0 until n)
+        .filter { alive[it] }
+        .map { cluster -> members[cluster].map { usable[it].trackKey } }
+        .sortedByDescending { it.size }
+}
+
+/**
+ * اقتراح ألبومات البدء البارد: أكبر ≤[MAX_AUTO_ALBUMS]
+ * عناقيد بحجم ≥[MIN_ALBUM_CLUSTER_SIZE]؛ الباقي يبقى
+ * «غير مصنّف». الاسم المقترح من إشارة النص الغالبة
+ * (اسم ثم قناة) على مقاطع العنقود — علي يسمّي مرة
+ * واحدة ويصحّح. معرّفات حتمية `album_<n>` بترتيب
+ * الحجم، فإعادة الاقتراح قبل أي قرار تعطي النتيجة
+ * نفسها.
+ */
+fun proposeSpeakerAlbums(
+    clusters: List<List<String>>,
+    dominantNameOf: (List<String>) -> String,
+    maxAlbums: Int = MAX_AUTO_ALBUMS,
+    minClusterSize: Int = MIN_ALBUM_CLUSTER_SIZE
+): List<SpeakerAlbumDef> =
+    clusters
+        .filter { it.size >= minClusterSize }
+        .take(maxAlbums)
+        .mapIndexed { index, members ->
+            SpeakerAlbumDef(
+                id = "album_${index + 1}",
+                suggestedName = dominantNameOf(members),
+                seedTrackKeys = members.take(MAX_ALBUM_EXEMPLARS)
+            )
+        }
+
+// ---------------------------------------------------------------------
+// الإسناد بثلاث مناطق
+// ---------------------------------------------------------------------
+
+/** سبب وجود مقطع في ألبومه أو بقائه غير مصنّف. */
+enum class AlbumAssignReason {
+    /** نقله/قبِله المستخدم بضغطة — لا يتحرك تلقائياً. */
+    CONFIRMED,
+
+    /** بصوته: درجة فوق العتبة وهامش كافٍ عن الثاني. */
+    VOICE,
+
+    /** بلا بصمة قابلة للفك لكن اسمه يطابق الألبوم. */
+    BY_NAME,
+
+    /** «غير مصنّف» مع اقتراح «يبدو أنه X» قبول/رفض. */
+    SUGGESTED,
+
+    /** «غير مصنّف» صامت: لا إشارة كافية أو فشل فك. */
+    UNCLASSIFIED
+}
+
+data class AlbumTrackAssignment(
+    val track: MediaItemData,
+    /** ألبوم المقطع؛ null = غير مصنّف. */
+    val albumId: String?,
+    val reason: AlbumAssignReason,
+    /** درجة الصوت لألبومه/للمقترح؛ 0 بلا بصمة. */
+    val score: Float = 0f,
+    /** هامشه عن ثاني ألبوم عند الإسناد الصوتي. */
+    val margin: Float = 0f,
+    /** ألبوم الاقتراح عند [AlbumAssignReason.SUGGESTED]. */
+    val suggestedAlbumId: String? = null,
+    /** سبب صادق إضافي (فشل فك/لم يُمسح بعد…). */
+    val note: String? = null
+) {
+    /** سطر السبب الصادق على البطاقة. */
+    fun reasonLabel(albumName: String): String = when (reason) {
+        AlbumAssignReason.CONFIRMED -> "بنقلك"
+        AlbumAssignReason.VOICE -> "بصوت قريب من «$albumName»"
+        AlbumAssignReason.BY_NAME -> "بالاسم — تعذّر فكّ صوته"
+        AlbumAssignReason.SUGGESTED -> "يبدو أنه «$albumName» — تأكد"
+        AlbumAssignReason.UNCLASSIFIED -> note ?: "غير مصنّف"
+    }
+}
+
+/** ألبوم معروض بمقاطعه المسندة وعدد المؤكد منها. */
+data class SpeakerAlbumView(
+    val def: SpeakerAlbumDef,
+    val assignments: List<AlbumTrackAssignment>
+) {
+    val tracks: List<MediaItemData> get() = assignments.map { it.track }
+    val confirmedCount: Int
+        get() = assignments.count { it.reason == AlbumAssignReason.CONFIRMED }
+    val audioCount: Int
+        get() = assignments.count { it.track.mediaType == MediaType.AUDIO }
+    val videoCount: Int
+        get() = assignments.count { it.track.mediaType == MediaType.VIDEO }
+    val coverTrack: MediaItemData?
+        get() = tracks.firstOrNull { it.artworkUri.isNotBlank() }
+            ?: tracks.firstOrNull()
+}
+
+/** أرقام قياس قبل/بعد (§8): تغطية وعدد غير المصنّف. */
+data class SpeakerDiagnostics(
+    val totalTracks: Int,
+    val voiceprintedTracks: Int,
+    val failedTracks: Int,
+    val notScannedTracks: Int,
+    val classifiedTracks: Int,
+    val unclassifiedTracks: Int,
+    val suggestedTracks: Int,
+    val albumCount: Int,
+    val thresholdsCalibrated: Boolean
+) {
+    val coveragePercent: Int
+        get() = if (totalTracks == 0) 0
+        else classifiedTracks * 100 / totalTracks
+}
+
+data class SpeakerAlbumsResult(
+    val albums: List<SpeakerAlbumView>,
+    val unclassified: List<AlbumTrackAssignment>,
+    val diagnostics: SpeakerDiagnostics,
+    val thresholds: VoiceThresholds
+) {
+    /** اقتراحات قبول/رفض (منطقة الشك) من غير المصنّف. */
+    val suggestions: List<AlbumTrackAssignment>
+        get() = unclassified.filter {
+            it.reason == AlbumAssignReason.SUGGESTED
+        }
+}
+
+/** ملف ألبوم حسابي: مركز وأمثلة ومفاتيح نص غالبة. */
+private class AlbumProfile(
+    val def: SpeakerAlbumDef,
+    val centroid: FloatArray?,
+    val exemplars: List<FloatArray>,
+    val nameKey: String,
+    val channelKey: String
+)
+
+/**
+ * إسناد مكتبة كاملة إلى ألبومات الصوت بثلاث مناطق:
+ * تلقائي (درجة ≥ عتبة وهامش ≥ [VOICE_ASSIGN_MARGIN] عن
+ * الثاني)، اقتراح قبول/رفض (قريب أو هامش ضيق)، و«غير
+ * مصنّف» صامت دون ذلك — لا إسناد قسري لأقرب ألبوم عند
+ * الشك، هذا قلب القرار. المؤكد يدوياً ثابت، و
+ * cannot-link يُستبعَد من التلقائي والاقتراح معاً،
+ * والنص كاسر تعادل صغير لا يُسند وحده إلا لمقطع تعذّر
+ * فكّ صوته («بالاسم» بصدق). ملف كل ألبوم من بذوره
+ * ومؤكداته فقط — المسند تلقائياً لا ينضم للملف فلا
+ * انجراف ذاتي.
+ */
+fun assignSpeakerAlbums(
+    items: List<MediaItemData>,
+    voiceprints: Map<String, TrackVoiceprint>,
+    state: SpeakerAlbumState,
+    thresholds: VoiceThresholds = VoiceThresholds()
+): SpeakerAlbumsResult {
+    val itemByKey = items.associateBy { personTrackKey(it) }
+
+    fun nameKeyOf(item: MediaItemData): String {
+        val (rawName, _) = resolveArtistName(item)
+        return if (rawName.isBlank()) "" else normalizePersonName(rawName)
+    }
+
+    fun channelKeyOf(item: MediaItemData): String {
+        val channel = item.sourceChannel.trim()
+        return if (channel.isBlank()) "" else normalizePersonName(channel)
+    }
+
+    fun dominantKey(keys: List<String>): String =
+        keys.filter { it.isNotBlank() }
+            .groupingBy { it }.eachCount()
+            .maxByOrNull { it.value }?.key ?: ""
+
+    val profiles = state.albums.map { def ->
+        val memberKeys = (def.seedTrackKeys +
+            state.confirmed.filterValues { it == def.id }.keys)
+            .distinct()
+        val exemplars = memberKeys
+            .mapNotNull { voiceprints[it]?.embedding }
+            .take(MAX_ALBUM_EXEMPLARS)
+        val memberItems = memberKeys.mapNotNull { itemByKey[it] }
+        AlbumProfile(
+            def = def,
+            centroid = embeddingCentroid(exemplars),
+            exemplars = exemplars,
+            nameKey = def.displayName
+                .takeIf { it.isNotBlank() }
+                ?.let { normalizePersonName(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: dominantKey(memberItems.map { nameKeyOf(it) }),
+            channelKey = dominantKey(memberItems.map { channelKeyOf(it) })
+        )
+    }
+    val profileById = profiles.associateBy { it.def.id }
+
+    val perAlbum = profiles.associate { it.def.id to mutableListOf<AlbumTrackAssignment>() }
+    val unclassified = mutableListOf<AlbumTrackAssignment>()
+    var voiceprinted = 0
+    var failed = 0
+    var notScanned = 0
+
+    for (item in items) {
+        val trackKey = personTrackKey(item)
+        val voiceprint = voiceprints[trackKey]
+        when {
+            voiceprint == null -> notScanned++
+            voiceprint.embedding != null -> voiceprinted++
+            else -> failed++
+        }
+
+        val confirmedAlbumId = state.confirmed[trackKey]
+            ?.takeIf { it in profileById }
+        if (confirmedAlbumId != null) {
+            perAlbum.getValue(confirmedAlbumId).add(
+                AlbumTrackAssignment(
+                    track = item,
+                    albumId = confirmedAlbumId,
+                    reason = AlbumAssignReason.CONFIRMED
+                )
+            )
+            continue
+        }
+
+        val embedding = voiceprint?.embedding
+        if (embedding == null) {
+            // بلا بصمة: الاسم وحده يُسند فقط إن تعذّر
+            // الفك فعلاً (لا إن لم يُمسح بعد — المسح
+            // قادم والصوت سيحكم)، ومطابقة وحيدة.
+            val nameKey = nameKeyOf(item)
+            val nameMatches = if (voiceprint != null && nameKey.isNotBlank()) {
+                profiles.filter { profile ->
+                    profile.nameKey.isNotBlank() &&
+                        profile.nameKey == nameKey &&
+                        (trackKey to profile.def.id) !in state.cannotLink
+                }
+            } else {
+                emptyList()
+            }
+            val only = nameMatches.singleOrNull()
+            if (only != null) {
+                perAlbum.getValue(only.def.id).add(
+                    AlbumTrackAssignment(
+                        track = item,
+                        albumId = only.def.id,
+                        reason = AlbumAssignReason.BY_NAME,
+                        note = voiceprint?.failureReason
+                    )
+                )
+            } else {
+                unclassified.add(
+                    AlbumTrackAssignment(
+                        track = item,
+                        albumId = null,
+                        reason = AlbumAssignReason.UNCLASSIFIED,
+                        note = when {
+                            voiceprint == null -> "لم يُمسح صوته بعد"
+                            else -> voiceprint.failureReason
+                                ?: "تعذّر استخراج بصمة صوته"
+                        }
+                    )
+                )
+            }
+            continue
+        }
+
+        val itemNameKey = nameKeyOf(item)
+        val itemChannelKey = channelKeyOf(item)
+        val scored = profiles
+            .filter { profile ->
+                profile.centroid != null &&
+                    (trackKey to profile.def.id) !in state.cannotLink
+            }
+            .map { profile ->
+                var score = albumVoiceScore(
+                    embedding, profile.centroid, profile.exemplars
+                )
+                if (itemNameKey.isNotBlank() &&
+                    itemNameKey == profile.nameKey
+                ) {
+                    score += VOICE_NAME_BONUS
+                }
+                if (itemChannelKey.isNotBlank() &&
+                    itemChannelKey == profile.channelKey
+                ) {
+                    score += VOICE_CHANNEL_BONUS
+                }
+                profile to score
+            }
+            .sortedByDescending { it.second }
+
+        val best = scored.firstOrNull()
+        if (best == null) {
+            unclassified.add(
+                AlbumTrackAssignment(
+                    track = item,
+                    albumId = null,
+                    reason = AlbumAssignReason.UNCLASSIFIED,
+                    note = "لا ألبوم بعد — امسح المكتبة لاقتراح الألبومات"
+                )
+            )
+            continue
+        }
+        val secondScore = scored.getOrNull(1)?.second ?: 0f
+        val margin = best.second - secondScore
+        when {
+            best.second >= thresholds.auto && margin >= VOICE_ASSIGN_MARGIN ->
+                perAlbum.getValue(best.first.def.id).add(
+                    AlbumTrackAssignment(
+                        track = item,
+                        albumId = best.first.def.id,
+                        reason = AlbumAssignReason.VOICE,
+                        score = best.second,
+                        margin = margin
+                    )
+                )
+            best.second >= thresholds.suggest ->
+                unclassified.add(
+                    AlbumTrackAssignment(
+                        track = item,
+                        albumId = null,
+                        reason = AlbumAssignReason.SUGGESTED,
+                        score = best.second,
+                        margin = margin,
+                        suggestedAlbumId = best.first.def.id
+                    )
+                )
+            else ->
+                unclassified.add(
+                    AlbumTrackAssignment(
+                        track = item,
+                        albumId = null,
+                        reason = AlbumAssignReason.UNCLASSIFIED,
+                        score = best.second,
+                        margin = margin,
+                        note = "صوته لا يقترب من أي ألبوم"
+                    )
+                )
+        }
+    }
+
+    val albumViews = profiles.map { profile ->
+        SpeakerAlbumView(
+            def = profile.def,
+            assignments = perAlbum.getValue(profile.def.id)
+                .sortedWith(
+                    compareByDescending<AlbumTrackAssignment> {
+                        it.reason == AlbumAssignReason.CONFIRMED
+                    }.thenByDescending { it.score }
+                )
+        )
+    }.sortedByDescending { it.assignments.size }
+
+    val classified = albumViews.sumOf { it.assignments.size }
+    return SpeakerAlbumsResult(
+        albums = albumViews,
+        unclassified = unclassified,
+        diagnostics = SpeakerDiagnostics(
+            totalTracks = items.size,
+            voiceprintedTracks = voiceprinted,
+            failedTracks = failed,
+            notScannedTracks = notScanned,
+            classifiedTracks = classified,
+            unclassifiedTracks = unclassified.size,
+            suggestedTracks = unclassified.count {
+                it.reason == AlbumAssignReason.SUGGESTED
+            },
+            albumCount = albumViews.size,
+            thresholdsCalibrated = thresholds.calibrated
+        ),
+        thresholds = thresholds
+    )
+}
+
+// ---------------------------------------------------------------------
+// قرارات المستخدم: نقل يتعلّم، رفض، تسمية، دمج، حذف
+// ---------------------------------------------------------------------
+
+/**
+ * نقل مقطع إلى ألبوم بضغطة = مثال مؤكد جديد فيه +
+ * cannot-link مع ألبومه السابق [fromAlbumId] فلا يعود
+ * إليه تلقائياً ولا يُقترح له. قبول اقتراح هو النقل
+ * نفسه (from = null لأنه كان غير مصنّف).
+ */
+fun moveTrackToAlbum(
+    state: SpeakerAlbumState,
+    trackKey: String,
+    toAlbumId: String,
+    fromAlbumId: String?
+): SpeakerAlbumState {
+    if (state.album(toAlbumId) == null || trackKey.isBlank()) return state
+    var cannot = state.cannotLink - (trackKey to toAlbumId)
+    if (fromAlbumId != null && fromAlbumId != toAlbumId) {
+        cannot = cannot + (trackKey to fromAlbumId)
+    }
+    // بذرة في ألبوم آخر تُزال منه حتى لا يبقى مثالاً
+    // لشخصين؛ وبذرته في الهدف تبقى (مثال مؤكد الآن).
+    val albums = state.albums.map { def ->
+        if (def.id != toAlbumId && trackKey in def.seedTrackKeys) {
+            def.copy(seedTrackKeys = def.seedTrackKeys - trackKey)
+        } else {
+            def
+        }
+    }
+    return state.copy(
+        albums = albums,
+        confirmed = state.confirmed + (trackKey to toAlbumId),
+        cannotLink = cannot
+    )
+}
+
+/** رفض اقتراح: cannot-link فلا يتكرر الاقتراح أبداً. */
+fun rejectAlbumSuggestion(
+    state: SpeakerAlbumState,
+    trackKey: String,
+    albumId: String
+): SpeakerAlbumState {
+    if (state.album(albumId) == null || trackKey.isBlank()) return state
+    return state.copy(cannotLink = state.cannotLink + (trackKey to albumId))
+}
+
+/**
+ * إخراج مقطع من ألبومه: يُزال تأكيده وبذرته ويُسجَّل
+ * cannot-link — يعود «غير مصنّف» ولا يرجع تلقائياً.
+ */
+fun removeTrackFromAlbum(
+    state: SpeakerAlbumState,
+    trackKey: String,
+    albumId: String
+): SpeakerAlbumState {
+    if (state.album(albumId) == null) return state
+    val albums = state.albums.map { def ->
+        if (def.id == albumId && trackKey in def.seedTrackKeys) {
+            def.copy(seedTrackKeys = def.seedTrackKeys - trackKey)
+        } else {
+            def
+        }
+    }
+    val confirmed = if (state.confirmed[trackKey] == albumId) {
+        state.confirmed - trackKey
+    } else {
+        state.confirmed
+    }
+    return state.copy(
+        albums = albums,
+        confirmed = confirmed,
+        cannotLink = state.cannotLink + (trackKey to albumId)
+    )
+}
+
+/** تسمية ألبوم مرة واحدة (أو تصحيح الاسم). */
+fun renameSpeakerAlbum(
+    state: SpeakerAlbumState,
+    albumId: String,
+    name: String
+): SpeakerAlbumState {
+    val clean = name.trim()
+    if (clean.isBlank() || state.album(albumId) == null) return state
+    return state.copy(
+        albums = state.albums.map { def ->
+            if (def.id == albumId) def.copy(name = clean) else def
+        }
+    )
+}
+
+/** إنشاء ألبوم يدوي (مسموح فوق سقف العشرة التلقائي). */
+fun createSpeakerAlbum(
+    state: SpeakerAlbumState,
+    name: String,
+    seedTrackKeys: List<String> = emptyList()
+): Pair<SpeakerAlbumState, String?> {
+    val clean = name.trim()
+    if (clean.isBlank()) return state to null
+    var suffix = state.albums.size + 1
+    var id = "album_manual_$suffix"
+    while (state.album(id) != null) {
+        suffix++
+        id = "album_manual_$suffix"
+    }
+    val def = SpeakerAlbumDef(
+        id = id,
+        name = clean,
+        manual = true,
+        seedTrackKeys = seedTrackKeys.distinct().take(MAX_ALBUM_EXEMPLARS)
+    )
+    return state.copy(albums = state.albums + def) to id
+}
+
+/**
+ * دمج ألبومين (must-link): بذور ومؤكدات المدموج تنتقل
+ * للهدف، وcannot-link إليه يصير إلى الهدف، ويُحذف
+ * المدموج. اسم الهدف يبقى (أو اسم المدموج إن بلا اسم).
+ */
+fun mergeSpeakerAlbums(
+    state: SpeakerAlbumState,
+    fromAlbumId: String,
+    intoAlbumId: String
+): SpeakerAlbumState {
+    val from = state.album(fromAlbumId) ?: return state
+    val into = state.album(intoAlbumId) ?: return state
+    if (fromAlbumId == intoAlbumId) return state
+    val albums = state.albums
+        .filter { it.id != fromAlbumId }
+        .map { def ->
+            if (def.id == intoAlbumId) {
+                def.copy(
+                    name = def.name.ifBlank { from.name },
+                    suggestedName = def.suggestedName
+                        .ifBlank { from.suggestedName },
+                    seedTrackKeys = (def.seedTrackKeys + from.seedTrackKeys)
+                        .distinct().take(MAX_ALBUM_EXEMPLARS)
+                )
+            } else {
+                def
+            }
+        }
+    val confirmed = state.confirmed.mapValues { (_, albumId) ->
+        if (albumId == fromAlbumId) intoAlbumId else albumId
+    }
+    val cannot = state.cannotLink
+        .map { (trackKey, albumId) ->
+            trackKey to if (albumId == fromAlbumId) intoAlbumId else albumId
+        }
+        .filter { (trackKey, albumId) -> confirmed[trackKey] != albumId }
+        .toSet()
+    return state.copy(albums = albums, confirmed = confirmed, cannotLink = cannot)
+}
+
+/** حذف ألبوم: مقاطعه تعود غير مصنّفة، قراراته تُنسى. */
+fun deleteSpeakerAlbum(
+    state: SpeakerAlbumState,
+    albumId: String
+): SpeakerAlbumState {
+    if (state.album(albumId) == null) return state
+    return state.copy(
+        albums = state.albums.filter { it.id != albumId },
+        confirmed = state.confirmed.filterValues { it != albumId },
+        cannotLink = state.cannotLink.filter { it.second != albumId }.toSet()
+    )
+}
+
+/**
+ * ترحيل قرارات علي القائمة (§5): دمج يدوي ← بذرة اسم
+ * ألبوم، ونقل مقطع قائم ← مثال مؤكد في ألبومه. يُستدعى
+ * مرة عند أول اقتراح ألبومات إن لم توجد ألبومات بعد:
+ * أسماء أهداف الدمج/النقل تصير ألبومات مسمّاة، والمقاطع
+ * المنقولة مؤكدة فيها. لا يضيع عمله السابق.
+ */
+fun seedAlbumsFromPersonOverrides(
+    state: SpeakerAlbumState,
+    overrides: PersonOverrides
+): SpeakerAlbumState {
+    if (state.albums.isNotEmpty()) return state
+    val targetNames = (overrides.merges.values +
+        overrides.trackAssignments.values)
+        .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    if (targetNames.isEmpty()) return state
+    var updated = state
+    val idByName = mutableMapOf<String, String>()
+    for (name in targetNames) {
+        val (next, id) = createSpeakerAlbum(updated, name)
+        updated = next
+        if (id != null) idByName[normalizePersonName(name)] = id
+    }
+    val confirmed = overrides.trackAssignments.mapNotNull { (trackKey, name) ->
+        idByName[normalizePersonName(name)]?.let { trackKey to it }
+    }.toMap()
+    return updated.copy(confirmed = updated.confirmed + confirmed)
+}
+
+// ---------------------------------------------------------------------
+// ترميز الحالة لمجموعة نصوص SharedPreferences
+// ---------------------------------------------------------------------
+
+/**
+ * ترميز قرارات الألبومات (لا بصمات أبداً — انظر رأس
+ * الملف) لمجموعة نصوص: سطر لكل ألبوم/تأكيد/رفض/علم.
+ */
+fun encodeSpeakerAlbumState(state: SpeakerAlbumState): Set<String> {
+    fun clean(value: String) =
+        value.replace('\t', ' ').replace('\n', ' ').replace('\u0001', ' ')
+    val lines = mutableSetOf<String>()
+    if (state.seeded) lines.add("seeded\t1")
+    for (def in state.albums) {
+        lines.add(
+            listOf(
+                "album", clean(def.id), clean(def.name),
+                clean(def.suggestedName), if (def.manual) "1" else "0",
+                def.seedTrackKeys.joinToString("\u0001") { clean(it) }
+            ).joinToString("\t")
+        )
+    }
+    for ((trackKey, albumId) in state.confirmed) {
+        lines.add("confirmed\t${clean(trackKey)}\t${clean(albumId)}")
+    }
+    for ((trackKey, albumId) in state.cannotLink) {
+        lines.add("cannot\t${clean(trackKey)}\t${clean(albumId)}")
+    }
+    return lines
+}
+
+/** فك الترميز؛ سطر تالف يُتخطى لا يُسقط الكل. */
+fun decodeSpeakerAlbumState(encoded: Set<String>): SpeakerAlbumState {
+    var seeded = false
+    val albums = mutableListOf<SpeakerAlbumDef>()
+    val confirmed = mutableMapOf<String, String>()
+    val cannot = mutableSetOf<Pair<String, String>>()
+    for (line in encoded) {
+        val parts = line.split('\t')
+        when (parts.firstOrNull()) {
+            "seeded" -> seeded = true
+            "album" -> if (parts.size >= 6 && parts[1].isNotBlank()) {
+                albums.add(
+                    SpeakerAlbumDef(
+                        id = parts[1],
+                        name = parts[2],
+                        suggestedName = parts[3],
+                        manual = parts[4] == "1",
+                        seedTrackKeys = parts[5]
+                            .split('\u0001')
+                            .filter { it.isNotBlank() }
+                    )
+                )
+            }
+            "confirmed" -> if (parts.size >= 3 &&
+                parts[1].isNotBlank() && parts[2].isNotBlank()
+            ) {
+                confirmed[parts[1]] = parts[2]
+            }
+            "cannot" -> if (parts.size >= 3 &&
+                parts[1].isNotBlank() && parts[2].isNotBlank()
+            ) {
+                cannot.add(parts[1] to parts[2])
+            }
+        }
+    }
+    val albumIds = albums.map { it.id }.toSet()
+    return SpeakerAlbumState(
+        albums = albums.distinctBy { it.id },
+        confirmed = confirmed.filterValues { it in albumIds },
+        cannotLink = cannot.filter { it.second in albumIds }.toSet(),
+        seeded = seeded
+    )
+}
