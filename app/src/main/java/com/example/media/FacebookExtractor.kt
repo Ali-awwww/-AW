@@ -1114,16 +1114,29 @@ private sealed interface FacebookPageFetch {
  */
 private fun fetchFacebookPageText(url: String, cookies: String? = null): FacebookPageFetch {
     val desktopUrl = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
-    // الجولة 8: كوكيز الجلسة لا تسافر إلا عبر https أبداً.
-    val safeCookies = cookies?.takeIf {
-        desktopUrl.startsWith("https://", ignoreCase = true)
-    }
+    // دفاع في العمق (ثغرة كونان 2026-12-12): كوكيز الجلسة لا
+    // تُرفَق إلا لمضيف facebook.com عبر https، مهما كان مصدر
+    // الرابط — والمعترض أدناه ينزعها عند أي توجيه لمضيف آخر
+    // (OkHttp لا ينزع ترويسة Cookie اليدوية عند التوجيه).
+    val safeCookies = cookies?.takeIf { isFacebookCookieHost(desktopUrl) }
     return try {
         val client = OkHttpClient.Builder()
             .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val stripped = if (
+                    request.header("Cookie") != null &&
+                    !isFacebookCookieHost(request.url.toString())
+                ) {
+                    request.newBuilder().removeHeader("Cookie").build()
+                } else {
+                    request
+                }
+                chain.proceed(stripped)
+            }
             .build()
         val requestBuilder = Request.Builder().url(desktopUrl)
         for ((name, value) in browserRequestHeaders(safeCookies)) {
