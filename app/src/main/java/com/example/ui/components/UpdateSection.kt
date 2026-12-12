@@ -117,12 +117,10 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = { UpdateChecker.openUpdate(context, currentState.update) },
-                            modifier = Modifier.testTag("update_section_update_button")
-                        ) {
-                            Text(text = "تحديث")
-                        }
+                        UpdateDownloadButton(
+                            update = currentState.update,
+                            testTag = "update_section_update_button"
+                        )
                     }
                     is UpdateSectionState.UpToDate -> {
                         Spacer(modifier = Modifier.height(12.dp))

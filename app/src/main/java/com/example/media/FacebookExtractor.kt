@@ -1113,32 +1113,50 @@ private sealed interface FacebookPageFetch {
  * الاستثناء (DNS، مهلة، انقطاع) فشل شبكة (F-6).
  */
 private fun fetchFacebookPageText(url: String, cookies: String? = null): FacebookPageFetch {
-    val desktopUrl = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
-    // الجولة 8: كوكيز الجلسة لا تسافر إلا عبر https أبداً.
-    val safeCookies = cookies?.takeIf {
-        desktopUrl.startsWith("https://", ignoreCase = true)
-    }
+    var current = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
     return try {
         val client = OkHttpClient.Builder()
             .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
+            // الجولة 9 (أمني): تحويلات يدوية — Cookie
+            // اليدوية مع followRedirects كانت تعبر لأي
+            // نطاق يحوّل إليه فيسبوك. الآن الكوكيز تُرسَل
+            // لنطاقات فيسبوك https فقط وتُسقَط عند الخروج.
+            .followRedirects(false)
             .build()
-        val requestBuilder = Request.Builder().url(desktopUrl)
-        for ((name, value) in browserRequestHeaders(safeCookies)) {
-            requestBuilder.header(name, value)
+        var hops = 0
+        while (true) {
+            val safeCookies = cookies?.takeIf {
+                shouldSendFacebookCookies(current)
+            }
+            val requestBuilder = Request.Builder().url(current)
+            for ((name, value) in browserRequestHeaders(safeCookies)) {
+                requestBuilder.header(name, value)
+            }
+            val response = client.newCall(requestBuilder.get().build()).execute()
+            try {
+                val location = response.header("Location")
+                if (response.code in 300..399 &&
+                    !location.isNullOrBlank() && hops < 5
+                ) {
+                    current = resolveRedirectLocation(current, location)
+                    hops++
+                    continue
+                }
+                if (!response.isSuccessful) return FacebookPageFetch.Blocked
+                val stream = response.body?.byteStream()
+                    ?: return FacebookPageFetch.Blocked
+                val capped = stream.use {
+                    readCappedBytes(it, FACEBOOK_PAGE_BODY_CAP_BYTES)
+                }
+                return FacebookPageFetch.Html(String(capped, Charsets.UTF_8))
+            } finally {
+                response.close()
+            }
         }
-        val request = requestBuilder.get().build()
-        val response = client.newCall(request).execute()
-        try {
-            if (!response.isSuccessful) return FacebookPageFetch.Blocked
-            val stream = response.body?.byteStream() ?: return FacebookPageFetch.Blocked
-            val capped = stream.use { readCappedBytes(it, FACEBOOK_PAGE_BODY_CAP_BYTES) }
-            FacebookPageFetch.Html(String(capped, Charsets.UTF_8))
-        } finally {
-            response.close()
-        }
+        @Suppress("UNREACHABLE_CODE")
+        FacebookPageFetch.Blocked
     } catch (_: Exception) {
         FacebookPageFetch.NetworkError
     }

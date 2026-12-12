@@ -21,6 +21,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -125,14 +127,11 @@ fun UpdateAvailableCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = { UpdateChecker.openUpdate(context, update) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("update_card_update_button")
-                ) {
-                    Text(text = "تحديث")
-                }
+                UpdateDownloadButton(
+                    update = update,
+                    modifier = Modifier.weight(1f),
+                    testTag = "update_card_update_button"
+                )
                 OutlinedButton(
                     onClick = onDismissToday,
                     modifier = Modifier
@@ -140,6 +139,113 @@ fun UpdateAvailableCard(
                         .testTag("update_card_dismiss_button")
                 ) {
                     Text(text = "لا تذكرني اليوم")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * زر «تحديث» المشترك (بطاقة التحديث وقسم الإعدادات):
+ * ينزّل APK داخل التطبيق مع شريط تقدم وعدّاد، ثم يثبّت؛
+ * عند غياب إذن التثبيت يطلب الإذن ثم يثبّت، والفشل
+ * رسالة صادقة مع إعادة محاولة.
+ */
+@androidx.compose.runtime.Composable
+fun UpdateDownloadButton(
+    update: UpdateChecker.UpdateInfo,
+    modifier: Modifier = Modifier,
+    testTag: String = "update_download_button"
+) {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val state by com.example.util.UpdateDownloader.state
+        .collectAsState()
+    Column(modifier = modifier) {
+        when (val current = state) {
+            is com.example.util.UpdateDownloader.State.Downloading -> {
+                val fraction = com.example.util.UpdateDownloader
+                    .progressFraction(current.doneBytes, current.totalBytes)
+                if (fraction != null) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (fraction != null) {
+                        "جارٍ تنزيل التحديث… ${(fraction * 100).toInt()}%"
+                    } else {
+                        "جارٍ تنزيل التحديث…"
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            is com.example.util.UpdateDownloader.State.ReadyToInstall -> {
+                Button(
+                    onClick = {
+                        if (com.example.util.UpdateDownloader.canInstall(context)) {
+                            com.example.util.UpdateDownloader
+                                .install(context, current.apkFile)
+                        } else {
+                            com.example.util.UpdateDownloader
+                                .requestInstallPermission(context)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(testTag)
+                ) {
+                    Text(
+                        text = if (
+                            com.example.util.UpdateDownloader.canInstall(context)
+                        ) {
+                            "تثبيت التحديث"
+                        } else {
+                            "السماح بالتثبيت ثم التثبيت"
+                        }
+                    )
+                }
+            }
+            is com.example.util.UpdateDownloader.State.Failed -> {
+                Text(
+                    text = current.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        scope.launch {
+                            com.example.util.UpdateDownloader
+                                .download(context, update)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(testTag)
+                ) {
+                    Text(text = "إعادة محاولة التحديث")
+                }
+            }
+            else -> {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            com.example.util.UpdateDownloader
+                                .download(context, update)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(testTag)
+                ) {
+                    Text(text = "تحديث")
                 }
             }
         }

@@ -365,6 +365,9 @@ fun detectExternalPlatform(url: String): String? {
         // i.imgur.com رابط وسائط مباشر لا صفحة، فلا يُصنَّف.
         host == "imgur.com" || host == "www.imgur.com" -> "Imgur"
         isHostOrSubdomain(host, "kwai.com") -> "Kwai"
+        // الجولة 9: توسعة المنصات — LinkedIn وBandcamp.
+        isHostOrSubdomain(host, "linkedin.com") -> "LinkedIn"
+        isHostOrSubdomain(host, "bandcamp.com") -> "Bandcamp"
         else -> null
     }
 }
@@ -491,6 +494,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "OK.ru" -> extractOkRuVideoId(url) != null
         "Imgur" -> extractImgurId(url) != null
         "Kwai" -> extractKwaiVideoId(url) != null
+        "LinkedIn" -> isLinkedInPostUrl(url)
+        "Bandcamp" -> isBandcampTrackUrl(url)
         else -> false
     }
 }

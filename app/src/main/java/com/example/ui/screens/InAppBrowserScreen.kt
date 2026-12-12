@@ -175,8 +175,12 @@ fun InAppBrowserScreen(
                                 // الجولة 8: الكوكيز تُجمَع من
                                 // صفحات https فقط، فلا تُمرَّر
                                 // جلسة التقطت من صفحة مكشوفة.
+                                // الجولة 9 (أمني): الالتقاط
+                                // لنطاقات فيسبوك https فقط —
+                                // كوكيز أي موقع آخر لا تُجمَع
+                                // ولا تُرسَل مع استخراج فيسبوك.
                                 val cookies = if (
-                                    pageUrl.startsWith("https://", ignoreCase = true)
+                                    com.example.media.isFacebookHostUrl(pageUrl)
                                 ) {
                                     try {
                                         CookieManager.getInstance().getCookie(pageUrl)

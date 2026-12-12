@@ -1,0 +1,111 @@
+package com.example.media
+
+/**
+ * الجولة 9 — سرعة فحص الرابط (ملاحظة علي 2026-12-12
+ * 19:50: «الفحص ياخذ وقتا كبيرا» على شبكته الضعيفة).
+ * كان الفحص سلسلة طلبات متتابعة: حلّ إعادة توجيه HEAD،
+ * ثم الاستخراج، ثم HEAD أخير على رابط الخيار الافتراضي —
+ * ثلاث رحلات شبكة على الأقل قبل ظهور البطاقة. القياس
+ * الحي على رابط Shorts من لقطة علي: HEAD التوجيه 0.84ث
+ * وInnertube ‏0.83ث هنا، وكل رحلة تتضاعف على شبكته.
+ * الإصلاح: رابط قانوني لمنصة مسجَّلة يُستخرَج مباشرة بلا
+ * حلّ توجيه، وبطاقة الخيارات المحلولة تُبنى من بيانات
+ * الاستخراج بلا HEAD أخير، ونتيجة الفحص تُخزَّن مؤقتاً
+ * فيعود اللصق الثاني فورياً.
+ */
+
+/**
+ * هل يُتخطى حلّ إعادة التوجيه؟ نعم إن كان الرابط أصلاً
+ * قانونياً لمنصة مسجَّلة (فيديو واحد معروف الشكل) — الحلّ
+ * لا يضيف شيئاً إلا رحلة شبكة. روابط المشاركة المبهمة
+ * وغير القانونية تبقى تُحلّ كما كانت.
+ */
+fun shouldSkipRedirectResolve(platform: String?, url: String): Boolean {
+    if (platform == null || !hasRegisteredExtractor(platform)) return false
+    if (isShareLinkUrl(url)) return false
+    return isCanonicalVideoUrl(platform, url)
+}
+
+/** ذاكرة نتائج فحص مؤقتة: رابط ← نتيجة ووقتها. */
+class InspectionCache(
+    private val ttlMs: Long = 5 * 60_000L,
+    private val maxEntries: Int = 20
+) {
+    private val entries =
+        LinkedHashMap<String, Pair<Long, LinkInspectionResult>>()
+
+    @Synchronized
+    fun get(url: String, nowMs: Long): LinkInspectionResult? {
+        val (at, result) = entries[url] ?: return null
+        if (nowMs - at > ttlMs) {
+            entries.remove(url)
+            return null
+        }
+        return result
+    }
+
+    @Synchronized
+    fun put(url: String, result: LinkInspectionResult, nowMs: Long) {
+        // لا تُخزَّن نتائج الرفض/الفشل: إعادة الفحص يجب أن
+        // تجرّب الشبكة من جديد بصدق.
+        if (result.isSupportedPlatformPage || result.errorNote != null) return
+        entries.remove(url)
+        entries[url] = nowMs to result
+        while (entries.size > maxEntries) {
+            entries.remove(entries.keys.first())
+        }
+    }
+}
+
+/** قرار استئناف منصة عامة بعد إعادة الاستخراج. */
+sealed interface GenericResumeChoice {
+    /** الملف نفسه (حجم مطابق): يُحفَظ الجزئي ويُستأنَف. */
+    data class SameFile(val option: ResolvedMediaOption) : GenericResumeChoice
+    /** ملف مختلف فعلاً: بدء من الصفر بتنبيه صادق. */
+    data class Restart(val option: ResolvedMediaOption) : GenericResumeChoice
+}
+
+/**
+ * الجولة 9 (لقطة علي 2026-12-12 19:58): استئناف يوتيوب
+ * كان يحذف الجزئي دائماً ويبدأ من الصفر مع رسالة «تغيّر
+ * رابط الفيديو» حتى لو كان الملف نفسه — الرابط الموقّع
+ * يتغيّر كل استخراج بطبيعته، لا الملف. الآن: خيار بحجم
+ * مطابق لحجم التنزيل الأصلي = الملف نفسه فيُستأنَف من
+ * الجزئي بـ Range؛ ولا إعادة من الصفر إلا عند اختلاف
+ * الحجم فعلاً أو غياب دليل المطابقة مع جزئي موجود.
+ */
+fun genericResumeChoice(
+    options: List<ResolvedMediaOption>,
+    totalBytes: Long,
+    bytesDownloaded: Long
+): GenericResumeChoice? {
+    if (options.isEmpty()) return null
+    if (bytesDownloaded <= 0L) {
+        val chosen = selectDefaultQualityOption(options) ?: options.first()
+        return GenericResumeChoice.SameFile(chosen)
+    }
+    val sameSize = options.firstOrNull {
+        totalBytes > 0 && it.sizeBytes == totalBytes
+    }
+    if (sameSize != null) return GenericResumeChoice.SameFile(sameSize)
+    val chosen = selectDefaultQualityOption(options) ?: options.first()
+    return GenericResumeChoice.Restart(chosen)
+}
+
+/**
+ * الجولة 9 — إصلاح أمني: كوكيز جلسة فيسبوك تُجمَع
+ * وتُرسَل لنطاقات فيسبوك عبر https فقط. قبل الإصلاح كان
+ * الالتقاط من أي صفحة https في المتصفح الداخلي ثم
+ * إرسالها مع استخراج فيسبوك، وكان الجلب يتبع التحويلات
+ * تلقائياً مع Cookie يدوية فقد تعبر لنطاق آخر.
+ */
+fun isFacebookHostUrl(url: String): Boolean {
+    if (!url.startsWith("https://", ignoreCase = true)) return false
+    val host = extractUrlHost(url) ?: return false
+    return isHostOrSubdomain(host, "facebook.com") ||
+        isHostOrSubdomain(host, "fb.com")
+}
+
+/** هل تُرسَل كوكيز الجلسة إلى هذا الرابط؟ فيسبوك https فقط. */
+fun shouldSendFacebookCookies(url: String): Boolean =
+    isFacebookHostUrl(url)

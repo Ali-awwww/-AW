@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الجولة 9: ملف APK التحديث المنزَّل داخل التطبيق فقط. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

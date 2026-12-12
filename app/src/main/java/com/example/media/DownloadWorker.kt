@@ -274,8 +274,16 @@ class DownloadWorker(
                 } else {
                     e.localizedMessage ?: "تعذر تحميل الملف"
                 }
-                showFailureNotification(terminalNotificationId, fileName, msg)
-                Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
+                // الجولة 9: خطأ شبكة عابر يعيد المحاولة
+                // تلقائياً في الخلفية (حتى 5 مرات بتراجع
+                // متباعد) بدل إيقاف التحميل عند خروج
+                // المستخدم أو انقطاع لحظي.
+                if (e is java.io.IOException && runAttemptCount < 5) {
+                    Result.retry()
+                } else {
+                    showFailureNotification(terminalNotificationId, fileName, msg)
+                    Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
+                }
             }
         }
     }

@@ -240,15 +240,17 @@ private fun needsYouTubeMux(
 }
 
 /**
- * الاستخراج الكامل: عملاء Innertube بالترتيب حتى نجاح؛
- * فشل نهائي (خاص/عمر/محذوف) يوقف السلسلة فوراً، ورفض
- * عميل (حجب/بنية) يجرّب التالي.
+ * الاستخراج الكامل: عميل IOS أولاً، وإن لم يرد خلال
+ * 3 ثوانٍ تنطلق البدائل بالتوازي (سباق متدرج — الجولة 9:
+ * على شبكة ضعيفة كان انتظار مهلة عميل كاملة ثم التالي
+ * يضاعف زمن الفحص). أول نجاح يفوز، وفشل نهائي
+ * (خاص/عمر/محذوف) يوقف السلسلة فوراً.
  */
 fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
     val videoId = extractYouTubeVideoId(url)
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
-    var lastFailure: PlatformFailureKind = PlatformFailureKind.NETWORK_FAILURE
-    for (client in YOUTUBE_CLIENTS) {
+
+    fun tryClient(client: InnertubeClient): PlatformMediaOutcome {
         val fetch = postPlatformJson(
             url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
             jsonBody = youTubePlayerRequestBody(videoId, client.contextJson),
@@ -260,27 +262,51 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
                 "Origin" to "https://www.youtube.com"
             )
         )
-        when (fetch) {
+        return when (fetch) {
             is PlatformFetch.NetworkError ->
-                lastFailure = PlatformFailureKind.NETWORK_FAILURE
-            is PlatformFetch.Body -> {
+                PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+            is PlatformFetch.Body ->
                 if (fetch.code !in 200..299) {
-                    lastFailure = PlatformFailureKind.PLATFORM_BLOCKED
-                    continue
+                    PlatformMediaOutcome.Failed(
+                        PlatformFailureKind.PLATFORM_BLOCKED
+                    )
+                } else {
+                    youTubePlayerOutcome(fetch.text)
                 }
-                when (val outcome = youTubePlayerOutcome(fetch.text)) {
-                    is PlatformMediaOutcome.Resolved -> return outcome
-                    is PlatformMediaOutcome.Failed -> {
-                        lastFailure = outcome.kind
-                        if (outcome.kind in setOf(
-                                PlatformFailureKind.LOGIN_WALL_OR_PRIVATE,
-                                PlatformFailureKind.AGE_RESTRICTED,
-                                PlatformFailureKind.NO_VIDEO_FOUND
-                            )
-                        ) {
-                            return outcome
-                        }
-                    }
+        }
+    }
+
+    val terminal = setOf(
+        PlatformFailureKind.LOGIN_WALL_OR_PRIVATE,
+        PlatformFailureKind.AGE_RESTRICTED,
+        PlatformFailureKind.NO_VIDEO_FOUND
+    )
+    val results = java.util.concurrent.LinkedBlockingQueue<PlatformMediaOutcome>()
+    val threads = YOUTUBE_CLIENTS.mapIndexed { index, client ->
+        Thread {
+            if (index > 0) {
+                try {
+                    Thread.sleep(3_000L * index)
+                } catch (_: InterruptedException) {
+                    return@Thread
+                }
+            }
+            results.put(tryClient(client))
+        }.apply { isDaemon = true; start() }
+    }
+    var lastFailure: PlatformFailureKind = PlatformFailureKind.NETWORK_FAILURE
+    repeat(YOUTUBE_CLIENTS.size) {
+        val outcome = results.take()
+        when (outcome) {
+            is PlatformMediaOutcome.Resolved -> {
+                threads.forEach { it.interrupt() }
+                return outcome
+            }
+            is PlatformMediaOutcome.Failed -> {
+                lastFailure = outcome.kind
+                if (outcome.kind in terminal) {
+                    threads.forEach { it.interrupt() }
+                    return outcome
                 }
             }
         }

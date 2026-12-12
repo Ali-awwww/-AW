@@ -174,5 +174,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "OK.ru" -> extractOkRuVideo(url)
         "Imgur" -> extractImgurVideo(url)
         "Kwai" -> extractKwaiVideo(url)
+        "LinkedIn" -> extractLinkedInVideo(url)
+        "Bandcamp" -> extractBandcampAudio(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }

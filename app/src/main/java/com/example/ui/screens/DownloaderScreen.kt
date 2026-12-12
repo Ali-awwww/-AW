@@ -275,21 +275,40 @@ fun DownloaderScreen(
             )
 
             AnimatedVisibility(visible = isInspecting) {
-                Row(
-                    modifier = Modifier.padding(top = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // الجولة 9 (ملاحظة علي): بطاقة فحص واضحة
+                // باسم المنصة بدل سطر صغير يضيع في الشاشة.
+                ElevatedCard(
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    ),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "جاري فحص الرابط...",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "جاري فحص الرابط…",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "لحظات وتظهر الجودات المتاحة",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 }
             }
 
@@ -432,6 +451,20 @@ fun DownloaderScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
+                            // الجولة 9: غلاف الفيديو بجانب
+                            // العنوان — البطاقة كانت نصاً فقط.
+                            if (info.thumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = info.thumbnailUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(160.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
                             Text(
                                 // v1.0.14 (203 — بقية): الاسم المخترَع
                                 // لا يُعرَض ملفَّقاً في البطاقة — بل
@@ -445,7 +478,7 @@ fun DownloaderScreen(
                                 },
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             val sizeStr = if (info.contentLengthBytes > 0) {
@@ -498,6 +531,7 @@ fun DownloaderScreen(
                                                 shape = RoundedCornerShape(14.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .heightIn(min = 44.dp)
                                                     .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
                                             ) {
                                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -510,6 +544,7 @@ fun DownloaderScreen(
                                                 shape = RoundedCornerShape(14.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .heightIn(min = 44.dp)
                                                     .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
                                             ) {
                                                 Text(optionLabel, style = MaterialTheme.typography.labelLarge)

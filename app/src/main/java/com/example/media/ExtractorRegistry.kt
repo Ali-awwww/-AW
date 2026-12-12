@@ -35,7 +35,9 @@ enum class ExtractorSite {
     RUMBLE,
     OK_RU,
     IMGUR,
-    KWAI
+    KWAI,
+    LINKEDIN,
+    BANDCAMP
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -59,6 +61,8 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "OK.ru" -> ExtractorSite.OK_RU
     "Imgur" -> ExtractorSite.IMGUR
     "Kwai" -> ExtractorSite.KWAI
+    "LinkedIn" -> ExtractorSite.LINKEDIN
+    "Bandcamp" -> ExtractorSite.BANDCAMP
     else -> null
 }
 

@@ -1168,6 +1168,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private var inspectJob: Job? = null
+
+    // الجولة 9: ذاكرة نتائج فحص مؤقتة (5 دقائق) — لصق
+    // الرابط نفسه ثانية يعرض البطاقة فوراً بلا شبكة.
+    private val inspectionCache = InspectionCache()
     private val activeWorkJobs = mutableMapOf<String, Job>()
 
     /**
@@ -3229,6 +3233,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        inspectionCache.get(trimmed, System.currentTimeMillis())?.let { cached ->
+            _isInspectingLink.value = false
+            _linkInspection.value = cached
+            return
+        }
+
         if (detectExternalPlatform(trimmed) != null) {
             // v1.0.21 (الشريحة 5): لا رفض فوري قبل الحلّ — روابط
             // /share/ وfb.watch مبهمة الهوية (لا فيديو ولا صفحة
@@ -3237,7 +3247,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // inspectPlatformUrl فيُعرَض الرابط النهائي وسبب
             // الرفض الدقيق؛ بلا شبكة يسقط على تصنيف الملصوق.
             inspectJob = viewModelScope.launch {
-                delay(350)
+                delay(150)
                 // الجولة 8: رابط منصة http يُرقَّى https قبل أي طلب.
                 inspectPlatformUrl(upgradeKnownPlatformToHttps(trimmed))
             }
@@ -3245,7 +3255,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         inspectJob = viewModelScope.launch {
-            delay(350)
+            delay(150)
             inspectDirectUrl(trimmed)
         }
     }
@@ -3267,6 +3277,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private suspend fun inspectPlatformUrl(url: String) {
         _isInspectingLink.value = true
         try {
+            // الجولة 9: رابط قانوني لمنصة مسجَّلة يُستخرَج
+            // مباشرة — حلّ التوجيه رحلة شبكة زائدة على
+            // شبكة علي الضعيفة ولا يغيّر النتيجة.
+            val pastedPlatform = detectExternalPlatform(url)
+            if (shouldSkipRedirectResolve(pastedPlatform, url)) {
+                when (pastedPlatform) {
+                    "Facebook" -> inspectFacebookVideoUrl(url, url)
+                    "Instagram" -> inspectInstagramMediaUrl(url, url)
+                    "TikTok" -> inspectTikTokVideoUrl(url, url)
+                    else -> inspectGenericPlatformUrl(url, url, pastedPlatform!!)
+                }
+                return
+            }
             val resolved = withContext(Dispatchers.IO) { resolveLinkRedirects(url) }
             // الجولة 8: حتى لو حوّل الرابط إلى http لمنصة معروفة يُرقَّى.
             val finalUrl = upgradeKnownPlatformToHttps(resolved.finalUrl)
@@ -3842,6 +3865,45 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         thumbnailUrl: String = ""
     ) {
         _isInspectingLink.value = true
+        // الجولة 9: خيارات محلولة من الاستخراج تكفي لبناء
+        // البطاقة — HEAD أخير على رابط الخيار رحلة شبكة
+        // زائدة (الحجم والنوع معروفان من الاستخراج).
+        if (resolvedOptions.isNotEmpty()) {
+            val defaultOption = selectDefaultQualityOption(resolvedOptions)
+                ?: resolvedOptions.first()
+            val isAudio = defaultOption.quality ==
+                FacebookVideoQuality.AUDIO_ONLY
+            val result = LinkInspectionResult(
+                url = url,
+                isSupportedPlatformPage = false,
+                platformName = "رابط مباشر",
+                suggestedFileName = resolvedTitle
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "$it.$resolvedExtension" }
+                    ?: extractFileName(url, null, null),
+                mimeType = if (isAudio) "audio/mp4" else "video/mp4",
+                contentLengthBytes = defaultOption.sizeBytes,
+                supportsRange = true,
+                detectedMediaType = if (isAudio) {
+                    MediaType.AUDIO
+                } else {
+                    MediaType.VIDEO
+                },
+                resolvedOptions = resolvedOptions,
+                resolvedTitle = resolvedTitle,
+                originUrl = originUrl,
+                sourceChannel = sourceChannel,
+                thumbnailUrl = thumbnailUrl
+            )
+            _linkInspection.value = result
+            if (originUrl.isNotBlank()) {
+                inspectionCache.put(
+                    originUrl, result, System.currentTimeMillis()
+                )
+            }
+            _isInspectingLink.value = false
+            return
+        }
         val result = withContext(Dispatchers.IO) {
             try {
                 val client = OkHttpClient.Builder()
@@ -3930,6 +3992,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         _linkInspection.value = result
+        inspectionCache.put(url, result, System.currentTimeMillis())
         _isInspectingLink.value = false
     }
 
@@ -4241,42 +4304,69 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resumeExtractJobs.remove(item.id)
         when (outcome) {
             is PlatformMediaOutcome.Resolved -> {
-                val chosen = selectDefaultQualityOption(outcome.options)
-                    ?: outcome.options.firstOrNull()
-                if (chosen == null) {
-                    updateDownloadItem(item.id) {
-                        it.copy(
-                            status = DownloadStatus.FAILED,
-                            errorMessage = platformFailureMessage(
-                                platform, PlatformFailureKind.NO_VIDEO_FOUND
+                // الجولة 9: الملف نفسه بحجم مطابق يُستأنَف من
+                // الجزئي — لا حذف ولا بدء من الصفر لمجرد
+                // تغيّر الرابط الموقّع.
+                when (val choice = genericResumeChoice(
+                    outcome.options, item.totalBytes, item.bytesDownloaded
+                )) {
+                    null -> {
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                status = DownloadStatus.FAILED,
+                                errorMessage = platformFailureMessage(
+                                    platform, PlatformFailureKind.NO_VIDEO_FOUND
+                                )
                             )
+                        }
+                        persistDownloads()
+                    }
+                    is GenericResumeChoice.SameFile -> {
+                        registerFacebookAudioMuxIfNeeded(item, choice.option)
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                url = choice.option.url,
+                                totalBytes = choice.option.sizeBytes
+                                    .takeIf { s -> s > 0 } ?: it.totalBytes,
+                                audioUrl = choice.option.audioUrl ?: "",
+                                expiresAtMs = choice.option.expiresAtMs
+                            )
+                        }
+                        persistDownloads()
+                        enqueueDownloadWorker(
+                            item.id, choice.option.url,
+                            item.fileName, item.mediaType
                         )
                     }
-                    persistDownloads()
-                    return
+                    is GenericResumeChoice.Restart -> {
+                        try {
+                            File(
+                                getApplication<Application>().cacheDir,
+                                "partial_downloads/${item.id}.part"
+                            ).delete()
+                        } catch (_: Exception) {
+                        }
+                        registerFacebookAudioMuxIfNeeded(item, choice.option)
+                        updateDownloadItem(item.id) {
+                            it.copy(
+                                url = choice.option.url,
+                                bytesDownloaded = 0L,
+                                progress = 0f,
+                                totalBytes = choice.option.sizeBytes
+                                    .takeIf { s -> s > 0 } ?: -1L,
+                                audioUrl = choice.option.audioUrl ?: "",
+                                expiresAtMs = choice.option.expiresAtMs
+                            )
+                        }
+                        persistDownloads()
+                        _downloadDeleteNotice.value =
+                            "تغيّر رابط الفيديو منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
+                        enqueueDownloadWorker(
+                            item.id, choice.option.url,
+                            item.fileName, item.mediaType
+                        )
+                    }
                 }
-                try {
-                    File(
-                        getApplication<Application>().cacheDir,
-                        "partial_downloads/${item.id}.part"
-                    ).delete()
-                } catch (_: Exception) {
-                }
-                registerFacebookAudioMuxIfNeeded(item, chosen)
-                updateDownloadItem(item.id) {
-                    it.copy(
-                        url = chosen.url,
-                        bytesDownloaded = 0L,
-                        progress = 0f,
-                        totalBytes = chosen.sizeBytes.takeIf { s -> s > 0 } ?: -1L,
-                        audioUrl = chosen.audioUrl ?: "",
-                        expiresAtMs = chosen.expiresAtMs
-                    )
-                }
-                persistDownloads()
-                _downloadDeleteNotice.value =
-                    "تغيّر رابط الفيديو منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
-                enqueueDownloadWorker(item.id, chosen.url, item.fileName, item.mediaType)
             }
             is PlatformMediaOutcome.Failed -> {
                 updateDownloadItem(item.id) {
@@ -4545,6 +4635,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // (القيد يبوّب البدء لا النتيجة)؛ والإيقاف/الاستئناف/
             // الإلغاء بلا مساس (الاستئناف يعيد الإدراج بالقيد نفسه).
             .setConstraints(downloadConstraints())
+            // الجولة 9 (أمر علي): التحميل يعمل في الخلفية
+            // ولا يتوقف بالخروج من التطبيق أو إغلاق الشاشة
+            // — عمل معجَّل بخدمة أمامية وإشعار تقدم، وإعادة
+            // محاولة متباعدة عند انقطاع الشبكة.
+            .setExpedited(
+                androidx.work.OutOfQuotaPolicy
+                    .RUN_AS_NON_EXPEDITED_WORK_REQUEST
+            )
+            .setBackoffCriteria(
+                androidx.work.BackoffPolicy.EXPONENTIAL,
+                30, java.util.concurrent.TimeUnit.SECONDS
+            )
             .build()
 
         val wm = workManager ?: return
