@@ -33,6 +33,17 @@
         </intent>
     </queries>
 
+    <!-- الجولة 8 (ملاحظتا كونان 2026-12-12):
+         allowBackup بقواعد مقيّدة فعلاً في backup_rules و
+         data_extraction_rules (الإعدادات والقوائم تُنسخ؛
+         بيانات WebView/الكوكيز مستثناة صراحةً).
+         usesCleartextTraffic يبقى لأن التنزيل المباشر وHLS
+         والمتصفح الداخلي يقبلون رابط http يلصقه المستخدم
+         من أي مضيف، ولا صيغة في Network Security Config
+         تسمح بـ«أي مضيف يختاره المستخدم» وحده؛ التضييق في
+         الكود: روابط المنصات المعروفة تُرقَّى https دائماً،
+         وكوكيز الجلسة لا تسافر ولا تُجمَع إلا عبر https،
+         والمحتوى المختلط محجوب في WebView. -->
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"

@@ -33,7 +33,9 @@ enum class ExtractorSite {
     ARCHIVE_ORG,
     STREAMABLE,
     RUMBLE,
-    OK_RU
+    OK_RU,
+    IMGUR,
+    KWAI
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -55,6 +57,8 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Streamable" -> ExtractorSite.STREAMABLE
     "Rumble" -> ExtractorSite.RUMBLE
     "OK.ru" -> ExtractorSite.OK_RU
+    "Imgur" -> ExtractorSite.IMGUR
+    "Kwai" -> ExtractorSite.KWAI
     else -> null
 }
 

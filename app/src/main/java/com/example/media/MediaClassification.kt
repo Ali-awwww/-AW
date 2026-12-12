@@ -207,6 +207,24 @@ fun classifyMediaByExtension(fileName: String): MediaType? {
 }
 
 /**
+ * الجولة 8 (ملاحظة كونان 2026-12-12 — cleartext العالمي):
+ * كل المنصات المعروفة أعلاه تعمل https فقط، فلا سبب أن
+ * يسافر رابط منصة ملصوق بصيغة http مكشوفاً — وخصوصاً رابط
+ * فيسبوك الذي تُرفق به كوكيز جلسة المتصفح الداخلي. يُرقَّى
+ * http إلى https للمنصات المعروفة فقط؛ رابط http مباشر
+ * لملف أو HLS من مضيف لا نعرفه يبقى كما لصقه المستخدم،
+ * لأن إلغاء cleartext عالمياً يكسر تنزيله ومتصفحه الداخلي
+ * (لا توجد في Network Security Config صيغة «أي مضيف
+ * يختاره المستخدم»). بلا مساس بأي رابط https.
+ */
+fun upgradeKnownPlatformToHttps(url: String): String {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true)) return url
+    if (detectExternalPlatform(trimmed) == null) return url
+    return "https://" + trimmed.substring("http://".length)
+}
+
+/**
  * يصنّف ملفاً من اسمه ونوع MIME. نوع MIME أولاً (أدق عند توفّره)،
  * والامتداد احتياط عند غيابه أو عموميته (مثل application/octet-stream).
  * يعيد null لغير ملفات الوسائط.
@@ -343,6 +361,10 @@ fun detectExternalPlatform(url: String): String? {
         // الجولة 7: توسعة المنصات — Rumble وOK.ru.
         isHostOrSubdomain(host, "rumble.com") -> "Rumble"
         isHostOrSubdomain(host, "ok.ru") -> "OK.ru"
+        // الجولة 8: توسعة المنصات — Imgur وKwai.
+        // i.imgur.com رابط وسائط مباشر لا صفحة، فلا يُصنَّف.
+        host == "imgur.com" || host == "www.imgur.com" -> "Imgur"
+        isHostOrSubdomain(host, "kwai.com") -> "Kwai"
         else -> null
     }
 }
@@ -467,6 +489,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Streamable" -> extractStreamableId(url) != null
         "Rumble" -> isRumbleVideoUrl(url)
         "OK.ru" -> extractOkRuVideoId(url) != null
+        "Imgur" -> extractImgurId(url) != null
+        "Kwai" -> extractKwaiVideoId(url) != null
         else -> false
     }
 }

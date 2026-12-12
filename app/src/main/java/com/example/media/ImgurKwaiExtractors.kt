@@ -1,0 +1,198 @@
+package com.example.media
+
+import org.json.JSONObject
+
+/**
+ * الجولة 8 — توسعة المنصات: Imgur وKwai.
+ * تحقق حي 2026-12-12 بطلب يحاكي الهاتف (gzip فقط، بلا
+ * كوكيز/تسجيل، لا Accept-Encoding يدوي):
+ * - Imgur: صفحة المعرف الواحد تحمل twitter:player:stream
+ *   mp4 غير موقّع يدعم Range (206 مثبت) وog:image غلافاً
+ *   وأبعاداً. فخ مثبت: og:video قد ينتهي .gif رغم نوع
+ *   mp4، فالاعتماد على twitter:player:stream أولاً.
+ *   gallery/a هيكل JS فارغ، فيُجرَّب تحويلهما إلى /<id>
+ *   ويُقبَل فقط إن وُجد فيديو، وإلا فشل صادق.
+ * - Kwai: صيغة @user/video/id تحمل JSON-LD VideoObject
+ *   فيه contentUrl mp4 يدعم Range (206 مثبت) والعنوان
+ *   والقناة والغلاف. بلا @user ترجع صفحة عامة بفيديوهات
+ *   أخرى، فالصيغة شرط ومطابقة معرّف الرابط شرط.
+ * محتوى عام فقط.
+ */
+
+/** معرّف Imgur من /<id> أو آخر مقطع gallery/a؛ null لغيره. */
+fun extractImgurId(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    val candidate = when {
+        segments.size == 1 -> segments[0]
+        segments.size == 2 && segments[0] in setOf("gallery", "a") ->
+            segments[1].substringAfterLast('-')
+        else -> return null
+    }
+    return candidate.takeIf {
+        it.length in 5..10 && it.all { c -> c.isLetterOrDigit() }
+    }
+}
+
+private fun metaContent(html: String, key: String): String? {
+    val patterns = listOf(
+        Regex("""<meta[^>]+(?:property|name)="$key"[^>]+content="([^"]+)""""),
+        Regex("""<meta[^>]+content="([^"]+)"[^>]+(?:property|name)="$key"""")
+    )
+    for (pattern in patterns) {
+        pattern.find(html)?.groupValues?.get(1)
+            ?.replace("&amp;", "&")?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+    }
+    return null
+}
+
+private fun qualityForHeight(height: Int): FacebookVideoQuality = when {
+    height >= 1000 -> FacebookVideoQuality.P1080
+    height >= 700 -> FacebookVideoQuality.P720
+    height >= 460 -> FacebookVideoQuality.P480
+    height > 0 -> FacebookVideoQuality.P360
+    else -> FacebookVideoQuality.SD
+}
+
+/** تحليل صفحة Imgur (درز نقي). */
+fun parseImgurPage(html: String): PlatformMediaOutcome {
+    val stream = metaContent(html, "twitter:player:stream")
+        ?.takeIf { it.contains(".mp4", ignoreCase = true) }
+    val ogVideo = metaContent(html, "og:video")
+        ?.takeIf { it.substringBefore('?').endsWith(".mp4", ignoreCase = true) }
+    val videoUrl = stream ?: ogVideo
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NO_VIDEO_FOUND
+        )
+    val height = metaContent(html, "og:video:height")?.toIntOrNull() ?: 0
+    val title = metaContent(html, "og:title")
+        ?.takeIf { it.isNotBlank() && !it.equals("imgur.com", ignoreCase = true) }
+    return PlatformMediaOutcome.Resolved(
+        options = listOf(
+            ResolvedMediaOption(
+                quality = qualityForHeight(height),
+                url = videoUrl,
+                sizeBytes = -1L
+            )
+        ),
+        title = title,
+        author = null,
+        thumbnailUrl = metaContent(html, "og:image")
+    )
+}
+
+/** استخراج فيديو Imgur من صفحة معرفه العامة. */
+fun extractImgurVideo(url: String): PlatformMediaOutcome {
+    val id = extractImgurId(url)
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
+    return when (val fetch = fetchPlatformPage("https://imgur.com/$id")) {
+        is PlatformFetch.NetworkError -> PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NETWORK_FAILURE
+        )
+        is PlatformFetch.Body -> when {
+            fetch.code == 404 -> PlatformMediaOutcome.Failed(
+                PlatformFailureKind.NO_VIDEO_FOUND
+            )
+            fetch.code == 401 || fetch.code == 403 ->
+                PlatformMediaOutcome.Failed(
+                    PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+                )
+            fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
+                PlatformFailureKind.PLATFORM_BLOCKED
+            )
+            else -> parseImgurPage(fetch.text)
+        }
+    }
+}
+
+/** معرّف Kwai من @user/video/<id> حصراً؛ null لغيره. */
+fun extractKwaiVideoId(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (segments.size >= 3 && segments[0].startsWith("@") &&
+        segments[1] == "video"
+    ) {
+        val id = segments[2]
+        if (id.length in 10..25 && id.all { it.isDigit() }) return id
+    }
+    return null
+}
+
+/** تحليل صفحة Kwai (درز نقي): JSON-LD VideoObject. */
+fun parseKwaiPage(html: String, expectedId: String): PlatformMediaOutcome {
+    val jsonText = Regex(
+        """<script[^>]+id="VideoObject"[^>]*>(.*?)</script>""",
+        RegexOption.DOT_MATCHES_ALL
+    ).find(html)?.groupValues?.get(1)
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NO_VIDEO_FOUND
+        )
+    val root = try {
+        JSONObject(jsonText.trim())
+    } catch (_: Exception) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.PAGE_STRUCTURE_CHANGED
+        )
+    }
+    // لا نأخذ فيديو غير المطلوب: رابط الكائن يجب أن يحمل المعرّف.
+    val objectUrl = root.optString("url")
+    if (objectUrl.isNotBlank() && !objectUrl.contains(expectedId)) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NO_VIDEO_FOUND
+        )
+    }
+    val contentUrl = root.optString("contentUrl").takeIf { it.isNotBlank() }
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NO_VIDEO_FOUND
+        )
+    val creator = root.optJSONObject("creator")
+        ?.optJSONObject("mainEntity")
+    val author = creator?.optString("name")?.takeIf { it.isNotBlank() }
+        ?: creator?.optString("alternateName")?.takeIf { it.isNotBlank() }
+    val thumbnail = when (val raw = root.opt("thumbnailUrl")) {
+        is String -> raw.takeIf { it.isNotBlank() }
+        else -> root.optJSONArray("thumbnailUrl")?.optString(0)
+            ?.takeIf { it.isNotBlank() }
+    }
+    return PlatformMediaOutcome.Resolved(
+        options = listOf(
+            ResolvedMediaOption(
+                quality = qualityForHeight(root.optInt("height", 0)),
+                url = contentUrl,
+                sizeBytes = -1L
+            )
+        ),
+        title = root.optString("name").takeIf { it.isNotBlank() },
+        author = author,
+        thumbnailUrl = thumbnail ?: metaContent(html, "og:image")
+    )
+}
+
+/** استخراج فيديو Kwai من صفحته العامة. */
+fun extractKwaiVideo(url: String): PlatformMediaOutcome {
+    val id = extractKwaiVideoId(url)
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    val pageUrl = "https://www.kwai.com/${segments[0]}/video/$id"
+    return when (val fetch = fetchPlatformPage(pageUrl)) {
+        is PlatformFetch.NetworkError -> PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NETWORK_FAILURE
+        )
+        is PlatformFetch.Body -> when {
+            fetch.code == 404 -> PlatformMediaOutcome.Failed(
+                PlatformFailureKind.NO_VIDEO_FOUND
+            )
+            fetch.code == 401 || fetch.code == 403 ->
+                PlatformMediaOutcome.Failed(
+                    PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+                )
+            fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
+                PlatformFailureKind.PLATFORM_BLOCKED
+            )
+            else -> parseKwaiPage(fetch.text, id)
+        }
+    }
+}

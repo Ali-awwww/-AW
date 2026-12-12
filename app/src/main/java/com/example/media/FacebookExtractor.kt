@@ -190,7 +190,9 @@ private val FACEBOOK_TRACKING_PARAMS: Set<String> =
  * الرابط بلا `؟`.
  */
 fun normalizeFacebookUrl(rawUrl: String): String {
-    val trimmed = rawUrl.trim()
+    // الجولة 8: فيسبوك https فقط — رابط http ملصوق يُرقَّى
+    // قبل أي طلب تُرفق به كوكيز الجلسة.
+    val trimmed = upgradeKnownPlatformToHttps(rawUrl.trim())
     val withoutFragment = trimmed.substringBefore('#')
     val qIndex = withoutFragment.indexOf('?')
     if (qIndex < 0) return withoutFragment
@@ -1111,7 +1113,11 @@ private sealed interface FacebookPageFetch {
  * الاستثناء (DNS، مهلة، انقطاع) فشل شبكة (F-6).
  */
 private fun fetchFacebookPageText(url: String, cookies: String? = null): FacebookPageFetch {
-    val desktopUrl = preferDesktopFacebookHost(url)
+    val desktopUrl = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
+    // الجولة 8: كوكيز الجلسة لا تسافر إلا عبر https أبداً.
+    val safeCookies = cookies?.takeIf {
+        desktopUrl.startsWith("https://", ignoreCase = true)
+    }
     return try {
         val client = OkHttpClient.Builder()
             .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -1120,7 +1126,7 @@ private fun fetchFacebookPageText(url: String, cookies: String? = null): Faceboo
             .followRedirects(true)
             .build()
         val requestBuilder = Request.Builder().url(desktopUrl)
-        for ((name, value) in browserRequestHeaders(cookies)) {
+        for ((name, value) in browserRequestHeaders(safeCookies)) {
             requestBuilder.header(name, value)
         }
         val request = requestBuilder.get().build()

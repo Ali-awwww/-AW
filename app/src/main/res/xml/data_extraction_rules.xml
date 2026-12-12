@@ -1,19 +1,40 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  الجولة 8 (ملاحظة كونان 2026-12-12): كان الملف قالباً فارغاً،
+  فشمل النسخ السحابي ونقل الجهاز كل شيء بما فيه كوكيز
+  الجلسة. الآن القاعدة نفسها في الاثنين: الإعدادات
+  والقوائم تُنسخ، وبيانات WebView (الكوكيز/الجلسات)
+  مستثناة صراحةً. انظر backup_rules.xml للتفصيل.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="sharedpref" path="vibe_player_eq.xml"/>
+        <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
+        <include domain="sharedpref" path="app_update_check.xml"/>
+        <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
+        <include domain="database" path="aw_library.db"/>
+        <include domain="database" path="aw_library.db-wal"/>
+        <exclude domain="sharedpref" path="media_player_storage.xml"/>
+        <exclude domain="sharedpref" path="media_player_downloads_prefs.xml"/>
+        <exclude domain="sharedpref" path="facebook_parser.xml"/>
+        <exclude domain="database" path="aw_library.db-shm"/>
+        <exclude domain="database" path="aw_library.db-journal"/>
+        <exclude domain="file" path="app_webview/"/>
+        <exclude domain="external" path="."/>
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="sharedpref" path="vibe_player_eq.xml"/>
+        <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
+        <include domain="sharedpref" path="app_update_check.xml"/>
+        <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
+        <include domain="database" path="aw_library.db"/>
+        <include domain="database" path="aw_library.db-wal"/>
+        <exclude domain="sharedpref" path="media_player_storage.xml"/>
+        <exclude domain="sharedpref" path="media_player_downloads_prefs.xml"/>
+        <exclude domain="sharedpref" path="facebook_parser.xml"/>
+        <exclude domain="database" path="aw_library.db-shm"/>
+        <exclude domain="database" path="aw_library.db-journal"/>
+        <exclude domain="file" path="app_webview/"/>
+        <exclude domain="external" path="."/>
     </device-transfer>
-    -->
 </data-extraction-rules>

@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.media.detectExternalPlatform
+import com.example.media.upgradeKnownPlatformToHttps
 import com.example.media.isCanonicalVideoUrl
 
 /**
@@ -61,7 +62,11 @@ import com.example.media.isCanonicalVideoUrl
  */
 fun resolveInAppBrowserNavigation(url: String): String? {
     val trimmed = url.trim()
-    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed
+    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+        // الجولة 8: منصة معروفة بصيغة http تُفتح https؛
+        // موقع http آخر يختاره المستخدم يبقى كما هو.
+        return upgradeKnownPlatformToHttps(trimmed)
+    }
     if (trimmed.startsWith("fb://")) {
         val rest = trimmed.removePrefix("fb://")
         val segments = rest.split('/').filter { it.isNotEmpty() }
@@ -94,7 +99,7 @@ fun InAppBrowserScreen(
     onCookiesChanged: (String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var currentUrl by remember { mutableStateOf(url) }
+    var currentUrl by remember { mutableStateOf(upgradeKnownPlatformToHttps(url)) }
     var detectedVideoUrl by remember { mutableStateOf<String?>(null) }
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -131,6 +136,10 @@ fun InAppBrowserScreen(
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
+                        // الجولة 8: صفحة https لا تحمّل موارد
+                        // http داخلها (محتوى مختلط) أبداً.
+                        settings.mixedContentMode =
+                            android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         settings.domStorageEnabled = true
                         settings.userAgentString =
                             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36"
@@ -163,15 +172,25 @@ fun InAppBrowserScreen(
                                 // كوكيز الجلسة الحالية (فيسبوك فقط
                                 // تُستخدَم في الاستخراج) — في
                                 // الذاكرة فقط، بلا تخزين.
-                                val cookies = try {
-                                    CookieManager.getInstance().getCookie(pageUrl)
-                                } catch (_: Exception) {
+                                // الجولة 8: الكوكيز تُجمَع من
+                                // صفحات https فقط، فلا تُمرَّر
+                                // جلسة التقطت من صفحة مكشوفة.
+                                val cookies = if (
+                                    pageUrl.startsWith("https://", ignoreCase = true)
+                                ) {
+                                    try {
+                                        CookieManager.getInstance().getCookie(pageUrl)
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                } else {
                                     null
                                 }
                                 onCookiesChanged(cookies)
                             }
                         }
-                        loadUrl(url)
+                        // الجولة 8: الرابط الابتدائي أيضاً يُرقَّى إن كان منصة معروفة.
+                        loadUrl(upgradeKnownPlatformToHttps(url))
                     }
                 },
                 // الجولة 5: بلا تدمير يبقى WebView وجافاسكربت

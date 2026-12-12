@@ -514,6 +514,17 @@ internal fun isCoverContentType(contentType: String?): Boolean {
     return mime.isNullOrBlank() || mime.startsWith("image/")
 }
 
+/**
+ * الجولة 8 (تضييق cleartext): غلاف http يُجرَّب https أولاً
+ * فإن نجح لم يسافر مكشوفاً، وإن فشل يُرجَع إلى http كما
+ * أعطته المنصة — ترقية حيث تنجح بلا كسر غلاف لا يدعمها.
+ */
+internal fun coverUrlAttempts(url: String): List<String> {
+    val clean = url.trim()
+    if (!clean.startsWith("http://", ignoreCase = true)) return listOf(clean)
+    return listOf("https://" + clean.substring("http://".length), clean)
+}
+
 /** مفتاح تفضيلات رابط غلاف تنزيل (ينجو من موت العملية بلا عمود Room). */
 internal fun downloadCoverUrlPrefKey(downloadId: String): String =
     "cover_url_$downloadId"
@@ -3227,7 +3238,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // الرفض الدقيق؛ بلا شبكة يسقط على تصنيف الملصوق.
             inspectJob = viewModelScope.launch {
                 delay(350)
-                inspectPlatformUrl(trimmed)
+                // الجولة 8: رابط منصة http يُرقَّى https قبل أي طلب.
+                inspectPlatformUrl(upgradeKnownPlatformToHttps(trimmed))
             }
             return
         }
@@ -3256,7 +3268,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _isInspectingLink.value = true
         try {
             val resolved = withContext(Dispatchers.IO) { resolveLinkRedirects(url) }
-            val finalUrl = resolved.finalUrl
+            // الجولة 8: حتى لو حوّل الرابط إلى http لمنصة معروفة يُرقَّى.
+            val finalUrl = upgradeKnownPlatformToHttps(resolved.finalUrl)
             val finalPlatform = if (resolved.tooManyRedirects) null else detectExternalPlatform(finalUrl)
             if (finalPlatform == "Facebook") {
                 // v1.0.22 (الشريحة B، البوابة A): فيديو فيسبوك
@@ -4081,34 +4094,39 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private fun fetchDownloadCover(downloadId: String, thumbnailUrl: String): String? {
         if (!isPlausibleCoverUrl(thumbnailUrl)) return null
-        return try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-            val requestBuilder = Request.Builder().url(thumbnailUrl.trim())
-            for ((name, value) in browserRequestHeaders()) {
-                requestBuilder.header(name, value)
+        val client = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        // الجولة 8: https أولاً لغلاف http، ورجوع عند الفشل.
+        for (attemptUrl in coverUrlAttempts(thumbnailUrl)) {
+            val fetched = try {
+                val requestBuilder = Request.Builder().url(attemptUrl)
+                for ((name, value) in browserRequestHeaders()) {
+                    requestBuilder.header(name, value)
+                }
+                client.newCall(requestBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    if (!isCoverContentType(response.header("Content-Type"))) return@use null
+                    val body = response.body ?: return@use null
+                    val bytes = readCappedBytes(body.byteStream(), 5L * 1024 * 1024)
+                        ?: return@use null
+                    if (bytes.isEmpty()) return@use null
+                    writeArtworkBytes(
+                        getApplication<Application>(),
+                        ArtworkKind.EMBEDDED,
+                        "dl_$downloadId",
+                        bytes,
+                        640
+                    )
+                }
+            } catch (_: Exception) {
+                null
             }
-            client.newCall(requestBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) return null
-                if (!isCoverContentType(response.header("Content-Type"))) return null
-                val body = response.body ?: return null
-                val bytes = readCappedBytes(body.byteStream(), 5L * 1024 * 1024)
-                    ?: return null
-                if (bytes.isEmpty()) return null
-                writeArtworkBytes(
-                    getApplication<Application>(),
-                    ArtworkKind.EMBEDDED,
-                    "dl_$downloadId",
-                    bytes,
-                    640
-                )
-            }
-        } catch (_: Exception) {
-            null
+            if (fetched != null) return fetched
         }
+        return null
     }
 
     fun pauseDownload(id: String) {
