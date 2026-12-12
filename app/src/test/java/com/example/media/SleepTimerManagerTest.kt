@@ -5,6 +5,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,7 +46,11 @@ class SleepTimerManagerTest {
             scope = testScope,
             onExpire = { expireCount++ },
             onFadeVolume = { volumes.add(it) },
-            getCurrentVolume = { fakeVolume }
+            getCurrentVolume = { fakeVolume },
+            // الجولة 15 (بند 47): العدّ بموعد ساعة حائط —
+            // الساعة الافتراضية هي وقت نطاق الاختبار نفسه
+            // حتى يحرّك advanceTimeBy الموعد والمتبقي معاً.
+            nowMs = { testScope.currentTime }
         )
     }
 
@@ -230,7 +235,8 @@ class SleepTimerManagerTest {
             scope = testScope,
             onFadeVolume = { volumes.add(it) },
             getCurrentVolume = { fakeVolume },
-            onExpirePause = { pausedCount++ }
+            onExpirePause = { pausedCount++ },
+            nowMs = { testScope.currentTime }
         )
     }
 
@@ -282,7 +288,8 @@ class SleepTimerManagerTest {
         SleepTimerManager.attach(
             scope = testScope,
             onFadeVolume = { volumes.add(it) },
-            getCurrentVolume = { fakeVolume }
+            getCurrentVolume = { fakeVolume },
+            nowMs = { testScope.currentTime }
         )
         SleepTimerManager.start(1, fadeOut = false)
         testScope.advanceTimeBy(60_000)

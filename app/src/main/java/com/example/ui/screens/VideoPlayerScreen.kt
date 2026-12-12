@@ -298,11 +298,12 @@ fun VideoPlayerScreen(
                     if (held == null) {
                         // ما زال مضغوطاً بعد المهلة: ضغط مطوّل.
                         speedBeforeLongPress = PlaybackManager.playbackSpeed.value
-                        PlaybackManager.setPlaybackSpeed(LONG_PRESS_TEMP_SPEED)
+                        PlaybackManager.setPlaybackSpeed(LONG_PRESS_TEMP_SPEED, persist = false)
                         doubleTapFeedback = "2x"
                         waitForUpOrCancellation()
                         PlaybackManager.setPlaybackSpeed(
-                            restoreSpeedAfterLongPress(speedBeforeLongPress)
+                            restoreSpeedAfterLongPress(speedBeforeLongPress),
+                            persist = false
                         )
                         doubleTapFeedback = null
                     }

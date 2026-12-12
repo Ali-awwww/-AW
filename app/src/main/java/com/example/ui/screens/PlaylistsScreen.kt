@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -205,7 +206,7 @@ fun PlaylistsScreen(
             onSyncFolder = { viewModel.syncFolderPlaylist(selectedPlaylist.id) },
             onAddItems = { items -> viewModel.addItemsToPlaylist(selectedPlaylist.id, items) },
             onRemoveItem = { itemId -> viewModel.removeItemFromPlaylist(selectedPlaylist.id, itemId) },
-            onPlayItem = { item -> viewModel.playItemInPlaylist(selectedPlaylist.id, item) },
+            onPlayItem = { item, index -> viewModel.playItemInPlaylist(selectedPlaylist.id, item, index) },
             onAddToQueueNext = { item -> PlaybackManager.addToQueueNext(item) },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             // v1.0.14 (206 — بقية): مشاركة المقطع من صف تفاصيل
@@ -581,7 +582,7 @@ fun PlaylistDetailView(
     onSyncFolder: () -> Unit,
     onAddItems: (List<MediaItemData>) -> Unit,
     onRemoveItem: (String) -> Unit,
-    onPlayItem: (MediaItemData) -> Unit,
+    onPlayItem: (MediaItemData, Int) -> Unit,
     onAddToQueueNext: (MediaItemData) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onShare: (MediaItemData) -> Unit,
@@ -825,7 +826,7 @@ fun PlaylistDetailView(
             }
         }
 
-        items(playlist.items, key = { it.id }) { item ->
+        itemsIndexed(playlist.items, key = { index, item -> "${index}_${item.id}" }) { index, item ->
             val isCheckpointTrack = cp?.trackId == item.id
             val isSelected = currentPlaying?.id == item.id
 
@@ -863,7 +864,7 @@ fun PlaylistDetailView(
                 }
 
                 ElevatedCard(
-                    onClick = { onPlayItem(item) },
+                    onClick = { onPlayItem(item, index) },
                     colors = CardDefaults.elevatedCardColors(
                         containerColor = if (isSelected) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)

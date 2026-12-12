@@ -11,6 +11,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
+ * الجولة 15 (حزمة B، تدقيق P2 بند 47) — درز نقي:
+ * المتبقي من موعد انتهاء بساعة الحائط، لا عدّ نبضات
+ * delay يتراكم انحرافه مع كل تأخير جدولة أو نوم جهاز.
+ * سقف الثواني حتى لا يعرض 0 والمؤقّت لم ينتهِ بعد.
+ */
+internal fun sleepTimerRemainingSeconds(
+    deadlineMs: Long,
+    nowMs: Long
+): Int {
+    val remainingMs = deadlineMs - nowMs
+    if (remainingMs <= 0L) return 0
+    return ((remainingMs + 999L) / 1000L).toInt()
+}
+
+/**
  * مؤقّت النوم — يعيش مع خدمة التشغيل (PlaybackService) لا مع واجهة المستخدم.
  *
  * المشكلة (البند 80): كان المؤقّت حلقة `delay(1000)` في `viewModelScope`،
@@ -86,6 +101,16 @@ object SleepTimerManager {
     private var timerJob: Job? = null
 
     /**
+     * الجولة 15 (بند 47): موعد الانتهاء بساعة الحائط
+     * (epoch ms) — المتبقي يُحسَب منه عند كل استيقاظ
+     * فلا انحراف متراكم من نبضات delay، ونوم الجهاز
+     * أو تأخير الجدولة لا يمدّ المؤقّت. الساعة قابلة
+     * للحقن عبر attach() للاختبار بوقت افتراضي.
+     */
+    private var deadlineMs: Long? = null
+    private var nowMs: () -> Long = { System.currentTimeMillis() }
+
+    /**
      * الجولة 14: مقطع تسليح «نهاية المقطع» — المؤقّت
      * مربوط بهذا المقطع بعينه، فتغيير المقطع يدوياً
      * يلغيه بدل أن يفاجئ المستخدم عند نهاية مقطع لاحق.
@@ -109,13 +134,15 @@ object SleepTimerManager {
         onExpire: (() -> Unit)? = null,
         onFadeVolume: ((Float) -> Unit)? = null,
         getCurrentVolume: (() -> Float)? = null,
-        onExpirePause: (() -> Unit)? = null
+        onExpirePause: (() -> Unit)? = null,
+        nowMs: (() -> Long)? = null
     ) {
         countdownScope = scope
         if (onExpire != null) this.onExpire = onExpire
         if (onFadeVolume != null) this.onFadeVolume = onFadeVolume
         if (getCurrentVolume != null) this.getCurrentVolume = getCurrentVolume
         if (onExpirePause != null) this.onExpirePause = onExpirePause
+        if (nowMs != null) this.nowMs = nowMs
     }
 
     /**
@@ -130,6 +157,8 @@ object SleepTimerManager {
         getCurrentVolume = { PlaybackManager.getVolume() }
         volumeBeforeFade = null
         endOfTrackArmedTrackId = null
+        deadlineMs = null
+        nowMs = { System.currentTimeMillis() }
         timerJob?.cancel()
         timerJob = null
         _mode.value = SleepTimerMode.OFF
@@ -143,11 +172,24 @@ object SleepTimerManager {
         _mode.value = SleepTimerMode.DURATION
         _remainingSeconds.value = minutes * 60
         _fadeOutEnabled.value = fadeOut
+        // موعد انتهاء ثابت بساعة الحائط: كل استيقاظ
+        // يحسب المتبقي منه، فتأخير نبضة لا يرحّل
+        // الانتهاء (بند 47).
+        deadlineMs = nowMs() + minutes * 60_000L
         val scope = countdownScope ?: fallbackScope
         timerJob = scope.launch {
-            while (_remainingSeconds.value > 0) {
-                delay(1000)
-                _remainingSeconds.value -= 1
+            while (true) {
+                // يُقرأ الموعد كل دورة: التمديد
+                // (addFiveMinutes) يحرّكه والحلقة تراه.
+                val deadline = deadlineMs ?: break
+                val remainingMs = deadline - nowMs()
+                if (remainingMs <= 0L) break
+                _remainingSeconds.value =
+                    sleepTimerRemainingSeconds(deadline, nowMs())
+                delay(minOf(1000L, remainingMs))
+                _remainingSeconds.value = sleepTimerRemainingSeconds(
+                    deadlineMs ?: deadline, nowMs()
+                )
                 if (_fadeOutEnabled.value && _remainingSeconds.value in 1..20) {
                     // البند 155: أول خطوة تلاشي تلتقط مستوى الصوت الحالي
                     // قبل أن يمسّه التلاشي، ثم يتدرّج التلاشي من ذلك
@@ -161,6 +203,7 @@ object SleepTimerManager {
                 }
             }
             // انتهى الوقت: أوقف التشغيل وأعد الصوت المحفوظ ثم صفّر الحالة.
+            deadlineMs = null
             onExpire()
             volumeBeforeFade = null
             _mode.value = SleepTimerMode.OFF
@@ -209,6 +252,7 @@ object SleepTimerManager {
     fun cancel() {
         timerJob?.cancel()
         timerJob = null
+        deadlineMs = null
         endOfTrackArmedTrackId = null
         PlaybackManager.setPauseAtEndOfTrack(false)
         // البند 155: يُعاد المستوى المحفوظ فقط؛ إن لم يبدأ أي تلاشي
@@ -221,7 +265,12 @@ object SleepTimerManager {
     /** يضيف 5 دقائق لمؤقّت مدة جارٍ فقط، ويعيد الصوت المحفوظ قبل التلاشي. */
     fun addFiveMinutes() {
         if (_mode.value == SleepTimerMode.DURATION) {
-            _remainingSeconds.value += 300
+            // التمديد يحرّك موعد الانتهاء نفسه (بند 47)
+            // لا عدّاداً منفصلاً قد يخالفه.
+            deadlineMs = (deadlineMs ?: nowMs()) + 300_000L
+            _remainingSeconds.value = sleepTimerRemainingSeconds(
+                deadlineMs ?: nowMs(), nowMs()
+            )
             // البند 155: التمديد يخرج من نافذة التلاشي فيُعاد المستوى
             // المحفوظ، ويُلتقط من جديد عند دخول التلاشي التالي.
             restoreSavedVolume()

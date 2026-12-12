@@ -2591,7 +2591,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (videos.isEmpty()) return
         val index = startIndex.coerceIn(0, videos.lastIndex)
         _selectedVideo.value = videos[index]
-        playback.play(item = videos[index], newQueue = videos, playlistId = null)
+        playback.play(item = videos[index], newQueue = videos, playlistId = null, startIndex = index)
     }
 
     fun closeVideoPlayer() {
@@ -2629,7 +2629,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun playAudioList(tracks: List<MediaItemData>, startIndex: Int) {
         if (tracks.isEmpty()) return
         val index = startIndex.coerceIn(0, tracks.lastIndex)
-        playback.play(item = tracks[index], newQueue = tracks, playlistId = null)
+        playback.play(item = tracks[index], newQueue = tracks, playlistId = null, startIndex = index)
     }
 
     /**
@@ -2712,7 +2712,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    fun playItemInPlaylist(playlistId: String, item: MediaItemData) {
+    fun playItemInPlaylist(playlistId: String, item: MediaItemData, itemIndex: Int? = null) {
         val playlist = _playlists.value.find { it.id == playlistId } ?: return
         if (item.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = item
@@ -2721,7 +2721,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             item = item,
             newQueue = playlist.items,
             playlistId = playlist.id,
-            startPositionMs = 0L
+            startPositionMs = 0L,
+            // موضع الصف المنقور: نسخة مكررة تُشغَّل من
+            // ظهورها لا من أول ظهور (جولة 15 بند 26).
+            startIndex = itemIndex
         )
     }
 

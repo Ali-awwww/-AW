@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.media.MediaPlayerViewModel
+import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.PlaybackManager
 import com.example.media.RepeatState
 import com.example.media.SleepTimerMode
@@ -456,7 +457,7 @@ fun FullScreenAudioPlayer(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = RoundedCornerShape(16.dp)
                             ) {
-                                listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { s ->
+                                PLAYBACK_SPEED_OPTIONS.forEach { s ->
                                     DropdownMenuItem(
                                         text = {
                                             Text(
