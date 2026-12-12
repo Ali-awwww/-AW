@@ -95,7 +95,9 @@ class LibraryMigrationAndScanRobolectricTest {
         assertEquals(12000L, playlists.first().checkpoint?.positionMs)
         val downloads = storage.loadDownloads()
         assertEquals(1, downloads.size)
-        assertEquals(DownloadStatus.PAUSED, downloads.first().status)
+        // الجولة 12 حزمة B: DOWNLOADING تبقى عند القراءة
+        // لإعادة ربط العامل الجاري بعد موت العملية.
+        assertEquals(DownloadStatus.DOWNLOADING, downloads.first().status)
 
         // العلم مرفوع، والنسخ الاحتياطية موجودة، والخام لم يُمسّ.
         assertTrue(prefs().getBoolean("room_migrated_v1", false))

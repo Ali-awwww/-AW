@@ -46,11 +46,21 @@ fun planDownloadChunks(
     return chunks
 }
 
-/** حالة أجزاء محفوظة: حجم كلي + بايتات مكتملة لكل جزء. */
-data class SegmentedState(val totalBytes: Long, val downloadedPerChunk: List<Long>) {
+/**
+ * حالة أجزاء محفوظة: حجم كلي + بايتات مكتملة لكل جزء +
+ * هوية الملف (ETag/Last-Modified، الجولة 12 حزمة B) —
+ * ملف آخر بالحجم نفسه لا يكمل على أجزاء غريبة. الصيغة
+ * v2 تحمل الهوية؛ v1 القديمة تُقرأ بهوية فارغة (لا دليل
+ * اختلاف، فيبقى الحجم الحكم كما كان لمرة واحدة).
+ */
+data class SegmentedState(
+    val totalBytes: Long,
+    val downloadedPerChunk: List<Long>,
+    val identity: String = ""
+) {
 
     fun encode(): String =
-        "v1|$totalBytes|${downloadedPerChunk.joinToString(",")}"
+        "v2|$totalBytes|$identity|${downloadedPerChunk.joinToString(",")}"
 
     val downloadedTotal: Long get() = downloadedPerChunk.sum()
 
@@ -58,12 +68,16 @@ data class SegmentedState(val totalBytes: Long, val downloadedPerChunk: List<Lon
         fun decode(text: String?): SegmentedState? {
             if (text.isNullOrBlank()) return null
             val parts = text.trim().split("|")
-            if (parts.size != 3 || parts[0] != "v1") return null
-            val total = parts[1].toLongOrNull() ?: return null
+            val (totalRaw, identity, perRaw) = when {
+                parts.size == 3 && parts[0] == "v1" -> Triple(parts[1], "", parts[2])
+                parts.size == 4 && parts[0] == "v2" -> Triple(parts[1], parts[2], parts[3])
+                else -> return null
+            }
+            val total = totalRaw.toLongOrNull() ?: return null
             if (total <= 0) return null
-            val per = parts[2].split(",").map { it.toLongOrNull() ?: return null }
+            val per = perRaw.split(",").map { it.toLongOrNull() ?: return null }
             if (per.isEmpty() || per.any { it < 0 }) return null
-            return SegmentedState(total, per)
+            return SegmentedState(total, per, identity)
         }
     }
 }
@@ -76,10 +90,13 @@ data class SegmentedState(val totalBytes: Long, val downloadedPerChunk: List<Lon
 fun resumableSegmentedState(
     saved: SegmentedState?,
     totalBytes: Long,
-    chunks: List<DownloadChunk>
+    chunks: List<DownloadChunk>,
+    currentIdentity: String = ""
 ): SegmentedState? {
     if (saved == null) return null
     if (saved.totalBytes != totalBytes) return null
+    // هوية مختلفة معروفة الطرفين = ملف آخر ولو تساوى الحجم.
+    if (!downloadIdentitiesMatch(saved.identity, currentIdentity)) return null
     if (saved.downloadedPerChunk.size != chunks.size) return null
     for ((chunk, done) in chunks.zip(saved.downloadedPerChunk)) {
         if (done > chunk.length) return null
@@ -87,24 +104,35 @@ fun resumableSegmentedState(
     return saved
 }
 
-/** حالة HLS محفوظة: عدد المقاطع الكلي والمكتمل وبايتات الجزئي. */
+/**
+ * حالة HLS محفوظة: عدد المقاطع الكلي والمكتمل وبايتات
+ * الجزئي + هوية القائمة (بصمة مسارات المقاطع، الجولة 12
+ * حزمة B) — قائمة مختلفة بالعدد والبايتات نفسيهما لا
+ * تُلصق مقاطعها. الصيغة hls2 تحمل الهوية؛ hls1 القديمة
+ * تُقرأ بهوية فارغة كما في حالة الأجزاء.
+ */
 data class HlsResumeState(
     val segmentCount: Int,
     val completedSegments: Int,
-    val partBytes: Long
+    val partBytes: Long,
+    val identity: String = ""
 ) {
-    fun encode(): String = "hls1|$segmentCount|$completedSegments|$partBytes"
+    fun encode(): String = "hls2|$segmentCount|$completedSegments|$partBytes|$identity"
 
     companion object {
         fun decode(text: String?): HlsResumeState? {
             if (text.isNullOrBlank()) return null
             val parts = text.trim().split("|")
-            if (parts.size != 4 || parts[0] != "hls1") return null
+            val identity = when {
+                parts.size == 4 && parts[0] == "hls1" -> ""
+                parts.size == 5 && parts[0] == "hls2" -> parts[4]
+                else -> return null
+            }
             val count = parts[1].toIntOrNull() ?: return null
             val done = parts[2].toIntOrNull() ?: return null
             val bytes = parts[3].toLongOrNull() ?: return null
             if (count <= 0 || done < 0 || done > count || bytes < 0) return null
-            return HlsResumeState(count, done, bytes)
+            return HlsResumeState(count, done, bytes, identity)
         }
     }
 }
@@ -119,11 +147,13 @@ data class HlsResumeState(
 fun hlsResumeFromSegment(
     saved: HlsResumeState?,
     currentSegmentCount: Int,
-    actualPartBytes: Long
+    actualPartBytes: Long,
+    currentIdentity: String = ""
 ): Int {
     if (saved == null) return 0
     if (saved.segmentCount != currentSegmentCount) return 0
     if (saved.partBytes != actualPartBytes) return 0
+    if (!downloadIdentitiesMatch(saved.identity, currentIdentity)) return 0
     if (saved.completedSegments <= 0) return 0
     return saved.completedSegments
 }
