@@ -338,6 +338,8 @@ fun detectExternalPlatform(url: String): String? {
         isHostOrSubdomain(host, "threads.net") || isHostOrSubdomain(host, "threads.com") -> "Threads"
         // الجولة 5: توسعة المنصات — Archive.org.
         isHostOrSubdomain(host, "archive.org") -> "Archive.org"
+        // الجولة 6: توسعة المنصات — Streamable.
+        isHostOrSubdomain(host, "streamable.com") -> "Streamable"
         else -> null
     }
 }
@@ -459,6 +461,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Snapchat" -> segments.isNotEmpty()
         "Threads" -> segments.size >= 3 && segments[1] == "post"
         "Archive.org" -> extractArchiveOrgIdentifier(url) != null
+        "Streamable" -> extractStreamableId(url) != null
         else -> false
     }
 }

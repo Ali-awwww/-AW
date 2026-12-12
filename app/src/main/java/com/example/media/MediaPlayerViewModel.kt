@@ -1193,9 +1193,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun loadPersistedLibrary() {
-        val savedDownloads = storage.loadDownloadedMedia()
-        val persistedVideos = storage.loadVideos()
-        val persistedAudios = storage.loadAudios()
+        // الجولة 6: لقطة إقلاع واحدة متوازية بدل ست قراءات
+        // runBlocking متتالية على الخيط الرئيسي.
+        val snapshot = storage.loadStartupSnapshot()
+        val savedDownloads = snapshot.downloaded
+        val persistedVideos = snapshot.videos
+        val persistedAudios = snapshot.audios
 
         val mergedVideos = (persistedVideos + savedDownloads.filter { it.mediaType == MediaType.VIDEO })
             .distinctBy { it.id }
@@ -1204,8 +1207,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         _allVideos.value = mergedVideos
         _allAudios.value = mergedAudios
-        _playbackHistory.value = storage.loadHistory()
-        _activeDownloads.value = storage.loadDownloads()
+        _playbackHistory.value = snapshot.history
+        _activeDownloads.value = snapshot.downloads
         // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
         // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
         // رابط أصله المحفوظ (اسم المستخدم فيه). بلا تغيير
@@ -1245,7 +1248,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _downloadCapTrimNote.value = capTrimNoteText(trimmedCount)
         }
 
-        val savedPlaylists = storage.loadPlaylists()
+        val savedPlaylists = snapshot.playlists
         val resolvedPlaylists = if (savedPlaylists.isNotEmpty()) {
             val hasFav = savedPlaylists.any { it.id == "fav_playlist" }
             val hasDl = savedPlaylists.any { it.id == "downloads_playlist" }
@@ -2785,9 +2788,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val (_, scanned) = scanTreeFolderItems(Uri.parse(treeStr), getApplication())
             if (scanned.isEmpty() && pl.items.isNotEmpty()) return@launch
             withContext(Dispatchers.Main) {
+                // الجولة 6: مزامنة بلا تغيير فعلي لا تكتب
+                // جدول القوائم كله runBlocking عند كل إقلاع.
+                var changed = false
                 _playlists.value = _playlists.value.map {
                     if (it.id == playlistId) {
-                        it.copy(
+                        val synced = it.copy(
                             // v1.0.18 (521): كما في إعادة الاستيراد —
                             // الأغلفة اليدوية تُحفَظ عبر المزامنة.
                             // v1.0.19 (528): ووقت الإضافة الأول كذلك.
@@ -2797,16 +2803,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             ),
                             description = "${scanned.size} ملفات وسائط متزامنة"
                         )
+                        if (synced != it) changed = true
+                        synced
                     } else it
                 }
-                persistPlaylists()
+                if (changed) persistPlaylists()
             }
             // v1.0.16: إعادة المزامنة تستبدل العناصر بمسح جديد
             // (فنانون بلا غلاف للفيديو) — توليد حماسي يعيد
             // المصغّرات، وإلا بقيت صفوف القائمة بأيقونة Videocam
             // بعد كل مزامنة رغم وجود ملفات المصغّرات.
-            scanned.filter { it.mediaType == MediaType.VIDEO }
-                .forEach { ensureVideoThumbnail(it) }
+            // الجولة 6: مصغّر موجود أصلاً لا يُعاد فحصه عند
+            // كل إقلاع — الناقص وحده يُولَّد.
+            scanned.filter {
+                it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
+            }.forEach { ensureVideoThumbnail(it) }
         }
     }
 

@@ -3,6 +3,8 @@ package com.example.media
 import android.content.Context
 import androidx.room.Room
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -328,6 +330,60 @@ class LibraryPersistence(
     }
 
     private fun ensureMigrated() = migrateFromJsonIfNeeded()
+
+    /** لقطة إقلاع واحدة: كل قوائم المكتبة بقراءة متوازية. */
+    data class StartupSnapshot(
+        val downloaded: List<MediaItemData>,
+        val videos: List<MediaItemData>,
+        val audios: List<MediaItemData>,
+        val history: List<PlaybackHistoryEntry>,
+        val downloads: List<DownloadItem>,
+        val playlists: List<Playlist>
+    )
+
+    /**
+     * الجولة 6 — إقلاع محجوب: كان ViewModel يقرأ ست قوائم
+     * بستة runBlocking متتالية على الخيط الرئيسي، فيدفع
+     * مجموع أزمنتها قبل أول إطار. الآن runBlocking واحد
+     * واستعلامات متوازية على IO — الزمن أطول استعلام لا
+     * مجموعها، والدلالة متزامنة كما كانت حرفياً.
+     */
+    fun loadStartupSnapshot(): StartupSnapshot =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            coroutineScope {
+                val downloaded = async {
+                    db.mediaItemDao().getByList(LIST_DOWNLOADED)
+                        .map { it.toMediaItem() }
+                }
+                val videos = async {
+                    db.mediaItemDao().getByList(LIST_VIDEOS)
+                        .map { it.toMediaItem() }
+                }
+                val audios = async {
+                    db.mediaItemDao().getByList(LIST_AUDIOS)
+                        .map { it.toMediaItem() }
+                }
+                val history = async {
+                    db.historyDao().getAll().map { it.toEntry() }
+                }
+                val downloads = async {
+                    db.downloadTaskDao().getAll()
+                        .map { it.toDownloadItem() }
+                }
+                val playlists = async {
+                    db.playlistDao().getAll().map { it.toPlaylist() }
+                }
+                StartupSnapshot(
+                    downloaded = downloaded.await(),
+                    videos = videos.await(),
+                    audios = audios.await(),
+                    history = history.await(),
+                    downloads = downloads.await(),
+                    playlists = playlists.await()
+                )
+            }
+        }
 
     fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
         ensureMigrated()

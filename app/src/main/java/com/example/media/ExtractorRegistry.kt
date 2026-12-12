@@ -30,7 +30,8 @@ enum class ExtractorSite {
     PINTEREST,
     SNAPCHAT,
     THREADS,
-    ARCHIVE_ORG
+    ARCHIVE_ORG,
+    STREAMABLE
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -49,6 +50,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Snapchat" -> ExtractorSite.SNAPCHAT
     "Threads" -> ExtractorSite.THREADS
     "Archive.org" -> ExtractorSite.ARCHIVE_ORG
+    "Streamable" -> ExtractorSite.STREAMABLE
     else -> null
 }
 

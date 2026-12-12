@@ -169,5 +169,6 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Snapchat" -> extractSnapchatVideo(url)
         "Threads" -> extractThreadsVideo(url)
         "Archive.org" -> extractArchiveOrgMedia(url)
+        "Streamable" -> extractStreamableVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }
