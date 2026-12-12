@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -925,7 +926,13 @@ fun DownloaderScreen(
                             // البند 130: الحذف لا ينفَّذ مباشرة — يفتح
                             // حوار تأكيد أولاً (التنزيل المكتمل يحذف
                             // ملفه ومدخله نهائياً).
-                            onDelete = { pendingDeleteDownload = download }
+                            onDelete = { pendingDeleteDownload = download },
+                            // الجولة 13 (حزمة B): إعادة فحص
+                            // الرابط الأصلي واختيار صيغة —
+                            // نسخة إضافية، الأصلية كما هي.
+                            onRedownload = {
+                                viewModel.beginRedownload(download)
+                            }
                         )
                     }
                 }
@@ -1018,6 +1025,9 @@ fun DownloadCard(
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    // الجولة 13 (حزمة B): إعادة التحميل بصيغة أخرى —
+    // للمكتمل فقط، يفتح حوار الصيغ بعد فحص الرابط الأصلي.
+    onRedownload: () -> Unit = {},
     // v1.0.21 (الشريحة 4): عنصر QUEUED بلا شبكة يعرض ملاحظة
     // الانتظار تحت اسم الملف. تُمرَّر مشتقةً من المتصل (حالة
     // الاتصال الحية)، لا محفوظة في العنصر نفسه.
@@ -1128,6 +1138,17 @@ fun DownloadCard(
 
                 // v1.0.14 (206 — بقية): مشاركة التنزيل المكتمل
                 // فقط — بلا ملف محفوظ لا شيء يُشارَك.
+                if (download.status == DownloadStatus.COMPLETED) {
+                    IconButton(
+                        onClick = onRedownload,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("redownload_${download.id}")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "إعادة التحميل بصيغة أخرى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
+                }
+
                 if (download.status == DownloadStatus.COMPLETED && !download.savedUri.isNullOrBlank()) {
                     IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
                         Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
@@ -1345,7 +1366,7 @@ internal fun downloadCardStatusText(
     DownloadStatus.FAILED -> download.errorMessage ?: "فشل التحميل"
 }
 
-private fun formatSize(bytes: Long): String {
+internal fun formatSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
     if (bytes < 1024L) return "$bytes B"
     val kb = bytes / 1024.0

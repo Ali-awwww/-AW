@@ -93,6 +93,7 @@ import com.example.media.PlaybackService
 import com.example.media.shouldRequestNotificationPermission
 import com.example.ui.components.BackgroundShieldDialog
 import com.example.ui.components.GeometricBackground
+import com.example.ui.components.RedownloadFormatHost
 import com.example.ui.components.UpdateCheckHost
 import com.example.ui.screens.BottomMiniPlayer
 import com.example.ui.screens.DownloaderScreen
@@ -945,6 +946,10 @@ fun MainAppContent(
                             }
 
                             UpdateCheckHost()
+                            // الجولة 13 (حزمة B): حوار إعادة
+                            // التحميل بصيغة أخرى في الجذر —
+                            // يظهر من أي شاشة بدأ منها الطلب.
+                            RedownloadFormatHost(viewModel)
                             if (useNavigationRail && currentItem != null) {
                                 Box(
                                     modifier = Modifier

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -91,6 +92,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.groupAlbums
+import com.example.media.isDownloadedLibraryItem
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
@@ -684,6 +686,9 @@ fun MusicScreen(
                                 },
                                 onAddToPlaylist = { playlistTargetAudio = audio },
                                 onShare = { shareMediaItem(context, audio) },
+                                onRedownload = {
+                                    viewModel.beginRedownload(audio)
+                                },
                                 // v1.0.18 (521): غلاف يدوي.
                                 onPickManualArtwork = {
                                     manualCoverTargetAudio = audio
@@ -869,6 +874,9 @@ fun AudioTrackRowItem(
     onExcludeFolder: () -> Unit,
     // فرز الأشخاص: نقل المقطع إلى شخص آخر (شاشة الأشخاص فقط).
     onMoveToPerson: (() -> Unit)? = null,
+    // الجولة 13 (حزمة B): إعادة التحميل بصيغة أخرى
+    // (يظهر للمحمَّل فقط؛ null في سياقات بلا ViewModel).
+    onRedownload: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1084,6 +1092,22 @@ fun AudioTrackRowItem(
                                 menuExpanded = false
                                 onMoveToPerson()
                             }
+                        )
+                    }
+                    if (onRedownload != null && isDownloadedLibraryItem(audio)) {
+                        DropdownMenuItem(
+                            // الجولة 13 (حزمة B): إعادة
+                            // التحميل بصيغة أخرى — نسخة
+                            // إضافية، الحالية كما هي.
+                            text = { Text("إعادة التحميل بصيغة أخرى", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onRedownload()
+                            },
+                            modifier = Modifier.testTag("audio_redownload_${audio.id}")
                         )
                     }
                     DropdownMenuItem(

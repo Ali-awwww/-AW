@@ -493,7 +493,15 @@ internal fun downloadItemToMediaItem(
         mediaType = download.mediaType,
         category = "التحميلات",
         isLocal = true,
-        sourceChannel = download.sourceChannel
+        sourceChannel = download.sourceChannel,
+        // الجولة 13 (حزمة B): الرابط الأصلي القابل لإعادة
+        // الفحص يعبر إلى عنصر المكتبة («إعادة التحميل
+        // بصيغة أخرى») فيبقى بعد خروج صف التنزيل من
+        // قائمة الـ 50.
+        sourceUrl = redownloadableSourceUrl(
+            download.originUrl,
+            download.url
+        ).orEmpty()
     )
 }
 
@@ -676,6 +684,24 @@ data class PendingMeteredDownload(
     // عند الاكتمال — يُمرَّر عند التأكيد فلا يبقى فيديو
     // كاملاً في مكتبة الصوت.
     val needsAudioSplit: Boolean = false
+)
+
+/**
+ * الجولة 13 (حزمة B) — طلب «إعادة التحميل بصيغة أخرى»
+ * الجاري: عنوان العنصر المحمَّل ورابطه الأصلي القابل
+ * لإعادة الفحص. [failureNote] غير فارغة = لا رابط أصلي
+ * محفوظ أصلاً فيعرض الحوار الرسالة الصادقة فوراً بلا
+ * فحص. وإلا يمرّ الفحص بآلية فحص الروابط القائمة
+ * (`setDownloadUrl` → `linkInspection`) ويعرض الحوار
+ * خيارات [redownloadFormatOptions] منه — فلا مسار فحص
+ * ثانٍ. الاختيار يبدأ تنزيلاً جديداً بمعرّف جديد
+ * (`requestDownload`) فتبقى النسخة الأصلية كما هي.
+ */
+data class RedownloadRequest(
+    val title: String,
+    val sourceUrl: String,
+    val sourceChannel: String = "",
+    val failureNote: String? = null
 )
 
 /**
@@ -1005,6 +1031,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _linkInspection = MutableStateFlow<LinkInspectionResult?>(null)
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
 
+    // الجولة 13 (حزمة B): طلب إعادة التحميل بصيغة أخرى
+    // الجاري (حوار اختيار الصيغة يقرأه مع linkInspection).
+    private val _redownloadRequest =
+        MutableStateFlow<RedownloadRequest?>(null)
+    val redownloadRequest: StateFlow<RedownloadRequest?> =
+        _redownloadRequest.asStateFlow()
+
     /**
      * v1.0.21 (الشريحة 5.3) — ملاحظة قصّ سقف الـ 50: نصها من
      * [capTrimNoteText] بعدد الأقدم المحذوفة؛ تظهر تحت رأس
@@ -1243,6 +1276,128 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * الجولة 13 (حزمة B) — بدء «إعادة التحميل بصيغة
+     * أخرى» لعنصر محمَّل مكتمل من بطاقته في قائمة
+     * التنزيلات: يُعاد فحص رابطه الأصلي (صفحة المنصة،
+     * وإلا رابط الملف المباشر) بآلية الفحص القائمة،
+     * ويعرض حوار الصيغة الخيارات منه. بلا رابط قابل
+     * للفحص → رسالة صادقة فوراً. الأصلية لا تُمسّ هنا
+     * ولا عند الاختيار (تنزيل جديد بمعرّف جديد).
+     */
+    fun beginRedownload(download: DownloadItem) {
+        beginRedownload(
+            title = download.fileName,
+            sourceUrl = redownloadableSourceUrl(
+                download.originUrl,
+                download.url
+            ),
+            sourceChannel = download.sourceChannel
+        )
+    }
+
+    /**
+     * الجولة 13 (حزمة B) — البدء نفسه من قائمة عنصر
+     * محمَّل في المكتبة (فيديو/صوت): الرابط الأصلي
+     * المحفوظ مع العنصر، وإلا صف تنزيله إن بقي في
+     * القائمة (عناصر ما قبل حفظ الرابط مع العنصر).
+     */
+    fun beginRedownload(item: MediaItemData) {
+        val download = _activeDownloads.value.firstOrNull {
+            "dl_${it.id}" == item.id
+        }
+        beginRedownload(
+            title = item.title,
+            sourceUrl = item.sourceUrl.takeIf { it.isNotBlank() }
+                ?: download?.let {
+                    redownloadableSourceUrl(it.originUrl, it.url)
+                },
+            sourceChannel = item.sourceChannel.ifBlank {
+                download?.sourceChannel.orEmpty()
+            }
+        )
+    }
+
+    private fun beginRedownload(
+        title: String,
+        sourceUrl: String?,
+        sourceChannel: String
+    ) {
+        if (sourceUrl.isNullOrBlank()) {
+            _redownloadRequest.value = RedownloadRequest(
+                title = title,
+                sourceUrl = "",
+                sourceChannel = sourceChannel,
+                failureNote = REDOWNLOAD_NO_SOURCE_NOTE
+            )
+            return
+        }
+        _redownloadRequest.value = RedownloadRequest(
+            title = title,
+            sourceUrl = sourceUrl,
+            sourceChannel = sourceChannel
+        )
+        // فحص جديد نظيف: نتيجة فحص سابق لا تظهر في الحوار
+        // لحظةً قبل وصول نتيجة هذا الرابط. setDownloadUrl
+        // نفسها تملأ خانة الرابط في مركز التحميل بالرابط
+        // الأصلي — ظاهر للمستخدم بصدق لا مخفي.
+        _linkInspection.value = null
+        _isInspectingLink.value = true
+        setDownloadUrl(sourceUrl)
+    }
+
+    /** إعادة فحص الرابط الأصلي بعد فشل فحصه (زر الحوار). */
+    fun retryRedownloadInspection() {
+        val request = _redownloadRequest.value ?: return
+        if (request.sourceUrl.isBlank()) return
+        _linkInspection.value = null
+        _isInspectingLink.value = true
+        setDownloadUrl(request.sourceUrl)
+    }
+
+    /** إغلاق حوار إعادة التحميل بلا بدء شيء — الأصلية كما هي. */
+    fun dismissRedownload() {
+        _redownloadRequest.value = null
+    }
+
+    /**
+     * الجولة 13 (حزمة B) — اختيار صيغة: يبدأ تنزيلاً
+     * جديداً مستقلاً (معرّف جديد واسم ملف مميَّز بالصيغة)
+     * بجانب الأصلية دون استبدالها، ثم ينتقل لمركز
+     * التحميل ليرى المستخدم النسخة الجديدة تبدأ (وحوار
+     * الاتصال المقيد إن لزم). أصل المنصة والقناة والغلاف
+     * من فحص الرابط الأصلي نفسه.
+     */
+    fun confirmRedownload(
+        context: Context,
+        option: RedownloadFormatOption
+    ) {
+        val request = _redownloadRequest.value ?: return
+        val inspection = _linkInspection.value
+        _redownloadRequest.value = null
+        requestDownload(
+            context = context,
+            url = option.url,
+            mediaType = option.mediaType,
+            customFileName = redownloadFileName(request.title, option),
+            knownTotalBytes = option.sizeBytes,
+            originUrl = inspection?.originUrl?.takeIf {
+                it.isNotBlank()
+            } ?: request.sourceUrl.takeIf {
+                detectExternalPlatform(it) != null
+            }.orEmpty(),
+            audioUrl = option.audioUrl,
+            needsAudioMux = option.needsAudioMux,
+            expiresAtMs = option.expiresAtMs,
+            sourceChannel = inspection?.sourceChannel
+                ?.takeIf { it.isNotBlank() }
+                ?: request.sourceChannel,
+            thumbnailUrl = inspection?.thumbnailUrl.orEmpty(),
+            needsAudioSplit = option.needsAudioSplit
+        )
+        setTab(AppTab.DOWNLOADER)
+    }
+
+    /**
      * v1.0.12 (180) — تشغيل ملف منزَّل من رابطه المحفوظ، كما
      * يمرّره إشعار اكتمال التحميل. يبحث أولاً في التنزيلات
      * النشطة (ومنها المحفوظة بعد إعادة التشغيل)، ثم في
@@ -1339,23 +1494,47 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _activeDownloads.value = snapshot.downloads
         // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
         // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
-        // رابط أصله المحفوظ (اسم المستخدم فيه). بلا تغيير
-        // لا حفظ إضافي.
+        // رابط أصله المحفوظ (اسم المستخدم فيه). الجولة 13
+        // (حزمة B): والتعبئة نفسها للرابط الأصلي القابل
+        // لإعادة الفحص لعناصر نُزّلت قبل حفظه مع العنصر —
+        // من صف تنزيلها إن بقي في القائمة. بلا تغيير لا
+        // حفظ إضافي. القوائم الثلاث (فيديو/صوت/downloaded)
+        // تُعبَّأ كلٌّ في صفّها — المفتاح المركّب (list,id)
+        // يجعل لكل قائمة صفّها المستقل فلا سرقة بينها.
         val channelByDownloadId = _activeDownloads.value.mapNotNull { download ->
             val channel = download.sourceChannel.ifBlank {
                 tikTokChannelFromUrl(download.originUrl).orEmpty()
             }
             if (channel.isBlank()) null else "dl_${download.id}" to channel
         }.toMap()
-        if (channelByDownloadId.isNotEmpty()) {
+        val sourceByDownloadId = _activeDownloads.value.mapNotNull { download ->
+            val source = redownloadableSourceUrl(
+                download.originUrl,
+                download.url
+            )
+            if (source.isNullOrBlank()) {
+                null
+            } else {
+                "dl_${download.id}" to source
+            }
+        }.toMap()
+        if (channelByDownloadId.isNotEmpty() ||
+            sourceByDownloadId.isNotEmpty()
+        ) {
             fun backfill(items: List<MediaItemData>): List<MediaItemData> =
                 items.map { item ->
+                    var updated = item
                     val channel = channelByDownloadId[item.id]
-                    if (channel != null && item.sourceChannel.isBlank()) {
-                        item.copy(sourceChannel = channel)
-                    } else {
-                        item
+                    if (channel != null &&
+                        updated.sourceChannel.isBlank()
+                    ) {
+                        updated = updated.copy(sourceChannel = channel)
                     }
+                    val source = sourceByDownloadId[item.id]
+                    if (source != null && updated.sourceUrl.isBlank()) {
+                        updated = updated.copy(sourceUrl = source)
+                    }
+                    updated
                 }
             val videos = backfill(_allVideos.value)
             if (videos != _allVideos.value) {
@@ -1366,6 +1545,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (audios != _allAudios.value) {
                 _allAudios.value = audios
                 persistAudios()
+            }
+            val downloaded = backfill(savedDownloads)
+            if (downloaded != savedDownloads) {
+                storage.saveDownloadedMedia(downloaded)
             }
         }
         // v1.0.21 (الشريحة 5.3): استعادة ملاحظة السقف — فقط
@@ -6036,7 +6219,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             isLocal = true,
             // مجلد الشخص: قناة المصدر من عنصر التنزيل نفسه.
             sourceChannel = _activeDownloads.value
-                .firstOrNull { it.id == downloadId }?.sourceChannel.orEmpty()
+                .firstOrNull { it.id == downloadId }?.sourceChannel.orEmpty(),
+            // الجولة 13 (حزمة B): الرابط الأصلي القابل
+            // لإعادة الفحص من عنصر التنزيل نفسه — أساس
+            // «إعادة التحميل بصيغة أخرى» من قائمة العنصر
+            // في المكتبة بعد خروج صف التنزيل من القائمة.
+            sourceUrl = _activeDownloads.value
+                .firstOrNull { it.id == downloadId }
+                ?.let {
+                    redownloadableSourceUrl(it.originUrl, it.url)
+                }.orEmpty()
         )
 
         if (mediaType == MediaType.VIDEO) {

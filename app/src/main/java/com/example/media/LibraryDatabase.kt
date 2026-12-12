@@ -90,7 +90,15 @@ data class MediaItemEntity(
     @ColumnInfo(defaultValue = "''")
     val sourceChannel: String,
     @ColumnInfo(defaultValue = "''")
-    val folderPath: String
+    val folderPath: String,
+    /**
+     * الجولة 13 (حزمة B) — الرابط الأصلي القابل لإعادة
+     * الفحص («إعادة التحميل بصيغة أخرى»)؛ "" إن لم يُعرَف.
+     * آخر عمود قصداً (ترتيب الإعلان = ما يضيفه ALTER TABLE
+     * في آخر الجدول عند الترحيل v7→v8).
+     */
+    @ColumnInfo(defaultValue = "''")
+    val sourceUrl: String
 )
 
 @Entity(tableName = "playlists")
@@ -454,18 +462,19 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
 }
 
 /**
- * الجولة 13 (حزمة A) — ترحيل v7→v8: جدول `voiceprints`
- * جديد فقط (بصمات صوت المتحدث لمجلد الشخص)؛ الجداول
- * الأربعة القائمة بلا مساس فمكتبة المستخدم تنتقل كما
- * هي. لا `fallbackToDestructiveMigration` أبداً (سياسة
- * الترحيل أعلاه). ملف المخطط `8.json` يولّده البناء
- * (KSP) ويُثبَّت في المستودع مع هذا التغيير.
+ * الجولة 13 — ترحيل v7→v8 موحّد (حزمتا A وB): جدول
+ * `voiceprints` جديد (بصمات صوت المتحدث لمجلد الشخص)
+ * وعمود `sourceUrl` في `media_items` (الرابط الأصلي
+ * لـ«إعادة التحميل بصيغة أخرى»)؛ بقية الجداول بلا مساس
+ * والمفتاح المركّب (`list`, `id`) كما هو. لا
+ * `fallbackToDestructiveMigration` أبداً.
  */
 val MIGRATION_7_8: Migration = object : Migration(7, 8) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS `voiceprints` (`trackKey` TEXT NOT NULL, `fileFingerprint` TEXT NOT NULL, `modelVersion` TEXT NOT NULL, `embedding` BLOB, `quality` REAL NOT NULL, `failureReason` TEXT, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`trackKey`))"
         )
+        db.execSQL("ALTER TABLE media_items ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
     }
 }
 
