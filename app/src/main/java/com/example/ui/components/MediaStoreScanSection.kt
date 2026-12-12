@@ -189,13 +189,32 @@ fun MediaStoreScanSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (state.addedAudios + state.addedVideos > 0) {
-                                "أُضيف ${state.addedAudios + state.addedVideos} جديداً " +
-                                    "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
-                                    "من أصل ${state.rawScannedTotal} ملفاً ممسوحاً"
-                            } else {
-                                "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
-                                    "(${state.rawScannedTotal} ملفاً ممسوحاً)"
+                            text = buildString {
+                                if (state.addedAudios + state.addedVideos > 0) {
+                                    append(
+                                        "أُضيف ${state.addedAudios + state.addedVideos} جديداً " +
+                                            "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
+                                            "من أصل ${state.rawScannedTotal} ملفاً ممسوحاً"
+                                    )
+                                } else {
+                                    append(
+                                        "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
+                                            "(${state.rawScannedTotal} ملفاً ممسوحاً)"
+                                    )
+                                }
+                                if (state.removedMissing > 0) {
+                                    append(
+                                        " — وحُذف ${state.removedMissing} " +
+                                            "لم يعد ملفه على الجهاز"
+                                    )
+                                }
+                                if (state.scanTruncated) {
+                                    append(
+                                        " — تنبيه: مكتبتك أكبر من حدّ " +
+                                            "المسح (10,000 لكل نوع) فبقية " +
+                                            "الملفات لم تدخل"
+                                    )
+                                }
                             },
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodySmall,
@@ -205,7 +224,7 @@ fun MediaStoreScanSection(
                         )
                         IconButton(
                             onClick = { viewModel.clearMediaStoreScanResult() },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,

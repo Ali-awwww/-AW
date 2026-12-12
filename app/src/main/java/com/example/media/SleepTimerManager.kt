@@ -86,6 +86,15 @@ object SleepTimerManager {
     private var timerJob: Job? = null
 
     /**
+     * الجولة 14: مقطع تسليح «نهاية المقطع» — المؤقّت
+     * مربوط بهذا المقطع بعينه، فتغيير المقطع يدوياً
+     * يلغيه بدل أن يفاجئ المستخدم عند نهاية مقطع لاحق.
+     */
+    @Volatile
+    var endOfTrackArmedTrackId: String? = null
+        private set
+
+    /**
      * تربط المؤقّت بخدمة التشغيل. تستدعيها PlaybackService في onCreate،
      * وتفكّ الربط في onDestroy عبر detach(). الردّان اختياريان: إن لم
      * يُمرَّرا بقي الردّان الافتراضيان (PlaybackManager مباشرةً).
@@ -120,6 +129,7 @@ object SleepTimerManager {
         onFadeVolume = { PlaybackManager.setVolume(it) }
         getCurrentVolume = { PlaybackManager.getVolume() }
         volumeBeforeFade = null
+        endOfTrackArmedTrackId = null
         timerJob?.cancel()
         timerJob = null
         _mode.value = SleepTimerMode.OFF
@@ -164,19 +174,42 @@ object SleepTimerManager {
      * يُسلَّح» في ViewModel/الحوار (تدقيق P1) حتى لا يبقى
      * مسلحاً لمقطع لاحق.
      */
-    fun setEndOfTrack() {
+    /**
+     * يسلّح «نهاية المقطع» لمقطع جارٍ بعينه. بلا مقطع
+     * (null/فارغ) يرفض ويعيد false — لا تسليح معلّق
+     * لمقطع مستقبلي (تدقيق P1، كان الحارس في الحوار
+     * فقط فأي مسار آخر يسلّح بلا مقطع).
+     */
+    fun setEndOfTrack(trackId: String?): Boolean {
+        if (trackId.isNullOrBlank()) return false
         cancel()
+        endOfTrackArmedTrackId = trackId
         _mode.value = SleepTimerMode.END_OF_TRACK
         _remainingSeconds.value = 0
         // الجولة 5: بلا هذا لا يصل STATE_ENDED مع التكرار
         // ولا وسط الطابور فيستمر الصوت طوال الليل.
         PlaybackManager.setPauseAtEndOfTrack(true)
+        return true
+    }
+
+    /**
+     * تغيّر المقطع الجاري يدوياً إلى غير المسلَّح له:
+     * يُلغى المؤقّت. يعيد true إن أُلغي فعلاً.
+     */
+    fun onManualTrackChanged(newTrackId: String?): Boolean {
+        if (_mode.value != SleepTimerMode.END_OF_TRACK) return false
+        if (newTrackId != null && newTrackId == endOfTrackArmedTrackId) {
+            return false
+        }
+        cancel()
+        return true
     }
 
     /** يلغي أي مؤقّت ويعيد الصوت المحفوظ قبل التلاشي ويصفّر الحالة. */
     fun cancel() {
         timerJob?.cancel()
         timerJob = null
+        endOfTrackArmedTrackId = null
         PlaybackManager.setPauseAtEndOfTrack(false)
         // البند 155: يُعاد المستوى المحفوظ فقط؛ إن لم يبدأ أي تلاشي
         // لم يُمسّ الصوت أصلاً فلا قفزة إلى 1.0f عند الإلغاء.

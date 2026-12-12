@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -265,7 +267,20 @@ fun QueueSheetDialog(
                     )
                 }
             } else {
+                // الجولة 14: الفتح على المقطع الجاري لا
+                // أول الطابور — في طابور مكتبة كاملة قد
+                // يكون الجاري على بعد آلاف الصفوف.
+                val queueListState = rememberLazyListState(
+                    initialFirstVisibleItemIndex =
+                        currentIndex.coerceIn(0, queue.lastIndex)
+                )
+                LaunchedEffect(Unit) {
+                    if (currentIndex in queue.indices) {
+                        queueListState.scrollToItem(currentIndex)
+                    }
+                }
                 LazyColumn(
+                    state = queueListState,
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -336,7 +351,7 @@ fun QueueSheetDialog(
                                 if (index > 0) {
                                     IconButton(
                                         onClick = { PlaybackManager.moveQueueItem(index, index - 1) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(Icons.Default.ArrowUpward, contentDescription = "نقل لأعلى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
@@ -344,7 +359,7 @@ fun QueueSheetDialog(
                                 if (index < queue.lastIndex) {
                                     IconButton(
                                         onClick = { PlaybackManager.moveQueueItem(index, index + 1) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(Icons.Default.ArrowDownward, contentDescription = "نقل لأسفل", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
@@ -352,7 +367,7 @@ fun QueueSheetDialog(
                                 if (queue.size > 1 && !isCurrent) {
                                     IconButton(
                                         onClick = { PlaybackManager.removeFromQueue(index) },
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "إزالة من الطابور", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                                     }

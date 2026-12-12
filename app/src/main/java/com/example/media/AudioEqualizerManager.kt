@@ -71,7 +71,53 @@ class AudioEqualizerManager(private val context: Context) {
             androidLoudnessEnhancer = null
         }
 
+        adoptHardwareBands()
         applyCurrentStateToHardware()
+    }
+
+    /**
+     * الجولة 14: لا افتراض خمسة نطاقات ±10dB — يُقرأ
+     * عدد نطاقات الجهاز ومداه وتردد كل نطاق من العتاد،
+     * وتُبنى حالة النطاقات عليه مع حفظ مستويات المستخدم
+     * المحفوظة بمواضعها. جهاز بنطاقات أقل لا يرمي بعد
+     * اليوم فيُلغي الباس والمضخم معه.
+     */
+    private fun adoptHardwareBands() {
+        val eq = androidEqualizer ?: return
+        try {
+            val bandCount = eq.numberOfBands.toInt()
+            if (bandCount <= 0) return
+            val range = eq.bandLevelRange
+            val minDb = (range[0].toInt() / 100).coerceAtMost(0)
+            val maxDb = (range[1].toInt() / 100).coerceAtLeast(0)
+            val current = _equalizerState.value
+            val bands = (0 until bandCount).map { index ->
+                val freqHz = try {
+                    eq.getCenterFreq(index.toShort()) / 1000
+                } catch (_: Exception) {
+                    DefaultEqualizerData.defaultFrequencies
+                        .getOrElse(index) { 1000 }
+                }
+                val saved = prefs.getInt("eq_band_$index", Int.MIN_VALUE)
+                val level = if (saved != Int.MIN_VALUE) {
+                    saved
+                } else {
+                    current.bands.getOrNull(index)?.levelDb ?: 0
+                }
+                EqualizerBand(
+                    index = index,
+                    centerFreqHz = freqHz.coerceAtLeast(1),
+                    levelDb = level.coerceIn(minDb, maxDb)
+                )
+            }
+            _equalizerState.value = current.copy(
+                bands = bands,
+                minBandDb = minDb,
+                maxBandDb = maxDb
+            )
+        } catch (_: Exception) {
+            // عتاد لا يجيب: تبقى النطاقات الافتراضية.
+        }
     }
 
     private fun applyCurrentStateToHardware() {
@@ -82,16 +128,34 @@ class AudioEqualizerManager(private val context: Context) {
             androidLoudnessEnhancer?.enabled = state.isEnabled && state.preampGainPercent > 0
 
             if (state.isEnabled) {
+                // كل نطاق وحده: فشل نطاق لا يلغي الباقي
+                // ولا الباس ولا المضخم (كان استثناء واحد
+                // حول الكل).
                 state.bands.forEach { band ->
-                    val millibels = (band.levelDb * 100).coerceIn(-1000, 1000).toShort()
-                    androidEqualizer?.setBandLevel(band.index.toShort(), millibels)
+                    try {
+                        val millibels = (band.levelDb * 100)
+                            .coerceIn(
+                                state.minBandDb * 100,
+                                state.maxBandDb * 100
+                            ).toShort()
+                        androidEqualizer?.setBandLevel(
+                            band.index.toShort(), millibels
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
-
-                val bassStrength = (state.bassBoostStrength * 10).coerceIn(0, 1000).toShort()
-                androidBassBoost?.setStrength(bassStrength)
-
-                val targetGainMb = (state.preampGainPercent * 15).coerceIn(0, 1500)
-                androidLoudnessEnhancer?.setTargetGain(targetGainMb)
+                try {
+                    val bassStrength =
+                        (state.bassBoostStrength * 10).coerceIn(0, 1000).toShort()
+                    androidBassBoost?.setStrength(bassStrength)
+                } catch (_: Exception) {
+                }
+                try {
+                    val targetGainMb =
+                        (state.preampGainPercent * 15).coerceIn(0, 1500)
+                    androidLoudnessEnhancer?.setTargetGain(targetGainMb)
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {
             // Safe fallback for devices/emulators with partial audiofx support
@@ -119,8 +183,14 @@ class AudioEqualizerManager(private val context: Context) {
         // يصفّر النطاقات ويمسح الضبط (تدقيق P1).
         if (presetId == "custom") return
         val preset = DefaultEqualizerData.presets.find { it.id == presetId } ?: return
-        val newBands = _equalizerState.value.bands.mapIndexed { index, band ->
-            val level = preset.bandLevelsDb.getOrElse(index) { 0 }
+        val state = _equalizerState.value
+        val levels = mapPresetLevelsToBands(
+            preset.bandLevelsDb,
+            state.bands.map { it.centerFreqHz },
+            state.minBandDb, state.maxBandDb
+        )
+        val newBands = state.bands.mapIndexed { index, band ->
+            val level = levels.getOrElse(index) { 0 }
             prefs.edit().putInt("eq_band_$index", level).apply()
             band.copy(levelDb = level)
         }
@@ -134,7 +204,8 @@ class AudioEqualizerManager(private val context: Context) {
     }
 
     fun setBandLevel(bandIndex: Int, levelDb: Int) {
-        val clampedLevel = levelDb.coerceIn(-10, 10)
+        val state = _equalizerState.value
+        val clampedLevel = levelDb.coerceIn(state.minBandDb, state.maxBandDb)
         val newBands = _equalizerState.value.bands.map { band ->
             if (band.index == bandIndex) {
                 prefs.edit().putInt("eq_band_$bandIndex", clampedLevel).apply()

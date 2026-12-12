@@ -638,7 +638,13 @@ fun groupPersonFolders(
             intoName = intoName,
             reason = reason
         )
-        if (suggestionKeys.add(suggestion.intoName to suggestion.fromTrackKeys)) {
+        val rejected = personSuggestionKey(
+            suggestion.fromName, suggestion.fromTrackKeys,
+            suggestion.intoName
+        ) in overrides.rejectedSuggestions
+        if (!rejected &&
+            suggestionKeys.add(suggestion.intoName to suggestion.fromTrackKeys)
+        ) {
             suggestions.add(suggestion)
         }
     }

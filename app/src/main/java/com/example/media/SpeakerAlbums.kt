@@ -99,7 +99,15 @@ data class SpeakerAlbumDef(
      * [MAX_ALBUM_EXEMPLARS]): أساس ملف الألبوم قبل أي
      * تأكيد، وتُحذف منها مقاطع أخرجها المستخدم.
      */
-    val seedTrackKeys: List<String> = emptyList()
+    val seedTrackKeys: List<String> = emptyList(),
+    /**
+     * الجولة 14 (ملاحظة علي): نوع الألبوم — ألبومات
+     * الصوت منفصلة عن ألبومات الفيديو ولا يختلطان في
+     * ألبوم واحد أبداً. null = ألبوم قديم قبل الفصل:
+     * يُستنتج نوعه من أغلبية بذوره/مؤكداته عند الإسناد
+     * ويُطرد منه النوع الآخر.
+     */
+    val mediaType: MediaType? = null
 ) {
     val displayName: String
         get() = name.ifBlank { suggestedName }
@@ -236,7 +244,8 @@ fun calibrationPairScores(
     voiceprints: List<TrackVoiceprint>,
     nameKeyOf: (String) -> String,
     channelKeyOf: (String) -> String,
-    maxPairsPerSide: Int = 400
+    maxPairsPerSide: Int = 400,
+    typeOfKey: (String) -> MediaType? = { null }
 ): Pair<List<Float>, List<Float>> {
     val usable = voiceprints.filter { it.embedding != null }
     val same = mutableListOf<Float>()
@@ -255,6 +264,11 @@ fun calibrationPairScores(
             pairIndex++
             if (pairIndex % stride != 0L) continue
             val b = usable[j]
+            // أزواج عبر النوعين لا تعايِر: ألبومات
+            // الصوت والفيديو منفصلة (الجولة 14).
+            val typeA = typeOfKey(a.trackKey)
+            val typeB = typeOfKey(b.trackKey)
+            if (typeA != null && typeB != null && typeA != typeB) continue
             val nameB = nameKeyOf(b.trackKey)
             val channelB = channelKeyOf(b.trackKey)
             val isSame = nameA.isNotBlank() && nameA == nameB &&
@@ -397,18 +411,53 @@ fun proposeSpeakerAlbums(
     clusters: List<List<String>>,
     dominantNameOf: (List<String>) -> String,
     maxAlbums: Int = MAX_AUTO_ALBUMS,
-    minClusterSize: Int = MIN_ALBUM_CLUSTER_SIZE
+    minClusterSize: Int = MIN_ALBUM_CLUSTER_SIZE,
+    mediaType: MediaType? = null,
+    idPrefix: String = "album"
 ): List<SpeakerAlbumDef> =
     clusters
         .filter { it.size >= minClusterSize }
         .take(maxAlbums)
         .mapIndexed { index, members ->
             SpeakerAlbumDef(
-                id = "album_${index + 1}",
+                id = "${idPrefix}_${index + 1}",
                 suggestedName = dominantNameOf(members),
-                seedTrackKeys = members.take(MAX_ALBUM_EXEMPLARS)
+                seedTrackKeys = members.take(MAX_ALBUM_EXEMPLARS),
+                mediaType = mediaType
             )
         }
+
+/**
+ * الجولة 14 — اقتراح ألبومات منفصلة لكل نوع: تجميع
+ * بصمات الصوت وحده وتجميع بصمات الفيديو وحده، فلا
+ * عنقود يخلط النوعين ولا ألبوم يجمعهما. [typeOfKey]
+ * نوع المقطع بمفتاحه (null = غير معروف فيُستبعَد من
+ * التجميع). سقف العشرة لكل نوع على حدة.
+ */
+fun proposeSpeakerAlbumsByType(
+    voiceprints: List<TrackVoiceprint>,
+    typeOfKey: (String) -> MediaType?,
+    dominantNameOf: (List<String>) -> String,
+    maxAlbumsPerType: Int = MAX_AUTO_ALBUMS
+): List<SpeakerAlbumDef> =
+    listOf(MediaType.AUDIO, MediaType.VIDEO).flatMap { type ->
+        val ofType = voiceprints.filter { typeOfKey(it.trackKey) == type }
+        if (ofType.size < MIN_ALBUM_CLUSTER_SIZE) {
+            emptyList()
+        } else {
+            proposeSpeakerAlbums(
+                clusters = clusterVoiceprints(ofType),
+                dominantNameOf = dominantNameOf,
+                maxAlbums = maxAlbumsPerType,
+                mediaType = type,
+                idPrefix = if (type == MediaType.AUDIO) {
+                    "album_audio"
+                } else {
+                    "album_video"
+                }
+            )
+        }
+    }
 
 // ---------------------------------------------------------------------
 // الإسناد بثلاث مناطق
@@ -459,7 +508,9 @@ data class AlbumTrackAssignment(
 /** ألبوم معروض بمقاطعه المسندة وعدد المؤكد منها. */
 data class SpeakerAlbumView(
     val def: SpeakerAlbumDef,
-    val assignments: List<AlbumTrackAssignment>
+    val assignments: List<AlbumTrackAssignment>,
+    /** نوع الألبوم الفعلي (مصرَّح أو مستنتج للألبوم القديم). */
+    val mediaType: MediaType = MediaType.AUDIO
 ) {
     val tracks: List<MediaItemData> get() = assignments.map { it.track }
     val confirmedCount: Int
@@ -509,8 +560,25 @@ private class AlbumProfile(
     val centroid: FloatArray?,
     val exemplars: List<FloatArray>,
     val nameKey: String,
-    val channelKey: String
+    val channelKey: String,
+    /** نوع الألبوم الفعلي — لا يُسند إليه إلا مقطع من نوعه. */
+    val mediaType: MediaType
 )
+
+/**
+ * نوع ألبوم فعلي: المصرَّح به، وإلا أغلبية أنواع
+ * بذوره/مؤكداته الموجودة في المكتبة (ألبوم قديم مختلط
+ * قبل فصل الجولة 14)، وإلا صوت.
+ */
+fun effectiveAlbumMediaType(
+    def: SpeakerAlbumDef,
+    memberItems: List<MediaItemData>
+): MediaType {
+    def.mediaType?.let { return it }
+    val videos = memberItems.count { it.mediaType == MediaType.VIDEO }
+    val audios = memberItems.size - videos
+    return if (videos > audios) MediaType.VIDEO else MediaType.AUDIO
+}
 
 /**
  * إسناد مكتبة كاملة إلى ألبومات الصوت بثلاث مناطق:
@@ -528,8 +596,18 @@ fun assignSpeakerAlbums(
     items: List<MediaItemData>,
     voiceprints: Map<String, TrackVoiceprint>,
     state: SpeakerAlbumState,
-    thresholds: VoiceThresholds = VoiceThresholds()
+    thresholds: VoiceThresholds = VoiceThresholds(),
+    mediaType: MediaType? = null
 ): SpeakerAlbumsResult {
+    // الجولة 14 (ملاحظة علي): الفصل بالنوع صارم —
+    // عند طلب نوع بعينه تُصفّى المقاطع والألبومات له،
+    // وبلا طلب يبقى الإسناد ضمن النوع نفسه لكل مقطع
+    // فلا ألبوم يخلط صوتاً وفيديو أبداً.
+    val scopedItems = if (mediaType == null) {
+        items
+    } else {
+        items.filter { it.mediaType == mediaType }
+    }
     val itemByKey = items.associateBy { personTrackKey(it) }
 
     fun nameKeyOf(item: MediaItemData): String {
@@ -547,14 +625,25 @@ fun assignSpeakerAlbums(
             .groupingBy { it }.eachCount()
             .maxByOrNull { it.value }?.key ?: ""
 
-    val profiles = state.albums.map { def ->
+    val profiles = state.albums.mapNotNull { def ->
         val memberKeys = (def.seedTrackKeys +
             state.confirmed.filterValues { it == def.id }.keys)
             .distinct()
+        val allMemberItems = memberKeys.mapNotNull { itemByKey[it] }
+        val albumType = effectiveAlbumMediaType(def, allMemberItems)
+        if (mediaType != null && albumType != mediaType) {
+            return@mapNotNull null
+        }
+        // بذور/مؤكدات النوع الآخر (ألبوم قديم مختلط) لا
+        // تدخل ملف الألبوم ولا أمثلته.
+        val memberItems = allMemberItems.filter {
+            it.mediaType == albumType
+        }
+        val sameTypeKeys = memberItems.map { personTrackKey(it) }.toSet()
         val exemplars = memberKeys
+            .filter { it in sameTypeKeys }
             .mapNotNull { voiceprints[it]?.embedding }
             .take(MAX_ALBUM_EXEMPLARS)
-        val memberItems = memberKeys.mapNotNull { itemByKey[it] }
         AlbumProfile(
             def = def,
             centroid = embeddingCentroid(exemplars),
@@ -564,7 +653,8 @@ fun assignSpeakerAlbums(
                 ?.let { normalizePersonName(it) }
                 ?.takeIf { it.isNotBlank() }
                 ?: dominantKey(memberItems.map { nameKeyOf(it) }),
-            channelKey = dominantKey(memberItems.map { channelKeyOf(it) })
+            channelKey = dominantKey(memberItems.map { channelKeyOf(it) }),
+            mediaType = albumType
         )
     }
     val profileById = profiles.associateBy { it.def.id }
@@ -575,7 +665,7 @@ fun assignSpeakerAlbums(
     var failed = 0
     var notScanned = 0
 
-    for (item in items) {
+    for (item in scopedItems) {
         val trackKey = personTrackKey(item)
         val voiceprint = voiceprints[trackKey]
         when {
@@ -585,7 +675,11 @@ fun assignSpeakerAlbums(
         }
 
         val confirmedAlbumId = state.confirmed[trackKey]
-            ?.takeIf { it in profileById }
+            ?.takeIf { albumId ->
+                // تأكيد قديم عبر النوعين لا يبقى: الألبوم
+                // لنوعه فقط، والمقطع يُسند ضمن نوعه أدناه.
+                profileById[albumId]?.mediaType == item.mediaType
+            }
         if (confirmedAlbumId != null) {
             perAlbum.getValue(confirmedAlbumId).add(
                 AlbumTrackAssignment(
@@ -605,7 +699,8 @@ fun assignSpeakerAlbums(
             val nameKey = nameKeyOf(item)
             val nameMatches = if (voiceprint != null && nameKey.isNotBlank()) {
                 profiles.filter { profile ->
-                    profile.nameKey.isNotBlank() &&
+                    profile.mediaType == item.mediaType &&
+                        profile.nameKey.isNotBlank() &&
                         profile.nameKey == nameKey &&
                         (trackKey to profile.def.id) !in state.cannotLink
                 }
@@ -643,7 +738,8 @@ fun assignSpeakerAlbums(
         val itemChannelKey = channelKeyOf(item)
         val scored = profiles
             .filter { profile ->
-                profile.centroid != null &&
+                profile.mediaType == item.mediaType &&
+                    profile.centroid != null &&
                     (trackKey to profile.def.id) !in state.cannotLink
             }
             .map { profile ->
@@ -717,6 +813,7 @@ fun assignSpeakerAlbums(
     val albumViews = profiles.map { profile ->
         SpeakerAlbumView(
             def = profile.def,
+            mediaType = profile.mediaType,
             assignments = perAlbum.getValue(profile.def.id)
                 .sortedWith(
                     compareByDescending<AlbumTrackAssignment> {
@@ -731,7 +828,7 @@ fun assignSpeakerAlbums(
         albums = albumViews,
         unclassified = unclassified,
         diagnostics = SpeakerDiagnostics(
-            totalTracks = items.size,
+            totalTracks = scopedItems.size,
             voiceprintedTracks = voiceprinted,
             failedTracks = failed,
             notScannedTracks = notScanned,
@@ -761,9 +858,17 @@ fun moveTrackToAlbum(
     state: SpeakerAlbumState,
     trackKey: String,
     toAlbumId: String,
-    fromAlbumId: String?
+    fromAlbumId: String?,
+    trackMediaType: MediaType? = null
 ): SpeakerAlbumState {
-    if (state.album(toAlbumId) == null || trackKey.isBlank()) return state
+    val target = state.album(toAlbumId) ?: return state
+    if (trackKey.isBlank()) return state
+    // نقل عبر النوعين مرفوض: ألبوم الصوت للصوت فقط.
+    if (trackMediaType != null && target.mediaType != null &&
+        target.mediaType != trackMediaType
+    ) {
+        return state
+    }
     var cannot = state.cannotLink - (trackKey to toAlbumId)
     if (fromAlbumId != null && fromAlbumId != toAlbumId) {
         cannot = cannot + (trackKey to fromAlbumId)
@@ -842,7 +947,8 @@ fun renameSpeakerAlbum(
 fun createSpeakerAlbum(
     state: SpeakerAlbumState,
     name: String,
-    seedTrackKeys: List<String> = emptyList()
+    seedTrackKeys: List<String> = emptyList(),
+    mediaType: MediaType? = null
 ): Pair<SpeakerAlbumState, String?> {
     val clean = name.trim()
     if (clean.isBlank()) return state to null
@@ -856,7 +962,8 @@ fun createSpeakerAlbum(
         id = id,
         name = clean,
         manual = true,
-        seedTrackKeys = seedTrackKeys.distinct().take(MAX_ALBUM_EXEMPLARS)
+        seedTrackKeys = seedTrackKeys.distinct().take(MAX_ALBUM_EXEMPLARS),
+        mediaType = mediaType
     )
     return state.copy(albums = state.albums + def) to id
 }
@@ -874,6 +981,12 @@ fun mergeSpeakerAlbums(
     val from = state.album(fromAlbumId) ?: return state
     val into = state.album(intoAlbumId) ?: return state
     if (fromAlbumId == intoAlbumId) return state
+    // دمج عبر النوعين مرفوض إن عُرف نوعاهما واختلفا.
+    if (from.mediaType != null && into.mediaType != null &&
+        from.mediaType != into.mediaType
+    ) {
+        return state
+    }
     val albums = state.albums
         .filter { it.id != fromAlbumId }
         .map { def ->
@@ -923,7 +1036,8 @@ fun deleteSpeakerAlbum(
  */
 fun seedAlbumsFromPersonOverrides(
     state: SpeakerAlbumState,
-    overrides: PersonOverrides
+    overrides: PersonOverrides,
+    trackTypeOf: (String) -> MediaType? = { null }
 ): SpeakerAlbumState {
     if (state.albums.isNotEmpty()) return state
     val targetNames = (overrides.merges.values +
@@ -931,14 +1045,31 @@ fun seedAlbumsFromPersonOverrides(
         .map { it.trim() }.filter { it.isNotBlank() }.distinct()
     if (targetNames.isEmpty()) return state
     var updated = state
-    val idByName = mutableMapOf<String, String>()
-    for (name in targetNames) {
-        val (next, id) = createSpeakerAlbum(updated, name)
+    // الجولة 14: ألبوم لكل (اسم، نوع) — قرار نقل قديم
+    // لمقاطع صوت وفيديو لشخص واحد يصير ألبومين منفصلين
+    // بالاسم نفسه، لا ألبوماً مختلطاً. بلا معلومة نوع
+    // ألبوم واحد بلا نوع مصرَّح والإسناد يفصل.
+    val idByNameAndType = mutableMapOf<Pair<String, MediaType?>, String>()
+    fun albumIdFor(name: String, type: MediaType?): String? {
+        val key = normalizePersonName(name) to type
+        idByNameAndType[key]?.let { return it }
+        val (next, id) = createSpeakerAlbum(updated, name, mediaType = type)
         updated = next
-        if (id != null) idByName[normalizePersonName(name)] = id
+        if (id != null) idByNameAndType[key] = id
+        return id
+    }
+    for (name in targetNames) {
+        val types = overrides.trackAssignments
+            .filterValues { normalizePersonName(it) == normalizePersonName(name) }
+            .keys.mapNotNull { trackTypeOf(it) }.distinct()
+        if (types.isEmpty()) {
+            albumIdFor(name, null)
+        } else {
+            types.forEach { albumIdFor(name, it) }
+        }
     }
     val confirmed = overrides.trackAssignments.mapNotNull { (trackKey, name) ->
-        idByName[normalizePersonName(name)]?.let { trackKey to it }
+        albumIdFor(name, trackTypeOf(trackKey))?.let { trackKey to it }
     }.toMap()
     return updated.copy(confirmed = updated.confirmed + confirmed)
 }
@@ -961,7 +1092,8 @@ fun encodeSpeakerAlbumState(state: SpeakerAlbumState): Set<String> {
             listOf(
                 "album", clean(def.id), clean(def.name),
                 clean(def.suggestedName), if (def.manual) "1" else "0",
-                def.seedTrackKeys.joinToString("\u0001") { clean(it) }
+                def.seedTrackKeys.joinToString("\u0001") { clean(it) },
+                def.mediaType?.name ?: ""
             ).joinToString("\t")
         )
     }
@@ -993,7 +1125,14 @@ fun decodeSpeakerAlbumState(encoded: Set<String>): SpeakerAlbumState {
                         manual = parts[4] == "1",
                         seedTrackKeys = parts[5]
                             .split('\u0001')
-                            .filter { it.isNotBlank() }
+                            .filter { it.isNotBlank() },
+                        // حقل سابع أضيف الجولة 14؛ سطر قديم
+                        // بستة حقول يبقى null فيُستنتج نوعه.
+                        mediaType = parts.getOrNull(6)
+                            ?.let { name ->
+                                MediaType.values()
+                                    .firstOrNull { it.name == name }
+                            }
                     )
                 )
             }

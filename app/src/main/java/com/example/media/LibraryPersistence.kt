@@ -560,18 +560,6 @@ class LibraryPersistence(
             db.mediaItemDao().replaceList(LIST_AUDIOS, items.map { it.toEntity(LIST_AUDIOS) })
         }
 
-    fun savePlaylistsAsync(playlists: List<Playlist>) =
-        scheduleSave("playlists") {
-            ensureMigrated()
-            db.playlistDao().replaceAll(playlists.map { it.toEntity() })
-        }
-
-    fun saveHistoryAsync(entries: List<PlaybackHistoryEntry>) =
-        scheduleSave("history") {
-            ensureMigrated()
-            db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
-        }
-
     /**
      * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
      * عنصر واحد في قائمة واحدة (`videos` / `audios` /

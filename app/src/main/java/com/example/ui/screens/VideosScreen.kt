@@ -130,8 +130,9 @@ fun VideosScreen(
     val searchQuery by viewModel.videoSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
     val videoSort by viewModel.videoSort.collectAsState()
-    val personFolders by viewModel.personFolders.collectAsState()
-    val speakerAlbums by viewModel.speakerAlbums.collectAsState()
+    val personFolders by viewModel.personFoldersVideo.collectAsState()
+    val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
+    val speakerAlbums by viewModel.speakerAlbumsVideo.collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -499,6 +500,7 @@ fun VideosScreen(
                             viewModel.ensureVoiceprintsLoaded()
                         }
                         PersonFolderScreen(
+                            mediaType = MediaType.VIDEO,
                             result = personFolders,
                             currentPlayingItem = currentPlayingItem,
                             isPlaying = isPlaying,
@@ -518,6 +520,11 @@ fun VideosScreen(
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
+                            onRejectSuggestion = { suggestion ->
+                                viewModel.rejectPersonMergeSuggestion(suggestion)
+                            },
+                            canUndoDecision = canUndoPersonDecision,
+                            onUndoDecision = { viewModel.undoPersonDecision() },
                             onMergeGroup = { group, intoName ->
                                 viewModel.mergePersonFolderGroup(group, intoName)
                                 Toast.makeText(
@@ -552,8 +559,8 @@ fun VideosScreen(
                             onRenameAlbum = { albumId, name ->
                                 viewModel.renameSpeakerAlbum(albumId, name)
                             },
-                            onCreateAlbum = { name ->
-                                viewModel.createSpeakerAlbum(name)
+                            onCreateAlbum = { name, type ->
+                                viewModel.createSpeakerAlbum(name, type)
                             },
                             onMergeAlbums = { fromId, intoId ->
                                 viewModel.mergeSpeakerAlbums(fromId, intoId)
@@ -964,7 +971,7 @@ fun VideoCardItem(
 
                 IconButton(
                     onClick = onToggleFavorite,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (video.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,

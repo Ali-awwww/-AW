@@ -763,7 +763,7 @@ fun MainAppContent(
                                     )
 
                                     NavigationBarItem(
-                                        selected = currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS,
+                                        selected = currentTab == AppTab.MUSIC,
                                         onClick = { viewModel.setTab(AppTab.MUSIC) },
                                         icon = { Icon(Icons.Default.MusicNote, contentDescription = "استماع") },
                                         label = {
@@ -772,7 +772,7 @@ fun MainAppContent(
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                fontWeight = if (currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS) FontWeight.Bold else FontWeight.Medium
+                                                fontWeight = if (currentTab == AppTab.MUSIC) FontWeight.Bold else FontWeight.Medium
                                             )
                                         },
                                         colors = NavigationBarItemDefaults.colors(
@@ -852,7 +852,7 @@ fun MainAppContent(
                                 )
 
                                 NavigationRailItem(
-                                    selected = currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS,
+                                    selected = currentTab == AppTab.MUSIC,
                                     onClick = { viewModel.setTab(AppTab.MUSIC) },
                                     icon = { Icon(Icons.Default.MusicNote, contentDescription = "استماع") },
                                     label = {
@@ -861,7 +861,7 @@ fun MainAppContent(
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
                                             maxLines = 1,
                                             softWrap = false,
-                                            fontWeight = if (currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS) FontWeight.Bold else FontWeight.Medium
+                                            fontWeight = if (currentTab == AppTab.MUSIC) FontWeight.Bold else FontWeight.Medium
                                         )
                                     },
                                     colors = NavigationRailItemDefaults.colors(
@@ -1024,12 +1024,6 @@ fun MainAppContent(
                                         viewModel = viewModel,
                                         onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
                                         headerNotice = topNoticeBanner
-                                    )
-                                    AppTab.PLAYLISTS -> MusicScreen(
-                                        viewModel = viewModel,
-                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
-                                        headerNotice = topNoticeBanner,
-                                        initialPlaylistsView = true
                                     )
                                     AppTab.DOWNLOADER -> DownloaderScreen(
                                         viewModel = viewModel,

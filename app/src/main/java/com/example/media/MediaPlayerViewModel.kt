@@ -54,8 +54,7 @@ import java.util.concurrent.TimeUnit
 enum class AppTab {
     VIDEOS,
     MUSIC,
-    PLAYLISTS,
-        DOWNLOADER,
+    DOWNLOADER,
     SETTINGS
 }
 
@@ -359,6 +358,28 @@ internal fun preserveAddedAtMs(
  * فناناً فارغاً بالثغرة نفسها — إصلاح مجاني بالدرز
  * نفسه والصفوف نفسها.
  */
+/**
+ * الجولة 14 — قرار كتابة نقطة استئناف القائمة: كانت
+ * تُكتب في التفضيلات مع كل نبضة موضع (250ms). الآن:
+ * عند تغيّر المقطع/القائمة، أو الإيقاف المؤقت، أو
+ * قفزة موضع كبيرة (بحث)، أو كل 5 ثوانٍ — فلا كتابة
+ * دورية بلا معنى ولا فقدان موضع عند الإيقاف.
+ */
+internal fun shouldPersistCheckpoint(
+    lastKey: String?,
+    key: String,
+    lastPersistMs: Long,
+    nowMs: Long,
+    lastPosMs: Long,
+    posMs: Long,
+    isPlaying: Boolean
+): Boolean {
+    if (lastKey != key) return true
+    if (!isPlaying) return true
+    if (kotlin.math.abs(posMs - lastPosMs) > 10_000L) return true
+    return nowMs - lastPersistMs >= 5_000L
+}
+
 internal fun backfillScannedFields(
     existing: List<MediaItemData>,
     scanned: List<MediaItemData>
@@ -924,13 +945,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * ثانية، ومن القوائم الكاملة لا المفلترة ببحث/فئة
      * (الفرز السابق كان على قائمة مفلترة فيختفي أشخاص).
      */
-    val personFolders: StateFlow<PersonFolderResult> = combine(
-        _allAudios, _allVideos, _personOverrides, _coverHashes
-    ) { audios, videos, overrides, hashes ->
-        groupPersonFolders(audios + videos, overrides, hashes)
+    // الجولة 14 (ملاحظة علي): مجلد الشخص منفصل بالنوع
+    // — مجموعات الصوت في تبويب الاستماع ومجموعات
+    // الفيديو في تبويب التشغيل، لا مجموعة تخلطهما.
+    val personFoldersAudio: StateFlow<PersonFolderResult> = combine(
+        _allAudios, _personOverrides, _coverHashes
+    ) { audios, overrides, hashes ->
+        groupPersonFolders(audios, overrides, hashes)
     }.flowOn(Dispatchers.Default).catch {
-        // حماية من الانهيار: فشل التجميع على بيانات حقيقية
-        // شاذة لا يسقط التطبيق — قسم فارغ حتى تتغير المدخلات.
+        emit(PersonFolderResult(emptyList(), emptyList()))
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000),
+        PersonFolderResult(emptyList(), emptyList())
+    )
+
+    val personFoldersVideo: StateFlow<PersonFolderResult> = combine(
+        _allVideos, _personOverrides, _coverHashes
+    ) { videos, overrides, hashes ->
+        groupPersonFolders(videos, overrides, hashes)
+    }.flowOn(Dispatchers.Default).catch {
         emit(PersonFolderResult(emptyList(), emptyList()))
     }.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000),
@@ -979,7 +1012,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * ذاتياً من إشارات النص. بلا بصمات محمّلة النتيجة
      * null فتعرض الواجهة الفرز النصي سقوطاً.
      */
-    val speakerAlbums: StateFlow<SpeakerAlbumsResult?> = combine(
+    // الجولة 14 (ملاحظة علي): ألبومات بصمة الصوت
+    // منفصلة بالنوع — تدفق للصوت وتدفق للفيديو،
+    // والإسناد والاقتراحات ضمن النوع نفسه فقط.
+    val speakerAlbumsAudio: StateFlow<SpeakerAlbumsResult?> = combine(
         _allAudios, _allVideos, _voiceprints, _speakerAlbumState
     ) { audios, videos, voiceprints, albumState ->
         if (voiceprints == null) {
@@ -987,7 +1023,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             val items = (audios + videos).distinctBy { personTrackKey(it) }
             val thresholds = calibratedThresholds(items, voiceprints)
-            assignSpeakerAlbums(items, voiceprints, albumState, thresholds)
+            assignSpeakerAlbums(
+                items, voiceprints, albumState, thresholds,
+                mediaType = MediaType.AUDIO
+            )
+        }
+    }.flowOn(Dispatchers.Default).catch {
+        emit(null)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val speakerAlbumsVideo: StateFlow<SpeakerAlbumsResult?> = combine(
+        _allAudios, _allVideos, _voiceprints, _speakerAlbumState
+    ) { audios, videos, voiceprints, albumState ->
+        if (voiceprints == null) {
+            null
+        } else {
+            val items = (audios + videos).distinctBy { personTrackKey(it) }
+            val thresholds = calibratedThresholds(items, voiceprints)
+            assignSpeakerAlbums(
+                items, voiceprints, albumState, thresholds,
+                mediaType = MediaType.VIDEO
+            )
         }
     }.flowOn(Dispatchers.Default).catch {
         emit(null)
@@ -1014,7 +1070,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return if (channel.isBlank()) "" else normalizePersonName(channel)
         }
         val (same, different) = calibrationPairScores(
-            embedded, ::nameKey, ::channelKey
+            embedded, ::nameKey, ::channelKey,
+            typeOfKey = { key -> itemByKey[key]?.mediaType }
         )
         val thresholds = calibrateVoiceThresholds(same, different)
         calibrationCacheKey = cacheKey
@@ -1679,8 +1736,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 playback.activePlaylistId,
                 playback.currentMediaItem,
                 playback.currentPositionMs,
-                playback.durationMs
-            ) { activePlId, currentItem, posMs, durMs ->
+                playback.durationMs,
+                playback.isPlaying
+            ) { activePlId, currentItem, posMs, durMs, playing ->
                 if (currentItem != null) {
                     updateHistoryEntry(currentItem, posMs, durMs)
                     if (activePlId != null && posMs > 0) {
@@ -1689,7 +1747,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             trackId = currentItem.id,
                             trackTitle = currentItem.title,
                             posMs = posMs,
-                            durMs = durMs
+                            durMs = durMs,
+                            isPlaying = playing
                         )
                     }
                 }
@@ -1699,6 +1758,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var lastHistoryPersistMs = 0L
     private var lastCheckpointPersistMs = 0L
+    private var lastCheckpointKey: String? = null
+    private var lastCheckpointPosMs = 0L
 
     private fun updateHistoryEntry(item: MediaItemData, posMs: Long, durMs: Long) {
         // الجولة 5: نبضة الموضع كل 250ms كانت تستبدل قائمة
@@ -1758,8 +1819,35 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         trackId: String,
         trackTitle: String,
         posMs: Long,
-        durMs: Long
+        durMs: Long,
+        isPlaying: Boolean = true
     ) {
+        // نهاية آخر مقطع في القائمة: لا نقطة استئناف
+        // تبقى معروضة لمقطع انتهى — تُمسح.
+        val playlist = _playlists.value.firstOrNull { it.id == playlistId }
+        if (durMs > 0 && posMs >= durMs - 1_500L &&
+            playlist?.items?.lastOrNull()?.id == trackId
+        ) {
+            if (playlist.checkpoint != null) {
+                _playlists.value = _playlists.value.map { pl ->
+                    if (pl.id == playlistId) pl.copy(checkpoint = null) else pl
+                }
+                clearSavedCheckpoint(playlistId)
+            }
+            lastCheckpointKey = null
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val key = "$playlistId\u0001$trackId"
+        if (!shouldPersistCheckpoint(
+                lastCheckpointKey, key, lastCheckpointPersistMs,
+                nowMs, lastCheckpointPosMs, posMs, isPlaying
+            )
+        ) {
+            return
+        }
+        lastCheckpointKey = key
+        lastCheckpointPosMs = posMs
         val newCp = PlaylistCheckpoint(
             playlistId = playlistId,
             trackId = trackId,
@@ -1774,12 +1862,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // محفوظة أصلاً في prefs أدناه وتُستعاد منها عند
         // الإقلاع (loadSavedCheckpoint) — فلا persistPlaylists
         // هنا، وتحديث الذاكرة مرة/ثانية كحد أقصى.
-        val now = System.currentTimeMillis()
-        if (now - lastCheckpointPersistMs >= 1000L) {
-            lastCheckpointPersistMs = now
-            _playlists.value = _playlists.value.map { pl ->
-                if (pl.id == playlistId) pl.copy(checkpoint = newCp) else pl
-            }
+        lastCheckpointPersistMs = nowMs
+        _playlists.value = _playlists.value.map { pl ->
+            if (pl.id == playlistId) pl.copy(checkpoint = newCp) else pl
         }
 
         prefs.edit()
@@ -1883,6 +1968,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         prefs.edit().putStringSet(KEY_LIBRARY_EXCLUSIONS, _exclusions.value).apply()
     }
 
+    // الجولة 14: تراجع عن آخر قرار مجلد شخص (دمج/نقل/
+    // قبول/رفض) — لقطات قرارات سابقة في الذاكرة.
+    private val personUndoStack = mutableListOf<PersonOverrides>()
+    private val _canUndoPersonDecision = MutableStateFlow(false)
+    val canUndoPersonDecision: StateFlow<Boolean> =
+        _canUndoPersonDecision.asStateFlow()
+
+    private fun applyPersonOverrides(updated: PersonOverrides) {
+        if (updated == _personOverrides.value) return
+        personUndoStack.add(_personOverrides.value)
+        if (personUndoStack.size > 20) personUndoStack.removeAt(0)
+        _canUndoPersonDecision.value = true
+        _personOverrides.value = updated
+        persistPersonOverrides()
+    }
+
+    /** تراجع عن آخر قرار في مجلد الشخص. */
+    fun undoPersonDecision() {
+        val previous = personUndoStack.removeLastOrNull() ?: return
+        _canUndoPersonDecision.value = personUndoStack.isNotEmpty()
+        _personOverrides.value = previous
+        persistPersonOverrides()
+    }
+
+    /** رفض اقتراح دمج («ليس الشخص نفسه») — لا يتكرر. */
+    fun rejectPersonMergeSuggestion(suggestion: PersonMergeSuggestion) {
+        applyPersonOverrides(
+            rejectPersonSuggestion(
+                _personOverrides.value,
+                suggestion.fromName,
+                suggestion.fromTrackKeys,
+                suggestion.intoName
+            )
+        )
+    }
+
     private fun persistPersonOverrides() {
         prefs.edit()
             .putStringSet(KEY_PERSON_OVERRIDES, encodePersonOverrides(_personOverrides.value))
@@ -1891,20 +2012,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** دمج شخص في آخر من شاشة الأشخاص؛ يُحفَظ فوراً. */
     fun mergePersons(fromName: String, intoName: String) {
-        val updated = mergePersonOverrides(_personOverrides.value, fromName, intoName)
-        if (updated == _personOverrides.value) return
-        _personOverrides.value = updated
-        persistPersonOverrides()
+        applyPersonOverrides(
+            mergePersonOverrides(_personOverrides.value, fromName, intoName)
+        )
     }
 
     /** نقل مقطع واحد إلى شخص آخر؛ يُحفَظ فوراً. */
     fun moveTrackToPerson(item: MediaItemData, intoName: String) {
-        val updated = assignTrackToPerson(
-            _personOverrides.value, personTrackKey(item), intoName
+        applyPersonOverrides(
+            assignTrackToPerson(
+                _personOverrides.value, personTrackKey(item), intoName
+            )
         )
-        if (updated == _personOverrides.value) return
-        _personOverrides.value = updated
-        persistPersonOverrides()
     }
 
     /**
@@ -1923,9 +2042,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         for (trackKey in suggestion.fromTrackKeys) {
             updated = assignTrackToPerson(updated, trackKey, suggestion.intoName)
         }
-        if (updated == _personOverrides.value) return
-        _personOverrides.value = updated
-        persistPersonOverrides()
+        applyPersonOverrides(updated)
     }
 
     /** دمج مجموعة مجلد شخص كاملة في شخص آخر (يدوي، محفوظ). */
@@ -2118,28 +2235,40 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     cleanestDisplayName(channels)
                 }
             }
-            val clusters = clusterVoiceprints(embedded)
-            val proposed = proposeSpeakerAlbums(clusters, ::dominantName)
+            // تجميع كل نوع وحده: لا عنقود يخلط صوتاً
+            // وفيديو (ملاحظة علي، الجولة 14).
+            val proposed = proposeSpeakerAlbumsByType(
+                voiceprints = embedded,
+                typeOfKey = { key -> itemByKey[key]?.mediaType },
+                dominantNameOf = ::dominantName
+            )
             withContext(Dispatchers.Main) {
                 val current = _speakerAlbumState.value
                 if (current.seeded && current.albums.isNotEmpty()) {
                     return@withContext
                 }
                 var updated = seedAlbumsFromPersonOverrides(
-                    current, _personOverrides.value
+                    current, _personOverrides.value,
+                    trackTypeOf = { key -> itemByKey[key]?.mediaType }
                 )
                 if (updated.albums.isEmpty()) {
                     updated = updated.copy(albums = proposed)
                 } else {
                     // ألبومات قرارات سابقة موجودة: تُضاف
-                    // المقترحة بلا تصادم معرّفات حتى السقف.
+                    // المقترحة بلا تصادم معرّفات حتى سقف
+                    // العشرة لكل نوع على حدة.
                     val existingIds = updated.albums.map { it.id }.toSet()
                     val additions = proposed
                         .filter { it.id !in existingIds }
-                        .take(
-                            (MAX_AUTO_ALBUMS - updated.albums.size)
-                                .coerceAtLeast(0)
-                        )
+                        .groupBy { it.mediaType }
+                        .flatMap { (type, ofType) ->
+                            val existingOfType = updated.albums
+                                .count { it.mediaType == type }
+                            ofType.take(
+                                (MAX_AUTO_ALBUMS - existingOfType)
+                                    .coerceAtLeast(0)
+                            )
+                        }
                     updated = updated.copy(albums = updated.albums + additions)
                 }
                 updateSpeakerAlbumState(updated.copy(seeded = true))
@@ -2230,7 +2359,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         updateSpeakerAlbumState(
             moveTrackToAlbum(
                 _speakerAlbumState.value,
-                personTrackKey(item), toAlbumId, fromAlbumId
+                personTrackKey(item), toAlbumId, fromAlbumId,
+                trackMediaType = item.mediaType
             )
         )
     }
@@ -2269,8 +2399,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** إنشاء ألبوم يدوي جديد؛ يعيد معرّفه أو null. */
-    fun createSpeakerAlbum(name: String): String? {
-        val (updated, id) = createSpeakerAlbum(_speakerAlbumState.value, name)
+    fun createSpeakerAlbum(
+        name: String,
+        mediaType: MediaType = MediaType.AUDIO
+    ): String? {
+        val (updated, id) = createSpeakerAlbum(
+            _speakerAlbumState.value, name, mediaType = mediaType
+        )
         updateSpeakerAlbumState(updated)
         return id
     }
@@ -3604,6 +3739,40 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         return folderName to items.sortedBy { it.title }
     }
 
+    /**
+     * يدمج عناصر مستوردة في المكتبة (صوت/فيديو كلٌّ في
+     * قائمته) ويعيد العناصر بمعرّفات المكتبة — على
+     * Main فقط. الاستيراد لم يعد يعيش في قائمة فقط.
+     */
+    private fun mergeImportedToLibrary(
+        items: List<MediaItemData>
+    ): List<MediaItemData> {
+        val resolved = resolveImportedItems(
+            _allAudios.value + _allVideos.value, items
+        )
+        val audios = resolved.filter { it.mediaType == MediaType.AUDIO }
+        val videos = resolved.filter { it.mediaType == MediaType.VIDEO }
+        if (audios.isNotEmpty()) {
+            val (merged, added) = mergeImportedIntoLibrary(
+                _allAudios.value, audios
+            )
+            if (added > 0) {
+                _allAudios.value = merged
+                persistAudios()
+            }
+        }
+        if (videos.isNotEmpty()) {
+            val (merged, added) = mergeImportedIntoLibrary(
+                _allVideos.value, videos
+            )
+            if (added > 0) {
+                _allVideos.value = merged
+                persistVideos()
+            }
+        }
+        return resolved
+    }
+
     fun importFolderAsPlaylist(treeUri: Uri, context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -3614,9 +3783,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Exception) {
             }
 
-            val (folderName, items) = scanTreeFolderItems(treeUri, context)
+            val (folderName, scannedItems) = scanTreeFolderItems(treeUri, context)
 
             withContext(Dispatchers.Main) {
+                val items = mergeImportedToLibrary(scannedItems)
                 // v1.0.13 (205): القرار في resolveFolderPlaylistImport
                 // (درز نقي مختبَر) — إعادة الاستيراد تزامن القائمة
                 // الموجودة (نفس sourceTreeUri) بدل إنشاء مكررة.
@@ -3641,7 +3811,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // بعد دخولها القائمة — العنصر يعيش في قائمة التشغيل
             // فقط، فيحدّثه `ensureVideoThumbnail` هناك عبر
             // `updateItemArtwork` لا في `_allVideos` وحدها.
-            items.filter { it.mediaType == MediaType.VIDEO }
+            scannedItems.filter { it.mediaType == MediaType.VIDEO }
                 .forEach { ensureVideoThumbnail(it) }
         }
     }
@@ -3653,6 +3823,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val (_, scanned) = scanTreeFolderItems(Uri.parse(treeStr), getApplication())
             if (scanned.isEmpty() && pl.items.isNotEmpty()) return@launch
             withContext(Dispatchers.Main) {
+                // ملفات جديدة في المجلد تدخل المكتبة أيضاً.
+                mergeImportedToLibrary(scanned)
                 // الجولة 6: مزامنة بلا تغيير فعلي لا تكتب
                 // جدول القوائم كله runBlocking عند كل إقلاع.
                 var changed = false
@@ -3795,20 +3967,45 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _allVideos.value = _allVideos.value + videoMerge.newItems
                         persistVideos()
                     }
-                    // v1.0.20 (557): تعبئة رجعية — صفوف ممسوحة
-                    // قديمة بلا ألبوم/أرقام (وفنان v1.0.19) تُملأ
-                    // من هذا المسح نفسه بالمعرّف؛ بلا الدمج
-                    // الإضافي كانت ستبقى فارغة إلى الأبد فيبقى
-                    // عرض الألبومات فارغاً لمكتبة قائمة. بلا
-                    // تغيير لا حفظ إضافي.
-                    val backfilledAudios = backfillScannedFields(_allAudios.value, audios)
-                    if (backfilledAudios != _allAudios.value) {
-                        _allAudios.value = backfilledAudios
+                    // الجولة 14: مصالحة — المحذوف من الجهاز
+                    // يغادر المكتبة والوسوم تتحدث، لا دمج
+                    // إضافي فقط. الحذف فقط لمسح موثوق:
+                    // إذن النوع ممنوح واستعلامه نجح ولم
+                    // يُقتطع عند حدّ العشرة آلاف ولم يعد
+                    // فارغاً بينما المكتبة مليئة بممسوحات
+                    // (مسح فارغ مريب لا يمسح المكتبة).
+                    fun authoritative(
+                        granted: Boolean,
+                        queryOk: Boolean,
+                        truncated: Boolean,
+                        scannedCount: Int,
+                        existing: List<MediaItemData>
+                    ): Boolean = granted && queryOk && !truncated &&
+                        (scannedCount > 0 || existing.none {
+                            it.id.startsWith("mediastore_")
+                        })
+                    val audioReconcile = reconcileScannedLibrary(
+                        _allAudios.value, audios,
+                        authoritative(
+                            audioGranted, outcome.audioQueryOk,
+                            outcome.audioTruncated, audios.size,
+                            _allAudios.value
+                        )
+                    )
+                    if (audioReconcile.items != _allAudios.value) {
+                        _allAudios.value = audioReconcile.items
                         persistAudios()
                     }
-                    val backfilledVideos = backfillScannedFields(_allVideos.value, videos)
-                    if (backfilledVideos != _allVideos.value) {
-                        _allVideos.value = backfilledVideos
+                    val videoReconcile = reconcileScannedLibrary(
+                        _allVideos.value, videos,
+                        authoritative(
+                            videoGranted, outcome.videoQueryOk,
+                            outcome.videoTruncated, videos.size,
+                            _allVideos.value
+                        )
+                    )
+                    if (videoReconcile.items != _allVideos.value) {
+                        _allVideos.value = videoReconcile.items
                         persistVideos()
                     }
                     // v1.0.19 (F2): تطبيق مصالحة الروابط المعلّقة
@@ -3825,7 +4022,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             videoMerge.alreadyPresentCount,
                         audioScanned = audioGranted,
                         videoScanned = videoGranted,
-                        rawScannedTotal = outcome.rawScannedTotal
+                        rawScannedTotal = outcome.rawScannedTotal,
+                        removedMissing = audioReconcile.removedMissing +
+                            videoReconcile.removedMissing,
+                        scanTruncated = outcome.audioTruncated ||
+                            outcome.videoTruncated
                     )
                 }
             } catch (e: Exception) {
@@ -3931,16 +4132,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             withContext(Dispatchers.Main) {
-                val playlistName = customName?.ifBlank { null } ?: "ملفات الجهاز (${items.size})"
-                val newPl = Playlist(
-                    id = UUID.randomUUID().toString(),
-                    name = playlistName,
-                    description = "${items.size} ملفات تم اختيارها",
-                    items = items,
-                    checkpoint = null
-                )
-                _playlists.value = listOf(newPl) + _playlists.value
-                persistPlaylists()
+                val resolved = mergeImportedToLibrary(items)
+                // إعادة استيراد الملفات نفسها لا تنشئ
+                // قائمة مكررة بمعرّفات جديدة كل مرة.
+                if (findReusableImportedPlaylist(
+                        _playlists.value, resolved
+                    ) == null
+                ) {
+                    val playlistName = customName?.ifBlank { null }
+                        ?: "ملفات الجهاز (${resolved.size})"
+                    val newPl = Playlist(
+                        id = UUID.randomUUID().toString(),
+                        name = playlistName,
+                        description = "${resolved.size} ملفات تم اختيارها",
+                        items = resolved,
+                        checkpoint = null
+                    )
+                    _playlists.value = listOf(newPl) + _playlists.value
+                    persistPlaylists()
+                }
             }
             // v1.0.16: فيديوهات الملفات المتعددة تولَّد مصغّراتها
             // حماسياً بعد دخولها القائمة (تعيش فيها فقط).
@@ -4078,9 +4288,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         SleepTimerManager.start(minutes, fadeOut)
     }
 
-    fun setSleepTimerEndOfTrack() {
-        SleepTimerManager.setEndOfTrack()
-    }
+    fun setSleepTimerEndOfTrack(): Boolean =
+        SleepTimerManager.setEndOfTrack(playback.currentMediaItem.value?.id)
 
     fun cancelSleepTimer() {
         SleepTimerManager.cancel()
@@ -4092,14 +4301,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleFadeOut() {
         SleepTimerManager.setFadeOutEnabled(!SleepTimerManager.fadeOutEnabled.value)
-    }
-
-    fun setSleepTimer(minutes: Int) {
-        if (minutes <= 0) {
-            cancelSleepTimer()
-        } else {
-            setSleepTimerDuration(minutes)
-        }
     }
 
     // Equalizer controls

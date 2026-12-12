@@ -723,7 +723,7 @@ fun VideoPlayerScreen(
                                 containerColor = overlayContainer,
                                 contentColor = primaryColor
                             ),
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.LockOpen, contentDescription = "قفل الشاشة")
                         }
@@ -740,7 +740,7 @@ fun VideoPlayerScreen(
                                 containerColor = overlayContainer,
                                 contentColor = primaryColor
                             ),
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.AspectRatio, contentDescription = "تغيير حجم العرض")
                         }
@@ -752,7 +752,7 @@ fun VideoPlayerScreen(
                                     containerColor = overlayContainer,
                                     contentColor = primaryColor
                                 ),
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Speed, contentDescription = "سرعة التشغيل")
                             }

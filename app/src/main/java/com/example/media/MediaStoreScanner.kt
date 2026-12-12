@@ -16,14 +16,6 @@ import androidx.core.content.ContextCompat
  * الاستيراد اليدوي (ملف/SAF) يبقى البديل لتلك الملفات.
  */
 
-/** هل مُنحت كل أذونات الوسائط التي يحتاجها المسح على هذا الجهاز؟ */
-fun hasMediaStorePermission(context: Context): Boolean {
-    return mediaStorePermissionsForSdk(Build.VERSION.SDK_INT).all { permission ->
-        ContextCompat.checkSelfPermission(context, permission) ==
-            PackageManager.PERMISSION_GRANTED
-    }
-}
-
 /**
  * أي نوعي الوسائط ممنوح إذنه (F4 — المنح الجزئي): الأول للصوت والثاني
  * للفيديو. قبل API 33 إذن واحد واسع يمنحهما معاً أو يمنعهما معاً.
@@ -67,7 +59,13 @@ data class MediaStoreScanOutcome(
     val scannedTotal: Int,
     val rawScannedTotal: Int = scannedTotal,
     val dataPaths: Map<String, String> = emptyMap(),
-    val excludedItemIds: List<String> = emptyList()
+    val excludedItemIds: List<String> = emptyList(),
+    /** نجح استعلام النوع فعلاً (لا استثناء ولا مؤشر فارغ). */
+    val audioQueryOk: Boolean = true,
+    val videoQueryOk: Boolean = true,
+    /** تجاوز نوعٌ حدّ العشرة آلاف فاقتُطع جمعه. */
+    val audioTruncated: Boolean = false,
+    val videoTruncated: Boolean = false
 )
 
 /**
@@ -156,9 +154,10 @@ fun scanMediaStore(
         mediaType: MediaType,
         selection: String? = null,
         selectionArgs: Array<String>? = null
-    ): Pair<List<MediaStoreRow>, Int> {
+    ): Triple<List<MediaStoreRow>, Int, Boolean> {
         val rows = mutableListOf<MediaStoreRow>()
         var totalRead = 0
+        var queryOk = false
         try {
             resolver.query(
                 uri,
@@ -167,6 +166,7 @@ fun scanMediaStore(
                 selectionArgs,
                 MediaStore.MediaColumns.TITLE + " COLLATE NOCASE ASC"
             )?.use { cursor ->
+                queryOk = true
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val titleCol = cursor.getColumnIndex(MediaStore.MediaColumns.TITLE)
@@ -224,12 +224,14 @@ fun scanMediaStore(
                 }
             }
         } catch (_: Exception) {
-            // استعلام واحد فاشل لا يُسقط المسح كله.
+            // استعلام واحد فاشل لا يُسقط المسح كله، لكنه
+            // ليس مصدراً لحذف المفقود (queryOk=false).
+            queryOk = false
         }
-        return rows to totalRead
+        return Triple(rows, totalRead, queryOk)
     }
 
-    val (audioRowsRaw, audioTotalRead) = if (includeAudio) {
+    val (audioRowsRaw, audioTotalRead, audioQueryOk) = if (includeAudio) {
         queryOne(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             audioColumns,
@@ -237,16 +239,16 @@ fun scanMediaStore(
             selection = AUDIO_MUSIC_ONLY_SELECTION
         )
     } else {
-        emptyList<MediaStoreRow>() to 0
+        Triple(emptyList<MediaStoreRow>(), 0, false)
     }
-    val (videoRowsRaw, videoTotalRead) = if (includeVideo) {
+    val (videoRowsRaw, videoTotalRead, videoQueryOk) = if (includeVideo) {
         queryOne(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             videoColumns,
             MediaType.VIDEO
         )
     } else {
-        emptyList<MediaStoreRow>() to 0
+        Triple(emptyList<MediaStoreRow>(), 0, false)
     }
     // الصفوف المقروءة أصلاً قبل أي فلتر (§7b) — ما يعرضه سطر النتيجة.
     // العدد الكامل من queryOne لا حجم القائمة المقتصرة: الحدّ لكل
@@ -279,7 +281,11 @@ fun scanMediaStore(
         scannedTotal = scannedTotal,
         rawScannedTotal = rawScannedTotal,
         dataPaths = dataPaths,
-        excludedItemIds = excludedItemIds
+        excludedItemIds = excludedItemIds,
+        audioQueryOk = audioQueryOk,
+        videoQueryOk = videoQueryOk,
+        audioTruncated = audioTotalRead > MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND,
+        videoTruncated = videoTotalRead > MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND
     )
 }
 
