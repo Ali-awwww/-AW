@@ -108,7 +108,20 @@ fun unwrapLoginNext(url: String): String {
     val next = rawQueryParam(url, "next") ?: return url
     val decoded = decodeQueryValueOnce(next) ?: return url
     if (decoded.isBlank()) return url
-    return decoded
+    // ثغرة كونان 2026-12-12: `next` قد يشير لمضيف مهاجم
+    // بمسار يشبه فيديو فيسبوك فيستلم كوكيز الجلسة. لا يُقبَل
+    // إلا مضيف فيسبوك، أو مسار نسبي يُحسَم على أصل فيسبوك.
+    val decodedHost = extractUrlHost(decoded)
+    if (decodedHost != null) {
+        val facebookHost = isHostOrSubdomain(decodedHost, "facebook.com") ||
+            isHostOrSubdomain(decodedHost, "fb.watch") ||
+            isHostOrSubdomain(decodedHost, "fb.com")
+        return if (facebookHost) decoded else url
+    }
+    if (decoded.startsWith("/") && !decoded.startsWith("//")) {
+        return "https://www.facebook.com$decoded"
+    }
+    return url
 }
 
 /**
