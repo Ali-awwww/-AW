@@ -115,6 +115,8 @@ import com.example.ui.theme.MonoTextStyle
 fun PlaylistsScreen(
     viewModel: MediaPlayerViewModel,
     headerNotice: (@Composable () -> Unit)? = null,
+    // داخل الاستماع: بلا ترويسة مكررة (ترويسة الاستماع فوقها).
+    embedded: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -207,6 +209,7 @@ fun PlaylistsScreen(
     } else {
         Box(modifier = modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
+                if (!embedded) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
@@ -245,6 +248,8 @@ fun PlaylistsScreen(
                         }
                     }
                 )
+
+                }
 
                 headerNotice?.invoke()
 

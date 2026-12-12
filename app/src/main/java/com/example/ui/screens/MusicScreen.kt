@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +21,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
@@ -43,7 +44,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -87,17 +88,14 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.groupAlbums
-import com.example.media.groupArtistAlbums
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.SleepTimerMode
-import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.EqualizerDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
-import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
@@ -113,7 +111,7 @@ import com.example.ui.theme.MonoTextStyle
  * كانت ستزحم شريطي التنقل في MainActivity).
  */
 private enum class MusicLibraryView {
-    SONGS, ALBUMS, ARTISTS
+    SONGS, ALBUMS, PERSON_FOLDER, PLAYLISTS
 }
 
 /**
@@ -128,14 +126,19 @@ private fun MusicLibraryViewSwitch(
     onViewSelected: (MusicLibraryView) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // أربع رقائق: صف قابل للتمرير حتى لا يُقتطع «مجلد
+    // الشخص» (ظهر في لقطات الجولة الثانية).
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         listOf(
             MusicLibraryView.SONGS to "الأغاني",
             MusicLibraryView.ALBUMS to "الألبومات",
-            MusicLibraryView.ARTISTS to "الأشخاص"
+            MusicLibraryView.PERSON_FOLDER to "مجلد الشخص",
+            MusicLibraryView.PLAYLISTS to "القوائم"
         ).forEach { (view, label) ->
             val isSelected = view == currentView
             FilterChip(
@@ -164,12 +167,12 @@ private fun MusicLibraryViewSwitch(
                 ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
-                    .weight(1f)
                     .testTag(
                         when (view) {
                             MusicLibraryView.SONGS -> "music_view_songs"
                             MusicLibraryView.ALBUMS -> "music_view_albums"
-                            MusicLibraryView.ARTISTS -> "music_view_artists"
+                            MusicLibraryView.PERSON_FOLDER -> "music_view_person_folder"
+                            MusicLibraryView.PLAYLISTS -> "music_view_playlists"
                         }
                     )
             )
@@ -181,9 +184,9 @@ private fun MusicLibraryViewSwitch(
 @Composable
 fun MusicScreen(
     viewModel: MediaPlayerViewModel,
-    isBatteryProtected: Boolean = true,
-    onOpenBackgroundShield: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     headerNotice: (@Composable () -> Unit)? = null,
+    initialPlaylistsView: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -194,7 +197,7 @@ fun MusicScreen(
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val audioSort by viewModel.audioSort.collectAsState()
-    val personOverrides by viewModel.personOverrides.collectAsState()
+    val personFolders by viewModel.personFolders.collectAsState()
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
@@ -210,11 +213,18 @@ fun MusicScreen(
         history.filter { it.item.mediaType == MediaType.AUDIO }
     }
 
-    var showAddDialog by remember { mutableStateOf(false) }
     var showEqualizerDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     // v1.0.20 (557): طريقة عرض التبويب — أغانٍ افتراضياً.
-    var musicView by remember { mutableStateOf(MusicLibraryView.SONGS) }
+    var musicView by remember {
+        mutableStateOf(
+            if (initialPlaylistsView) {
+                MusicLibraryView.PLAYLISTS
+            } else {
+                MusicLibraryView.SONGS
+            }
+        )
+    }
     var playlistTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
     // v1.0.18 (521): هدف منتقي الغلاف اليدوي — يُضبَط من
     // قائمة الصف ثم يُطلَق المنتقي؛ النتيجة تعود هنا.
@@ -293,16 +303,6 @@ fun MusicScreen(
         }
     }
 
-    if (showAddDialog) {
-        AddStreamDialog(
-            initialMediaType = MediaType.AUDIO,
-            onDismiss = { showAddDialog = false },
-            onAdd = { title, desc, url, type ->
-                viewModel.addCustomMedia(title, desc, url, "", type)
-            }
-        )
-    }
-
     if (showEqualizerDialog) {
         EqualizerDialog(
             viewModel = viewModel,
@@ -367,7 +367,7 @@ fun MusicScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "الموسيقى",
+                                text = "الاستماع",
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -388,24 +388,16 @@ fun MusicScreen(
                 },
                 actions = {
                     FilledTonalIconButton(
-                        onClick = onOpenBackgroundShield,
+                        onClick = onOpenSettings,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            } else {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            },
-                            contentColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            }
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
-                        modifier = Modifier.testTag("music_background_shield_button")
+                        modifier = Modifier.testTag("open_settings_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "حماية التشغيل في الخلفية",
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "الإعدادات",
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -462,6 +454,21 @@ fun MusicScreen(
 
             headerNotice?.invoke()
 
+            if (musicView == MusicLibraryView.PLAYLISTS) {
+                // القوائم داخل الاستماع: شاشتها نفسها بلا
+                // ترويسة مكررة، وخارج قائمة الاستماع الكسولة
+                // حتى لا تتداخل قائمتان كسولتان.
+                MusicLibraryViewSwitch(
+                    currentView = musicView,
+                    onViewSelected = { musicView = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                PlaylistsScreen(
+                    viewModel = viewModel,
+                    embedded = true,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -479,6 +486,14 @@ fun MusicScreen(
                             currentView = musicView,
                             onViewSelected = { musicView = it }
                         )
+
+                        // توحيد الهدف: أدوات القائمة المسطحة
+                        // (بحث/فرز/فئات/متابعة) لعرض الأغاني
+                        // وحده — الألبومات ومجلد الشخص والقوائم
+                        // تبدأ بمحتواها مباشرة. مسح الجهاز في
+                        // الإعدادات (المكتبة)، وإضافة رابط بث في
+                        // شاشة التشغيل.
+                        if (musicView == MusicLibraryView.SONGS) {
 
                         OutlinedTextField(
                             value = searchQuery,
@@ -550,25 +565,7 @@ fun MusicScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = { showAddDialog = true },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("add_audio_stream_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("إضافة رابط", style = MaterialTheme.typography.labelLarge)
-                            }
                         }
-
-                        // مسح الجهاز عبر MediaStore (البند 89).
-                        MediaStoreScanSection(viewModel = viewModel)
 
                         Spacer(modifier = Modifier.height(2.dp))
                     }
@@ -685,32 +682,42 @@ fun MusicScreen(
                             )
                         }
                     }
-                    MusicLibraryView.ARTISTS -> {
+                    MusicLibraryView.PLAYLISTS -> {
+                        // يُعرَض خارج هذه القائمة أعلاه.
+                    }
+                    MusicLibraryView.PERSON_FOLDER -> {
                         item {
-                            ArtistsScreen(
-                                artists = remember(audios, personOverrides) {
-                                    groupArtistAlbums(audios, personOverrides)
-                                },
+                            // مجلد الشخص: صوت وفيديو معاً من
+                            // القوائم الكاملة (لا المفلترة
+                            // ببحث/فئة) وبالاسم والقناة والصورة.
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                viewModel.ensureCoverHashes()
+                            }
+                            PersonFolderScreen(
+                                result = personFolders,
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
-                                onPlayTrack = playGroupedTrack,
+                                onPlayTrack = { track, tracks ->
+                                    viewModel.playPersonFolderTrack(track, tracks)
+                                },
                                 onShufflePlay = { tracks ->
-                                    viewModel.shufflePlayAudioList(tracks)
+                                    viewModel.shufflePersonFolder(tracks)
                                 },
                                 onToggleFavorite = toggleGroupedFavorite,
-                                onPlayNext = playGroupedNext,
-                                onAddToQueue = addGroupedToQueue,
-                                onAddToPlaylist = addGroupedToPlaylist,
                                 onShare = shareGrouped,
-                                onPickManualArtwork = pickGroupedCover,
-                                onRemoveManualArtwork = removeGroupedCover,
-                                onExcludeTrack = excludeGroupedTrack,
-                                onExcludeFolder = excludeGroupedFolder,
-                                onMergePersons = { fromName, intoName ->
-                                    viewModel.mergePersons(fromName, intoName)
+                                onAcceptSuggestion = { suggestion ->
+                                    viewModel.acceptPersonMergeSuggestion(suggestion)
                                     Toast.makeText(
                                         context,
-                                        "تم دمج «$fromName» في «$intoName»",
+                                        "تم الدمج في «${suggestion.intoName}»",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onMergeGroup = { group, intoName ->
+                                    viewModel.mergePersonFolderGroup(group, intoName)
+                                    Toast.makeText(
+                                        context,
+                                        "تم دمج المجلد في «$intoName»",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
@@ -727,8 +734,10 @@ fun MusicScreen(
                     }
                 }
             }
+            }
         }
 
+        if (musicView != MusicLibraryView.PLAYLISTS) {
         ExtendedFloatingActionButton(
             onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -742,6 +751,7 @@ fun MusicScreen(
                 .padding(end = 16.dp, bottom = 16.dp)
                 .testTag("import_local_audio_button")
         )
+        }
     }
 }
 

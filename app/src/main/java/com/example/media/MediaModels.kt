@@ -54,7 +54,22 @@ data class MediaItemData(
      * كان سيجعل الصفوف القديمة تخالف مسحها الجديد.
      * الفرز يعامل 0 كقرص 1 (`sortAlbumTracks`).
      */
-    val discNumber: Int = 0
+    val discNumber: Int = 0,
+    /**
+     * مجلد الشخص — اسم قناة/صفحة/حساب المصدر كما عرفته
+     * المنصة عند التنزيل (فيسبوك/إنستغرام/تيك توك)؛ "" إن
+     * لم يُعرَف (ملف محلي، تنزيل قديم، رابط مباشر). إشارة
+     * تجميع في «مجلد الشخص» — لا يُخترَع أبداً.
+     */
+    val sourceChannel: String = "",
+    /**
+     * مجلد الشخص — المسار النسبي لمجلد الملف كما قرأه مسح
+     * MediaStore (`RELATIVE_PATH`، مثل
+     * `Download/الشيخ سمير مصطفى/`)؛ "" إن لم يُعرَف.
+     * بدونه كان مقطع المسح (`content://media/...`) بلا
+     * مجلد أصلاً فتضيع إشارة المجلد كلها.
+     */
+    val folderPath: String = ""
 )
 
 data class PlaylistCheckpoint(
@@ -145,6 +160,12 @@ data class DownloadItem(
      */
     val audioUrl: String = "",
     val expiresAtMs: Long = 0L,
+    /**
+     * مجلد الشخص — اسم قناة/صفحة/حساب المصدر عند التنزيل
+     * ("" إن لم يُعرَف)؛ يعبر إلى عنصر المكتبة عند
+     * الاكتمال فيُجمَع به في «مجلد الشخص».
+     */
+    val sourceChannel: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -191,5 +212,11 @@ data class LinkInspectionResult(
      * `requestDownload` → `startDownload` (لا يُقرَأ من
      * الفحص داخل `startDownload` — فهو يُفوِّت اختيار HD).
      */
-    val originUrl: String = ""
+    val originUrl: String = "",
+    /**
+     * مجلد الشخص — اسم قناة/صفحة/حساب المصدر كما استُخرج
+     * من صفحة المنصة ("" إن لم يُعرَف)؛ يُمرَّر صراحةً إلى
+     * `requestDownload` كالأصل تماماً.
+     */
+    val sourceChannel: String = ""
 )

@@ -199,7 +199,17 @@ private val GENERIC_FOLDER_NAMES = setOf(
     "podcasts", "recordings", "voice recorder", "whatsapp audio",
     "telegram", "telegram audio", "bluetooth", "documents",
     "quran", "القرآن", "قرآن", "محاضرات", "دروس", "أناشيد",
-    "صوتيات", "تسجيلات", "تلاوات", "مقاطع", "ملفات"
+    "صوتيات", "تسجيلات", "تلاوات", "مقاطع", "ملفات",
+    // مجلد الشخص (تشخيص 2026-12-12): مجلدات منصات وأجهزة
+    // كانت تُحسَب أسماء أشخاص — «WhatsApp Video» و«Telegram
+    // Video» و«MediaPlayer» (مجلد تنزيلات التطبيق نفسه في
+    // Download/MediaPlayer) فيتجمع كل شيء تحت «شخص» وهمي.
+    "whatsapp video", "whatsapp images", "whatsapp documents",
+    "whatsapp", "telegram video", "telegram images",
+    "telegram documents", "movies", "dcim", "camera", "pictures",
+    "screenshots", "screen recordings", "mediaplayer", "aw player",
+    "facebook", "instagram", "tiktok", "snapchat", "youtube",
+    "فيديوهات", "صور", "تنزيلات", "تحميلات", "التنزيلات", "جديد"
 )
 
 /**
@@ -251,6 +261,28 @@ private fun normalizeArabicChars(text: String): String {
     return builder.toString()
 }
 
+/**
+ * كلمات قناة بادئة/لاحقة ليست من اسم الشخص (بصيغتها
+ * الموحَّدة): «قناة الشيخ سمير مصطفى الرسمية» و«سمير
+ * مصطفى» مفتاح واحد — بهذا تلتقي إشارة القناة بإشارة
+ * الاسم في مجلد الشخص.
+ */
+private val CHANNEL_PREFIX_WORDS = setOf(
+    "قناه", "صفحه", "حساب", "مكتبه", "دار", "مركز", "موقع",
+    "منصه", "شبكه", "اذاعه", "استوديو", "انتاج", "مؤسسه",
+    "channel", "official", "the"
+)
+
+private val CHANNEL_SUFFIX_WORDS = setOf(
+    "الرسميه", "رسميه", "الرسمي", "رسمي", "official",
+    "channel", "tv", "قناه"
+)
+
+/** كلمات تبدأ بـ«ال» وليست أداة تعريف — لا تُجرَّد. */
+private val AL_STRIP_EXCEPTIONS = setOf(
+    "الله", "الياس", "اليسع", "اللات", "العزي", "الان"
+)
+
 /** مفتاح تجميع الشخص الموحَّد؛ فارغ إن لم يبقَ اسم. */
 fun normalizePersonName(name: String): String {
     var tokens = normalizeArabicChars(name)
@@ -259,6 +291,26 @@ fun normalizePersonName(name: String): String {
         .map { if (it == "بن") "ابن" else it }
     while (tokens.size > 1 && tokens.first() in PERSON_TITLES) {
         tokens = tokens.drop(1)
+    }
+    // بادئة قناة ثم لقب بعدها: «قناة الشيخ سمير مصطفى».
+    while (tokens.size > 1 &&
+        (tokens.first() in CHANNEL_PREFIX_WORDS || tokens.first() in PERSON_TITLES)
+    ) {
+        tokens = tokens.drop(1)
+    }
+    // لاحقة قناة: «سمير مصطفى الرسمية» / «... Official».
+    while (tokens.size > 1 && tokens.last() in CHANNEL_SUFFIX_WORDS) {
+        tokens = tokens.dropLast(1)
+    }
+    // لقب آخر الاسم في اسم من ثلاث كلمات فأكثر لقبٌ لا
+    // اسم عائلة غالباً («سمير مصطفى الشيخ» من صفحات
+    // فيسبوك)؛ كلمتان («محمد الشيخ») تبقيان كما هما.
+    while (tokens.size > 2 && tokens.last() in PERSON_TITLES) {
+        tokens = tokens.dropLast(1)
+    }
+    // كلمة محتوى لاحقة في وسم فنان («سمير مصطفى محاضرات»).
+    while (tokens.size > 2 && tokens.last() in CONTENT_WORDS) {
+        tokens = tokens.dropLast(1)
     }
     // أدعية لاحقة ليست من الاسم: «سمير مصطفى رحمه الله».
     val honorificTails = listOf(
@@ -272,6 +324,13 @@ fun normalizePersonName(name: String): String {
             break
         }
     }
+    // «سمير مصطفى الشيخ رحمه الله»: بعد الدعاء يظهر اللقب.
+    while (tokens.size > 2 &&
+        (tokens.last() in PERSON_TITLES || tokens.last() in CONTENT_WORDS ||
+            tokens.last() in CHANNEL_SUFFIX_WORDS)
+    ) {
+        tokens = tokens.dropLast(1)
+    }
     val merged = mutableListOf<String>()
     var i = 0
     while (i < tokens.size) {
@@ -283,7 +342,18 @@ fun normalizePersonName(name: String): String {
             i++
         }
     }
-    return merged.joinToString(" ")
+    // «ال» التعريف تختلف بين المصادر («العفاسي»/«عفاسي»،
+    // «السديس»/«سديس») فتُجرَّد من كلمة طولها 5 فأكثر،
+    // عدا ما «ال» من أصله (الله/إلياس/اليسع).
+    return merged.map { token ->
+        if (token.length >= 5 && token.startsWith("ال") &&
+            token !in AL_STRIP_EXCEPTIONS
+        ) {
+            token.drop(2)
+        } else {
+            token
+        }
+    }.joinToString(" ")
 }
 
 /**
@@ -308,7 +378,7 @@ private fun displayNamePenalty(name: String): Int {
 }
 
 /** أنظف صيغة موجودة: عقوبة أقل، ثم تكرار أكثر، ثم أقصر. */
-private fun cleanestDisplayName(variants: List<String>): String {
+internal fun cleanestDisplayName(variants: List<String>): String {
     val counts = variants.groupingBy { it }.eachCount()
     return variants.distinct().minWithOrNull(
         compareBy<String> { displayNamePenalty(it) }
@@ -387,9 +457,13 @@ fun isFuzzyPersonNameMatch(normalizedA: String, normalizedB: String): Boolean {
     if (differing.size != 1) return false
     val idx = differing.single()
     val (wordA, wordB) = a[idx] to b[idx]
-    if (minOf(wordA.length, wordB.length) < 5) return false
     val anchorLength = a.indices.filter { it != idx }.sumOf { a[it].length }
     if (anchorLength < 4) return false
+    // كلمة مختلفة من 4 أحرف تُقبل فقط بمرساة قوية (6+):
+    // «عبدالرحمن سديس/سديسي» بعد تجريد «ال» يندمج،
+    // و«محمد/محمود علي» بمرساة قصيرة لا يندمج.
+    if (minOf(wordA.length, wordB.length) < 5 && anchorLength < 6) return false
+    if (minOf(wordA.length, wordB.length) < 4) return false
     if (wordA in COMMON_FIRST_NAMES && wordB in COMMON_FIRST_NAMES) return false
     if (wordA == wordB + "ه" || wordB == wordA + "ه") return false
     return differsByOneEdit(wordA, wordB)
@@ -405,13 +479,37 @@ private fun isPlausiblePersonName(candidate: String): Boolean {
     return true
 }
 
-/** اسم الشخص من مجلد الملف، أو null إن عام/مجهول. */
+/**
+ * اسم الشخص من مجلد الملف، أو null إن عام/مجهول.
+ * يصعد من المجلد الأخير إلى آبائه (حتى 4 مستويات): ملف
+ * في «سمير مصطفى/محاضرات/» شخصه سمير لا «محاضرات»،
+ * وملف واتساب «WhatsApp/Media/WhatsApp Audio» كل
+ * مستوياته عامة فلا شخص. مصدر المجلد: `folderPath` من
+ * مسح MediaStore أولاً (مقطع المسح بلا مسار ملف أصلاً)،
+ * وإلا مسار الملف من رابطه (file/SAF).
+ */
 private fun artistNameFromFolder(item: MediaItemData): String? {
-    val path = extractMediaPath(item.mediaUri) ?: return null
-    val folder = folderRelativePathOfMediaPath(path) ?: return null
-    val leaf = folder.substringAfterLast('/').trim()
-    if (leaf.lowercase(Locale.ROOT) in GENERIC_FOLDER_NAMES) return null
-    return leaf.takeIf { isPlausiblePersonName(it) }
+    val folder = item.folderPath.trim().trim('/').ifBlank {
+        val path = extractMediaPath(item.mediaUri) ?: return null
+        folderRelativePathOfMediaPath(path) ?: return null
+    }
+    val segments = folder.split('/').map { it.trim() }.filter { it.isNotBlank() }
+    for (segment in segments.asReversed().take(4)) {
+        if (segment.lowercase(Locale.ROOT) in GENERIC_FOLDER_NAMES) continue
+        // مجلد سلسلة/موضوع («شرح التوحيد») ليس شخصاً: كلمة
+        // محتوى فيه تمنع النسبة، ويُصعَد لما فوقه.
+        val normalized = segment.replace('_', ' ')
+            .split(Regex("\\s+"))
+            .map { normalizeArabicChars(it).trim() }
+        if (normalized.any { it in CONTENT_WORDS }) {
+            // «محاضرات الشيخ سمير مصطفى» مجلداً: العلامة تنسبه.
+            embeddedPersonName(segment.replace('_', ' '))?.let { return it }
+            continue
+        }
+        val candidate = segment.replace('_', ' ').trim()
+        if (isPlausiblePersonName(candidate)) return candidate
+    }
+    return null
 }
 
 /** كلمات محتوى لا أسماء أشخاص (بصيغتها الموحَّدة). */
@@ -443,7 +541,12 @@ private val PERSON_MARKERS = setOf(
     "للحاج", "الحاج", "للمفتي", "المفتي"
 )
 
-private val NAME_SEPARATORS = listOf(" - ", " – ", " — ", " | ", " : ")
+private val NAME_SEPARATORS = listOf(
+    " - ", " – ", " — ", " | ", " : ",
+    // صيغ أسماء ملفات واقعية: «سمير مصطفى _ محاضرة»،
+    // «سمير_مصطفى_-_محاضرة»، «سمير مصطفى. محاضرة».
+    " _ ", "_-_", "__", ". "
+)
 
 /** تنظيف مرشّح اسم: ترقيم بادئ وأدعية لاحقة وأقواس. */
 private fun cleanPersonCandidate(raw: String): String {
@@ -559,17 +662,58 @@ private fun trailingPersonName(text: String): String? {
 }
 
 /**
- * اسم الشخص من اسم الملف ثم العنوان، بثلاث تمريرات:
- * النمط البادئ أولاً في النصين، ثم العلامة الداخلية،
- * ثم المقطع الأخير — فلا يغلب تخمين أضعف نسبةً أوضح.
+ * اسم شخص من هاشتاغ: «#سمير_مصطفى» في عنوان فيسبوك/
+ * إنستغرام. كلمتان إلى أربع بشرطات سفلية، بلا كلمة
+ * محتوى/توقف — «#محاضرات_دينية» موضوع لا شخص.
+ */
+private fun hashtagPersonName(text: String): String? {
+    for (match in Regex("#([\\p{L}]+(?:_[\\p{L}]+){1,3})").findAll(text)) {
+        val parts = match.groupValues[1].split('_')
+        val normalized = parts.map { normalizeArabicChars(it).trim() }
+        if (normalized.any { it in NAME_STOP_WORDS || it in PERSON_MARKERS }) continue
+        if (parts.any { it.length < 2 }) continue
+        val name = parts.joinToString(" ")
+        if (isPlausiblePersonName(name)) return name
+    }
+    return null
+}
+
+private val MEDIA_EXTENSIONS = setOf(
+    "mp3", "mp4", "m4a", "aac", "ogg", "opus", "wav", "flac",
+    "mkv", "webm", "mov", "avi", "3gp", "amr"
+)
+
+/** يجرد امتداد وسائط لاحقاً: عنوان المنزّل اسم ملفه بامتداده. */
+internal fun stripMediaExtension(text: String): String {
+    val trimmed = text.trim()
+    val ext = trimmed.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return if (ext in MEDIA_EXTENSIONS) {
+        trimmed.substringBeforeLast('.').trim()
+    } else {
+        trimmed
+    }
+}
+
+/**
+ * اسم الشخص من اسم الملف ثم العنوان، بتمريرات مرتبة
+ * الثقة: النمط البادئ أولاً في النصين، ثم العلامة
+ * الداخلية، ثم المقطع الأخير، ثم الهاشتاغ — فلا يغلب
+ * تخمين أضعف نسبةً أوضح. اسم الملف بصيغتين (بشرطاته
+ * السفلية وبمسافات) والعنوان بلا امتداد ملف.
  */
 private fun artistNameFromFileName(item: MediaItemData): String? {
     val path = extractMediaPath(item.mediaUri)
-    val fileName = path?.substringAfterLast('/')
+    val rawFileName = path?.substringAfterLast('/')
         ?.substringBeforeLast('.', "")
-        ?.replace('_', ' ')
-    val candidates = listOfNotNull(fileName, item.title)
-    for (extract in listOf(::leadingPersonName, ::embeddedPersonName, ::trailingPersonName)) {
+    val candidates = listOfNotNull(
+        rawFileName,
+        rawFileName?.replace('_', ' '),
+        stripMediaExtension(item.title)
+    ).distinct()
+    for (extract in listOf(
+        ::leadingPersonName, ::embeddedPersonName,
+        ::trailingPersonName, ::hashtagPersonName
+    )) {
         for (text in candidates) {
             extract(text)?.let { return it }
         }
@@ -664,7 +808,7 @@ fun decodePersonOverrides(encoded: Set<String>): PersonOverrides {
 }
 
 /** هدف الدمج اليدوي لمفتاح، متتبعاً السلسلة بحارس دورة. */
-private fun manualMergeTarget(overrides: PersonOverrides, key: String): String? {
+internal fun manualMergeTarget(overrides: PersonOverrides, key: String): String? {
     var currentKey = key
     var target: String? = null
     val visited = mutableSetOf<String>()

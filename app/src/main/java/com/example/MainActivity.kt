@@ -45,11 +45,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Icon
@@ -100,7 +98,6 @@ import com.example.ui.screens.BottomMiniPlayer
 import com.example.ui.screens.DownloaderScreen
 import com.example.ui.screens.FullScreenAudioPlayer
 import com.example.ui.screens.MusicScreen
-import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
@@ -391,6 +388,13 @@ fun MainAppContent(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val currentTab by viewModel.currentTab.collectAsState()
+    // آخر مهمة قبل الإعدادات — زر رجوع الإعدادات يعود إليها.
+    var lastTaskTab by remember { mutableStateOf(AppTab.VIDEOS) }
+    LaunchedEffect(currentTab) {
+        if (currentTab != AppTab.SETTINGS) {
+            lastTaskTab = currentTab
+        }
+    }
     val selectedVideo by viewModel.selectedVideo.collectAsState()
     val isAudioPlayerExpanded by viewModel.isAudioPlayerExpanded.collectAsState()
     val activeDownloads by viewModel.activeDownloads.collectAsState()
@@ -628,82 +632,17 @@ fun MainAppContent(
                                         .fillMaxWidth()
                                         .testTag("main_bottom_nav")
                                 ) {
-                                    NavigationBarItem(
-                                        selected = currentTab == AppTab.VIDEOS,
-                                        onClick = { viewModel.setTab(AppTab.VIDEOS) },
-                                        icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "الفيديوهات") },
-                                        label = {
-                                            Text(
-                                                text = "الفيديوهات",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier.testTag("nav_videos_tab")
-                                    )
-
-                                    NavigationBarItem(
-                                        selected = currentTab == AppTab.MUSIC,
-                                        onClick = { viewModel.setTab(AppTab.MUSIC) },
-                                        icon = { Icon(Icons.Default.MusicNote, contentDescription = "الموسيقى") },
-                                        label = {
-                                            Text(
-                                                text = "موسيقى",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                fontWeight = if (currentTab == AppTab.MUSIC) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.secondary,
-                                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier.testTag("nav_music_tab")
-                                    )
-
-                                    NavigationBarItem(
-                                        selected = currentTab == AppTab.PLAYLISTS,
-                                        onClick = { viewModel.setTab(AppTab.PLAYLISTS) },
-                                        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "القوائم") },
-                                        label = {
-                                            Text(
-                                                text = "القوائم",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                fontWeight = if (currentTab == AppTab.PLAYLISTS) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            selectedTextColor = MaterialTheme.colorScheme.tertiary,
-                                            indicatorColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier.testTag("nav_playlists_tab")
-                                    )
-
+                                    // توحيد الهدف (علي 2026-12-12): ثلاث مهام
+                                    // فقط — تحميل، استماع، تشغيل. القوائم داخل
+                                    // الاستماع، والإعدادات خلف ترس، وتطبيقاتنا
+                                    // داخل الإعدادات.
                                     NavigationBarItem(
                                         selected = currentTab == AppTab.DOWNLOADER,
                                         onClick = { viewModel.setTab(AppTab.DOWNLOADER) },
-                                        icon = { Icon(Icons.Default.CloudDownload, contentDescription = "التحميل") },
+                                        icon = { Icon(Icons.Default.CloudDownload, contentDescription = "تحميل") },
                                         label = {
                                             Text(
-                                                text = "التحميل",
+                                                text = "تحميل",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
@@ -719,17 +658,18 @@ fun MainAppContent(
                                         ),
                                         modifier = Modifier.testTag("nav_downloader_tab")
                                     )
+
                                     NavigationBarItem(
-                                        selected = currentTab == AppTab.SETTINGS,
-                                        onClick = { viewModel.setTab(AppTab.SETTINGS) },
-                                        icon = { Icon(Icons.Default.Settings, contentDescription = "الإعدادات") },
+                                        selected = currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS,
+                                        onClick = { viewModel.setTab(AppTab.MUSIC) },
+                                        icon = { Icon(Icons.Default.MusicNote, contentDescription = "استماع") },
                                         label = {
                                             Text(
-                                                text = "الإعدادات",
+                                                text = "استماع",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                fontWeight = if (currentTab == AppTab.SETTINGS) FontWeight.Bold else FontWeight.Medium
+                                                fontWeight = if (currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS) FontWeight.Bold else FontWeight.Medium
                                             )
                                         },
                                         colors = NavigationBarItemDefaults.colors(
@@ -739,9 +679,31 @@ fun MainAppContent(
                                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                         ),
-                                        modifier = Modifier.testTag("nav_settings_tab")
+                                        modifier = Modifier.testTag("nav_music_tab")
                                     )
-                                    NavigationBarItem(selected = false, onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://apps-showcase.pages.dev")).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }) }, icon = { Icon(Icons.Default.Apps, contentDescription = "تطبيقاتنا") }, label = { Text("تطبيقاتنا", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) }, modifier = Modifier.testTag("nav_our_apps_tab"))
+
+                                    NavigationBarItem(
+                                        selected = currentTab == AppTab.VIDEOS,
+                                        onClick = { viewModel.setTab(AppTab.VIDEOS) },
+                                        icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "تشغيل") },
+                                        label = {
+                                            Text(
+                                                text = "تشغيل",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("nav_videos_tab")
+                                    )
                                 }
                             }
                         }
@@ -764,55 +726,18 @@ fun MainAppContent(
                                 Spacer(modifier = Modifier.weight(0.2f))
 
                                 NavigationRailItem(
-                                    selected = currentTab == AppTab.VIDEOS,
-                                    onClick = { viewModel.setTab(AppTab.VIDEOS) },
-                                    icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "الفيديوهات") },
-                                    label = { Text("الفيديوهات", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("nav_videos_tab")
-                                )
-
-                                NavigationRailItem(
-                                    selected = currentTab == AppTab.MUSIC,
-                                    onClick = { viewModel.setTab(AppTab.MUSIC) },
-                                    icon = { Icon(Icons.Default.MusicNote, contentDescription = "الموسيقى") },
-                                    label = { Text("موسيقى", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.secondary,
-                                        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("nav_music_tab")
-                                )
-
-                                NavigationRailItem(
-                                    selected = currentTab == AppTab.PLAYLISTS,
-                                    onClick = { viewModel.setTab(AppTab.PLAYLISTS) },
-                                    icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "القوائم") },
-                                    label = { Text("القوائم", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.tertiary,
-                                        indicatorColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("nav_playlists_tab")
-                                )
-
-                                NavigationRailItem(
                                     selected = currentTab == AppTab.DOWNLOADER,
                                     onClick = { viewModel.setTab(AppTab.DOWNLOADER) },
-                                    icon = { Icon(Icons.Default.CloudDownload, contentDescription = "التحميل") },
-                                    label = { Text("التحميل", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) },
+                                    icon = { Icon(Icons.Default.CloudDownload, contentDescription = "تحميل") },
+                                    label = {
+                                        Text(
+                                            text = "تحميل",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (currentTab == AppTab.DOWNLOADER) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -822,11 +747,20 @@ fun MainAppContent(
                                     ),
                                     modifier = Modifier.testTag("nav_downloader_tab")
                                 )
+
                                 NavigationRailItem(
-                                    selected = currentTab == AppTab.SETTINGS,
-                                    onClick = { viewModel.setTab(AppTab.SETTINGS) },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = "الإعدادات") },
-                                    label = { Text("الإعدادات", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) },
+                                    selected = currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS,
+                                    onClick = { viewModel.setTab(AppTab.MUSIC) },
+                                    icon = { Icon(Icons.Default.MusicNote, contentDescription = "استماع") },
+                                    label = {
+                                        Text(
+                                            text = "استماع",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (currentTab == AppTab.MUSIC || currentTab == AppTab.PLAYLISTS) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -834,9 +768,31 @@ fun MainAppContent(
                                         unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     ),
-                                    modifier = Modifier.testTag("nav_settings_tab")
+                                    modifier = Modifier.testTag("nav_music_tab")
                                 )
-                                NavigationRailItem(selected = false, onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://apps-showcase.pages.dev")).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }) }, icon = { Icon(Icons.Default.Apps, contentDescription = "تطبيقاتنا") }, label = { Text("تطبيقاتنا", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp), maxLines = 1, softWrap = false) }, modifier = Modifier.testTag("nav_our_apps_rail_tab"))
+
+                                NavigationRailItem(
+                                    selected = currentTab == AppTab.VIDEOS,
+                                    onClick = { viewModel.setTab(AppTab.VIDEOS) },
+                                    icon = { Icon(Icons.Default.VideoLibrary, contentDescription = "تشغيل") },
+                                    label = {
+                                        Text(
+                                            text = "تشغيل",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("nav_videos_tab")
+                                )
 
                                 Spacer(modifier = Modifier.weight(1f))
                             }
@@ -958,28 +914,33 @@ fun MainAppContent(
                                 when (currentTab) {
                                     AppTab.VIDEOS -> VideosScreen(
                                         viewModel = viewModel,
-                                        isBatteryProtected = isBatteryProtected,
-                                        onOpenBackgroundShield = { showBackgroundShieldDialog = true },
+                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
                                         headerNotice = topNoticeBanner
                                     )
                                     AppTab.MUSIC -> MusicScreen(
                                         viewModel = viewModel,
-                                        isBatteryProtected = isBatteryProtected,
-                                        onOpenBackgroundShield = { showBackgroundShieldDialog = true },
+                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
                                         headerNotice = topNoticeBanner
                                     )
-                                    AppTab.PLAYLISTS -> PlaylistsScreen(
+                                    AppTab.PLAYLISTS -> MusicScreen(
                                         viewModel = viewModel,
-                                        headerNotice = topNoticeBanner
+                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
+                                        headerNotice = topNoticeBanner,
+                                        initialPlaylistsView = true
                                     )
                                     AppTab.DOWNLOADER -> DownloaderScreen(
                                         viewModel = viewModel,
                                         onRequestNotificationPermission = requestNotificationsIfNeeded,
-                                        isBatteryProtected = isBatteryProtected,
-                                        onOpenBackgroundShield = { showBackgroundShieldDialog = true },
+                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
                                         headerNotice = topNoticeBanner
                                     )
-                                    AppTab.SETTINGS -> SettingsScreen(viewModel = viewModel, headerNotice = topNoticeBanner)
+                                    AppTab.SETTINGS -> SettingsScreen(
+                                        viewModel = viewModel,
+                                        headerNotice = topNoticeBanner,
+                                        onBack = { viewModel.setTab(lastTaskTab) },
+                                        isBatteryProtected = isBatteryProtected,
+                                        onOpenBackgroundShield = { showBackgroundShieldDialog = true }
+                                    )
                                 }
                             }
 

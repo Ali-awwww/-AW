@@ -693,7 +693,7 @@ fun looksLikeLiveVideoPage(html: String): Boolean {
 // ---------------------------------------------------------------------
 
 sealed interface FacebookPageOutcome {
-    data class Resolved(val options: List<ResolvedMediaOption>, val title: String) : FacebookPageOutcome
+    data class Resolved(val options: List<ResolvedMediaOption>, val title: String, val channel: String? = null) : FacebookPageOutcome
     data class Failed(val kind: FacebookFailureKind) : FacebookPageOutcome
 }
 
@@ -706,7 +706,7 @@ sealed interface FacebookPageOutcome {
 fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
     val options = extractFacebookVideoOptions(html)
     if (options.isNotEmpty()) {
-        return FacebookPageOutcome.Resolved(options, extractFacebookVideoTitle(html, videoId))
+        return FacebookPageOutcome.Resolved(options, extractFacebookVideoTitle(html, videoId), extractFacebookChannelName(html))
     }
     if (looksLikeLiveVideoPage(html)) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.LIVE_NOT_READY)

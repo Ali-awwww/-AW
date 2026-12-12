@@ -39,7 +39,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,8 +106,7 @@ import java.util.Locale
 fun DownloaderScreen(
     viewModel: MediaPlayerViewModel,
     onRequestNotificationPermission: () -> Unit = {},
-    isBatteryProtected: Boolean = true,
-    onOpenBackgroundShield: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     headerNotice: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -186,7 +185,7 @@ fun DownloaderScreen(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
-                            text = "مركز التحميل",
+                            text = "التحميل",
                             style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -203,26 +202,18 @@ fun DownloaderScreen(
             },
             actions = {
                 FilledTonalIconButton(
-                    onClick = onOpenBackgroundShield,
+                    onClick = onOpenSettings,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (isBatteryProtected) {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        } else {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        },
-                        contentColor = if (isBatteryProtected) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        }
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     modifier = Modifier
                         .padding(end = 8.dp)
-                        .testTag("downloader_background_shield_button")
+                        .testTag("open_settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "حماية التشغيل والتحميل في الخلفية",
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "الإعدادات",
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -581,10 +572,11 @@ fun DownloaderScreen(
                                                 // يُدمَج بعد الاكتمال.
                                                 audioUrl = chosen.audioUrl,
                                                 needsAudioMux = chosen.needsAudioMux,
-                                                expiresAtMs = chosen.expiresAtMs
+                                                expiresAtMs = chosen.expiresAtMs,
+                                                sourceChannel = info.sourceChannel
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl)
+                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
                                         }
                                     },
                                     enabled = info.errorNote == null,
@@ -622,10 +614,11 @@ fun DownloaderScreen(
                                                 knownTotalBytes = source.sizeBytes,
                                                 // v1.0.23 (580): أصل فيسبوك
                                                 // يُحفَظ في العنصر للاستئناف.
-                                                originUrl = info.originUrl
+                                                originUrl = info.originUrl,
+                                                sourceChannel = info.sourceChannel
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl)
+                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
                                         }
                                     },
                                     enabled = info.errorNote == null,

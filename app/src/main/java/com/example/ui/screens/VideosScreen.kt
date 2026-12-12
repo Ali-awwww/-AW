@@ -45,7 +45,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -54,6 +54,8 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
@@ -101,7 +103,6 @@ import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
-import com.example.ui.components.MediaStoreScanSection
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
@@ -110,8 +111,7 @@ import com.example.ui.theme.MonoTextStyle
 @Composable
 fun VideosScreen(
     viewModel: MediaPlayerViewModel,
-    isBatteryProtected: Boolean = true,
-    onOpenBackgroundShield: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     headerNotice: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -123,6 +123,10 @@ fun VideosScreen(
     val searchQuery by viewModel.videoSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
     val videoSort by viewModel.videoSort.collectAsState()
+    val personFolders by viewModel.personFolders.collectAsState()
+    val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
+    val isPlaying by PlaybackManager.isPlaying.collectAsState()
+    var showPersonFolder by remember { mutableStateOf(false) }
 
     val recentVideos = remember(history) {
         history.filter { it.item.mediaType == MediaType.VIDEO }
@@ -214,7 +218,7 @@ fun VideosScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "الفيديوهات",
+                                text = "التشغيل",
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -248,26 +252,18 @@ fun VideosScreen(
                     }
 
                     FilledTonalIconButton(
-                        onClick = onOpenBackgroundShield,
+                        onClick = onOpenSettings,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            } else {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            },
-                            contentColor = if (isBatteryProtected) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            }
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         modifier = Modifier
                             .padding(end = 8.dp)
-                            .testTag("videos_background_shield_button")
+                            .testTag("open_settings_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = "حماية التشغيل في الخلفية",
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "الإعدادات",
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -287,8 +283,64 @@ fun VideosScreen(
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // ترتيب التركيز: البحث والفرز والمتابعة أولاً،
-                        // ومسح الجهاز (أداة ثانوية) أخيراً قبل القائمة.
+                        // مجلد الشخص: رقاقة واضحة بجانب قائمة
+                        // الفيديوهات — المحاضرات المنزّلة فيديو
+                        // تُجمع هنا بالاسم والقناة والصورة.
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                false to "الفيديوهات",
+                                true to "مجلد الشخص"
+                            ).forEach { (personFolder, label) ->
+                                val isSelected = showPersonFolder == personFolder
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { showPersonFolder = personFolder },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Medium
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(
+                                            if (personFolder) {
+                                                "videos_view_person_folder"
+                                            } else {
+                                                "videos_view_list"
+                                            }
+                                        )
+                                )
+                            }
+                        }
+                        // توحيد الهدف: أدوات القائمة (بحث/فرز/
+                        // فئات/متابعة) لعرض الفيديوهات وحده —
+                        // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
+                        // الجهاز في الإعدادات (المكتبة).
+                        if (!showPersonFolder) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setVideoSearchQuery(it) },
@@ -366,13 +418,54 @@ fun VideosScreen(
                             )
                         }
 
-                        // مسح الجهاز عبر MediaStore (البند 89).
-                        MediaStoreScanSection(viewModel = viewModel)
-
+                        }
                     }
                 }
 
-                if (videos.isEmpty()) {
+                if (showPersonFolder) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        LaunchedEffect(Unit) { viewModel.ensureCoverHashes() }
+                        PersonFolderScreen(
+                            result = personFolders,
+                            currentPlayingItem = currentPlayingItem,
+                            isPlaying = isPlaying,
+                            onPlayTrack = { track, tracks ->
+                                viewModel.playPersonFolderTrack(track, tracks)
+                            },
+                            onShufflePlay = { tracks ->
+                                viewModel.shufflePersonFolder(tracks)
+                            },
+                            onToggleFavorite = { viewModel.toggleFavorite(it) },
+                            onShare = { shareMediaItem(context, it) },
+                            onAcceptSuggestion = { suggestion ->
+                                viewModel.acceptPersonMergeSuggestion(suggestion)
+                                Toast.makeText(
+                                    context,
+                                    "تم الدمج في \u00ab${suggestion.intoName}\u00bb",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onMergeGroup = { group, intoName ->
+                                viewModel.mergePersonFolderGroup(group, intoName)
+                                Toast.makeText(
+                                    context,
+                                    "تم دمج المجلد في \u00ab$intoName\u00bb",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onMoveTrackToPerson = { track, intoName ->
+                                viewModel.moveTrackToPerson(track, intoName)
+                                Toast.makeText(
+                                    context,
+                                    "تم نقل المقطع إلى \u00ab$intoName\u00bb",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
+                }
+
+                if (!showPersonFolder && videos.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -416,7 +509,7 @@ fun VideosScreen(
                     }
                 }
 
-                items(videos, key = { it.id }) { video ->
+                items(if (showPersonFolder) emptyList() else videos, key = { it.id }) { video ->
                     VideoCardItem(
                         video = video,
                         viewModel = viewModel,

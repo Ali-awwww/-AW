@@ -73,7 +73,16 @@ data class MediaItemEntity(
     val isLocal: Boolean,
     val subtitleUri: String?,
     /** أي قائمة ينتمي إليها العنصر: "audios" | "videos" | "downloaded". */
-    val list: String
+    val list: String,
+    /**
+     * مجلد الشخص — قناة المصدر ومسار مجلد الملف النسبي؛
+     * "" إن لم يُعرَفا. القيمة الافتراضية SQL مطابقة
+     * لتعريف الكيان كما في الأعمدة السابقة.
+     */
+    @ColumnInfo(defaultValue = "''")
+    val sourceChannel: String,
+    @ColumnInfo(defaultValue = "''")
+    val folderPath: String
 )
 
 @Entity(tableName = "playlists")
@@ -119,7 +128,10 @@ data class DownloadTaskEntity(
     // المنفصل لخيار DASH ("" بلا صوت منفصل)، وانتهاء
     // صلاحية الرابط الموقَّع (0 = غير معروف).
     val audioUrl: String,
-    val expiresAtMs: Long
+    val expiresAtMs: Long,
+    // مجلد الشخص — عمود أخير (الترتيب نفسه): اسم قناة
+    // المصدر عند التنزيل؛ "" إن لم يُعرَف.
+    val sourceChannel: String
 )
 
 @Dao
@@ -320,9 +332,26 @@ val MIGRATION_4_5: Migration = object : Migration(4, 5) {
     }
 }
 
+/**
+ * مجلد الشخص — ترحيل v5→v6: عمودا `sourceChannel` و
+ * `folderPath` في `media_items` وعمود `sourceChannel`
+ * في `download_tasks`. `DEFAULT ''` يملأ الصفوف القائمة
+ * (لا قناة ولا مجلد معروفين لها — يُملآن عند مسح/تنزيل
+ * لاحق)؛ لا `NULL` يصل إلى حقل Kotlin غير قابل للغياب.
+ * الترحيلات السابقة بلا مساس، ولا
+ * `fallbackToDestructiveMigration` أبداً.
+ */
+val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_items ADD COLUMN sourceChannel TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN folderPath TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN sourceChannel TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {
