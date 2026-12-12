@@ -1,0 +1,467 @@
+package com.example.media
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * الجولة 12 (P0-9) — نسخ احتياطي داخل التطبيق: ملف واحد
+ * (JSON) يحمل الإعدادات وقوائم التشغيل والمكتبة والسجل
+ * والأغلفة اليدوية (Base64) — ما كان يضيع كله عند تغيير
+ * الهاتف بلا نسخ سحابي، والأغلفة اليدوية في cacheDir
+ * خارج نسخ أندرويد التلقائي أصلاً.
+ *
+ * صدق النطاق:
+ * - ملفات الوسائط نفسها لا تُنسخ (حجمها أكبر من أي ملف
+ *   نسخ)؛ تُحفظ بياناتها وروابطها.
+ * - روابط SAF (مستندات/مجلدات ممنوحة) لا تنتقل منحتها
+ *   لجهاز آخر: تُحفظ كما هي وتُعَدّ في التقرير، فيعرف
+ *   المستخدم كم عنصراً يحتاج إعادة منح/استيراد بدل
+ *   روابط ميتة صامتة.
+ * - مهام التحميل الجارية لا تُنسخ (روابطها موقّعة منتهية
+ *   غالباً) — عناصر «المنزّلة» في المكتبة تُنسخ.
+ * - الاستعادة تتحقق من الملف كاملاً قبل لمس أي بيانات:
+ *   ملف تالف/غريب = رفض بلا تغيير، لا فقدان صامت.
+ */
+object AppBackup {
+
+    const val FORMAT = "aw-player-backup"
+    const val FORMAT_VERSION = 1
+
+    /** سقف حجم ملف النسخ المقروء — أكبر منه ليس نسخنا. */
+    const val MAX_BACKUP_BYTES: Long = 64L * 1024 * 1024
+    private const val MAX_ITEMS_PER_LIST = 20_000
+    private const val MAX_PLAYLISTS = 1_000
+    private const val MAX_MANUAL_ARTWORK = 2_000
+    private const val MAX_ARTWORK_BYTES = 5 * 1024 * 1024
+
+    /**
+     * ملفات تفضيلات الإعدادات المنسوخة حصراً: فرز/استبعاد/
+     * قرارات مجلد الشخص/نقاط استئناف القوائم، المعادل،
+     * لافتات الإشعارات/الحماية. لا كوكيز ولا روابط موقّعة
+     * ولا حالة تحديث — تلك لا تُنسخ أبداً.
+     */
+    val SETTINGS_PREFS = listOf(
+        "vibe_player_checkpoints",
+        "vibe_player_eq",
+        "aw_player_banners_prefs"
+    )
+
+    data class Parsed(
+        val audios: List<MediaItemData>,
+        val videos: List<MediaItemData>,
+        val downloaded: List<MediaItemData>,
+        val playlists: List<Playlist>,
+        val history: List<PlaybackHistoryEntry>,
+        /** اسم ملف تفضيلات ← (مفتاح ← قيمة بأنواعها). */
+        val settings: Map<String, Map<String, Any>>,
+        /** اسم ملف غلاف يدوي (manual_*.jpg) ← بايتاته. */
+        val manualArtwork: Map<String, ByteArray>,
+        /** عناصر تالفة/مكررة تُخطّيت عند التحليل — تُبلَّغ. */
+        val skippedEntries: Int
+    )
+
+    /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
+    data class Report(
+        val audios: Int,
+        val videos: Int,
+        val playlists: Int,
+        val manualArtwork: Int,
+        /** عناصر بروابط SAF منحتها لا تنتقل لجهاز آخر. */
+        val safItems: Int,
+        /** قوائم مجلدات متزامنة برابط شجرة SAF. */
+        val safPlaylists: Int,
+        val skippedEntries: Int = 0
+    ) {
+        fun summaryArabic(restored: Boolean): String {
+            val verb = if (restored) "استُعيد" else "نُسخ"
+            val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
+                "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات."
+            val saf = if (safItems > 0 || safPlaylists > 0) {
+                " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
+                    "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
+            } else {
+                ""
+            }
+            val skipped = if (skippedEntries > 0) {
+                " تُخطّي $skippedEntries عنصر تالف أو مكرر في الملف."
+            } else {
+                ""
+            }
+            return base + saf + skipped
+        }
+    }
+
+    // --- بناء ملف النسخ ---
+
+    fun buildJson(
+        audios: List<MediaItemData>,
+        videos: List<MediaItemData>,
+        downloaded: List<MediaItemData>,
+        playlists: List<Playlist>,
+        history: List<PlaybackHistoryEntry>,
+        settings: Map<String, Map<String, Any>>,
+        manualArtwork: Map<String, ByteArray>,
+        appVersion: String,
+        exportedAtMs: Long
+    ): String {
+        val root = JSONObject()
+        root.put("format", FORMAT)
+        root.put("formatVersion", FORMAT_VERSION)
+        root.put("appVersion", appVersion)
+        root.put("exportedAtMs", exportedAtMs)
+        root.put("audios", itemsArray(audios))
+        root.put("videos", itemsArray(videos))
+        root.put("downloaded", itemsArray(downloaded))
+        root.put("playlists", playlistsArray(playlists))
+        root.put("history", historyArray(history))
+        val settingsObj = JSONObject()
+        for ((file, values) in settings) {
+            if (file !in SETTINGS_PREFS) continue
+            val fileObj = JSONObject()
+            for ((key, value) in values) {
+                encodeSetting(value)?.let { fileObj.put(key, it) }
+            }
+            settingsObj.put(file, fileObj)
+        }
+        root.put("settings", settingsObj)
+        val artworkObj = JSONObject()
+        for ((name, bytes) in manualArtwork) {
+            if (!isManualArtworkFileName(name)) continue
+            artworkObj.put(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+        root.put("manualArtwork", artworkObj)
+        return root.toString()
+    }
+
+    private fun itemsArray(items: List<MediaItemData>): JSONArray =
+        JSONArray().apply { items.forEach { put(it.toJsonObject()) } }
+
+    private fun playlistsArray(playlists: List<Playlist>): JSONArray =
+        JSONArray().apply {
+            playlists.forEach { playlist ->
+                put(
+                    JSONObject().apply {
+                        put("id", playlist.id)
+                        put("name", playlist.name)
+                        put("description", playlist.description)
+                        put("items", itemsArray(playlist.items))
+                        playlist.checkpoint?.let { cp ->
+                            put(
+                                "checkpoint",
+                                JSONObject().apply {
+                                    put("playlistId", cp.playlistId)
+                                    put("trackId", cp.trackId)
+                                    put("trackTitle", cp.trackTitle)
+                                    put("positionMs", cp.positionMs)
+                                    put("durationMs", cp.durationMs)
+                                    put("updatedAt", cp.updatedAt)
+                                }
+                            )
+                        }
+                        put("sourceTreeUri", playlist.sourceTreeUri ?: "")
+                    }
+                )
+            }
+        }
+
+    private fun historyArray(history: List<PlaybackHistoryEntry>): JSONArray =
+        JSONArray().apply {
+            history.forEach { entry ->
+                put(
+                    JSONObject().apply {
+                        put("item", entry.item.toJsonObject())
+                        put("lastPositionMs", entry.lastPositionMs)
+                        put("durationMs", entry.durationMs)
+                        put("playedAt", entry.playedAt)
+                    }
+                )
+            }
+        }
+
+    /** قيمة تفضيل ← {t: نوع, v: قيمة} — الأنواع محفوظة تماماً. */
+    internal fun encodeSetting(value: Any): JSONObject? = when (value) {
+        is String -> JSONObject().put("t", "s").put("v", value)
+        is Int -> JSONObject().put("t", "i").put("v", value)
+        is Long -> JSONObject().put("t", "l").put("v", value)
+        is Float -> JSONObject().put("t", "f").put("v", value.toDouble())
+        is Boolean -> JSONObject().put("t", "b").put("v", value)
+        is Set<*> -> JSONObject().put("t", "ss").put(
+            "v",
+            JSONArray().apply { value.forEach { if (it is String) put(it) } }
+        )
+        else -> null
+    }
+
+    internal fun decodeSetting(obj: JSONObject): Any? = when (obj.optString("t")) {
+        "s" -> obj.optString("v")
+        "i" -> obj.optInt("v")
+        "l" -> obj.optLong("v")
+        "f" -> obj.optDouble("v").toFloat()
+        "b" -> obj.optBoolean("v")
+        "ss" -> {
+            val arr = obj.optJSONArray("v") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
+                .toSet()
+        }
+        else -> null
+    }
+
+    // --- تحليل ملف النسخ والتحقق منه ---
+
+    /**
+     * يحلّل ملف نسخ ويتحقق منه كاملاً قبل أي استعادة:
+     * صيغة/إصدار معروفان، سقوف أحجام، عناصر بمعرّف ورابط،
+     * بلا تكرار معرّف داخل القائمة. يعيد null لملف غريب/
+     * تالف — والمتصل لا يلمس بيانات المستخدم عندها.
+     */
+    fun parse(jsonText: String): Parsed? {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        if (root.optString("format") != FORMAT) return null
+        if (root.optInt("formatVersion", -1) != FORMAT_VERSION) return null
+        var skipped = 0
+
+        fun items(key: String): List<MediaItemData>? {
+            val arr = root.optJSONArray(key) ?: return emptyList()
+            if (arr.length() > MAX_ITEMS_PER_LIST) return null
+            val (parsed, bad) = parseMediaItemJsonArray(arr.toString())
+            skipped += bad
+            val seen = HashSet<String>()
+            return parsed.filter { item ->
+                val ok = item.id.isNotBlank() && item.mediaUri.isNotBlank() &&
+                    seen.add(item.id)
+                if (!ok) skipped++
+                ok
+            }
+        }
+
+        val audios = items("audios") ?: return null
+        val videos = items("videos") ?: return null
+        val downloaded = items("downloaded") ?: return null
+
+        val playlistsArr = root.optJSONArray("playlists") ?: JSONArray()
+        if (playlistsArr.length() > MAX_PLAYLISTS) return null
+        val (parsedPlaylists, badPlaylists) = parsePlaylistJsonArray(playlistsArr.toString())
+        skipped += badPlaylists
+        val seenPlaylists = HashSet<String>()
+        val playlists = parsedPlaylists.filter { playlist ->
+            val ok = playlist.id.isNotBlank() && seenPlaylists.add(playlist.id)
+            if (!ok) skipped++
+            ok
+        }.map { playlist ->
+            val seenItems = HashSet<String>()
+            playlist.copy(
+                items = playlist.items.filter { item ->
+                    val ok = item.id.isNotBlank() && item.mediaUri.isNotBlank() &&
+                        seenItems.add(item.id)
+                    if (!ok) skipped++
+                    ok
+                }
+            )
+        }
+
+        val historyArr = root.optJSONArray("history") ?: JSONArray()
+        val (parsedHistory, badHistory) = parseHistoryJsonArray(historyArr.toString())
+        skipped += badHistory
+        val history = parsedHistory.filter { entry ->
+            val ok = entry.item.id.isNotBlank() && entry.item.mediaUri.isNotBlank()
+            if (!ok) skipped++
+            ok
+        }
+
+        val settings = mutableMapOf<String, Map<String, Any>>()
+        val settingsObj = root.optJSONObject("settings")
+        if (settingsObj != null) {
+            for (file in SETTINGS_PREFS) {
+                val fileObj = settingsObj.optJSONObject(file) ?: continue
+                val values = mutableMapOf<String, Any>()
+                val keys = fileObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val encoded = fileObj.optJSONObject(key) ?: continue
+                    decodeSetting(encoded)?.let { values[key] = it }
+                }
+                settings[file] = values
+            }
+        }
+
+        val artwork = mutableMapOf<String, ByteArray>()
+        val artworkObj = root.optJSONObject("manualArtwork")
+        if (artworkObj != null) {
+            if (artworkObj.length() > MAX_MANUAL_ARTWORK) return null
+            val names = artworkObj.keys()
+            while (names.hasNext()) {
+                val name = names.next()
+                if (!isManualArtworkFileName(name)) {
+                    skipped++
+                    continue
+                }
+                val bytes = runCatching {
+                    Base64.decode(artworkObj.optString(name), Base64.DEFAULT)
+                }.getOrNull()
+                if (bytes == null || bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES ||
+                    !isJpeg(bytes)
+                ) {
+                    skipped++
+                    continue
+                }
+                artwork[name] = bytes
+            }
+        }
+
+        return Parsed(
+            audios = audios,
+            videos = videos,
+            downloaded = downloaded,
+            playlists = playlists,
+            history = history,
+            settings = settings,
+            manualArtwork = artwork,
+            skippedEntries = skipped
+        )
+    }
+
+    /** اسم ملف غلاف يدوي آمن حصراً — لا مسار ولا اجتياز. */
+    fun isManualArtworkFileName(name: String): Boolean =
+        name.matches(Regex("""manual_[A-Za-z0-9._-]+\.jpg""")) && !name.contains("..")
+
+    /** بصمة JPEG (FF D8 FF) — غلاف يدوي مكتوب عندنا JPEG دائماً. */
+    internal fun isJpeg(bytes: ByteArray): Boolean =
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+
+    // --- روابط SAF والأغلفة ---
+
+    /**
+     * هل الرابط رابط مستند/شجرة SAF منحته لا تنتقل لجهاز
+     * آخر؟ روابط MediaStore (`content://media/…`) ليست
+     * SAF — يعيد المسح بناءها على الجهاز الجديد.
+     */
+    fun isSafUri(uri: String): Boolean {
+        if (!uri.startsWith("content://")) return false
+        if (uri.startsWith("content://media/")) return false
+        return uri.contains("/tree/") || uri.contains("/document/") ||
+            uri.contains("documents")
+    }
+
+    /** عناصر (مميزة بالمعرّف) تحمل رابط SAF في الوسائط أو الترجمة. */
+    fun countSafItems(items: List<MediaItemData>): Int =
+        items.distinctBy { it.id }.count { item ->
+            isSafUri(item.mediaUri) || (item.subtitleUri?.let { isSafUri(it) } == true)
+        }
+
+    fun reportFor(
+        audios: List<MediaItemData>,
+        videos: List<MediaItemData>,
+        downloaded: List<MediaItemData>,
+        playlists: List<Playlist>,
+        manualArtworkCount: Int,
+        skippedEntries: Int = 0
+    ): Report {
+        val allItems = audios + videos + downloaded +
+            playlists.flatMap { it.items }
+        return Report(
+            audios = audios.size,
+            videos = videos.size,
+            playlists = playlists.size,
+            manualArtwork = manualArtworkCount,
+            safItems = countSafItems(allItems),
+            safPlaylists = playlists.count {
+                it.sourceTreeUri?.let { uri -> isSafUri(uri) } == true
+            },
+            skippedEntries = skippedEntries
+        )
+    }
+
+    /**
+     * يعيد توجيه رابط غلاف من ذاكرة الجهاز القديم إلى
+     * مجلد أغلفة هذا الجهاز: اليدوي المستعاد يعود حياً،
+     * والتلقائي (art_/vthumb_) يشير لمكانه الصحيح هنا
+     * فيُعاد توليده/جلبه بدل مسار ميت من جهاز آخر.
+     * روابط غير ذاكرتنا تبقى كما هي.
+     */
+    fun rewriteArtworkUri(artworkUri: String, artworkDirPath: String): String {
+        if (!isArtworkCacheFileUri(artworkUri)) return artworkUri
+        val name = artworkUri.substringAfterLast('/')
+        return Uri.fromFile(File(artworkDirPath, name)).toString()
+    }
+
+    fun rewriteItemArtwork(item: MediaItemData, artworkDirPath: String): MediaItemData {
+        val rewritten = rewriteArtworkUri(item.artworkUri, artworkDirPath)
+        return if (rewritten == item.artworkUri) item else item.copy(artworkUri = rewritten)
+    }
+
+    // --- قراءة/كتابة على الجهاز ---
+
+    /** إعدادات الجهاز الحالية للملفات المسموحة فقط. */
+    fun collectSettings(context: Context): Map<String, Map<String, Any>> =
+        SETTINGS_PREFS.associateWith { file ->
+            context.getSharedPreferences(file, Context.MODE_PRIVATE).all
+                .filterValues { it != null }
+                .mapValues { it.value as Any }
+        }
+
+    /** يطبّق إعدادات النسخ: استبدال كامل لكل ملف موجود فيه. */
+    fun applySettings(context: Context, settings: Map<String, Map<String, Any>>) {
+        for ((file, values) in settings) {
+            if (file !in SETTINGS_PREFS) continue
+            val editor = context.getSharedPreferences(file, Context.MODE_PRIVATE)
+                .edit().clear()
+            for ((key, value) in values) {
+                when (value) {
+                    is String -> editor.putString(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Set<*> -> editor.putStringSet(
+                        key,
+                        value.filterIsInstance<String>().toSet()
+                    )
+                }
+            }
+            editor.commit()
+        }
+    }
+
+    /** ملفات الأغلفة اليدوية الحالية (manual_*.jpg) وبايتاتها. */
+    fun collectManualArtwork(context: Context): Map<String, ByteArray> {
+        val dir = artworkDir(context)
+        val files = dir.listFiles()?.filter {
+            it.isFile && isManualArtworkFileName(it.name) &&
+                it.length() in 1..MAX_ARTWORK_BYTES.toLong()
+        } ?: return emptyMap()
+        return files.mapNotNull { file ->
+            runCatching { file.name to file.readBytes() }.getOrNull()
+        }.toMap()
+    }
+
+    /**
+     * يكتب الأغلفة اليدوية المستعادة إلى ذاكرة هذا الجهاز
+     * (مؤقت + إعادة تسمية) ويعيد عدد المكتوب فعلاً.
+     */
+    fun writeManualArtwork(context: Context, artwork: Map<String, ByteArray>): Int {
+        val dir = artworkDir(context)
+        var written = 0
+        for ((name, bytes) in artwork) {
+            if (!isManualArtworkFileName(name)) continue
+            val target = File(dir, name)
+            if (target.canonicalFile.parentFile != dir.canonicalFile) continue
+            val tmp = File(dir, "$name.restore-tmp")
+            val ok = runCatching {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) written++ else runCatching { tmp.delete() }
+        }
+        return written
+    }
+}

@@ -25,6 +25,43 @@ object UpdateChecker {
     private const val LATEST_URL = "https://apps-showcase.pages.dev/api/latest"
     private const val REPO_SLUG = "-AW"
 
+    // الجولة 12 (P0-7): مصدر التحديث الوحيد المقبول — إصدارات
+    // GitHub لهذا المستودع حصراً. ردّ المعرض بيانات خارجية:
+    // apkUrl منه لا يُوثق به بلا تحقق مضيف ومسار.
+    private const val RELEASE_OWNER = "Ali-awwww"
+    private const val RELEASE_HOST = "github.com"
+
+    /**
+     * هل رابط APK رابط إصدار GitHub لهذا التطبيق حصراً؟
+     * https فقط (لا خفض إلى http)، بلا userinfo، المضيف
+     * github.com تماماً (لا نطاق فرعي منتحل)، والمسار
+     * ‎/Ali-awwww/-AW/releases/download/<وسم>/<ملف>.apk‎.
+     * درز نقي قابل للاختبار.
+     */
+    fun isTrustedApkUrl(apkUrl: String): Boolean {
+        val uri = runCatching { java.net.URI(apkUrl.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (!uri.host.equals(RELEASE_HOST, ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val segments = (uri.path ?: return false).split('/').filter { it.isNotEmpty() }
+        if (segments.size != 6) return false
+        if (segments[0] != RELEASE_OWNER || segments[1] != REPO_SLUG) return false
+        if (segments[2] != "releases" || segments[3] != "download") return false
+        if (!isSafeVersionTag(segments[4])) return false
+        val fileName = segments[5]
+        return fileName.lowercase().endsWith(".apk") && fileName.length > 4 &&
+            !fileName.contains("..")
+    }
+
+    /**
+     * وسم إصدار آمن: ‎v?رقم(.رقم){0,3}‎ مع لاحقة اختيارية
+     * ‎-أحرف/أرقام/نقاط‎ — لا شرطة مائلة ولا «..» أبداً، فلا
+     * يجتاز وسم مثل ‎../../999‎ مقارنة الإصدار ولا اسم الملف.
+     */
+    fun isSafeVersionTag(tag: String): Boolean =
+        tag.matches(Regex("""[vV]?\d+(\.\d+){0,3}(-[A-Za-z0-9.]+)?"""))
+
     // يقرأ نسخة التطبيق الحقيقية من BuildConfig — لا ثابت يدوي ينسى رفعه
     // مع كل إصدار (كان "1.0.3" مكتوباً يدوياً، فظهرت بطاقة تحديث كاذبة
     // للأبد بعد نشر إصدار جديد إن نُسي رفع الثابت).
@@ -165,7 +202,11 @@ object UpdateChecker {
     @VisibleForTesting
     internal fun validCachedUpdate(context: Context): UpdateInfo? {
         val cached = getCachedUpdate(context) ?: return null
-        if (isNewerVersion(cached.version, CURRENT_VERSION)) return cached
+        // مخزّن من نسخة أقدم بلا تحقق مضيف: رابط غير موثوق
+        // أو وسم غير آمن يُمسح ولا تُعرض بطاقته أبداً.
+        if (isTrustedApkUrl(cached.apkUrl) && isSafeVersionTag(cached.tag) &&
+            isNewerVersion(cached.version, CURRENT_VERSION)
+        ) return cached
         clearCachedUpdate(context)
         return null
     }
@@ -188,6 +229,11 @@ object UpdateChecker {
                     val apkUrl = app.optString("apkUrl")
                     val version = tag.removePrefix("v").removePrefix("V")
                     if (tag.isBlank() || apkUrl.isBlank()) return LatestCheckResult.Unreachable
+                    // رابط خارج إصدارات GitHub لهذا المستودع أو
+                    // وسم غير آمن: ردّ غير صالح، لا تحديث يُعرض.
+                    if (!isTrustedApkUrl(apkUrl) || !isSafeVersionTag(tag)) {
+                        return LatestCheckResult.Unreachable
+                    }
                     val update = UpdateInfo(
                         version = version,
                         tag = tag,
@@ -270,6 +316,7 @@ object UpdateChecker {
 
     /** يفتح رابط APK في المتصفح لتنزيل التحديث. */
     fun openUpdate(context: Context, update: UpdateInfo) {
+        if (!isTrustedApkUrl(update.apkUrl)) return
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.apkUrl))
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)

@@ -96,6 +96,7 @@ fun SettingsScreen(
         MediaStoreScanSection(viewModel = viewModel)
         ExclusionsSection(viewModel = viewModel)
         ArtworkCacheSection(viewModel = viewModel)
+        BackupSection(viewModel = viewModel)
 
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
         Card(
@@ -201,6 +202,7 @@ fun SettingsScreen(
         )
         UpdateSection()
         ArtworkCacheSection(viewModel = viewModel)
+        BackupSection(viewModel = viewModel)
         ExclusionsSection(viewModel = viewModel)
         Spacer(modifier = Modifier.height(8.dp))
     }
@@ -419,6 +421,114 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * الجولة 12 (P0-9) — قسم «النسخ الاحتياطي»: تصدير ملف
+ * واحد (إعدادات + قوائم + مكتبة + أغلفة يدوية) إلى مكان
+ * يختاره المستخدم، واستعادته بعد تأكيد صريح لأنها
+ * تستبدل الحالية. ملفات الوسائط نفسها لا تُنسخ، وروابط
+ * SAF منحتها لا تنتقل — يُقال ذلك قبل الفعل وبعده في
+ * ملخص النتيجة، لا فقدان صامت.
+ */
+@Composable
+private fun BackupSection(viewModel: MediaPlayerViewModel) {
+    val context = LocalContext.current
+    val resultText by viewModel.backupResultText.collectAsState()
+    val busy by viewModel.backupBusy.collectAsState()
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        uri?.let { viewModel.exportBackup(it, context) }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        // لا استعادة فورية: تأكيد أولاً لأنها تستبدل الحالية.
+        pendingImportUri = uri
+    }
+
+    pendingImportUri?.let { uri ->
+        ConfirmActionDialog(
+            title = "استعادة النسخ الاحتياطي؟",
+            text = "ستُستبدل مكتبتك وقوائمك وإعداداتك الحالية بما في ملف النسخ. " +
+                "إن كان الملف غير صالح لن يتغير شيء. روابط الملفات الممنوحة (SAF) " +
+                "قد تحتاج إعادة منح على هذا الهاتف.",
+            confirmLabel = "استعادة",
+            onConfirm = {
+                viewModel.importBackup(uri, context)
+                pendingImportUri = null
+            },
+            onDismiss = { pendingImportUri = null }
+        )
+    }
+
+    Column(modifier = Modifier.testTag("backup_section")) {
+        Text(
+            text = "النسخ الاحتياطي",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "ملف واحد يحفظ إعداداتك وقوائمك ومكتبتك وأغلفتك اليدوية " +
+                        "لتنقلها لهاتف آخر. ملفات الوسائط نفسها لا تُنسخ — بياناتها " +
+                        "وروابطها فقط، وعلى الهاتف الجديد أعد مسح الجهاز لربطها.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = { exportLauncher.launch("aw-player-backup.json") },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("export_backup_button")
+                ) {
+                    Text("تصدير نسخ احتياطي")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        importLauncher.launch(
+                            arrayOf("application/json", "application/octet-stream", "*/*")
+                        )
+                    },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_backup_button")
+                ) {
+                    Text("استعادة نسخ احتياطي")
+                }
+                if (busy) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "جارٍ العمل على النسخ الاحتياطي…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                resultText?.let { text ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("backup_result_text")
+                    )
                 }
             }
         }
