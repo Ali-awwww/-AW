@@ -572,7 +572,10 @@ class MediaStoreScannerTest {
     }
 
     @Test
-    fun `tolerant download parse restores in-flight status as paused`() {
+    fun `tolerant download parse keeps in-flight status for rebind`() {
+        // الجولة 12 حزمة B: DOWNLOADING تبقى كما هي عند
+        // القراءة لتربط إعادةُ الربط العاملَ الجاري بعد
+        // موت العملية (التحويل إلى PAUSED كان يجعلها ميتة).
         val raw = """[
             {"id":"d1","url":"https://x/v.mp4","fileName":"v.mp4","progress":0.5,"bytesDownloaded":5,"totalBytes":10,"status":"DOWNLOADING","mediaType":"VIDEO","savedUri":"","errorMessage":"","supportsResume":true,"timestamp":1},
             "junk"
@@ -580,7 +583,7 @@ class MediaStoreScannerTest {
         val (items, skipped) = parseDownloadJsonArray(raw)
         assertEquals(1, items.size)
         assertEquals(1, skipped)
-        assertEquals(DownloadStatus.PAUSED, items.first().status)
+        assertEquals(DownloadStatus.DOWNLOADING, items.first().status)
     }
 
     // --- البند 8: الحدّ 10,000 لكل نوع (F3) ---

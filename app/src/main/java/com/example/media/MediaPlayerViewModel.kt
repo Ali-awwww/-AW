@@ -4238,9 +4238,93 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistDownloads()
     }
 
+    /**
+     * الجولة 12 (حزمة B) — الاستئناف لا يلغي عاملاً جارياً:
+     * عنصر يظهر PAUSED/FAILED بينما عمله في WorkManager ما
+     * زال جارياً (أعيد ربطه بعد موت العملية أو لم تصل
+     * حالته بعد) يُعاد ربطه بمراقبه وتُصحَّح حالته بدل
+     * إدراج REPLACE يلغي العامل الجاري. وعامل يُوقَف الآن
+     * (علم إيقاف + عمل غير منتهٍ) يُنتظر انتهاؤه قبل
+     * الإدراج فلا عاملان على `.part` واحد.
+     */
     fun resumeDownload(id: String) {
         val item = _activeDownloads.value.find { it.id == id } ?: return
         if (item.status != DownloadStatus.PAUSED && item.status != DownloadStatus.FAILED) return
+        val wm = workManager
+        if (wm == null) {
+            resumeDownloadChecked(item)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val infos = runCatching {
+                wm.getWorkInfosForUniqueWork("dl_$id").get()
+            }.getOrNull().orEmpty()
+            val active = infos.filter { !it.state.isFinished }
+            if (active.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    val current = _activeDownloads.value.find { it.id == id }
+                    if (current != null &&
+                        (current.status == DownloadStatus.PAUSED ||
+                            current.status == DownloadStatus.FAILED)
+                    ) {
+                        resumeDownloadChecked(current)
+                    }
+                }
+                return@launch
+            }
+            val pausedFlag = downloadPrefs.getBoolean(
+                "${DownloadWorker.PAUSED_FLAG_PREFIX}$id", false
+            )
+            if (!pausedFlag) {
+                // عامل جارٍ فعلاً: إعادة ربط لا إلغاء.
+                withContext(Dispatchers.Main) {
+                    val current = _activeDownloads.value.find { it.id == id }
+                        ?: return@withContext
+                    val running = active.any { it.state == WorkInfo.State.RUNNING }
+                    updateDownloadItem(id) {
+                        it.copy(
+                            status = if (running) {
+                                DownloadStatus.DOWNLOADING
+                            } else {
+                                DownloadStatus.QUEUED
+                            },
+                            errorMessage = null
+                        )
+                    }
+                    persistDownloads()
+                    observeDownloadWork(
+                        id, current.fileName, current.mediaType,
+                        wm.getWorkInfosForUniqueWorkFlow("dl_$id")
+                            .map { list -> selectRebindWorkInfo(list) }
+                    )
+                }
+                return@launch
+            }
+            // إيقاف جارٍ التوقف: انتظر انتهاء العمل (حتى
+            // 60 ثانية؛ قفل `.part` يحمي الملف بعدها على
+            // أي حال) ثم استأنف من حالة نظيفة.
+            val deadlineMs = System.currentTimeMillis() + 60_000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                val stillActive = runCatching {
+                    wm.getWorkInfosForUniqueWork("dl_$id").get()
+                }.getOrNull().orEmpty().any { !it.state.isFinished }
+                if (!stillActive) break
+                kotlinx.coroutines.delay(250L)
+            }
+            withContext(Dispatchers.Main) {
+                val current = _activeDownloads.value.find { it.id == id }
+                if (current != null &&
+                    (current.status == DownloadStatus.PAUSED ||
+                        current.status == DownloadStatus.FAILED)
+                ) {
+                    resumeDownloadChecked(current)
+                }
+            }
+        }
+    }
+
+    private fun resumeDownloadChecked(item: DownloadItem) {
+        val id = item.id
         downloadPrefs.edit().remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id").apply()
         _activeDownloads.value = _activeDownloads.value.map {
             if (it.id == id) it.copy(status = DownloadStatus.QUEUED, errorMessage = null) else it
@@ -4375,13 +4459,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                     is GenericResumeChoice.Restart -> {
-                        try {
-                            File(
-                                getApplication<Application>().cacheDir,
-                                "partial_downloads/${item.id}.part"
-                            ).delete()
-                        } catch (_: Exception) {
-                        }
                         registerFacebookAudioMuxIfNeeded(item, choice.option)
                         registerAudioSplitIfNeeded(item, choice.option)
                         updateDownloadItem(item.id) {
@@ -4398,10 +4475,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         persistDownloads()
                         _downloadDeleteNotice.value =
                             "تغيّر رابط الفيديو منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
-                        enqueueDownloadWorker(
-                            item.id, choice.option.url,
-                            item.fileName, item.mediaType
-                        )
+                        // حذف الجزئي وحالتيه تحت القفل قبل
+                        // الإدراج (الجولة 12 حزمة B).
+                        deletePartialsThen(item.id) {
+                            // إيقاف أثناء انتظار الحذف يلغي الإدراج.
+                            if (_activeDownloads.value.find { it.id == item.id }
+                                    ?.status == DownloadStatus.QUEUED
+                            ) {
+                                enqueueDownloadWorker(
+                                    item.id, choice.option.url,
+                                    item.fileName, item.mediaType
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -4437,14 +4523,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
                     }
                     is ResumeChoice.DifferentFile -> {
-                        // حذف `.part` — إعادة من الصفر، لا إلحاق
-                        // بايتات ملف آخر أبداً.
-                        try {
-                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.part").delete()
-                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.segstate").delete()
-                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.hlsstate").delete()
-                        } catch (_: Exception) {
-                        }
                         val chosenOption = outcome.options.firstOrNull { it.url == choice.url }
                         val freshSize = chosenOption
                             ?.sizeBytes?.takeIf { it > 0 } ?: -1L
@@ -4462,7 +4540,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         persistDownloads()
                         _downloadDeleteNotice.value = FACEBOOK_RESUME_RESTART_NOTICE
-                        enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
+                        // حذف `.part` وحالتيه تحت القفل قبل
+                        // الإدراج — إعادة من الصفر، لا إلحاق
+                        // بايتات ملف آخر أبداً (الجولة 12 حزمة B).
+                        deletePartialsThen(item.id) {
+                            if (_activeDownloads.value.find { it.id == item.id }
+                                    ?.status == DownloadStatus.QUEUED
+                            ) {
+                                enqueueDownloadWorker(item.id, choice.url, item.fileName, item.mediaType)
+                            }
+                        }
                     }
                     is ResumeChoice.NoOption -> {
                         updateDownloadItem(item.id) {
@@ -4523,15 +4610,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id")
             .remove(downloadCoverUrlPrefKey(id))
             .apply()
+        // الجولة 12 (حزمة B): شاهد حذف أولاً — عامل جارٍ
+        // لا يحفظ ملفاً نهائياً لتنزيل محذوف، وحذف الجزئي
+        // ينتظر قفل `.part` على IO فلا حذف من تحت عامل
+        // يكتب ولا حجب للواجهة. الشاهد يُفحص ثانية تحت
+        // القفل فلا يمسّ الحذف المؤجل جزئي بدء جديد.
+        DownloadPartGuard.markDeleted(id)
         workManager?.cancelUniqueWork("dl_$id")
         activeWorkJobs.remove(id)?.cancel()
         // v1.0.23 (580): حذف أثناء إعادة الاستخراج يلغي الجلب.
         resumeExtractJobs.remove(id)?.cancel()
-        try {
-            File(getApplication<Application>().cacheDir, "partial_downloads/$id.part").delete()
-            File(getApplication<Application>().cacheDir, "partial_downloads/$id.segstate").delete()
-            File(getApplication<Application>().cacheDir, "partial_downloads/$id.hlsstate").delete()
-        } catch (_: Exception) {
+        val partialDir = File(
+            getApplication<Application>().cacheDir, "partial_downloads"
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val lock = DownloadPartGuard.lockFor(id)
+            lock.lock()
+            try {
+                if (DownloadPartGuard.isDeleted(id)) {
+                    DownloadPartGuard.deletePartialFiles(partialDir, id)
+                }
+            } finally {
+                lock.unlock()
+            }
         }
         // البند 130 + 175: التنزيل المكتمل يُحذف فعلاً — الملف النهائي
         // من MediaStore عبر savedUri (Scoped Storage، لا مسار ملف)،
@@ -4665,13 +4766,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         fileName: String,
         mediaType: MediaType
     ) {
+        // عنصر حُذف أثناء انتظار حذف جزئيه لا يُبعث عاملاً.
+        val item = _activeDownloads.value.find { it.id == downloadId } ?: return
+        // بدء/استئناف صريح يمسح شاهد حذف سابق للمعرّف نفسه.
+        DownloadPartGuard.clearDeleted(downloadId)
         val workRequest = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(
                 workDataOf(
                     DownloadWorker.KEY_DOWNLOAD_ID to downloadId,
                     DownloadWorker.KEY_URL to url,
                     DownloadWorker.KEY_FILE_NAME to fileName,
-                    DownloadWorker.KEY_MEDIA_TYPE to mediaType.name
+                    DownloadWorker.KEY_MEDIA_TYPE to mediaType.name,
+                    // هوية حجم عند الاستئناف: Content-Range
+                    // بحجم كلي مخالف = ملف آخر، لا إلحاق.
+                    DownloadWorker.KEY_EXPECTED_TOTAL_BYTES to item.totalBytes
                 )
             )
             .addTag(downloadId)
@@ -4705,8 +4813,41 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         observeDownloadWork(
             downloadId, fileName, mediaType,
-            wm.getWorkInfoByIdFlow(workRequest.id)
+            wm.getWorkInfoByIdFlow(workRequest.id),
+            expectedWorkId = workRequest.id
         )
+    }
+
+    /**
+     * الجولة 12 (حزمة B) — حذف ملفات الجزئي تحت قفل
+     * `.part` ثم تنفيذ [after] (إدراج عامل من الصفر):
+     * عامل قديم ما زال يتوقف لا يُحذف جزئيه من تحته،
+     * والعامل الجديد لا يبدأ قبل اكتمال الحذف فيستأنف
+     * ملفاً آخر. القفل الحر يحذف فوراً على الخيط نفسه.
+     */
+    private fun deletePartialsThen(id: String, after: () -> Unit) {
+        val partialDir = File(
+            getApplication<Application>().cacheDir, "partial_downloads"
+        )
+        val lock = DownloadPartGuard.lockFor(id)
+        if (lock.tryLock()) {
+            try {
+                DownloadPartGuard.deletePartialFiles(partialDir, id)
+            } finally {
+                lock.unlock()
+            }
+            after()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            lock.lock()
+            try {
+                DownloadPartGuard.deletePartialFiles(partialDir, id)
+            } finally {
+                lock.unlock()
+            }
+            withContext(Dispatchers.Main) { after() }
+        }
     }
 
     /**
@@ -4717,12 +4858,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         downloadId: String,
         fileName: String,
         mediaType: MediaType,
-        workInfoFlow: kotlinx.coroutines.flow.Flow<WorkInfo?>
+        workInfoFlow: kotlinx.coroutines.flow.Flow<WorkInfo?>,
+        expectedWorkId: UUID? = null
     ) {
         activeWorkJobs.remove(downloadId)?.cancel()
         activeWorkJobs[downloadId] = viewModelScope.launch {
             workInfoFlow.collect { workInfo ->
                 if (workInfo == null) return@collect
+                // انبعاث عمل قديم استُبدل (REPLACE) لا يحكم
+                // على العامل الجديد.
+                if (expectedWorkId != null && workInfo.id != expectedWorkId) {
+                    return@collect
+                }
 
                 val progressValue = workInfo.progress.getInt(DownloadWorker.PROGRESS, -1)
                 val bytesRead = workInfo.progress.getLong(DownloadWorker.KEY_BYTES_READ, -1L)
@@ -4815,7 +4962,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         persistDownloads()
                     }
                     WorkInfo.State.CANCELLED -> {
-                        if (downloadPrefs.getBoolean("${DownloadWorker.PAUSED_FLAG_PREFIX}$downloadId", false)) {
+                        // إلغاء بعلم إيقاف أو بدونه (زر إشعار
+                        // التقدم، أو أُلغي أثناء موت العملية):
+                        // العنصر PAUSED قابل للاستئناف والجزئي
+                        // محفوظ — لا «يُحمَّل» عالقاً للأبد.
+                        // حذف المستخدم يلغي المراقب نفسه قبلاً
+                        // فلا يُبعث العنصر المحذوف.
+                        if (currentItem.status == DownloadStatus.DOWNLOADING ||
+                            currentItem.status == DownloadStatus.QUEUED
+                        ) {
                             updateDownloadItem(downloadId) {
                                 it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
                             }
@@ -4835,23 +4990,50 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * المكتبة. الآن عند الإقلاع: كل تحميل DOWNLOADING/QUEUED
      * يُعاد ربطه بعمله الفريد (نتيجته النهائية تُطبَّق إن
      * انتهى)، وإن لم يوجد عمل أصلاً يُحوَّل PAUSED قابلاً
-     * للاستئناف بصدق بدل عالق.
+     * للاستئناف بصدق بدل عالق. الجولة 12 (حزمة B): القراءة
+     * من Room لم تعد تحوّل الحالتين PAUSED قبل هذا البحث
+     * (كان مساراً ميتاً)، والعمل المختار أحدث جيل لا أول
+     * القائمة.
      */
+    /** العمل المختار لإعادة الربط من أعمال الاسم الفريد. */
+    private fun selectRebindWorkInfo(infos: List<WorkInfo>): WorkInfo? {
+        val index = selectRebindWorkIndex(
+            infos.map { it.state to it.generation }
+        )
+        return infos.getOrNull(index)
+    }
+
     private fun rebindActiveDownloads() {
-        val wm = workManager ?: return
         val active = _activeDownloads.value.filter {
             it.status == DownloadStatus.DOWNLOADING ||
                 it.status == DownloadStatus.QUEUED
+        }
+        if (active.isEmpty()) return
+        val wm = workManager
+        if (wm == null) {
+            // بلا WorkManager لا عامل يُربط: PAUSED بصدق
+            // بدل «يُحمَّل» عالقاً.
+            _activeDownloads.value = _activeDownloads.value.map {
+                if (it.status == DownloadStatus.DOWNLOADING ||
+                    it.status == DownloadStatus.QUEUED
+                ) {
+                    it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
+                } else it
+            }
+            persistDownloads()
+            return
         }
         for (item in active) {
             observeDownloadWork(
                 item.id, item.fileName, item.mediaType,
                 wm.getWorkInfosForUniqueWorkFlow("dl_${item.id}")
-                    .map { infos -> infos.firstOrNull() }
+                    .map { infos -> selectRebindWorkInfo(infos) }
             )
             // لا عمل مسجلاً إطلاقاً (مات قبل الإدراج أو نُظّف):
             // PAUSED بدل «يُحمَّل» للأبد. الفحص مرة واحدة؛
-            // إن وُجد عمل فالمراقب أعلاه يحكم وحده.
+            // إن وُجد عمل فالمراقب أعلاه يحكم وحده — جارياً
+            // كان (يُحدَّث ويدخل المكتبة عند اكتماله) أو
+            // منتهياً أثناء موت العملية (تُطبَّق نتيجته).
             viewModelScope.launch(Dispatchers.IO) {
                 val infos = try {
                     wm.getWorkInfosForUniqueWork("dl_${item.id}").get()

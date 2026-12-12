@@ -164,11 +164,14 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
             val savedStatus = runCatching {
                 DownloadStatus.valueOf(obj.optString("status"))
             }.getOrDefault(DownloadStatus.FAILED)
-            // استعادة مهام متوقفة نظيفاً كـ PAUSED بعد موت العملية.
-            val restoredStatus = when (savedStatus) {
-                DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
-                else -> savedStatus
-            }
+            // الجولة 12 (حزمة B): الحالة المحفوظة تبقى كما
+            // هي — DOWNLOADING/QUEUED لا تتحول PAUSED عند
+            // القراءة، وإلا صار مسار إعادة الربط بعامل
+            // WorkManager الجاري ميتاً (يبحث عنهما فلا
+            // يجدهما). إعادة الربط عند الإقلاع تحكم: عامل
+            // جارٍ يُراقَب حتى اكتماله، وبلا عمل أصلاً
+            // يتحول العنصر PAUSED هناك بصدق.
+            val restoredStatus = savedStatus
             items.add(
                 DownloadItem(
                     id = obj.optString("id"),
@@ -242,7 +245,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
     }
 
     companion object {
@@ -755,10 +758,11 @@ internal fun DownloadItem.toEntity() = DownloadTaskEntity(
 /** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). v1.0.24 — يحمل أيضاً `audioUrl` و`expiresAtMs`. */
 internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
     val savedStatus = runCatching { DownloadStatus.valueOf(status) }.getOrDefault(DownloadStatus.FAILED)
-    val restoredStatus = when (savedStatus) {
-        DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> DownloadStatus.PAUSED
-        else -> savedStatus
-    }
+    // الجولة 12 (حزمة B): لا تحويل إلى PAUSED عند القراءة
+    // — انظر parseDownloadJsonArray: إعادة الربط عند
+    // الإقلاع تربط العامل الجاري أو تحوّل PAUSED إن لم
+    // يوجد عمل أصلاً.
+    val restoredStatus = savedStatus
     return DownloadItem(
         id = id,
         url = url,

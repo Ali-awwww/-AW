@@ -74,7 +74,10 @@ class PlaylistPersistenceAndQueueTest {
     }
 
     @Test
-    fun `persistence recovers interrupted downloads as paused and preserves playlist metadata`() {
+    fun `persistence keeps interrupted downloads downloading for rebind and preserves playlist metadata`() {
+        // الجولة 12 حزمة B: DOWNLOADING تبقى عند القراءة
+        // لتربط إعادة الربط العامل الجاري بعد موت العملية؛
+        // بلا عمل مسجل تحوّلها إعادة الربط PAUSED هناك.
         val storage = LibraryPersistence(app)
         val dl = DownloadItem(
             id = "dl_1",
@@ -90,7 +93,7 @@ class PlaylistPersistenceAndQueueTest {
         storage.saveDownloads(listOf(dl))
         val restoredDownloads = storage.loadDownloads()
         assertEquals(1, restoredDownloads.size)
-        assertEquals(DownloadStatus.PAUSED, restoredDownloads.first().status)
+        assertEquals(DownloadStatus.DOWNLOADING, restoredDownloads.first().status)
 
         val folderPl = Playlist(
             id = "folder_1",
