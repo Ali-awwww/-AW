@@ -229,7 +229,7 @@ fun hlsTargetHeightForQuality(quality: FacebookVideoQuality?): Int =
         FacebookVideoQuality.P480 -> 480
         FacebookVideoQuality.P720, FacebookVideoQuality.HD -> 720
         FacebookVideoQuality.P1080 -> 1080
-        FacebookVideoQuality.AUDIO_ONLY, null -> 0
+        FacebookVideoQuality.AUDIO_ONLY, FacebookVideoQuality.UNKNOWN, null -> 0
     }
 
 /**
