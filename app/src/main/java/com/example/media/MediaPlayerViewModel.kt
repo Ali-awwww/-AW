@@ -472,14 +472,22 @@ internal fun retypeInventedFallbackName(name: String, mediaType: MediaType): Str
  * مبنياً داخل `playDownloadedItem` — أُخرج إلى درز واحد
  * فيستعمله التشغيل والمشاركة معاً بلا نسختين.
  */
-internal fun downloadItemToMediaItem(download: DownloadItem): MediaItemData? {
+internal fun downloadItemToMediaItem(
+    download: DownloadItem,
+    artworkUri: String = ""
+): MediaItemData? {
     val uri = download.savedUri?.takeIf { it.isNotBlank() } ?: return null
     return MediaItemData(
         id = "dl_${download.id}",
         title = download.fileName,
         artistOrDesc = "محمّل على الجهاز",
         mediaUri = uri,
-        artworkUri = "",
+        // الجولة 4: الغلاف المحفوظ في ذاكرة الأغلفة
+        // بمفتاح dl_<id> (منصة/مضمّن/مصغّر/يدوي) يمرّره
+        // المتصل الذي يملك Context — الدالة نقية كما كانت،
+        // والتشغيل من قائمة التنزيلات لم يعد بلا غلاف رغم
+        // وجوده في المكتبة (باقي الجولة 3 الموثق).
+        artworkUri = artworkUri,
         durationMs = 0L,
         mediaType = download.mediaType,
         category = "التحميلات",
@@ -4392,11 +4400,31 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * الجولة 4 — غلاف تنزيل من ذاكرة الأغلفة بمفتاح
+     * `dl_<id>` إن وُجد ملفه: اليدوي أولاً (اختيار
+     * المستخدم) ثم المضمّن/غلاف المنصة ثم مصغّر الفيديو
+     * — الأولوية نفسها التي يعرضها عنصر المكتبة. فحص
+     * وجود ملف واحد عند الطلب (نقرة/تغيّر حالة) لا مسح.
+     */
+    fun downloadArtworkUri(downloadId: String): String {
+        val context = getApplication<Application>()
+        val itemId = "dl_$downloadId"
+        return artworkFileUriIfExists(context, ArtworkKind.MANUAL, itemId)
+            ?: artworkFileUriIfExists(context, ArtworkKind.EMBEDDED, itemId)
+            ?: artworkFileUriIfExists(context, ArtworkKind.VIDEO_THUMB, itemId)
+            ?: ""
+    }
+
     fun playDownloadedItem(item: DownloadItem) {
         // v1.0.14 (206 — بقية): التحويل من الدرز المشترك
         // downloadItemToMediaItem — التعيين نفسه الذي كان
         // هنا، فيستعمله التشغيل والمشاركة معاً.
-        val mediaItem = downloadItemToMediaItem(item) ?: return
+        // الجولة 4: مع الغلاف المحفوظ فلا يخلو المشغّل
+        // المصغّر/الإشعار منه عند التشغيل من التنزيلات.
+        val mediaItem = downloadItemToMediaItem(
+            item, artworkUri = downloadArtworkUri(item.id)
+        ) ?: return
         if (item.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = mediaItem
             playback.play(mediaItem, _allVideos.value.ifEmpty { listOf(mediaItem) })
@@ -4954,9 +4982,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // على IO (الاستخراج يفتح الملف) ثم يُحدَّث العنصر على
         // Main؛ فشلها يبقي `""` ولا يسقط شيئاً. فيديو: المصغّر
         // الحماسي نفسه (يغطيه المسار الكسول عند العرض أيضاً).
-        // ملاحظة: `downloadItemToMediaItem` يبقى `artworkUri = ""`
-        // قصداً — دالة نقية بلا Context/IO؛ الغلاف يُضبط هنا
-        // عند الاكتمال لا في المُحوِّل.
+        // ملاحظة: `downloadItemToMediaItem` دالة نقية بلا
+        // Context/IO؛ الغلاف يُضبط هنا عند الاكتمال، ومن
+        // الجولة 4 يمرّره متصل التشغيل من ذاكرة الأغلفة
+        // نفسها فلا يخلو تشغيل قائمة التنزيلات منه.
         // الجولة 3: غلاف منصة وصل مبكراً يسبق الكل؛ وإن لم
         // يصل بعد (تنزيل سريع/قتل عملية) محاولة أخيرة من
         // الرابط المحفوظ، وفشلها يعود للمسار القديم نفسه.

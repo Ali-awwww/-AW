@@ -149,6 +149,22 @@ fun isGenericCoverHash(hash: Long): Boolean {
     return bits <= 2 || bits >= 62
 }
 
+/**
+ * الجولة 4 — مفاتيح كتل بصمة الغلاف: تقسيم 64 بتاً سبع
+ * كتل، فمسافة هامينغ ≤6 ([COVER_HASH_MAX_DISTANCE])
+ * تعني كتلة متطابقة واحدة على الأقل حتماً (مبدأ درج
+ * الحمام). فهرسة الكتل تجعل أزواج الصورة المرشحة مجموعة
+ * شاملة بلا مسح تربيعي، والمسافة الأصلية تحكم وحدها.
+ */
+private fun coverBlockKeys(hash: Long): List<Long> {
+    val bounds = intArrayOf(0, 10, 19, 28, 37, 46, 55, 64)
+    return (0 until 7).map { block ->
+        val width = bounds[block + 1] - bounds[block]
+        val value = (hash ushr bounds[block]) and ((1L shl width) - 1L)
+        (block.toLong() shl 56) or value
+    }
+}
+
 // ---------------------------------------------------------------------
 // التجميع
 // ---------------------------------------------------------------------
@@ -217,23 +233,33 @@ fun groupPersonFolders(
         bySeedKey.getOrPut(key) { FolderCluster().also { clusters.add(it) } }
 
     for (item in items) {
-        val assigned = overrides.trackAssignments[personTrackKey(item)]
+        // الجولة 4: توحيد كل اسم مرة واحدة لكل مقطع —
+        // كان الاسم الخام يُوحَّد ثلاث مرات (هدف يدوي/بذرة/
+        // مفتاح) والهدف مرتين، لآلاف المقاطع.
+        val trackKey = personTrackKey(item)
+        val assigned = overrides.trackAssignments[trackKey]
         val (rawName, rawSource) = resolveArtistName(item)
+        val rawNameKey = if (rawName.isBlank()) {
+            ""
+        } else {
+            normalizePersonName(rawName)
+        }
         val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
-            ?.let { manualMergeTarget(overrides, normalizePersonName(it)) }
+            ?.let { manualMergeTarget(overrides, rawNameKey) }
+        val manualTargetKey = manualTarget?.let { normalizePersonName(it) }
         val channel = item.sourceChannel.trim()
         val channelKey = if (channel.isBlank()) "" else normalizePersonName(channel)
         val cluster = when {
             // مفتاح الهدف اليدوي هو مفتاح اسمه نفسه، فيجتمع
             // مع مقاطع الشخص المسمّاة أصلاً في عنقود واحد.
-            manualTarget != null -> seedCluster("name:" + normalizePersonName(manualTarget))
-            rawName.isNotBlank() -> seedCluster("name:" + normalizePersonName(rawName))
+            manualTarget != null -> seedCluster("name:" + manualTargetKey)
+            rawName.isNotBlank() -> seedCluster("name:" + rawNameKey)
             else -> FolderCluster().also { clusters.add(it) }
         }
         cluster.tracks.add(item)
         if (rawName.isNotBlank()) {
             cluster.nameVariants.add(rawName)
-            if (cluster.nameKey.isBlank()) cluster.nameKey = normalizePersonName(rawName)
+            if (cluster.nameKey.isBlank()) cluster.nameKey = rawNameKey
             cluster.signals.add(PersonSignal.NAME)
         }
         // مقطع منقول يدوياً لا يجرّ قناته ولا صورته إلى
@@ -246,14 +272,14 @@ fun groupPersonFolders(
         if (manualTarget != null) {
             if (cluster.manualDisplay == null) cluster.manualDisplay = manualTarget
             if (cluster.nameKey.isBlank()) {
-                cluster.nameKey = normalizePersonName(manualTarget)
+                cluster.nameKey = manualTargetKey.orEmpty()
             }
             cluster.signals.add(PersonSignal.MANUAL)
         }
         val source = if (manualTarget != null) ArtistNameSource.MANUAL else rawSource
         if (source.ordinal < cluster.nameSource.ordinal) cluster.nameSource = source
         val hash = if (assigned == null) {
-            coverHashes[personTrackKey(item)] ?: 0L
+            coverHashes[trackKey] ?: 0L
         } else {
             0L
         }
@@ -279,9 +305,20 @@ fun groupPersonFolders(
     }
     val genericHashes = namedKeysByHash.filterValues { it.size >= 4 }.keys
     if (genericHashes.isNotEmpty()) {
+        // الجولة 4: مرشحو الكتل فقط بدل كل بصمة × كل عامة.
+        val genericByBlock = mutableMapOf<Long, MutableList<Long>>()
+        for (generic in genericHashes) {
+            for (key in coverBlockKeys(generic)) {
+                genericByBlock.getOrPut(key) { mutableListOf() }.add(generic)
+            }
+        }
         for (cluster in clusters) {
             cluster.coverHashes.removeAll { hash ->
-                genericHashes.any { coverHashDistance(it, hash) <= COVER_HASH_MAX_DISTANCE }
+                coverBlockKeys(hash).any { key ->
+                    genericByBlock[key]?.any {
+                        coverHashDistance(it, hash) <= COVER_HASH_MAX_DISTANCE
+                    } == true
+                }
             }
         }
     }
@@ -304,16 +341,18 @@ fun groupPersonFolders(
         }
         val candidates = mutableMapOf<FolderCluster, MutableSet<FolderCluster>>()
         val tokensByCluster = named.associateWith { normalizedTokens(it.nameKey) }
-        for (i in named.indices) {
-            for (j in i + 1 until named.size) {
-                val (a, b) = named[i] to named[j]
-                if (isFuzzyPersonNameMatchTokens(
-                        tokensByCluster.getValue(a), tokensByCluster.getValue(b)
-                    )
-                ) {
-                    candidates.getOrPut(a) { mutableSetOf() }.add(b)
-                    candidates.getOrPut(b) { mutableSetOf() }.add(a)
-                }
+        // الجولة 4: أزواج مرشحة مفهرسة (نفس عدد الكلمات
+        // وكلمة واحدة مختلفة) بدل مسح كل الأزواج — الباقي
+        // الموثق من الجولة 3.
+        for ((a, b) in fuzzyNameCandidatePairs(named) {
+            tokensByCluster.getValue(it)
+        }) {
+            if (isFuzzyPersonNameMatchTokens(
+                    tokensByCluster.getValue(a), tokensByCluster.getValue(b)
+                )
+            ) {
+                candidates.getOrPut(a) { mutableSetOf() }.add(b)
+                candidates.getOrPut(b) { mutableSetOf() }.add(a)
             }
         }
         for ((a, partners) in candidates) {
@@ -428,60 +467,88 @@ fun groupPersonFolders(
 
     // ---- الصورة: نفس الغلاف يجمع ما لم يعارض اسماً/قناة.
     val coverConflicts = mutableListOf<Pair<FolderCluster, FolderCluster>>()
+    // الجولة 4: مجموعة إزالة تكرار بدل مسح قائمة التعارضات
+    // لكل زوج (تربيعي عند تعارضات كثيرة). FolderCluster
+    // مساواته هوية فالزوج مفتاح آمن.
+    val coverConflictPairs = mutableSetOf<Pair<FolderCluster, FolderCluster>>()
     run {
         var mergedAny = true
         while (mergedAny) {
             mergedAny = false
             // الجولة 3: أزواج حاملي البصمات فقط — مكتبة
             // آلاف بلا أغلفة كانت تمسح كل الأزواج عبثاً.
+            // الجولة 4: مرشحو كتل البصمة فقط (مسافة ≤6 تعني
+            // كتلة متطابقة حتماً) وبترتيب الأزواج الأصلي
+            // نفسه، فأول دمج والتعارضات المسجلة كما كانت.
             val hashed = clusters.filter { it.coverHashes.isNotEmpty() }
-            outer@ for (i in hashed.indices) {
-                for (j in i + 1 until hashed.size) {
-                    val (a, b) = hashed[i] to hashed[j]
-                    if (a !in alive || b !in alive) continue
-                    val near = a.coverHashes.any { ha ->
-                        b.coverHashes.any { hb ->
-                            coverHashDistance(ha, hb) <= COVER_HASH_MAX_DISTANCE
-                        }
+            val byBlock = mutableMapOf<Long, MutableList<Int>>()
+            hashed.forEachIndexed { index, cluster ->
+                for (hash in cluster.coverHashes) {
+                    for (key in coverBlockKeys(hash)) {
+                        byBlock.getOrPut(key) { mutableListOf() }.add(index)
                     }
-                    if (!near) continue
-                    // حارس السلسلة: كل بصمات الطرفين متقاربة
-                    // نسبياً، فلا تنزلق الصورة تدريجياً لغيرها.
-                    val chained = a.coverHashes.any { ha ->
-                        b.coverHashes.any { hb -> coverHashDistance(ha, hb) > 12 }
-                    }
-                    if (chained) continue
-                    val nameConflict = a.nameKey.isNotBlank() &&
-                        b.nameKey.isNotBlank() && a.nameKey != b.nameKey &&
-                        !isFuzzyPersonNameMatch(a.nameKey, b.nameKey)
-                    val channelConflict = a.channelKey.isNotBlank() &&
-                        b.channelKey.isNotBlank() &&
-                        a.channelKey != b.channelKey
-                    if (nameConflict || channelConflict) {
-                        if (coverConflicts.none {
-                                (it.first === a && it.second === b) ||
-                                    (it.first === b && it.second === a)
-                            }
-                        ) {
-                            coverConflicts.add(a to b)
-                        }
-                        continue
-                    }
-                    val target = when {
-                        a.nameKey.isNotBlank() -> a
-                        b.nameKey.isNotBlank() -> b
-                        a.channelKey.isNotBlank() -> a
-                        else -> a
-                    }
-                    val from = if (target === a) b else a
-                    if (target.nameKey.isBlank() && target.channelKey.isBlank()) {
-                        target.joinedByCoverOnly = true
-                    }
-                    target.signals.add(PersonSignal.COVER)
-                    mergeClusters(target, from)
-                    mergedAny = true
-                    break@outer
                 }
+            }
+            val packedPairs = sortedSetOf<Long>()
+            for (bucket in byBlock.values) {
+                if (bucket.size < 2) continue
+                val distinct = bucket.distinct()
+                for (i in distinct.indices) {
+                    for (j in i + 1 until distinct.size) {
+                        val (a, b) = if (distinct[i] < distinct[j]) {
+                            distinct[i] to distinct[j]
+                        } else {
+                            distinct[j] to distinct[i]
+                        }
+                        packedPairs.add((a.toLong() shl 32) or b.toLong())
+                    }
+                }
+            }
+            outer@ for (packed in packedPairs) {
+                val (a, b) = hashed[(packed shr 32).toInt()] to
+                    hashed[packed.toInt()]
+                if (a !in alive || b !in alive) continue
+                val near = a.coverHashes.any { ha ->
+                    b.coverHashes.any { hb ->
+                        coverHashDistance(ha, hb) <= COVER_HASH_MAX_DISTANCE
+                    }
+                }
+                if (!near) continue
+                // حارس السلسلة: كل بصمات الطرفين متقاربة
+                // نسبياً، فلا تنزلق الصورة تدريجياً لغيرها.
+                val chained = a.coverHashes.any { ha ->
+                    b.coverHashes.any { hb -> coverHashDistance(ha, hb) > 12 }
+                }
+                if (chained) continue
+                val nameConflict = a.nameKey.isNotBlank() &&
+                    b.nameKey.isNotBlank() && a.nameKey != b.nameKey &&
+                    !isFuzzyPersonNameMatch(a.nameKey, b.nameKey)
+                val channelConflict = a.channelKey.isNotBlank() &&
+                    b.channelKey.isNotBlank() &&
+                    a.channelKey != b.channelKey
+                if (nameConflict || channelConflict) {
+                    if ((a to b) !in coverConflictPairs &&
+                        (b to a) !in coverConflictPairs
+                    ) {
+                        coverConflictPairs.add(a to b)
+                        coverConflicts.add(a to b)
+                    }
+                    continue
+                }
+                val target = when {
+                    a.nameKey.isNotBlank() -> a
+                    b.nameKey.isNotBlank() -> b
+                    a.channelKey.isNotBlank() -> a
+                    else -> a
+                }
+                val from = if (target === a) b else a
+                if (target.nameKey.isBlank() && target.channelKey.isBlank()) {
+                    target.joinedByCoverOnly = true
+                }
+                target.signals.add(PersonSignal.COVER)
+                mergeClusters(target, from)
+                mergedAny = true
+                break@outer
             }
         }
     }
@@ -553,6 +620,9 @@ fun groupPersonFolders(
 
     // ---- اقتراحات الدمج عند الشك.
     val suggestions = mutableListOf<PersonMergeSuggestion>()
+    // الجولة 4: مجموعة إزالة تكرار (الهدف + مفاتيح
+    // مقاطع المصدر) بدل مسح القائمة لكل اقتراح.
+    val suggestionKeys = mutableSetOf<Pair<String, List<String>>>()
     fun addSuggestion(
         from: FolderCluster,
         into: FolderCluster,
@@ -568,11 +638,7 @@ fun groupPersonFolders(
             intoName = intoName,
             reason = reason
         )
-        if (suggestions.none {
-                it.intoName == suggestion.intoName &&
-                    it.fromTrackKeys == suggestion.fromTrackKeys
-            }
-        ) {
+        if (suggestionKeys.add(suggestion.intoName to suggestion.fromTrackKeys)) {
             suggestions.add(suggestion)
         }
     }
@@ -619,14 +685,27 @@ fun groupPersonFolders(
             )
         }
         // تقريبي غير وحيد: لم يُدمج، يُقترح أوضح مرشح.
-        for (cluster in named) {
-            val fuzzy = named.filter {
-                it !== cluster &&
-                    isFuzzyPersonNameMatchTokens(
-                        tokensByCluster.getValue(cluster),
-                        tokensByCluster.getValue(it)
-                    )
+        // الجولة 4: جيران من أزواج مرشحة مفهرسة بدل مسح
+        // كل المسمّين لكل اسم؛ الجيران بترتيب القائمة
+        // الأصلي فيبقى اختيار الأكبر كما كان عند التعادل.
+        val namedIndex = named.withIndex().associate { it.value to it.index }
+        val fuzzyNeighbors =
+            mutableMapOf<FolderCluster, MutableList<FolderCluster>>()
+        for ((a, b) in fuzzyNameCandidatePairs(named) {
+            tokensByCluster.getValue(it)
+        }) {
+            if (isFuzzyPersonNameMatchTokens(
+                    tokensByCluster.getValue(a), tokensByCluster.getValue(b)
+                )
+            ) {
+                fuzzyNeighbors.getOrPut(a) { mutableListOf() }.add(b)
+                fuzzyNeighbors.getOrPut(b) { mutableListOf() }.add(a)
             }
+        }
+        for (cluster in named) {
+            val fuzzy = fuzzyNeighbors[cluster]
+                ?.sortedBy { namedIndex.getValue(it) }
+                ?: emptyList()
             if (fuzzy.size >= 2) {
                 val biggest = fuzzy.maxByOrNull { it.tracks.size } ?: continue
                 if (cluster.tracks.size <= biggest.tracks.size) {

@@ -75,6 +75,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -99,6 +101,8 @@ import com.example.media.selectDefaultQualityOption
 import com.example.media.shareMediaItem
 import com.example.media.shouldShowWaitingForNetwork
 import com.example.ui.theme.MonoTextStyle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -778,6 +782,16 @@ fun DownloaderScreen(
                     items(activeDownloads, key = { it.id }) { download ->
                         DownloadCard(
                             download = download,
+                            // الجولة 4: غلاف التنزيل المحفوظ
+                            // (منصة/مضمّن/مصغّر/يدوي) على
+                            // البطاقة نفسها — يُفحص وجود ملفه
+                            // عند تغيّر الحالة فقط لا كل إطار
+                            // تقدّم.
+                            artworkUri = remember(
+                                download.id, download.status
+                            ) {
+                                viewModel.downloadArtworkUri(download.id)
+                            },
                             // v1.0.21 (الشريحة 4): ملاحظة الانتظار
                             // مشتقة حياً من حالة الاتصال.
                             isWaitingForNetwork = shouldShowWaitingForNetwork(
@@ -899,7 +913,10 @@ fun DownloadCard(
     // v1.0.21 (الشريحة 4): عنصر QUEUED بلا شبكة يعرض ملاحظة
     // الانتظار تحت اسم الملف. تُمرَّر مشتقةً من المتصل (حالة
     // الاتصال الحية)، لا محفوظة في العنصر نفسه.
-    isWaitingForNetwork: Boolean = false
+    isWaitingForNetwork: Boolean = false,
+    // الجولة 4: رابط غلاف محفوظ إن وُجد — مصغّر بدل
+    // أيقونة النوع، وشارة الحالة فوقه كما كانت.
+    artworkUri: String = ""
 ) {
     val accentColor = when (download.status) {
         DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.primary
@@ -923,15 +940,46 @@ fun DownloadCard(
                 // الصوت عند اكتمال التنزيل. (حارس التفاف النص: عنوان
                 // الملف يحتفظ بـ weight(1f) مع maxLines=1 وEllipsis.)
                 Box(
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(
+                        if (artworkUri.isNotBlank()) 44.dp else 28.dp
+                    ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (download.mediaType == MediaType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (artworkUri.isNotBlank()) {
+                        // الجولة 4: الغلاف نفسه الذي في
+                        // المكتبة — فشل تحميله يعيد أيقونة
+                        // النوع لا مربعاً فارغاً.
+                        val fallbackPainter = rememberVectorPainter(
+                            if (download.mediaType == MediaType.VIDEO) {
+                                Icons.Default.VideoLibrary
+                            } else {
+                                Icons.Default.MusicNote
+                            }
+                        )
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(artworkUri)
+                                .build(),
+                            placeholder = fallbackPainter,
+                            error = fallbackPainter,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerHighest
+                                )
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (download.mediaType == MediaType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                     if (download.status == DownloadStatus.COMPLETED || download.status == DownloadStatus.FAILED) {
                         Box(
                             modifier = Modifier
@@ -952,7 +1000,7 @@ fun DownloadCard(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = download.fileName,
+                    text = displayDownloadFileName(download.fileName),
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
@@ -1037,21 +1085,9 @@ fun DownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val statusText = when (download.status) {
-                    DownloadStatus.QUEUED -> if (isWaitingForNetwork) "بانتظار الاتصال بالإنترنت" else "في الانتظار..."
-                    DownloadStatus.DOWNLOADING -> {
-                        val sizePart = if (download.totalBytes > 0) {
-                            "${formatSize(download.bytesDownloaded)} / ${formatSize(download.totalBytes)}"
-                        } else {
-                            formatSize(download.bytesDownloaded)
-                        }
-                        val speedPart = if (download.speedBytesPerSec > 0) " • ${formatSize(download.speedBytesPerSec)}/ث" else ""
-                        "جاري التحميل • $sizePart$speedPart"
-                    }
-                    DownloadStatus.PAUSED -> "متوقف مؤقتاً (${formatSize(download.bytesDownloaded)})"
-                    DownloadStatus.COMPLETED -> "تم الحفظ (${formatSize(download.bytesDownloaded)})"
-                    DownloadStatus.FAILED -> download.errorMessage ?: "فشل التحميل"
-                }
+                val statusText = downloadCardStatusText(
+                    download, isWaitingForNetwork
+                )
 
                 Text(
                     text = statusText,
@@ -1140,6 +1176,63 @@ private fun openUrlInBrowser(
     } catch (_: ActivityNotFoundException) {
         onNoBrowser()
     }
+}
+
+/**
+ * الجولة 4 — نص حالة بطاقة التنزيل درزاً نقياً. الأحجام
+ * اللاتينية داخل سطر عربي كانت تُعرض مبعثرة الترتيب
+ * (لقطة download-seeded: «MB/ث / 41.01 MB • 1.14 MB
+ * 17.17») — تُعزل كل كتلة حجم بعزل ثنائي الاتجاه
+ * (LRI/PDI) فتبقى بترتيبها داخل السطر العربي.
+ */
+/**
+ * الجولة 4 — اسم ملف للعرض: امتداد لاتيني بعد رقم في
+ * اسم عربي كان يُعرض معكوساً («mp3.1 الجزء» بدل
+ * «الجزء 1.mp3» في اللقطة المبذورة) — يُعزل الامتداد
+ * وحده بعزل ثنائي الاتجاه فيبقى بترتيبه في آخر الاسم.
+ */
+internal fun displayDownloadFileName(fileName: String): String {
+    val dot = fileName.lastIndexOf('.')
+    if (dot <= 0 || dot == fileName.lastIndex) return fileName
+    val extension = fileName.substring(dot + 1)
+    if (extension.length !in 2..5 ||
+        !extension.all { it.isLetterOrDigit() }
+    ) {
+        return fileName
+    }
+    // رقم قبل الامتداد («الجزء 1.mp3») يُعزل معه كتلة
+    // واحدة وإلا التصق الرقم بعد الامتداد بصرياً.
+    var start = dot
+    while (start > 0 && fileName[start - 1].isDigit()) start--
+    return fileName.substring(0, start) +
+        "\u2066" + fileName.substring(start) + "\u2069"
+}
+
+internal fun downloadCardStatusText(
+    download: DownloadItem,
+    isWaitingForNetwork: Boolean
+): String = when (download.status) {
+    DownloadStatus.QUEUED ->
+        if (isWaitingForNetwork) "بانتظار الاتصال بالإنترنت" else "في الانتظار..."
+    DownloadStatus.DOWNLOADING -> {
+        val sizePart = if (download.totalBytes > 0) {
+            "${formatSize(download.bytesDownloaded)} / " +
+                formatSize(download.totalBytes)
+        } else {
+            formatSize(download.bytesDownloaded)
+        }
+        val speedPart = if (download.speedBytesPerSec > 0) {
+            " • \u2066${formatSize(download.speedBytesPerSec)}/ث\u2069"
+        } else {
+            ""
+        }
+        "جاري التحميل • \u2066$sizePart\u2069$speedPart"
+    }
+    DownloadStatus.PAUSED ->
+        "متوقف مؤقتاً (\u2066${formatSize(download.bytesDownloaded)}\u2069)"
+    DownloadStatus.COMPLETED ->
+        "تم الحفظ (\u2066${formatSize(download.bytesDownloaded)}\u2069)"
+    DownloadStatus.FAILED -> download.errorMessage ?: "فشل التحميل"
 }
 
 private fun formatSize(bytes: Long): String {

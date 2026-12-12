@@ -60,6 +60,25 @@ class DownloadItemToMediaItemTest {
     }
 
     @Test
+    fun `saved cover passes through and defaults empty`() {
+        // الجولة 4: التشغيل من قائمة التنزيلات يحمل الغلاف
+        // المحفوظ بمفتاح dl_<id> كما في المكتبة؛ بلا غلاف
+        // يبقى فارغاً كما كان.
+        val withCover = downloadItemToMediaItem(
+            completedDownload("content://media/external/audio/media/7"),
+            artworkUri = "file:///cache/artwork/art_dl_dl-1.jpg"
+        )
+        assertEquals(
+            "file:///cache/artwork/art_dl_dl-1.jpg",
+            withCover!!.artworkUri
+        )
+        val without = downloadItemToMediaItem(
+            completedDownload("content://media/external/audio/media/7")
+        )
+        assertEquals("", without!!.artworkUri)
+    }
+
+    @Test
     fun `null saved uri maps to null`() {
         assertNull(downloadItemToMediaItem(completedDownload(null)))
     }

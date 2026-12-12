@@ -216,6 +216,74 @@ class ScreenshotTest {
         }
     }
 
+    // ---- الجولة 4: تنزيلات مبذورة بأغلفة محفوظة ----
+    // الغلاف يُكتب في ذاكرة الأغلفة الحقيقية بمفتاح
+    // dl_<id> كما يفعل جلب غلاف المنصة، فتظهر البطاقة
+    // بمصغّره (قبل الجولة 4: أيقونة نوع فقط رغم حفظه).
+
+    @Test
+    fun downloadSeededScreen() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val colors = listOf(
+            android.graphics.Color.rgb(38, 92, 140),
+            android.graphics.Color.rgb(140, 84, 38),
+            android.graphics.Color.rgb(52, 120, 84)
+        )
+        val downloads = colors.mapIndexed { index, color ->
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                240, 240, android.graphics.Bitmap.Config.ARGB_8888
+            )
+            bitmap.eraseColor(color)
+            val canvas = android.graphics.Canvas(bitmap)
+            val paint = android.graphics.Paint().apply {
+                this.color = android.graphics.Color.WHITE
+                alpha = 90
+            }
+            canvas.drawCircle(120f, 120f, 62f, paint)
+            val bytes = java.io.ByteArrayOutputStream().also { out ->
+                bitmap.compress(
+                    android.graphics.Bitmap.CompressFormat.PNG, 100, out
+                )
+            }.toByteArray()
+            com.example.media.writeArtworkBytes(
+                app, com.example.media.ArtworkKind.EMBEDDED,
+                "dl_seed_dl_${index + 1}", bytes, 512
+            )
+            com.example.media.DownloadItem(
+                id = "seed_dl_${index + 1}",
+                url = "https://example.com/lecture${index + 1}.mp3",
+                fileName = "محاضرة الصبر والثبات — الجزء ${index + 1}.mp3",
+                progress = 1f,
+                bytesDownloaded = 24_000_000L,
+                totalBytes = 24_000_000L,
+                status = com.example.media.DownloadStatus.COMPLETED,
+                mediaType = com.example.media.MediaType.AUDIO,
+                savedUri = "content://media/external/audio/media/${index + 1}"
+            )
+        } + com.example.media.DownloadItem(
+            id = "seed_dl_4",
+            url = "https://example.com/lecture4.mp4",
+            fileName = "درس التفسير — الحلقة 4.mp4",
+            progress = 0.42f,
+            bytesDownloaded = 18_000_000L,
+            totalBytes = 43_000_000L,
+            speedBytesPerSec = 1_200_000L,
+            status = com.example.media.DownloadStatus.DOWNLOADING,
+            mediaType = com.example.media.MediaType.VIDEO
+        )
+        val vm = viewModel()
+        seed(vm, "_activeDownloads", downloads)
+        // Coil يحمّل الغلاف على IO حقيقي — انتظار قصير
+        // حتى يظهر المصغّر لا أيقونة الاحتياط.
+        capture(
+            "download-seeded",
+            interact = {
+                Thread.sleep(3000)
+                composeRule.mainClock.advanceTimeBy(5000)
+            }
+        ) { DownloaderScreen(viewModel = vm) }
+    }
+
     @Test
     fun playSeededScrolledScreen() {
         val vm = viewModel()

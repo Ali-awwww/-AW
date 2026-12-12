@@ -283,10 +283,18 @@ private val AL_STRIP_EXCEPTIONS = setOf(
     "الله", "الياس", "اليسع", "اللات", "العزي", "الان"
 )
 
+// الجولة 4: أنماط مجمّعة مرة واحدة — كانت تُبنى من جديد
+// لكل مقطع في مسارات حلّ الاسم/التوحيد (آلاف المقاطع).
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val LEADING_NUMBER_REGEX = Regex("^\\d{1,3}[.\\-_)\\s]+")
+private val NAME_TOKEN_SEPARATORS_REGEX =
+    Regex("[\\s\\-–—|()\\[\\]{}:،,؛;._/\\\\]+")
+private val HASHTAG_NAME_REGEX = Regex("#([\\p{L}]+(?:_[\\p{L}]+){1,3})")
+
 /** مفتاح تجميع الشخص الموحَّد؛ فارغ إن لم يبقَ اسم. */
 fun normalizePersonName(name: String): String {
     var tokens = normalizeArabicChars(name)
-        .split(Regex("\\s+"))
+        .split(WHITESPACE_REGEX)
         .filter { it.isNotBlank() }
         .map { if (it == "بن") "ابن" else it }
     while (tokens.size > 1 && tokens.first() in PERSON_TITLES) {
@@ -365,7 +373,7 @@ fun normalizePersonName(name: String): String {
 private fun displayNamePenalty(name: String): Int {
     var penalty = 0
     val firstToken = normalizeArabicChars(name).trim()
-        .split(Regex("\\s+")).firstOrNull().orEmpty()
+        .split(WHITESPACE_REGEX).firstOrNull().orEmpty()
     if (firstToken in PERSON_TITLES) penalty += 100
     penalty += name.count {
         it in '\u064B'..'\u0652' || it == '\u0670' || it == '\u0640'
@@ -479,6 +487,57 @@ fun isFuzzyPersonNameMatchTokens(a: List<String>, b: List<String>): Boolean {
     return differsByOneEdit(wordA, wordB)
 }
 
+/**
+ * الجولة 4 — أزواج مرشحة للمطابقة التقريبية بلا مسح
+ * تربيعي: التقريبي لا يكون إلا باسمين بنفس عدد الكلمات
+ * (≥2) وكلمة واحدة مختلفة الموضع، فمفتاح «الكلمات كلها
+ * عدا موضعاً واحداً» يجمع كل زوج ممكن حتماً (مجموعة
+ * شاملة) والمسند الأصلي يحكم وحده — بلا تغيير دلالة.
+ * الأزواج بترتيب (الأول، الثاني) الأصلي نفسه الذي كانت
+ * الحلقة التربيعية تمرّ به، فلا يتغير ترتيب الدمج ولا
+ * الاقتراحات. قياس قبل: 4000 شخص = 5.7 ث على VM
+ * (ContinuousRound4Test).
+ */
+internal fun <T> fuzzyNameCandidatePairs(
+    items: List<T>,
+    tokensOf: (T) -> List<String>
+): List<Pair<T, T>> {
+    val buckets = mutableMapOf<String, MutableList<Int>>()
+    items.forEachIndexed { index, item ->
+        val tokens = tokensOf(item)
+        if (tokens.size < 2) return@forEachIndexed
+        for (masked in tokens.indices) {
+            val key = buildString {
+                append(tokens.size).append(':').append(masked)
+                tokens.forEachIndexed { pos, token ->
+                    append('\u0001')
+                    if (pos != masked) append(token)
+                }
+            }
+            buckets.getOrPut(key) { mutableListOf() }.add(index)
+        }
+    }
+    val packed = sortedSetOf<Long>()
+    for (bucket in buckets.values) {
+        if (bucket.size < 2) continue
+        for (i in bucket.indices) {
+            for (j in i + 1 until bucket.size) {
+                val (a, b) = if (bucket[i] < bucket[j]) {
+                    bucket[i] to bucket[j]
+                } else {
+                    bucket[j] to bucket[i]
+                }
+                if (a != b) {
+                    packed.add((a.toLong() shl 32) or b.toLong())
+                }
+            }
+        }
+    }
+    return packed.map { pair ->
+        items[(pair shr 32).toInt()] to items[pair.toInt()]
+    }
+}
+
 private fun isPlausiblePersonName(candidate: String): Boolean {
     val name = candidate.trim()
     if (name.length < 2 || name.length > 48) return false
@@ -509,7 +568,7 @@ private fun artistNameFromFolder(item: MediaItemData): String? {
         // مجلد سلسلة/موضوع («شرح التوحيد») ليس شخصاً: كلمة
         // محتوى فيه تمنع النسبة، ويُصعَد لما فوقه.
         val normalized = segment.replace('_', ' ')
-            .split(Regex("\\s+"))
+            .split(WHITESPACE_REGEX)
             .map { normalizeArabicChars(it).trim() }
         if (normalized.any { it in CONTENT_WORDS }) {
             // «محاضرات الشيخ سمير مصطفى» مجلداً: العلامة تنسبه.
@@ -561,7 +620,7 @@ private val NAME_SEPARATORS = listOf(
 /** تنظيف مرشّح اسم: ترقيم بادئ وأدعية لاحقة وأقواس. */
 private fun cleanPersonCandidate(raw: String): String {
     var name = raw.trim().trim('(', ')', '[', ']', '{', '}', '«', '»', '"', '\'')
-        .replace(Regex("^\\d{1,3}[.\\-_)\\s]+"), "")
+        .replace(LEADING_NUMBER_REGEX, "")
         .trim()
     val honorifics = listOf(
         "رحمه الله", "حفظه الله", "رضي الله عنه", "رضي الله عنها",
@@ -577,7 +636,7 @@ private fun cleanPersonCandidate(raw: String): String {
 
 private fun nameTokens(text: String): List<String> =
     text.replace('_', ' ')
-        .split(Regex("[\\s\\-–—|()\\[\\]{}:،,؛;._/\\\\]+"))
+        .split(NAME_TOKEN_SEPARATORS_REGEX)
         .filter { it.isNotBlank() }
 
 /** نمط «الشخص - العنوان» البادئ بفاصل صريح. */
@@ -677,7 +736,7 @@ private fun trailingPersonName(text: String): String? {
  * محتوى/توقف — «#محاضرات_دينية» موضوع لا شخص.
  */
 private fun hashtagPersonName(text: String): String? {
-    for (match in Regex("#([\\p{L}]+(?:_[\\p{L}]+){1,3})").findAll(text)) {
+    for (match in HASHTAG_NAME_REGEX.findAll(text)) {
         val parts = match.groupValues[1].split('_')
         val normalized = parts.map { normalizeArabicChars(it).trim() }
         if (normalized.any { it in NAME_STOP_WORDS || it in PERSON_MARKERS }) continue
@@ -887,13 +946,19 @@ fun groupArtistAlbums(
             buckets.getValue(it).manualDisplay == null
     }
     val candidates = mutableMapOf<String, MutableSet<String>>()
-    for (i in fuzzyKeys.indices) {
-        for (j in i + 1 until fuzzyKeys.size) {
-            val (a, b) = fuzzyKeys[i] to fuzzyKeys[j]
-            if (isFuzzyPersonNameMatch(a, b)) {
-                candidates.getOrPut(a) { mutableSetOf() }.add(b)
-                candidates.getOrPut(b) { mutableSetOf() }.add(a)
-            }
+    // الجولة 4: أزواج مرشحة مفهرسة بدل مسح كل الأزواج.
+    val tokensByKey = fuzzyKeys.associateWith {
+        it.split(' ').filter { token -> token.isNotBlank() }
+    }
+    for ((a, b) in fuzzyNameCandidatePairs(fuzzyKeys) {
+        tokensByKey.getValue(it)
+    }) {
+        if (isFuzzyPersonNameMatchTokens(
+                tokensByKey.getValue(a), tokensByKey.getValue(b)
+            )
+        ) {
+            candidates.getOrPut(a) { mutableSetOf() }.add(b)
+            candidates.getOrPut(b) { mutableSetOf() }.add(a)
         }
     }
     val parent = fuzzyKeys.associateWith { it }.toMutableMap()

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
@@ -83,7 +84,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -618,7 +618,14 @@ fun PlaylistDetailView(
 
     if (showAddFromLibraryDialog) {
         AddFromLibrarySheet(
-            availableItems = libraryItems.filter { lib -> playlist.items.none { it.id == lib.id } },
+            // الجولة 4: مجموعة معرّفات بدل فحص قائمة داخل
+            // فلتر (مكتبة × قائمة تربيعي على الخيط الرئيسي
+            // عند فتح الحوار)، محفوظة فلا يعاد حسابها مع
+            // كل إعادة تركيب.
+            availableItems = remember(libraryItems, playlist.items) {
+                val inPlaylist = playlist.items.mapTo(mutableSetOf()) { it.id }
+                libraryItems.filter { it.id !in inPlaylist }
+            },
             onDismiss = { showAddFromLibraryDialog = false },
             onConfirm = { chosen ->
                 onAddItems(chosen)
@@ -972,6 +979,25 @@ fun PlaylistDetailView(
     }
 }
 
+/**
+ * الجولة 4 — درز بحث ورقة «إضافة من المكتبة» النقي:
+ * العنوان أو الوصف/الشخص، بلا حساسية حالة؛ استعلام فارغ
+ * يعيد الكل كما كان. مكتبة آلاف بلا بحث كانت تمريراً
+ * لا نهائياً للوصول لمقطع واحد.
+ */
+internal fun filterAddFromLibraryItems(
+    items: List<MediaItemData>,
+    query: String
+): List<MediaItemData> {
+    val clean = query.trim()
+    if (clean.isEmpty()) return items
+    return items.filter {
+        it.title.contains(clean, ignoreCase = true) ||
+            it.artistOrDesc.contains(clean, ignoreCase = true) ||
+            it.artist.contains(clean, ignoreCase = true)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddFromLibrarySheet(
@@ -979,7 +1005,13 @@ private fun AddFromLibrarySheet(
     onDismiss: () -> Unit,
     onConfirm: (List<MediaItemData>) -> Unit
 ) {
-    val selectedIds = remember { mutableStateListOf<String>() }
+    // الجولة 4: مجموعة لا قائمة — فحص العضوية لكل صف
+    // معروض كان خطياً بعدد المحدد.
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleItems = remember(availableItems, searchQuery) {
+        filterAddFromLibraryItems(availableItems, searchQuery)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -1000,6 +1032,36 @@ private fun AddFromLibrarySheet(
             Text("إضافة مقاطع من المكتبة", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(modifier = Modifier.height(12.dp))
 
+            // الجولة 4: بحث فوري — مكتبة آلاف بلا بحث كانت
+            // تمريراً لا نهائياً. التحديد يبقى محفوظاً ولو
+            // اختفى المقطع من نتائج البحث الحالي.
+            if (availableItems.isNotEmpty()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("ابحث بالعنوان أو الشخص..") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.tertiary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_from_library_search")
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
             if (availableItems.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -1013,12 +1075,25 @@ private fun AddFromLibrarySheet(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
+            } else if (visibleItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "لا نتائج مطابقة لبحثك",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(availableItems, key = { it.id }) { item ->
+                    items(visibleItems, key = { it.id }) { item ->
                         val isChecked = item.id in selectedIds
                         Surface(
                             color = if (isChecked) {
@@ -1032,7 +1107,11 @@ private fun AddFromLibrarySheet(
                                 .fillMaxWidth()
                                 .clip(MaterialTheme.shapes.medium)
                                 .clickable {
-                                    if (isChecked) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                                    selectedIds = if (isChecked) {
+                                        selectedIds - item.id
+                                    } else {
+                                        selectedIds + item.id
+                                    }
                                 }
                         ) {
                             Row(

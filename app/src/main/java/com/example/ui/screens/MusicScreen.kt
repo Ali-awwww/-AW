@@ -68,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +85,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.media.AlbumGroup
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -103,6 +105,8 @@ import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * v1.0.20 (557) — طرق عرض تبويب الموسيقى: أغانٍ مسطحة،
@@ -226,6 +230,17 @@ fun MusicScreen(
                 MusicLibraryView.SONGS
             }
         )
+    }
+    // الجولة 4: تجميع الألبومات كان remember على الخيط
+    // الرئيسي (231ms لمكتبة 10,000 على VM سريعة، وأبطأ
+    // على الهاتف) عند فتح العرض وكل تغيّر بحث أثناءه.
+    // الآن على Default كنمط مجلد الشخص/البحث، والسابق
+    // يبقى معروضاً حتى يجهز الجديد فلا وميض فارغ.
+    var albums by remember { mutableStateOf<List<AlbumGroup>>(emptyList()) }
+    LaunchedEffect(audios, musicView) {
+        if (musicView == MusicLibraryView.ALBUMS) {
+            albums = withContext(Dispatchers.Default) { groupAlbums(audios) }
+        }
     }
     var playlistTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
     // v1.0.18 (521): هدف منتقي الغلاف اليدوي — يُضبَط من
@@ -695,7 +710,7 @@ fun MusicScreen(
                     MusicLibraryView.ALBUMS -> {
                         item {
                             AlbumsScreen(
-                                albums = remember(audios) { groupAlbums(audios) },
+                                albums = albums,
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
                                 onPlayTrack = playGroupedTrack,

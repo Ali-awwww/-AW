@@ -63,7 +63,10 @@ fun UpdateSection(modifier: Modifier = Modifier) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "الإصدار الحالي: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    // الجولة 4: عزل كتلة الإصدار — كانت
+                    // تُعرض «(34) 1.0.34» معكوسة في السطر
+                    // العربي (لقطة الإعدادات).
+                    text = "الإصدار الحالي: \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(modifier = Modifier.height(12.dp))
