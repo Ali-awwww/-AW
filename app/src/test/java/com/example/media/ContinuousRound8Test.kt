@@ -184,9 +184,12 @@ class ContinuousRound8Test {
     }
 
     @Test
-    fun `backup rules keep settings and playlists and exclude cookies`() {
+    fun `backup rules keep settings and exclude cookies and voiceprints`() {
         // التزام فريم في الغرفة: الكوكيز/الجلسات خارج النسخ،
-        // والإعدادات والقوائم (في قاعدة المكتبة) تبقى.
+        // والإعدادات تبقى. الجولة 14 (ملاحظة كونان): قاعدة
+        // المكتبة خارجة كلها لأن جدول voiceprints داخلها
+        // وبصمات الصوت محلية فقط — لا نسخ سحابي ولا نقل
+        // جهاز، وقواعد النسخ لا تفصل جداول قاعدة واحدة.
         // الآلية قائمة سماح: بوجود <include> ينسخ النظام
         // المدرج فقط (وثائق Auto Backup الرسمية)، فلا حاجة
         // لعناصر <exclude> — وكانت زائدة فأسقطها lintVitalRelease.
@@ -197,15 +200,15 @@ class ContinuousRound8Test {
             "sharedpref:media_player_downloads_prefs.xml",
             "sharedpref:facebook_parser.xml",
             "file:app_webview/",
-            "external:."
+            "external:.",
+            "database:aw_library.db",
+            "database:aw_library.db-wal"
         )
         val allowlist = setOf(
             "sharedpref:vibe_player_eq.xml",
             "sharedpref:aw_player_banners_prefs.xml",
             "sharedpref:app_update_check.xml",
-            "sharedpref:vibe_player_checkpoints.xml",
-            "database:aw_library.db",
-            "database:aw_library.db-wal"
+            "sharedpref:vibe_player_checkpoints.xml"
         )
         for (resId in listOf(R.xml.backup_rules, R.xml.data_extraction_rules)) {
             val (includes, excludes) = rules(resId)

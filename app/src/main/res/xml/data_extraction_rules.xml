@@ -3,8 +3,12 @@
   الجولة 8 (ملاحظة كونان 2026-12-12): كان الملف قالباً فارغاً،
   فشمل النسخ السحابي ونقل الجهاز كل شيء بما فيه كوكيز
   الجلسة. الآن القاعدة نفسها في الاثنين: الإعدادات
-  والقوائم تُنسخ، وبيانات WebView (الكوكيز/الجلسات)
-  مستثناة صراحةً. انظر backup_rules.xml للتفصيل.
+  تُنسخ، وبيانات WebView (الكوكيز/الجلسات) مستثناة
+  صراحةً. انظر backup_rules.xml للتفصيل.
+  الجولة 14 (ملاحظة كونان 2026-12-12): أُخرجت
+  aw_library.db و-wal من النسخ السحابي ونقل الجهاز
+  معاً، لأن جدول voiceprints داخلها وبصمات الصوت
+  محلية فقط لا تُنسخ ولا تنتقل.
 -->
 <data-extraction-rules>
     <cloud-backup>
@@ -12,15 +16,11 @@
         <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
         <include domain="sharedpref" path="app_update_check.xml"/>
         <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
-        <include domain="database" path="aw_library.db"/>
-        <include domain="database" path="aw_library.db-wal"/>
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="vibe_player_eq.xml"/>
         <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
         <include domain="sharedpref" path="app_update_check.xml"/>
         <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
-        <include domain="database" path="aw_library.db"/>
-        <include domain="database" path="aw_library.db-wal"/>
     </device-transfer>
 </data-extraction-rules>
