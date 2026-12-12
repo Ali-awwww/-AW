@@ -29,7 +29,11 @@ enum class PlatformFailureKind {
     AGE_RESTRICTED,
     PAGE_STRUCTURE_CHANGED,
     NETWORK_FAILURE,
-    PLATFORM_BLOCKED
+    PLATFORM_BLOCKED,
+    /** بث مباشر جارٍ أو لم يبدأ — لا يُنزَّل حتى ينتهي. */
+    LIVE_STREAM,
+    /** رابط مقطع قصير (Clip) — معرّفه ليس معرّف فيديو. */
+    CLIP_LINK
 }
 
 /** رسالة الفشل العربية الدقيقة باسم المنصة. */
@@ -49,12 +53,18 @@ fun platformFailureMessage(platformName: String, kind: PlatformFailureKind): Str
             "تعذّر الاتصال بـ$platformName — تحقق من الإنترنت ثم أعد المحاولة"
         PlatformFailureKind.PLATFORM_BLOCKED ->
             "رفض $platformName الطلب مؤقتاً — أعد المحاولة بعد قليل أو افتح الرابط في متصفح التطبيق"
+        PlatformFailureKind.LIVE_STREAM ->
+            "هذا بث مباشر على $platformName — لا يُنزَّل أثناء البث. أعد فحص الرابط بعد انتهاء البث وتحوّله إلى فيديو"
+        PlatformFailureKind.CLIP_LINK ->
+            "هذا رابط مقطع قصير (Clip) من فيديو على $platformName — الصق رابط الفيديو الأصلي نفسه لتنزيله"
     }
 
 /** هل يعرض فحص إعادة المحاولة بعد هذا الفشل؟ (شبكة/رفض فقط). */
 fun platformFailureShowsRecheck(kind: PlatformFailureKind): Boolean = when (kind) {
     PlatformFailureKind.NETWORK_FAILURE,
-    PlatformFailureKind.PLATFORM_BLOCKED -> true
+    PlatformFailureKind.PLATFORM_BLOCKED,
+    // البث ينتهي فيصير فيديو — إعادة الفحص لها معنى.
+    PlatformFailureKind.LIVE_STREAM -> true
     else -> false
 }
 

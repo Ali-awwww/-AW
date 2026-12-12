@@ -125,7 +125,9 @@ sealed interface DownloadKindChoice {
         /** صوت DASH المنفصل المصاحب لخيار فيديو (للدمج). */
         val audioUrl: String? = null,
         val needsAudioMux: Boolean = false,
-        val expiresAtMs: Long = 0L
+        val expiresAtMs: Long = 0L,
+        /** جودة الخيار المختار — هدف درجة HLS عند العامل. */
+        val quality: FacebookVideoQuality? = null
     ) : DownloadKindChoice
 
     data class Unavailable(val reason: String) : DownloadKindChoice
@@ -172,7 +174,8 @@ private fun ResolvedMediaOption.toChoice(
     needsAudioSplit = needsAudioSplit,
     audioUrl = audioUrl,
     needsAudioMux = needsAudioMux,
-    expiresAtMs = expiresAtMs
+    expiresAtMs = expiresAtMs,
+    quality = quality
 )
 
 /**
@@ -438,6 +441,13 @@ class PendingAudioWorkRegistry {
     fun registerMux(id: String, audioUrl: String) {
         muxes[id] = audioUrl
     }
+
+    /** قراءة بلا استهلاك — المعالجة تُستهلَك عند الإنهاء فقط. */
+    fun peekSplit(id: String, persisted: () -> String?): String? =
+        splits[id] ?: persisted()
+
+    fun peekMux(id: String, persisted: () -> String?): String? =
+        muxes[id] ?: persisted()
 
     fun consumeSplit(
         id: String,

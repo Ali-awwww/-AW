@@ -36,12 +36,27 @@ fun extractYouTubeVideoId(url: String): String? {
                     ?.substringAfter('=')?.substringBefore('#')
                 valid(v)
             }
-            segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed", "v", "clip") ->
+            // /clip/<id> معرّفه معرّف مقطع لا فيديو —
+            // يُصنَّف وحده (isYouTubeClipUrl) برسالة صادقة
+            // بدل «قد يكون محذوفاً» الكاذبة (تدقيق P1).
+            segments.size >= 2 && segments[0] in setOf("shorts", "live", "embed", "v") ->
                 valid(segments[1])
             else -> null
         }
         else -> null
     }
+}
+
+/** هل الرابط رابط مقطع قصير (Clip) يوتيوب؟ */
+fun isYouTubeClipUrl(url: String): Boolean {
+    val host = extractUrlHost(url) ?: return false
+    if (!isHostOrSubdomain(host, "youtube.com") &&
+        !isHostOrSubdomain(host, "youtube-nocookie.com")
+    ) {
+        return false
+    }
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    return segments.size >= 2 && segments[0] == "clip"
 }
 
 private data class InnertubeClient(
@@ -108,6 +123,11 @@ fun youTubePlayerOutcome(jsonText: String): PlatformMediaOutcome {
         val lower = reason.lowercase()
         return PlatformMediaOutcome.Failed(
             when {
+                // بث لم يبدأ/جارٍ يردّ بهذه الصيغ — رسالة
+                // بث صادقة لا «محذوف» (تدقيق P1).
+                statusText == "LIVE_STREAM_OFFLINE" ||
+                    "live event" in lower || "live stream" in lower ->
+                    PlatformFailureKind.LIVE_STREAM
                 "age" in lower -> PlatformFailureKind.AGE_RESTRICTED
                 statusText == "LOGIN_REQUIRED" && "bot" in lower ->
                     PlatformFailureKind.PLATFORM_BLOCKED
@@ -121,10 +141,9 @@ fun youTubePlayerOutcome(jsonText: String): PlatformMediaOutcome {
         )
     }
     val details = root.optJSONObject("videoDetails")
-    if (details?.optBoolean("isLiveContent") == true &&
-        details.optBoolean("isLive") == true
-    ) {
-        return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
+    if (details?.optBoolean("isLive") == true) {
+        // بث جارٍ: لا ملف مكتمل يُنزَّل — بصدق لا «محذوف».
+        return PlatformMediaOutcome.Failed(PlatformFailureKind.LIVE_STREAM)
     }
     val title = details?.optString("title")?.takeIf { it.isNotBlank() }
     val author = details?.optString("author")?.takeIf { it.isNotBlank() }
@@ -247,6 +266,9 @@ private fun needsYouTubeMux(
  * (خاص/عمر/محذوف) يوقف السلسلة فوراً.
  */
 fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
+    if (isYouTubeClipUrl(url)) {
+        return PlatformMediaOutcome.Failed(PlatformFailureKind.CLIP_LINK)
+    }
     val videoId = extractYouTubeVideoId(url)
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
 
@@ -279,7 +301,10 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
     val terminal = setOf(
         PlatformFailureKind.LOGIN_WALL_OR_PRIVATE,
         PlatformFailureKind.AGE_RESTRICTED,
-        PlatformFailureKind.NO_VIDEO_FOUND
+        PlatformFailureKind.NO_VIDEO_FOUND,
+        // بث/مقطع: عميل آخر لن يغيّر الحكم.
+        PlatformFailureKind.LIVE_STREAM,
+        PlatformFailureKind.CLIP_LINK
     )
     val results = java.util.concurrent.LinkedBlockingQueue<PlatformMediaOutcome>()
     val threads = YOUTUBE_CLIENTS.mapIndexed { index, client ->

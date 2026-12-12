@@ -87,13 +87,20 @@ fun parseLinkedInPage(html: String): PlatformMediaOutcome {
     val sorted = options
         .sortedByDescending { it.quality.ordinal }
         .distinctBy { it.quality }
-    val title = metaContent9(html, "og:title")
-        ?.lineSequence()?.firstOrNull()?.trim()?.take(120)
+    val ogTitle = metaContent9(html, "og:title")
+        ?.lineSequence()?.firstOrNull()?.trim()
         ?.takeIf { it.isNotBlank() }
+    val title = ogTitle?.take(120)
+    // الجولة 14 (تدقيق P1): مؤلف المنشور من صيغة og:title
+    // «الاسم on LinkedIn: …» — بلا الصيغة لا اسم مخترعاً.
+    val author = ogTitle
+        ?.substringBefore(" on LinkedIn")
+        ?.takeIf { it != ogTitle }
+        ?.let { cleanChannelName(it) }
     return PlatformMediaOutcome.Resolved(
         options = sorted,
         title = title,
-        author = null,
+        author = author,
         thumbnailUrl = metaContent9(html, "og:image")
     )
 }

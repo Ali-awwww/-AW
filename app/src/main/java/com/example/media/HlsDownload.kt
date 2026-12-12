@@ -8,17 +8,53 @@ package com.example.media
  * قابل للتشغيل ملصوقاً. المشفَّر (EXT-X-KEY) يُرفَض
  * بصدق: لا فكّ تشفير DRM هنا.
  *
+ * الجولة 14 (تدقيق P1) أغلقت ثغرات القائمة:
+ * - الكشف لم يعد باللاحقة وحدها: نوع MIME
+ *   (`application/vnd.apple.mpegurl` وأخوه) ومحتوى
+ *   `#EXTM3U` نفسه يكشفان قائمة موقّعة بلا لاحقة —
+ *   كانت تُنزَّل نصاً باسم mp4.
+ * - اختيار الدرجة يحترم جودة المستخدم
+ *   ([selectHlsVariant]) ولا يأخذ الأعلى دائماً؛ بلا
+ *   اختيار صريح سقف 720p حفظاً لبياناته.
+ * - `EXT-X-BYTERANGE` يُنزَّل بنطاقه فعلاً (كان المقطع
+ *   النطاقي يُنزَّل كاملاً مكرراً)، وغياب
+ *   `EXT-X-ENDLIST` بثٌّ مباشر يُرفَض بصدق بدل إعلان
+ *   اكتمال كاذب، ومسار صوت منفصل (`EXT-X-MEDIA`)
+ *   ترتبط به الدرجة يُرفَض بصدق بدل فيديو صامت.
+ *
  * التحليل خالص للاختبار؛ التنزيل في DownloadWorker.
  */
 
-data class HlsVariant(val url: String, val height: Int, val bandwidth: Long)
+data class HlsVariant(
+    val url: String,
+    val height: Int,
+    val bandwidth: Long,
+    /** مجموعة الصوت المرتبطة (`AUDIO="…"`)؛ null = صوت مضمّن. */
+    val audioGroup: String? = null
+)
+
+/** مقطع واحد: رابط ونطاق بايتات اختياري (EXT-X-BYTERANGE). */
+data class HlsSegment(
+    val url: String,
+    /** طول النطاق؛ -1 = المقطع كاملاً. */
+    val byteRangeLength: Long = -1L,
+    /** بداية النطاق؛ -1 = تابع لنهاية النطاق السابق. */
+    val byteRangeOffset: Long = -1L
+)
 
 data class HlsPlaylist(
     val variants: List<HlsVariant>,
     val initSegmentUrl: String?,
-    val segmentUrls: List<String>,
-    val encrypted: Boolean
-)
+    val segments: List<HlsSegment>,
+    val encrypted: Boolean,
+    /** هل تحمل القائمة EXT-X-ENDLIST؟ غيابه = بث مباشر. */
+    val hasEndList: Boolean = false,
+    /** مجموعات صوت منفصلة لها رابطها (`EXT-X-MEDIA`). */
+    val separateAudioGroups: Set<String> = emptySet()
+) {
+    /** روابط المقاطع وحدها (توافق/هوية القائمة). */
+    val segmentUrls: List<String> get() = segments.map { it.url }
+}
 
 /** حلّ رابط نسبي ضد رابط القائمة. */
 fun resolveHlsUrl(baseUrl: String, reference: String): String {
@@ -36,13 +72,19 @@ fun resolveHlsUrl(baseUrl: String, reference: String): String {
     return "$directory/$ref"
 }
 
+private fun hlsAttribute(line: String, name: String): String? =
+    Regex("""$name="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+
 /** تحليل قائمة HLS (رئيسية أو وسائط) — خالص. */
 fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
     val variants = mutableListOf<HlsVariant>()
-    val segments = mutableListOf<String>()
+    val segments = mutableListOf<HlsSegment>()
+    val audioGroups = mutableSetOf<String>()
     var initSegment: String? = null
     var encrypted = false
-    var pendingVariant: Pair<Int, Long>? = null
+    var hasEndList = false
+    var pendingVariant: Triple<Int, Long, String?>? = null
+    var pendingByteRange: Pair<Long, Long>? = null
     for (rawLine in text.lineSequence()) {
         val line = rawLine.trim()
         when {
@@ -51,31 +93,171 @@ fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
                     ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 val bandwidth = Regex("""BANDWIDTH=(\d+)""").find(line)
                     ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-                pendingVariant = height to bandwidth
+                pendingVariant = Triple(
+                    height, bandwidth, hlsAttribute(line, "AUDIO")
+                )
+            }
+            line.startsWith("#EXT-X-MEDIA:") -> {
+                // مسار صوت منفصل له رابطه: درجة ترتبط
+                // بمجموعته وحدها بلا صوت — تُرفَض بصدق
+                // عند الاختيار بدل تنزيل صامت.
+                // TYPE قيمة تعدادية بلا اقتباس في المواصفة.
+                if (line.contains("TYPE=AUDIO") &&
+                    hlsAttribute(line, "URI") != null
+                ) {
+                    hlsAttribute(line, "GROUP-ID")?.let { audioGroups += it }
+                }
             }
             line.startsWith("#EXT-X-MAP:") -> {
-                val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                val uri = hlsAttribute(line, "URI")
                 if (uri != null) initSegment = resolveHlsUrl(playlistUrl, uri)
+            }
+            line.startsWith("#EXT-X-BYTERANGE:") -> {
+                val value = line.removePrefix("#EXT-X-BYTERANGE:")
+                val length = value.substringBefore('@').trim().toLongOrNull()
+                val offset = value.substringAfter('@', "").trim()
+                    .toLongOrNull() ?: -1L
+                pendingByteRange = length?.takeIf { it > 0 }?.let { it to offset }
             }
             line.startsWith("#EXT-X-KEY:") -> {
                 if (!line.contains("METHOD=NONE")) encrypted = true
             }
+            line.startsWith("#EXT-X-ENDLIST") -> hasEndList = true
             line.isEmpty() || line.startsWith("#") -> Unit
             else -> {
                 val resolved = resolveHlsUrl(playlistUrl, line)
                 val variant = pendingVariant
                 if (variant != null) {
-                    variants.add(HlsVariant(resolved, variant.first, variant.second))
+                    variants.add(
+                        HlsVariant(
+                            resolved, variant.first, variant.second,
+                            variant.third
+                        )
+                    )
                     pendingVariant = null
                 } else {
-                    segments.add(resolved)
+                    val range = pendingByteRange
+                    segments.add(
+                        if (range != null) {
+                            HlsSegment(resolved, range.first, range.second)
+                        } else {
+                            HlsSegment(resolved)
+                        }
+                    )
+                    pendingByteRange = null
                 }
             }
         }
     }
-    return HlsPlaylist(variants, initSegment, segments, encrypted)
+    return HlsPlaylist(
+        variants, initSegment, segments, encrypted,
+        hasEndList, audioGroups
+    )
 }
 
 /** هل الرابط قائمة HLS بشكلها؟ */
 fun isHlsPlaylistUrl(url: String): Boolean =
     url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+
+/** هل نوع MIME هذا قائمة HLS؟ (رابط موقّع بلا لاحقة.) */
+fun isHlsContentType(contentType: String?): Boolean {
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase()
+        ?: return false
+    return mime == "application/vnd.apple.mpegurl" ||
+        mime == "application/x-mpegurl" ||
+        mime == "application/mpegurl" ||
+        mime == "audio/mpegurl" ||
+        mime == "audio/x-mpegurl"
+}
+
+/** هل تبدأ هذه البايتات بقائمة HLS (`#EXTM3U`)؟ */
+fun looksLikeHlsPlaylist(bytes: ByteArray): Boolean {
+    var i = 0
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) {
+        i = 3
+    }
+    while (i < bytes.size && bytes[i].toInt().toChar() in " \t\r\n") i++
+    val marker = "#EXTM3U"
+    if (bytes.size - i < marker.length) return false
+    return marker.indices.all { bytes[i + it] == marker[it].code.toByte() }
+}
+
+/**
+ * سقف الارتفاع الافتراضي لدرجة HLS بلا اختيار صريح:
+ * 720p — الأعلى دائماً كان يحرق بيانات المستخدم على
+ * شبكة ضعيفة بلا أن يطلبها (تدقيق P1).
+ */
+const val HLS_DEFAULT_MAX_HEIGHT: Int = 720
+
+/**
+ * اختيار درجة HLS باحترام جودة المستخدم: أعلى درجة لا
+ * تتجاوز الهدف، فإن لم توجد فأدنى درجة فوقه (لا قفز
+ * للأعلى). هدف 0 = بلا اختيار صريح فيُطبَّق سقف
+ * [HLS_DEFAULT_MAX_HEIGHT]. درجات بلا ارتفاع (صوت)
+ * تُختار بأعلى عرض نطاق — الصوت صغير أصلاً.
+ */
+fun selectHlsVariant(
+    variants: List<HlsVariant>,
+    targetHeight: Int
+): HlsVariant? {
+    if (variants.isEmpty()) return null
+    val withHeight = variants.filter { it.height > 0 }
+    if (withHeight.isEmpty()) {
+        return variants.maxByOrNull { it.bandwidth }
+    }
+    val cap = if (targetHeight > 0) targetHeight else HLS_DEFAULT_MAX_HEIGHT
+    val atOrBelow = withHeight.filter { it.height <= cap }
+    return if (atOrBelow.isNotEmpty()) {
+        atOrBelow.maxWithOrNull(compareBy({ it.height }, { it.bandwidth }))
+    } else {
+        withHeight.minWithOrNull(compareBy({ it.height }, { it.bandwidth }))
+    }
+}
+
+/**
+ * ارتفاع هدف HLS من جودة الخيار التي اختارها
+ * المستخدم؛ 0 = بلا هدف صريح (سقف افتراضي). SD
+ * هدفها 360 وHD هدفها 720 بصدق التسمية.
+ */
+fun hlsTargetHeightForQuality(quality: FacebookVideoQuality?): Int =
+    when (quality) {
+        FacebookVideoQuality.P360, FacebookVideoQuality.SD -> 360
+        FacebookVideoQuality.P480 -> 480
+        FacebookVideoQuality.P720, FacebookVideoQuality.HD -> 720
+        FacebookVideoQuality.P1080 -> 1080
+        FacebookVideoQuality.AUDIO_ONLY, null -> 0
+    }
+
+/**
+ * هل الدرجة المختارة بلا صوت مضمّن (ترتبط بمسار صوت
+ * منفصل له رابطه)؟ تنزيلها وحدها فيديو صامت — يُرفَض
+ * بصدق بدل إعلانه مكتملاً.
+ */
+fun hlsVariantNeedsSeparateAudio(
+    playlist: HlsPlaylist,
+    variant: HlsVariant
+): Boolean {
+    val group = variant.audioGroup ?: return false
+    return group in playlist.separateAudioGroups
+}
+
+/**
+ * اسم ملف تنزيل HLS: محتواه الملصوق فيديو فامتداده
+ * .mp4 — اسم قائمة `.m3u8` أو بلا امتداد يُصحَّح، واسم
+ * بامتداد وسائط حقيقي يبقى كما هو.
+ */
+fun hlsDownloadFileName(fileName: String): String {
+    val clean = fileName.trim()
+    if (clean.isBlank()) return "download.mp4"
+    val extension = clean.substringAfterLast('.', "")
+        .lowercase()
+    return when {
+        extension == "m3u8" -> clean.dropLast(extension.length) + "mp4"
+        extension.isEmpty() || clean == extension -> "$clean.mp4"
+        else -> clean
+    }
+}

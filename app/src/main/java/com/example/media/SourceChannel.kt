@@ -5,7 +5,11 @@ package com.example.media
  * «مجلد الشخص» الثانية. دوال نقية على HTML الصفحة العامة
  * نفسها التي يقرأها المستخرجون (بلا طلب شبكة إضافي وبلا
  * تسجيل دخول)؛ غياب النمط → null صادقاً، لا اسم مخترع.
- * يوتيوب مرفوض بالتصميم فلا مستخرج قناة له.
+ * الجولة 14 (تدقيق P1): المنصات العامة تمرّر `author`
+ * المستخرَج نفسه عبر [cleanChannelName] إلى
+ * `sourceChannel` — كان يصل مدفوناً في اسم الملف فقط
+ * فلا مجلد شخص لعشرين منصة. من لا مؤلف له في نتيجته
+ * (Drive/Dropbox/Streamable/Imgur) يبقى بلا قناة بصدق.
  */
 
 /** تنظيف اسم قناة مستخرج: فك ترميز JSON/HTML وقصّ وحدّ طول. */
@@ -22,7 +26,14 @@ internal fun cleanChannelName(raw: String?): String? {
     if (cleaned.contains("http", ignoreCase = true)) return null
     val generic = setOf(
         "facebook", "instagram", "tiktok", "watch", "reels",
-        "log in", "login", "sign up"
+        "log in", "login", "sign up",
+        // أسماء منصات تقع في og:site_name وأمثاله — ليست
+        // قناة شخص أبداً (Bandcamp قد يعيد اسم المنصة).
+        "youtube", "x", "twitter", "telegram", "reddit",
+        "vimeo", "dailymotion", "soundcloud", "pinterest",
+        "snapchat", "threads", "archive.org", "streamable",
+        "rumble", "ok.ru", "imgur", "kwai", "linkedin",
+        "bandcamp", "google drive", "dropbox"
     )
     if (cleaned.lowercase() in generic) return null
     return cleaned

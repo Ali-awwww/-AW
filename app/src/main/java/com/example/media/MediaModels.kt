@@ -135,6 +135,13 @@ enum class DownloadStatus {
     QUEUED,
     DOWNLOADING,
     PAUSED,
+    /**
+     * الجولة 14 (تدقيق P1): التنزيل وصل لكن معالجة
+     * الصوت (دمج DASH/فصل AAC) لم تنتهِ — لا اكتمال
+     * ولا مكتبة ولا إشعار قبلها، فلا فيديو صامت
+     * يُشغَّل أو يُحذف أثناء الدمج.
+     */
+    PROCESSING,
     COMPLETED,
     FAILED
 }

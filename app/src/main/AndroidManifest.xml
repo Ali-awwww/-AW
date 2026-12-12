@@ -91,6 +91,12 @@
             </intent-filter>
         </service>
 
+        <!-- الجولة 14: زر «إيقاف مؤقت» في إشعار تقدم
+             التحميل — يضبط علم الإيقاف ثم يلغي العمل. -->
+        <receiver
+            android:name=".media.DownloadPauseReceiver"
+            android:exported="false" />
+
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

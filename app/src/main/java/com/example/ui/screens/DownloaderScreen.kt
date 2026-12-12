@@ -693,7 +693,10 @@ fun DownloaderScreen(
                                                 needsAudioMux = chosen.needsAudioMux,
                                                 expiresAtMs = chosen.expiresAtMs,
                                                 sourceChannel = info.sourceChannel,
-                                                thumbnailUrl = info.thumbnailUrl
+                                                thumbnailUrl = info.thumbnailUrl,
+                                                // درجة HLS بجودة
+                                                // المستخدم لا الأعلى.
+                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality)
                                             )
                                         } else if (directKinds?.video == true) {
                                             viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
@@ -729,7 +732,8 @@ fun DownloaderScreen(
                                                 thumbnailUrl = info.thumbnailUrl,
                                                 // مصدر فيديو يُفصَل
                                                 // صوته إلى .m4a.
-                                                needsAudioSplit = chosen.needsAudioSplit
+                                                needsAudioSplit = chosen.needsAudioSplit,
+                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality)
                                             )
                                         } else if (directKinds?.audio == true) {
                                             viewModel.requestDownload(
@@ -1413,6 +1417,12 @@ internal fun downloadCardStatusText(
     }
     DownloadStatus.PAUSED ->
         "متوقف مؤقتاً (\u2066${formatSize(download.bytesDownloaded)}\u2069)"
+    DownloadStatus.PROCESSING ->
+        if (download.mediaType == MediaType.AUDIO) {
+            "اكتمل التنزيل — جاري فصل الصوت..."
+        } else {
+            "اكتمل التنزيل — جاري دمج الصوت..."
+        }
     DownloadStatus.COMPLETED ->
         "تم الحفظ (\u2066${formatSize(download.bytesDownloaded)}\u2069)"
     DownloadStatus.FAILED -> download.errorMessage ?: "فشل التحميل"

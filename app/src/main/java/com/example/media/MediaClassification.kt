@@ -560,7 +560,10 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
             segments[0] in setOf("p", "reel", "reels", "tv")
         "X / Twitter" -> segments.size >= 3 && segments[1] == "status"
         // دعم جميع المنصات العامة (2026-12-12).
-        "YouTube" -> extractYouTubeVideoId(url) != null
+        // رابط Clip قانوني الشكل ليصل رسالة المقطع
+        // الصادقة من المستخرج بدل رفض «ليس فيديو واحداً».
+        "YouTube" -> extractYouTubeVideoId(url) != null ||
+            isYouTubeClipUrl(url)
         "Telegram" -> segments.size >= 2 && segments[1].all { it.isDigit() }
         // الجولة 13 (تدقيق P1): `redd.it/<id>` معرّف منشور
         // لا فيديو — ليس قانونياً فيُحلّ توجيهه أولاً إلى

@@ -41,6 +41,29 @@ const val PARSER_VERSION: Int = 3
 /** مهلة الجلب الكاملة 10 ثوانٍ (سقف زمني حقيقي — `callTimeout`). */
 const val FACEBOOK_PAGE_FETCH_TIMEOUT_MS: Long = 10_000L
 
+/**
+ * الجولة 14 (تدقيق P1): سقف زمني إجمالي لفحص فيسبوك —
+ * 4 استراتيجيات × حتى 6 قفزات × 10 ثوانٍ ثم HEAD لكل
+ * خيار كانت أسوأ حالة دقائق من «جاري فحص الرابط» على
+ * شبكة ضعيفة. الميزانية واحدة للاستخراج وفحص الأحجام
+ * معاً: مهلة كل قفزة/فحص هي المتبقي منها (بسقف القفزة
+ * الواحدة)، وانتهاؤها يوقف الاستراتيجيات التالية
+ * وفحوص الأحجام (حجم غير معروف بصدق) بدل التعليق.
+ */
+const val FACEBOOK_INSPECT_BUDGET_MS: Long = 45_000L
+
+/**
+ * مهلة طلب واحد داخل ميزانية الفحص: الأصغر من سقف
+ * الطلب الواحد والمتبقي حتى الموعد النهائي؛ صفر أو
+ * أقل = انتهت الميزانية فلا طلب أصلاً (callTimeout(0)
+ * في OkHttp تعني «بلا مهلة» فلا تُمرَّر أبداً).
+ */
+fun facebookBudgetTimeoutMs(
+    deadlineMs: Long,
+    nowMs: Long,
+    perCallCapMs: Long = FACEBOOK_PAGE_FETCH_TIMEOUT_MS
+): Long = minOf(perCallCapMs, deadlineMs - nowMs)
+
 /** سقف جسم الصفحة المقروء: أول 2 م.ب فقط — المفاتيح في أول ~1 م.ب. */
 const val FACEBOOK_PAGE_BODY_CAP_BYTES: Int = 2 * 1024 * 1024
 
@@ -1112,13 +1135,20 @@ private sealed interface FacebookPageFetch {
  * من فيسبوك (F-5) لا فشل شبكة — الاتصال عمل والردّ خطأ.
  * الاستثناء (DNS، مهلة، انقطاع) فشل شبكة (F-6).
  */
-private fun fetchFacebookPageText(url: String, cookies: String? = null): FacebookPageFetch {
+private fun fetchFacebookPageText(
+    url: String,
+    cookies: String? = null,
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+): FacebookPageFetch {
     var current = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
     return try {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        // عميل لكل قفزة بمهلة المتبقي من الميزانية —
+        // عميل واحد بمهلة ثابتة كان يمنح كل قفزة 10
+        // ثوانٍ جديدة فوق الميزانية الإجمالية.
+        fun hopClient(timeoutMs: Long) = OkHttpClient.Builder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             // أمني (الجولة 9 + إصلاح كونان): تحويلات يدوية —
             // Cookie اليدوية مع followRedirects كانت تعبر لأي
             // نطاق يحوّل إليه فيسبوك. الآن كل قفزة تُفحص:
@@ -1136,7 +1166,12 @@ private fun fetchFacebookPageText(url: String, cookies: String? = null): Faceboo
             for ((name, value) in browserRequestHeaders(safeCookies)) {
                 requestBuilder.header(name, value)
             }
-            val response = client.newCall(requestBuilder.get().build()).execute()
+            val hopTimeoutMs = facebookBudgetTimeoutMs(
+                deadlineMs, System.currentTimeMillis()
+            )
+            if (hopTimeoutMs <= 0L) return FacebookPageFetch.NetworkError
+            val response = hopClient(hopTimeoutMs)
+                .newCall(requestBuilder.get().build()).execute()
             try {
                 val location = response.header("Location")
                 if (response.code in 300..399 &&
@@ -1171,14 +1206,18 @@ private fun fetchFacebookPageText(url: String, cookies: String? = null): Faceboo
  * غالباً دون تسجيل، بمفاتيح `hd_src`/`sd_src` الخاصة بها.
  * تُقرَأ بنفس محلِّل الصفحة (P4)؛ ويُمرَّر `href` مرمَّزاً.
  */
-private fun fetchFacebookEmbedPage(canonicalUrl: String, cookies: String? = null): FacebookPageFetch {
+private fun fetchFacebookEmbedPage(
+    canonicalUrl: String,
+    cookies: String? = null,
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+): FacebookPageFetch {
     val encoded = try {
         java.net.URLEncoder.encode(canonicalUrl, "UTF-8")
     } catch (_: Exception) {
         return FacebookPageFetch.Blocked
     }
     val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false"
-    return fetchFacebookPageText(embedUrl, cookies)
+    return fetchFacebookPageText(embedUrl, cookies, deadlineMs)
 }
 
 /**
@@ -1193,14 +1232,18 @@ private fun fetchFacebookEmbedPage(canonicalUrl: String, cookies: String? = null
  * - رفض HTTP أو صفحة خطأ أو صفحة بلا مفاتيح (F-4/N-2)
  *   تنتقل إلى الاستراتيجية التالية؛ ولا محاولة خامسة أبداً.
  */
-fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): FacebookPageOutcome {
+fun extractFacebookVideo(
+    canonicalUrl: String,
+    cookies: String? = null,
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+): FacebookPageOutcome {
     val normalized = normalizeFacebookUrl(canonicalUrl)
     val alternate = alternateFacebookCanonicalForm(normalized)
     val fetches = listOfNotNull(
-        { fetchFacebookPageText(normalized, cookies) },
-        { fetchFacebookEmbedPage(normalized, cookies) },
-        alternate?.let { alt -> { fetchFacebookPageText(alt, cookies) } },
-        alternate?.let { alt -> { fetchFacebookEmbedPage(alt, cookies) } }
+        { fetchFacebookPageText(normalized, cookies, deadlineMs) },
+        { fetchFacebookEmbedPage(normalized, cookies, deadlineMs) },
+        alternate?.let { alt -> { fetchFacebookPageText(alt, cookies, deadlineMs) } },
+        alternate?.let { alt -> { fetchFacebookEmbedPage(alt, cookies, deadlineMs) } }
     )
     var lastFailure: FacebookFailureKind? = null
     // أولوية الرسالة النهائية: الجدار أصدق من الحجب، والحجب
@@ -1217,6 +1260,13 @@ fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): Faceboo
         if (current == null || rank(kind) >= rank(current)) lastFailure = kind
     }
     for ((index, fetch) in fetches.withIndex()) {
+        // انتهت الميزانية: لا استراتيجية جديدة — آخر فشل
+        // معروف أصدق رسالة، وإلا فشل شبكة (مهلة).
+        if (System.currentTimeMillis() >= deadlineMs) {
+            return FacebookPageOutcome.Failed(
+                lastFailure ?: FacebookFailureKind.NETWORK_FAILURE
+            )
+        }
         val videoId = facebookVideoId(if (index < 2) normalized else alternate ?: normalized)
         when (val result = fetch()) {
             is FacebookPageFetch.NetworkError ->
@@ -1256,12 +1306,19 @@ fun extractFacebookVideo(canonicalUrl: String, cookies: String? = null): Faceboo
 // ---------------------------------------------------------------------
 
 /** حجم خيار واحد بـ HEAD: `Content-Length` أو -1 عند أي فشل. لا يُخترَع حجم. */
-fun probeFacebookOptionSize(url: String): Long {
+fun probeFacebookOptionSize(
+    url: String,
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+): Long {
+    val timeoutMs = facebookBudgetTimeoutMs(
+        deadlineMs, System.currentTimeMillis()
+    )
+    if (timeoutMs <= 0L) return -1L
     return try {
         val client = OkHttpClient.Builder()
-            .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
         val requestBuilder = Request.Builder().url(url).head()
@@ -1281,8 +1338,21 @@ fun probeFacebookOptionSize(url: String): Long {
 }
 
 /** فحص أحجام كل الخيارات (بالترتيب نفسه) — حجم -1 يعني غير معروف لا صفراً. */
-fun probeFacebookOptionSizes(options: List<ResolvedMediaOption>): List<ResolvedMediaOption> =
-    options.map { it.copy(sizeBytes = probeFacebookOptionSize(it.url)) }
+fun probeFacebookOptionSizes(
+    options: List<ResolvedMediaOption>,
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+): List<ResolvedMediaOption> = options.map { option ->
+    // انتهت الميزانية أثناء الفحوص: حجم معروف سابقاً
+    // يبقى، وغيره -1 بصدق — البطاقة تظهر ولا تعلّق.
+    if (System.currentTimeMillis() >= deadlineMs) {
+        option
+    } else {
+        val probed = probeFacebookOptionSize(option.url, deadlineMs)
+        option.copy(
+            sizeBytes = if (probed > 0) probed else option.sizeBytes
+        )
+    }
+}
 
 // ---------------------------------------------------------------------
 // الصوت فقط — نسخ مسار AAC الأصلي إلى .m4a (بلا إعادة ترميز)

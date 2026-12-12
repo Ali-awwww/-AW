@@ -14,7 +14,6 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.MainActivity
@@ -143,6 +142,10 @@ class DownloadWorker(
     private val notificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    /** معرّف التنزيل الجاري — لزر إيقاف إشعار التقدم. */
+    @Volatile
+    private var currentDownloadId: String = ""
+
     companion object {
         const val CHANNEL_PROGRESS_ID = "download_progress_channel"
         const val CHANNEL_COMPLETE_ID = "download_complete_channel"
@@ -155,6 +158,20 @@ class DownloadWorker(
 
         /** الحجم الكلي المعروف عند الإدراج (-1 = مجهول) — هوية ملف عند الاستئناف. */
         const val KEY_EXPECTED_TOTAL_BYTES = "expected_total_bytes"
+
+        /** هدف ارتفاع درجة HLS من جودة المستخدم (0 = سقف افتراضي). */
+        const val KEY_HLS_TARGET_HEIGHT = "hls_target_height"
+
+        /**
+         * دمج/فصل صوت معلّق بعد هذا التنزيل: إشعار
+         * الاكتمال يُؤجَّل حتى تنتهي المعالجة (الجولة 14)
+         * فلا يُعلَن اكتمال فيديو صامت قبل دمجه.
+         */
+        const val KEY_DEFER_COMPLETION_NOTIFICATION =
+            "defer_completion_notification"
+
+        /** معرّف التنزيل في قصد زر إيقاف الإشعار. */
+        const val EXTRA_DOWNLOAD_ID = "extra_download_id"
 
         const val PROGRESS = "progress"
         const val KEY_BYTES_READ = "bytes_read"
@@ -187,6 +204,7 @@ class DownloadWorker(
 
     override suspend fun doWork(): Result {
         val downloadId = inputData.getString(KEY_DOWNLOAD_ID) ?: id.toString()
+        currentDownloadId = downloadId
         val url = inputData.getString(KEY_URL) ?: return Result.failure(
             workDataOf(KEY_ERROR_MESSAGE to "رابط التحميل غير صالح")
         )
@@ -281,7 +299,16 @@ class DownloadWorker(
             }
 
             notificationManager.cancel(notificationId)
-            showCompletionNotification(terminalNotificationId, fileName, outcome.savedUri)
+            // دمج/فصل معلّق: لا إعلان اكتمال قبل
+            // المعالجة — الواجهة تعلنه بعدها (الجولة 14).
+            if (!inputData.getBoolean(
+                    KEY_DEFER_COMPLETION_NOTIFICATION, false
+                )
+            ) {
+                showCompletionNotification(
+                    terminalNotificationId, fileName, outcome.savedUri
+                )
+            }
 
             Result.success(
                 workDataOf(
@@ -330,7 +357,42 @@ class DownloadWorker(
         val mimeType: String
     )
 
+    /**
+     * الجولة 14 (تدقيق P1): قائمة HLS بلا لاحقة .m3u8
+     * (رابط موقّع) تُكتشف بنوع MIME أو بمحتوى #EXTM3U
+     * أثناء المسار الأحادي فتُحوَّل لمسار HLS — كانت
+     * تُنزَّل نصاً باسم mp4.
+     */
+    private class HlsPlaylistSignal : Exception()
+
     private fun downloadToScopedStorage(
+        downloadId: String,
+        url: String,
+        fileName: String,
+        mediaType: String,
+        notificationId: Int
+    ): DownloadOutcome {
+        return try {
+            downloadDirectToScopedStorage(
+                downloadId, url, fileName, mediaType, notificationId
+            )
+        } catch (_: HlsPlaylistSignal) {
+            val partialDir = File(
+                applicationContext.cacheDir, "partial_downloads"
+            ).apply { if (!exists()) mkdirs() }
+            downloadHlsToScopedStorage(
+                downloadId = downloadId,
+                url = url,
+                fileName = fileName,
+                mediaType = mediaType,
+                notificationId = notificationId,
+                partFile = File(partialDir, "$downloadId.part"),
+                stateFile = File(partialDir, "$downloadId.hlsstate")
+            )
+        }
+    }
+
+    private fun downloadDirectToScopedStorage(
         downloadId: String,
         url: String,
         fileName: String,
@@ -425,6 +487,9 @@ class DownloadWorker(
                 }
 
                 val body = resp.body ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                if (isHlsContentType(contentType)) {
+                    throw HlsPlaylistSignal()
+                }
                 if (contentType != null && contentType.startsWith("text/html", ignoreCase = true)) {
                     throw IllegalStateException("الرابط يشير إلى صفحة ويب وليس ملف وسائط مباشر")
                 }
@@ -460,6 +525,12 @@ class DownloadWorker(
                             }
                             if (!htmlChecked && offsetBytes == 0L) {
                                 htmlChecked = true
+                                if (looksLikeHlsPlaylist(
+                                        buffer.copyOf(bytesRead)
+                                    )
+                                ) {
+                                    throw HlsPlaylistSignal()
+                                }
                                 if (looksLikeHtml(buffer.copyOf(bytesRead))) {
                                     throw IllegalStateException("الرابط يشير إلى صفحة ويب وليس ملف وسائط مباشر")
                                 }
@@ -585,6 +656,9 @@ class DownloadWorker(
         if (contentType != null && contentType.startsWith("text/html", ignoreCase = true)) {
             return null
         }
+        // قائمة HLS بنوعها لا تُجزَّأ — المسار الأحادي
+        // يكشفها ويحوّلها لمسار HLS.
+        if (isHlsContentType(contentType)) return null
         val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
         val chunks = planDownloadChunks(totalBytes)
         val saved = SegmentedState.decode(
@@ -756,10 +830,13 @@ class DownloadWorker(
     }
 
     /**
-     * تنزيل HLS: القائمة الرئيسية تُختار منها أعلى درجة،
+     * تنزيل HLS: القائمة الرئيسية تُختار منها درجة
+     * بجودة المستخدم (لا الأعلى دائماً — الجولة 14)،
      * ثم خريطة التهيئة والمقاطع بالترتيب في `.part` واحد.
-     * المشفَّر يُرفَض برسالة صادقة. التقدم بعدد المقاطع.
-     * لا Accept-Encoding يدوي (درس Brotli).
+     * المشفَّر والبث المباشر (بلا ENDLIST) ودرجة بصوت
+     * منفصل تُرفَض برسائل صادقة. مقاطع BYTERANGE
+     * تُنزَّل بنطاقها ويُتحقق من طولها. التقدم بعدد
+     * المقاطع. لا Accept-Encoding يدوي (درس Brotli).
      */
     private fun downloadHlsToScopedStorage(
         downloadId: String,
@@ -797,17 +874,41 @@ class DownloadWorker(
         var playlistUrl = url
         var playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
         if (playlist.variants.isNotEmpty()) {
-            val best = playlist.variants.maxWithOrNull(
-                compareBy({ it.height }, { it.bandwidth })
+            val chosen = selectHlsVariant(
+                playlist.variants,
+                inputData.getInt(KEY_HLS_TARGET_HEIGHT, 0)
             )!!
-            playlistUrl = best.url
+            if (hlsVariantNeedsSeparateAudio(playlist, chosen)) {
+                throw IllegalStateException(
+                    "صوت هذا البث منفصل عن صورته ولا يمكن دمجه هنا — " +
+                        "لن يُنزَّل فيديو صامت"
+                )
+            }
+            playlistUrl = chosen.url
             playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
         }
         if (playlist.encrypted) {
             throw IllegalStateException("هذا البث مشفَّر ولا يمكن تنزيله")
         }
-        val segmentUrls = listOfNotNull(playlist.initSegmentUrl) + playlist.segmentUrls
-        if (segmentUrls.isEmpty()) {
+        if (!playlist.hasEndList) {
+            // بلا ENDLIST القائمة بث مباشر لم يكتمل —
+            // إعلان اكتماله كاذب، فيُرفَض بصدق.
+            throw IllegalStateException(
+                "هذا بث مباشر لم ينتهِ بعد — أعد المحاولة بعد انتهائه"
+            )
+        }
+        val segments = listOfNotNull(
+            playlist.initSegmentUrl?.let { HlsSegment(it) }
+        ) + playlist.segments
+        val segmentUrls = segments.map { segment ->
+            if (segment.byteRangeLength > 0) {
+                "${segment.url}#range=${segment.byteRangeOffset}" +
+                    "+${segment.byteRangeLength}"
+            } else {
+                segment.url
+            }
+        }
+        if (segments.isEmpty()) {
             throw IllegalStateException("لم أجد مقاطع في قائمة البث")
         }
         // الجولة 2: استئناف من المقطع التالي إن طابقت
@@ -828,19 +929,56 @@ class DownloadWorker(
         if (resumeFrom == 0 && partFile.exists()) partFile.delete()
         var totalBytesRead = if (resumeFrom > 0) partFile.length() else 0L
         val buffer = ByteArray(16 * 1024)
+        // إزاحة النطاق الضمنية: مقطع BYTERANGE بلا بداية
+        // يبدأ حيث انتهى نطاق المقطع السابق على الرابط
+        // نفسه (مواصفة HLS).
+        var nextRangeOffset = 0L
         FileOutputStream(partFile, resumeFrom > 0).use { output ->
-            for ((index, segmentUrl) in segmentUrls.withIndex()) {
+            for ((index, segment) in segments.withIndex()) {
+                val rangeStart = when {
+                    segment.byteRangeLength <= 0 -> -1L
+                    segment.byteRangeOffset >= 0 -> segment.byteRangeOffset
+                    else -> nextRangeOffset
+                }
+                if (segment.byteRangeLength > 0) {
+                    nextRangeOffset = rangeStart + segment.byteRangeLength
+                }
                 if (index < resumeFrom) continue
                 if (isStopped) {
                     output.flush()
                     return DownloadOutcome("", totalBytesRead, "application/octet-stream")
                 }
-                val builder = Request.Builder().url(segmentUrl)
+                val builder = Request.Builder().url(segment.url)
                 for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+                if (segment.byteRangeLength > 0) {
+                    builder.header(
+                        "Range",
+                        "bytes=$rangeStart-" +
+                            "${rangeStart + segment.byteRangeLength - 1}"
+                    )
+                }
                 val response = client.newCall(builder.get().build()).execute()
+                var segmentBytes = 0L
                 response.use { resp ->
+                    if (segment.byteRangeLength > 0 && resp.code != 206) {
+                        // خادم تجاهل النطاق وأرسل الملف كاملاً:
+                        // لصقه يكرر المحتوى — خطأ قابل
+                        // للاستئناف لا ملف فاسد مكتمل.
+                        throw IllegalStateException(
+                            "توقف التحميل — يمكنك استئنافه"
+                        )
+                    }
                     if (!resp.isSuccessful && resp.code != 206) {
                         throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                    }
+                    val segmentType = resp.header("Content-Type")
+                        ?.substringBefore(";")?.trim()
+                    if (segmentType != null &&
+                        segmentType.startsWith("text/html", ignoreCase = true)
+                    ) {
+                        throw IllegalStateException(
+                            "الرابط يشير إلى صفحة ويب وليس ملف وسائط مباشر"
+                        )
                     }
                     val input = resp.body?.byteStream()
                         ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
@@ -853,10 +991,36 @@ class DownloadWorker(
                                     "", totalBytesRead, "application/octet-stream"
                                 )
                             }
-                            output.write(buffer, 0, read)
-                            totalBytesRead += read
+                            // سقف صارم بطول النطاق: زائد
+                            // الخادم لا يفيض في الملف.
+                            val allowed = if (segment.byteRangeLength > 0) {
+                                minOf(
+                                    read.toLong(),
+                                    segment.byteRangeLength - segmentBytes
+                                ).toInt()
+                            } else {
+                                read
+                            }
+                            if (allowed > 0) {
+                                output.write(buffer, 0, allowed)
+                                totalBytesRead += allowed
+                                segmentBytes += allowed
+                            }
+                            if (segment.byteRangeLength > 0 &&
+                                segmentBytes >= segment.byteRangeLength
+                            ) {
+                                break
+                            }
                         }
                     }
+                }
+                if (segmentBytes == 0L ||
+                    (segment.byteRangeLength > 0 &&
+                        segmentBytes != segment.byteRangeLength)
+                ) {
+                    throw java.io.IOException(
+                        "توقف التحميل — يمكنك استئنافه"
+                    )
                 }
                 output.flush()
                 runCatching {
@@ -1007,7 +1171,7 @@ class DownloadWorker(
         try {
             notificationManager.notify(
                 notificationId,
-                buildProgressNotification(progress, indeterminate, fileName, subtitle)
+                buildProgressNotification(notificationId, progress, indeterminate, fileName, subtitle)
             )
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS denied on Android 13+; continue download silently
@@ -1021,7 +1185,7 @@ class DownloadWorker(
         fileName: String,
         subtitle: String
     ): ForegroundInfo {
-        val notification = buildProgressNotification(progress, indeterminate, fileName, subtitle)
+        val notification = buildProgressNotification(notificationId, progress, indeterminate, fileName, subtitle)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(
                 notificationId,
@@ -1034,24 +1198,46 @@ class DownloadWorker(
     }
 
     private fun buildProgressNotification(
+        notificationId: Int,
         progress: Int,
         indeterminate: Boolean,
         fileName: String,
         subtitle: String
-    ) = NotificationCompat.Builder(applicationContext, CHANNEL_PROGRESS_ID)
-        .setContentTitle("جاري تحميل: $fileName")
-        .setContentText(subtitle)
-        .setSmallIcon(R.drawable.ic_stat_download)
-        .setOngoing(true)
-        .setOnlyAlertOnce(true)
-        .setProgress(100, progress, indeterminate)
-        .setPriority(NotificationCompat.PRIORITY_LOW)
-        .addAction(
-            android.R.drawable.ic_menu_close_clear_cancel,
-            "إلغاء",
-            WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
+    ): android.app.Notification {
+        // الجولة 14 (تدقيق P1): «إيقاف مؤقت» بصدق لا
+        // «إلغاء» — المستقبِل يضبط علم الإيقاف ثم يلغي
+        // العمل، فالجزئي محفوظ والعنصر PAUSED قابل
+        // للاستئناف لا عالقاً «يُحمَّل».
+        val pauseIntent = Intent(
+            applicationContext, DownloadPauseReceiver::class.java
+        ).apply {
+            data = Uri.parse("awplayer://pause/$currentDownloadId")
+            putExtra(EXTRA_DOWNLOAD_ID, currentDownloadId)
+        }
+        val pausePendingIntent = PendingIntent.getBroadcast(
+            applicationContext,
+            notificationId,
+            pauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
-        .build()
+        return NotificationCompat.Builder(
+            applicationContext, CHANNEL_PROGRESS_ID
+        )
+            .setContentTitle("جاري تحميل: $fileName")
+            .setContentText(subtitle)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progress, indeterminate)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                "إيقاف مؤقت",
+                pausePendingIntent
+            )
+            .build()
+    }
 
     private fun showCompletionNotification(notificationId: Int, fileName: String, savedUri: String) {
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {

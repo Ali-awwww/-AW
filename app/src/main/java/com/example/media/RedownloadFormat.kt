@@ -73,6 +73,8 @@ data class RedownloadFormatOption(
     val needsAudioMux: Boolean = false,
     val needsAudioSplit: Boolean = false,
     val expiresAtMs: Long = 0L,
+    /** جودة الصيغة — هدف درجة HLS عند العامل. */
+    val quality: FacebookVideoQuality? = null,
     /** امتداد ملف النسخة الجديدة بصدق حسب محتواها الفعلي. */
     val fileExtension: String
 )
@@ -114,6 +116,7 @@ fun redownloadFormatOptions(
                 audioUrl = option.audioUrl,
                 needsAudioMux = option.needsAudioMux,
                 expiresAtMs = option.expiresAtMs,
+                quality = option.quality,
                 fileExtension = "mp4"
             )
         }
@@ -126,6 +129,7 @@ fun redownloadFormatOptions(
                 sizeBytes = audio.sizeBytes,
                 needsAudioSplit = audio.needsAudioSplit,
                 expiresAtMs = audio.expiresAtMs,
+                quality = audio.quality,
                 fileExtension = "m4a"
             )
         }
