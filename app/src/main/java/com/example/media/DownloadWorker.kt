@@ -297,10 +297,23 @@ class DownloadWorker(
                 fileName = fileName,
                 mediaType = mediaType,
                 notificationId = notificationId,
-                partFile = partFile
+                partFile = partFile,
+                stateFile = File(partialDir, "$downloadId.hlsstate")
             )
         }
-        val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        // الجولة 2: ملف كبير يدعم Range → اتصالات متوازية
+        // مع استئناف لكل جزء؛ أي تعذر يعود للمسار الأحادي.
+        val segStateFile = File(partialDir, "$downloadId.segstate")
+        val segmented = downloadSegmentedIfPossible(
+            url = url, fileName = fileName, mediaType = mediaType,
+            notificationId = notificationId, partFile = partFile,
+            stateFile = segStateFile
+        )
+        if (segmented != null) return segmented
+
+        val existingBytes = if (partFile.exists() && !segStateFile.exists()) {
+            partFile.length()
+        } else 0L
 
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -417,6 +430,170 @@ class DownloadWorker(
 
 
     /**
+     * الجولة 2 — تعدد الاتصالات: فحص Range بطلب بايت واحد؛
+     * إن رد الخادم 206 بحجم كلي ≥ الحد قُسّم الملف أجزاء
+     * تُنزَّل متوازية في .part واحد، وتقدّم كل جزء في ملف
+     * حالة جانبي فيستأنف كل جزء من حيث توقف. الفحص الفاشل
+     * أو الحجم الصغير → null والمسار الأحادي القائم. بعد
+     * بدء الكتابة لا تراجع صامت: الخطأ يُرمى والجزئي
+     * والحالة يبقيان للاستئناف. لا Accept-Encoding يدوي.
+     */
+    private fun downloadSegmentedIfPossible(
+        url: String,
+        fileName: String,
+        mediaType: String,
+        notificationId: Int,
+        partFile: File,
+        stateFile: File
+    ): DownloadOutcome? {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        val probe = Request.Builder().url(url)
+            .header("User-Agent", "MediaPlayerAndroid/1.0")
+            .header("Range", "bytes=0-0")
+            .build()
+        val (totalBytes, contentType) = try {
+            client.newCall(probe).execute().use { resp ->
+                if (resp.code != 206) return null
+                val range = resp.header("Content-Range") ?: return null
+                val total = range.substringAfterLast('/').trim().toLongOrNull()
+                    ?: return null
+                total to resp.header("Content-Type")?.substringBefore(";")?.trim()
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        if (totalBytes < SEGMENTED_MIN_BYTES) return null
+        if (contentType != null && contentType.startsWith("text/html", ignoreCase = true)) {
+            return null
+        }
+        val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
+        val chunks = planDownloadChunks(totalBytes)
+        val saved = SegmentedState.decode(
+            runCatching { stateFile.readText() }.getOrNull()
+        )
+        val resumed = resumableSegmentedState(saved, totalBytes, chunks)
+            ?.takeIf { partFile.exists() && partFile.length() == totalBytes }
+        val done = LongArray(chunks.size) {
+            resumed?.downloadedPerChunk?.get(it) ?: 0L
+        }
+        java.io.RandomAccessFile(partFile, "rw").use { raf ->
+            if (resumed == null) raf.setLength(totalBytes)
+        }
+        val doneLock = Any()
+        fun persistState() {
+            synchronized(doneLock) {
+                runCatching {
+                    stateFile.writeText(
+                        SegmentedState(totalBytes, done.toList()).encode()
+                    )
+                }
+            }
+        }
+        persistState()
+
+        val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        val threads = chunks.map { chunk ->
+            Thread {
+                try {
+                    var offset = chunk.start + done[chunk.index]
+                    while (offset <= chunk.endInclusive) {
+                        if (isStopped) return@Thread
+                        val request = Request.Builder().url(url)
+                            .header("User-Agent", "MediaPlayerAndroid/1.0")
+                            .header("Range", "bytes=$offset-${chunk.endInclusive}")
+                            .build()
+                        client.newCall(request).execute().use { resp ->
+                            if (resp.code != 206) {
+                                throw IllegalStateException(
+                                    "خطأ من الخادم: HTTP ${resp.code}"
+                                )
+                            }
+                            val input = resp.body?.byteStream()
+                                ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                            java.io.RandomAccessFile(partFile, "rw").use { raf ->
+                                raf.seek(offset)
+                                val buffer = ByteArray(32 * 1024)
+                                var read: Int
+                                while (input.read(buffer).also { read = it } != -1) {
+                                    if (isStopped) return@Thread
+                                    raf.write(buffer, 0, read)
+                                    offset += read
+                                    synchronized(doneLock) {
+                                        done[chunk.index] = offset - chunk.start
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    failure.compareAndSet(null, e)
+                }
+            }.apply { isDaemon = true; start() }
+        }
+
+        var lastUpdateMs = System.currentTimeMillis()
+        var lastBytesSnapshot = synchronized(doneLock) { done.sum() }
+        var lastStallCheckMs = lastUpdateMs
+        var lastStallBytes = lastBytesSnapshot
+        while (threads.any { it.isAlive }) {
+            Thread.sleep(400)
+            val now = System.currentTimeMillis()
+            val downloaded = synchronized(doneLock) { done.sum() }
+            if (isDownloadStalled(now, lastStallCheckMs, downloaded - lastStallBytes)
+                && failure.get() == null && !isStopped
+            ) {
+                failure.compareAndSet(
+                    null,
+                    java.net.SocketTimeoutException("توقف التحميل — يمكنك استئنافه")
+                )
+                threads.forEach { it.interrupt() }
+                break
+            }
+            if (now - lastStallCheckMs >= STALL_CHECK_WINDOW_MS) {
+                lastStallCheckMs = now
+                lastStallBytes = downloaded
+            }
+            val elapsed = now - lastUpdateMs
+            if (elapsed >= 400L) {
+                val speedBps = ((downloaded - lastBytesSnapshot) * 1000L) / elapsed
+                publishProgress(
+                    notificationId = notificationId,
+                    progress = ((downloaded * 100L) / totalBytes).toInt()
+                        .coerceIn(0, 100),
+                    indeterminate = false,
+                    bytesRead = downloaded,
+                    totalBytes = totalBytes,
+                    speedBps = speedBps,
+                    fileName = fileName
+                )
+                persistState()
+                lastUpdateMs = now
+                lastBytesSnapshot = downloaded
+            }
+            if (isStopped || failure.get() != null) break
+        }
+        threads.forEach { it.join(35_000) }
+        persistState()
+
+        if (isStopped) return DownloadOutcome("", synchronized(doneLock) { done.sum() }, resolvedMime)
+        failure.get()?.let { throw it }
+        val downloadedTotal = synchronized(doneLock) { done.sum() }
+        if (downloadedTotal != totalBytes) {
+            throw IllegalStateException("توقف التحميل — يمكنك استئنافه")
+        }
+        val savedUri = saveFileToDownloads(partFile, fileName, resolvedMime)
+        partFile.delete()
+        stateFile.delete()
+        return DownloadOutcome(savedUri, totalBytes, resolvedMime)
+    }
+
+    /**
      * تنزيل HLS: القائمة الرئيسية تُختار منها أعلى درجة،
      * ثم خريطة التهيئة والمقاطع بالترتيب في `.part` واحد.
      * المشفَّر يُرفَض برسالة صادقة. التقدم بعدد المقاطع.
@@ -427,7 +604,8 @@ class DownloadWorker(
         fileName: String,
         mediaType: String,
         notificationId: Int,
-        partFile: File
+        partFile: File,
+        stateFile: File
     ): DownloadOutcome {
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -469,11 +647,22 @@ class DownloadWorker(
         if (segmentUrls.isEmpty()) {
             throw IllegalStateException("لم أجد مقاطع في قائمة البث")
         }
-        if (partFile.exists()) partFile.delete()
-        var totalBytesRead = 0L
+        // الجولة 2: استئناف من المقطع التالي إن طابقت
+        // القائمة الجديدة وبايتات الجزئي الحالة المحفوظة؛
+        // غير ذلك بدء نظيف (لا لصق مقاطع من قائمة أخرى).
+        val savedState = HlsResumeState.decode(
+            runCatching { stateFile.readText() }.getOrNull()
+        )
+        val resumeFrom = hlsResumeFromSegment(
+            savedState, segmentUrls.size,
+            if (partFile.exists()) partFile.length() else 0L
+        )
+        if (resumeFrom == 0 && partFile.exists()) partFile.delete()
+        var totalBytesRead = if (resumeFrom > 0) partFile.length() else 0L
         val buffer = ByteArray(16 * 1024)
-        FileOutputStream(partFile, false).use { output ->
+        FileOutputStream(partFile, resumeFrom > 0).use { output ->
             for ((index, segmentUrl) in segmentUrls.withIndex()) {
+                if (index < resumeFrom) continue
                 if (isStopped) {
                     output.flush()
                     return DownloadOutcome("", totalBytesRead, "application/octet-stream")
@@ -501,6 +690,13 @@ class DownloadWorker(
                         }
                     }
                 }
+                output.flush()
+                runCatching {
+                    stateFile.writeText(
+                        HlsResumeState(segmentUrls.size, index + 1, totalBytesRead)
+                            .encode()
+                    )
+                }
                 publishProgress(
                     notificationId = notificationId,
                     progress = ((index + 1) * 100 / segmentUrls.size).coerceIn(0, 100),
@@ -519,6 +715,7 @@ class DownloadWorker(
         val mime = resolveMimeType(null, fileName, mediaType)
         val savedUri = saveFileToDownloads(partFile, fileName, mime)
         partFile.delete()
+        stateFile.delete()
         return DownloadOutcome(savedUri, totalBytesRead, mime)
     }
 

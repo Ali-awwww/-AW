@@ -4120,6 +4120,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         // بايتات ملف آخر أبداً.
                         try {
                             File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.part").delete()
+                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.segstate").delete()
+                            File(getApplication<Application>().cacheDir, "partial_downloads/${item.id}.hlsstate").delete()
                         } catch (_: Exception) {
                         }
                         val chosenOption = outcome.options.firstOrNull { it.url == choice.url }
@@ -4193,6 +4195,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resumeExtractJobs.remove(id)?.cancel()
         try {
             File(getApplication<Application>().cacheDir, "partial_downloads/$id.part").delete()
+            File(getApplication<Application>().cacheDir, "partial_downloads/$id.segstate").delete()
+            File(getApplication<Application>().cacheDir, "partial_downloads/$id.hlsstate").delete()
         } catch (_: Exception) {
         }
         // البند 130 + 175: التنزيل المكتمل يُحذف فعلاً — الملف النهائي
