@@ -170,5 +170,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Threads" -> extractThreadsVideo(url)
         "Archive.org" -> extractArchiveOrgMedia(url)
         "Streamable" -> extractStreamableVideo(url)
+        "Rumble" -> extractRumbleVideo(url)
+        "OK.ru" -> extractOkRuVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }

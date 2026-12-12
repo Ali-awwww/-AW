@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * تحويل JSON → كائن، عنصراً واحداً، مع تحمّل الفساد: أي حقل مفقود
@@ -348,8 +349,11 @@ class LibraryPersistence(
      * واستعلامات متوازية على IO — الزمن أطول استعلام لا
      * مجموعها، والدلالة متزامنة كما كانت حرفياً.
      */
-    fun loadStartupSnapshot(): StartupSnapshot =
-        runBlocking(Dispatchers.IO) {
+    fun loadStartupSnapshot(): StartupSnapshot {
+        // حفظ معلّق من نسخة سابقة يُفرَّغ قبل القراءة فلا
+        // تُقرأ حالة أقدم من آخر تعديل.
+        flushPendingSaves()
+        return runBlocking(Dispatchers.IO) {
             ensureMigrated()
             coroutineScope {
                 val downloaded = async {
@@ -384,6 +388,7 @@ class LibraryPersistence(
                 )
             }
         }
+    }
 
     fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
         ensureMigrated()
@@ -392,6 +397,7 @@ class LibraryPersistence(
 
     fun saveHistory(entries: List<PlaybackHistoryEntry>) = runBlocking(Dispatchers.IO) {
         ensureMigrated()
+        cancelPendingSave("history")
         db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
     }
 
@@ -414,6 +420,7 @@ class LibraryPersistence(
 
     fun savePlaylists(playlists: List<Playlist>) = runBlocking(Dispatchers.IO) {
         ensureMigrated()
+        cancelPendingSave("playlists")
         db.playlistDao().replaceAll(playlists.map { it.toEntity() })
     }
 
@@ -439,8 +446,95 @@ class LibraryPersistence(
 
     private fun saveMediaList(list: String, items: List<MediaItemData>) = runBlocking(Dispatchers.IO) {
         ensureMigrated()
-        db.mediaItemDao().replaceList(list, items.map { it.toEntity(list) })
+        cancelPendingSave(list)
+        synchronized(saveWriteLock) {
+            db.mediaItemDao().replaceList(list, items.map { it.toEntity(list) })
+        }
     }
+
+    // الجولة 7 — حفظ غير متزامن مجمّع: replaceList لقائمة
+    // كبيرة كان يحجب الخيط الرئيسي runBlocking عند كل
+    // تعديل/دمج. الآن آخر حالة لكل قائمة تُكتب على خيط
+    // واحد بالترتيب، وطلبات متتالية تنهار لكتابة واحدة
+    // بأحدث حالة. الحفظ المتزامن يلغي المعلّق لقائمته
+    // فلا تكتب حالة قديمة فوق أحدث، وflushPendingSaves
+    // يفرّغ الكل متزامناً عند الحاجة.
+    private val saveExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "aw-library-save").apply { isDaemon = true }
+    }
+    private val pendingSaves = mutableMapOf<String, () -> Unit>()
+    private val saveGenerations = mutableMapOf<String, Long>()
+    private val saveWriteLock = Any()
+    private var saveScheduled = false
+
+    @Synchronized
+    private fun cancelPendingSave(key: String) {
+        pendingSaves.remove(key)
+        // جيل جديد: كتابة معلّقة التقطها المنفّذ قبل الإلغاء
+        // لا تكتب فوق الحفظ المتزامن الأحدث.
+        saveGenerations[key] = (saveGenerations[key] ?: 0L) + 1L
+    }
+
+    @Synchronized
+    private fun scheduleSave(key: String, write: () -> Unit) {
+        val generation = (saveGenerations[key] ?: 0L) + 1L
+        saveGenerations[key] = generation
+        pendingSaves[key] = {
+            // قفل الكتابة: فحص الجيل والكتابة ذرّيان، فلا
+            // تنتهي كتابة قديمة بعد حفظ متزامن أحدث.
+            synchronized(saveWriteLock) {
+                val current = synchronized(this) { saveGenerations[key] }
+                if (current == generation) write()
+            }
+        }
+        if (saveScheduled) return
+        saveScheduled = true
+        saveExecutor.execute {
+            while (true) {
+                val batch = synchronized(this) {
+                    if (pendingSaves.isEmpty()) {
+                        saveScheduled = false
+                        return@execute
+                    }
+                    val copy = pendingSaves.values.toList()
+                    pendingSaves.clear()
+                    copy
+                }
+                batch.forEach { runCatching { it() } }
+            }
+        }
+    }
+
+    /** يفرّغ كل الحفظ المعلّق الآن (اختبارات/إغلاق نظيف). */
+    fun flushPendingSaves() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        saveExecutor.execute { latch.countDown() }
+        latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    fun saveVideosAsync(items: List<MediaItemData>) =
+        scheduleSave(LIST_VIDEOS) {
+            ensureMigrated()
+            db.mediaItemDao().replaceList(LIST_VIDEOS, items.map { it.toEntity(LIST_VIDEOS) })
+        }
+
+    fun saveAudiosAsync(items: List<MediaItemData>) =
+        scheduleSave(LIST_AUDIOS) {
+            ensureMigrated()
+            db.mediaItemDao().replaceList(LIST_AUDIOS, items.map { it.toEntity(LIST_AUDIOS) })
+        }
+
+    fun savePlaylistsAsync(playlists: List<Playlist>) =
+        scheduleSave("playlists") {
+            ensureMigrated()
+            db.playlistDao().replaceAll(playlists.map { it.toEntity() })
+        }
+
+    fun saveHistoryAsync(entries: List<PlaybackHistoryEntry>) =
+        scheduleSave("history") {
+            ensureMigrated()
+            db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
+        }
 
     /**
      * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف

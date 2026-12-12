@@ -340,6 +340,9 @@ fun detectExternalPlatform(url: String): String? {
         isHostOrSubdomain(host, "archive.org") -> "Archive.org"
         // الجولة 6: توسعة المنصات — Streamable.
         isHostOrSubdomain(host, "streamable.com") -> "Streamable"
+        // الجولة 7: توسعة المنصات — Rumble وOK.ru.
+        isHostOrSubdomain(host, "rumble.com") -> "Rumble"
+        isHostOrSubdomain(host, "ok.ru") -> "OK.ru"
         else -> null
     }
 }
@@ -462,6 +465,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Threads" -> segments.size >= 3 && segments[1] == "post"
         "Archive.org" -> extractArchiveOrgIdentifier(url) != null
         "Streamable" -> extractStreamableId(url) != null
+        "Rumble" -> isRumbleVideoUrl(url)
+        "OK.ru" -> extractOkRuVideoId(url) != null
         else -> false
     }
 }

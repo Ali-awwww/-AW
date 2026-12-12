@@ -1320,8 +1320,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun persistVideos() = storage.saveVideos(_allVideos.value)
-    private fun persistAudios() = storage.saveAudios(_allAudios.value)
+    private fun persistVideos() = storage.saveVideosAsync(_allVideos.value)
+    private fun persistAudios() = storage.saveAudiosAsync(_allAudios.value)
     private fun persistPlaylists() = storage.savePlaylists(_playlists.value)
 
     /**
