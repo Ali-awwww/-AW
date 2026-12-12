@@ -2,6 +2,7 @@ package com.example.util
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -14,6 +15,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,6 +25,20 @@ import java.util.concurrent.TimeUnit
  * المتصفح/المعرض. إذن تثبيت الحزم يُطلب من إعدادات
  * النظام عند الحاجة، والفشل يُقال بصدق مع إعادة محاولة.
  * لا Accept-Encoding يدوي (درس Brotli).
+ *
+ * الجولة 12 (P0-7) — سلامة التنزيل:
+ * - لا يُنزَّل إلا رابط إصدار GitHub لهذا المستودع
+ *   ([UpdateChecker.isTrustedApkUrl])، ويُعاد التحقق هنا
+ *   حتى لو وصلت UpdateInfo من مخزّن قديم.
+ * - التحويلات يدوية (لا followRedirects): كل قفزة https
+ *   فقط — خفض https→http مرفوض — وعلى مضيفات GitHub
+ *   للإصدارات حصراً، بسقف قفزات.
+ * - اسم الملف من إصدار معقَّم، والمسار النهائي داخل مجلد
+ *   التحديثات حتماً (فحص canonical).
+ * - قبل فتح المثبّت: حجم مطابق للمعلن (إن عُرف)، وبصمة
+ *   ZIP، وحزمة APK اسمها اسم التطبيق وإصدارها الإصدار
+ *   المطلوب وتوقيعها توقيع النسخة المثبتة نفسه — وإلا
+ *   رفض صادق وحذف الملف، لا مثبّت على ملف مشبوه.
  */
 object UpdateDownloader {
 
@@ -38,6 +54,20 @@ object UpdateDownloader {
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** سقف حجم APK التحديث — ملف أكبر منه ليس تحديثنا. */
+    private const val MAX_APK_BYTES: Long = 300L * 1024 * 1024
+    private const val MAX_REDIRECTS = 5
+
+    /**
+     * مضيفات قفزات تنزيل إصدار GitHub: github.com يحوّل إلى
+     * نطاق أصول الإصدارات الموقّع. أي مضيف آخر = رفض.
+     */
+    private val REDIRECT_HOSTS = setOf(
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+    )
+
     /** نسبة التقدم 0..1 أو null إن كان الحجم مجهولاً (درز نقي). */
     fun progressFraction(doneBytes: Long, totalBytes: Long): Float? =
         if (totalBytes > 0) {
@@ -50,6 +80,40 @@ object UpdateDownloader {
         _state.value = State.Idle
     }
 
+    /**
+     * تعقيم الإصدار لاسم ملف: أحرف آمنة فقط، بلا نقاط
+     * قيادية، وبديل صادق عند الفراغ — «../../999» تصير
+     * اسماً عادياً داخل المجلد لا مساراً خارجه (درز نقي).
+     */
+    fun sanitizeVersionForFileName(version: String): String {
+        val cleaned = version
+            .map { ch ->
+                if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
+                    ch == '.' || ch == '_' || ch == '-'
+                ) ch else '_'
+            }
+            .joinToString("")
+            .trim('.')
+            .take(32)
+        return cleaned.ifBlank { "update" }
+    }
+
+    /**
+     * هل قفزة تحويل مقبولة؟ https فقط (لا خفض أبداً)، بلا
+     * userinfo، وعلى مضيف إصدارات GitHub حصراً (درز نقي).
+     */
+    fun isTrustedRedirectUrl(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        return uri.host?.lowercase() in REDIRECT_HOSTS
+    }
+
+    /** هل مجموعتا بصمات توقيع متطابقتان وغير فارغتين؟ (درز نقي) */
+    fun signaturesMatch(installed: Set<String>, archive: Set<String>): Boolean =
+        installed.isNotEmpty() && archive.isNotEmpty() && installed == archive
+
     private fun updatesDir(context: Context): File =
         File(context.cacheDir, "updates").apply { mkdirs() }
 
@@ -61,22 +125,67 @@ object UpdateDownloader {
      */
     suspend fun download(context: Context, update: UpdateChecker.UpdateInfo) {
         if (_state.value is State.Downloading) return
+        if (!UpdateChecker.isTrustedApkUrl(update.apkUrl) ||
+            !UpdateChecker.isSafeVersionTag(update.tag)
+        ) {
+            _state.value = State.Failed(
+                "رابط التحديث ليس من إصدارات GitHub الرسمية — رُفض التنزيل حفاظاً على جهازك"
+            )
+            return
+        }
         _state.value = State.Downloading(0L, -1L)
+        val dir = updatesDir(context)
         val target = File(
-            updatesDir(context),
-            "aw-player-${update.version}.apk"
+            dir,
+            "aw-player-${sanitizeVersionForFileName(update.version)}.apk"
         )
+        // حارس اجتياز أخير: الهدف داخل مجلد التحديثات حتماً.
+        if (target.canonicalFile.parentFile != dir.canonicalFile) {
+            _state.value = State.Failed("تعذّر تجهيز ملف التحديث — حاول مجدداً")
+            return
+        }
         val result = withContext(Dispatchers.IO) {
             try {
                 val client = OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
-                    .followRedirects(true)
+                    // قفزات يدوية: followRedirects كان يسمح
+                    // بخفض https إلى http وبأي مضيف.
+                    .followRedirects(false)
+                    .followSslRedirects(false)
                     .build()
-                val response = client.newCall(
-                    Request.Builder().url(update.apkUrl).build()
-                ).execute()
-                response.use { resp ->
+                var url = update.apkUrl
+                var response: okhttp3.Response? = null
+                var hops = 0
+                while (true) {
+                    val resp = client.newCall(Request.Builder().url(url).build()).execute()
+                    if (resp.code in 301..308 && resp.code != 304) {
+                        val location = resp.header("Location")
+                        resp.close()
+                        hops++
+                        if (location.isNullOrBlank() || hops > MAX_REDIRECTS) {
+                            return@withContext State.Failed(
+                                "تحويلات تنزيل التحديث غير سليمة — حاول مجدداً"
+                            )
+                        }
+                        val next = runCatching {
+                            java.net.URI(url).resolve(location).toString()
+                        }.getOrNull()
+                        if (next == null || !isTrustedRedirectUrl(next)) {
+                            return@withContext State.Failed(
+                                "حوّل خادم التحديث التنزيل إلى وجهة غير موثوقة — رُفض حفاظاً على جهازك"
+                            )
+                        }
+                        url = next
+                    } else {
+                        response = resp
+                        break
+                    }
+                }
+                val finalResponse = response ?: return@withContext State.Failed(
+                    "تعذّر تنزيل التحديث — حاول مجدداً"
+                )
+                finalResponse.use { resp ->
                     if (!resp.isSuccessful) {
                         return@withContext State.Failed(
                             "رفض الخادم تنزيل التحديث (${resp.code}) — حاول مجدداً"
@@ -86,21 +195,37 @@ object UpdateDownloader {
                         "ردّ فارغ من خادم التحديث — حاول مجدداً"
                     )
                     val total = body.contentLength()
+                    if (total > MAX_APK_BYTES) {
+                        return@withContext State.Failed(
+                            "حجم ملف التحديث غير معقول — رُفض التنزيل"
+                        )
+                    }
                     val tmp = File(target.parentFile, target.name + ".part")
                     var done = 0L
+                    var tooBig = false
                     body.byteStream().use { input ->
                         tmp.outputStream().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read < 0) break
-                                output.write(buffer, 0, read)
                                 done += read
+                                if (done > MAX_APK_BYTES) {
+                                    tooBig = true
+                                    break
+                                }
+                                output.write(buffer, 0, read)
                                 _state.value = State.Downloading(done, total)
                             }
                         }
                     }
-                    if (total > 0 && done < total) {
+                    if (tooBig) {
+                        tmp.delete()
+                        return@withContext State.Failed(
+                            "حجم ملف التحديث غير معقول — رُفض التنزيل"
+                        )
+                    }
+                    if (total > 0 && done != total) {
                         tmp.delete()
                         return@withContext State.Failed(
                             "انقطع تنزيل التحديث قبل اكتماله — تحقق من الاتصال وحاول مجدداً"
@@ -109,6 +234,12 @@ object UpdateDownloader {
                     if (!tmp.renameTo(target)) {
                         tmp.copyTo(target, overwrite = true)
                         tmp.delete()
+                    }
+                    // سلامة الحزمة قبل أي مثبّت: اسم/إصدار/توقيع.
+                    val verdict = verifyApk(context, target, update.version)
+                    if (verdict != null) {
+                        target.delete()
+                        return@withContext State.Failed(verdict)
                     }
                     State.ReadyToInstall(target)
                 }
@@ -122,6 +253,76 @@ object UpdateDownloader {
         if (result is State.ReadyToInstall && canInstall(context)) {
             install(context, result.apkFile)
         }
+    }
+
+    /**
+     * يتحقق من ملف APK المنزَّل: بصمة ZIP، وحزمة قابلة
+     * للقراءة اسمها اسم التطبيق، وإصدارها هو المطلوب
+     * (إن عُرف)، وتوقيعها توقيع النسخة المثبتة نفسه.
+     * يعيد null عند السلامة، أو رسالة رفض عربية صادقة.
+     */
+    fun verifyApk(context: Context, apkFile: File, expectedVersion: String?): String? {
+        return try {
+            if (!apkFile.isFile || apkFile.length() == 0L) {
+                return "ملف التحديث فارغ — حاول مجدداً"
+            }
+            val magic = ByteArray(4)
+            apkFile.inputStream().use { input ->
+                if (input.read(magic) < 4) return "ملف التحديث ناقص — حاول مجدداً"
+            }
+            // APK أرشيف ZIP: يبدأ بـ PK\x03\x04.
+            if (magic[0] != 'P'.code.toByte() || magic[1] != 'K'.code.toByte()) {
+                return "الملف المنزَّل ليس حزمة تطبيق صالحة — رُفض التثبيت"
+            }
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return "تعذّرت قراءة حزمة التحديث — رُفض التثبيت حفاظاً على جهازك"
+            if (archive.packageName != context.packageName) {
+                return "حزمة التحديث ليست لهذا التطبيق — رُفض التثبيت حفاظاً على جهازك"
+            }
+            val archiveVersion = archive.versionName
+            if (!expectedVersion.isNullOrBlank() && archiveVersion != null &&
+                UpdateChecker.normalizeVersion(archiveVersion) !=
+                UpdateChecker.normalizeVersion(expectedVersion)
+            ) {
+                return "إصدار الحزمة المنزَّلة لا يطابق التحديث المعلن — رُفض التثبيت"
+            }
+            val installed = pm.getPackageInfo(context.packageName, flags)
+            if (!signaturesMatch(
+                    signingDigests(installed),
+                    signingDigests(archive)
+                )
+            ) {
+                return "توقيع حزمة التحديث لا يطابق توقيع التطبيق المثبت — رُفض التثبيت حفاظاً على جهازك"
+            }
+            null
+        } catch (_: Exception) {
+            "تعذّر التحقق من سلامة حزمة التحديث — رُفض التثبيت حفاظاً على جهازك"
+        }
+    }
+
+    /** بصمات SHA-256 لشهادات توقيع حزمة (مثبتة أو أرشيف). */
+    private fun signingDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return emptySet()
+            // الموقّعون الحاليون فقط — تاريخ الشهادات يحوي
+            // شهادات قديمة بعد تدوير مشروع فيختلف بحق.
+            val signers = signing.apkContentsSigners
+            signers?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+        return certs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     /** هل يسمح النظام لهذا التطبيق بتثبيت الحزم؟ */
@@ -140,8 +341,17 @@ object UpdateDownloader {
         }
     }
 
-    /** يفتح مثبّت النظام على ملف APK المنزَّل. */
+    /**
+     * يفتح مثبّت النظام على ملف APK المنزَّل — بعد إعادة
+     * التحقق من التوقيع/الحزمة، فملف بُدِّل بين التنزيل
+     * والنقرة لا يصل إلى المثبّت.
+     */
     fun install(context: Context, apkFile: File) {
+        val verdict = verifyApk(context, apkFile, expectedVersion = null)
+        if (verdict != null) {
+            _state.value = State.Failed(verdict)
+            return
+        }
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.updateprovider",

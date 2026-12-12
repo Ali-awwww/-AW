@@ -780,6 +780,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _artworkCacheClearedCount = MutableStateFlow<Int?>(null)
     val artworkCacheClearedCount: StateFlow<Int?> = _artworkCacheClearedCount.asStateFlow()
 
+    /**
+     * الجولة 12 (P0-9) — حالة النسخ الاحتياطي داخل
+     * التطبيق: نص نتيجة آخر تصدير/استعادة (ملخص صادق
+     * بالأعداد وتنبيه SAF) أو رسالة فشل؛ null = لم يُشغَّل
+     * في هذه الجلسة. تقرأه الإعدادات.
+     */
+    private val _backupResultText = MutableStateFlow<String?>(null)
+    val backupResultText: StateFlow<String?> = _backupResultText.asStateFlow()
+
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
     private val _selectedVideo = MutableStateFlow<MediaItemData?>(null)
     val selectedVideo: StateFlow<MediaItemData?> = _selectedVideo.asStateFlow()
 
@@ -2507,6 +2519,203 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 artworkClearGuard.release()
             }
         }
+    }
+
+    /**
+     * الجولة 12 (P0-9) — تصدير نسخ احتياطي واحد إلى ملف
+     * يختاره المستخدم (SAF CreateDocument من الإعدادات):
+     * إعدادات + قوائم + مكتبة + سجل + أغلفة يدوية. يُقرأ
+     * من التخزين الدائم لا من حالة الشاشة، فيشمل قائمة
+     * «المنزّلة» كما هي محفوظة. النتيجة ملخص صادق بأعداد
+     * ما نُسخ وتنبيه روابط SAF التي لا تنتقل منحتها.
+     */
+    fun exportBackup(uri: Uri, context: Context) {
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val snapshot = storage.loadStartupSnapshot()
+                val manualArtwork = AppBackup.collectManualArtwork(context)
+                val json = AppBackup.buildJson(
+                    audios = snapshot.audios,
+                    videos = snapshot.videos,
+                    downloaded = snapshot.downloaded,
+                    playlists = snapshot.playlists,
+                    history = snapshot.history,
+                    settings = AppBackup.collectSettings(context),
+                    manualArtwork = manualArtwork,
+                    appVersion = com.example.BuildConfig.VERSION_NAME,
+                    exportedAtMs = System.currentTimeMillis()
+                )
+                val output = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("no output stream")
+                output.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                val report = AppBackup.reportFor(
+                    audios = snapshot.audios,
+                    videos = snapshot.videos,
+                    downloaded = snapshot.downloaded,
+                    playlists = snapshot.playlists,
+                    manualArtworkCount = manualArtwork.size
+                )
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value = report.summaryArabic(restored = false) +
+                        " ملفات الوسائط نفسها لا تُنسخ — بياناتها وروابطها فقط،" +
+                        " وعلى هاتف جديد أعد مسح الجهاز لربطها."
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value =
+                        "تعذّر إنشاء ملف النسخ الاحتياطي — اختر مكاناً آخر وحاول مجدداً. لم يتغير شيء في مكتبتك."
+                }
+            } finally {
+                withContext(Dispatchers.Main) { _backupBusy.value = false }
+            }
+        }
+    }
+
+    /**
+     * الجولة 12 (P0-9) — استعادة نسخ احتياطي: يُقرأ الملف
+     * بسقف حجم ويُتحقق منه كاملاً أولاً؛ ملف غريب/تالف =
+     * رفض بلا لمس أي بيانات. الاستعادة تستبدل المكتبة
+     * والقوائم والسجل والإعدادات بما في النسخ (أكّدها
+     * المستخدم في حوار الإعدادات)، وتكتب الأغلفة اليدوية
+     * وتعيد توجيه روابطها لمجلد هذا الجهاز، ثم تحدّث
+     * حالة الواجهة فوراً. روابط SAF تبقى كما هي وتُعَدّ
+     * في الملخص — منحتها لا تنتقل ولا تُحذف صامتاً.
+     */
+    fun importBackup(uri: Uri, context: Context) {
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("no input stream")
+                val bytes = input.use {
+                    readCappedBytes(it, AppBackup.MAX_BACKUP_BYTES)
+                } ?: throw IllegalArgumentException("backup too large")
+                val parsed = AppBackup.parse(bytes.toString(Charsets.UTF_8))
+                if (parsed == null) {
+                    withContext(Dispatchers.Main) {
+                        _backupResultText.value =
+                            "هذا الملف ليس نسخاً احتياطياً صالحاً لمشغل AW — لم يتغير شيء في مكتبتك."
+                    }
+                    return@launch
+                }
+                // الأغلفة أولاً، ثم إعادة توجيه الروابط إليها.
+                val writtenArtwork = AppBackup.writeManualArtwork(
+                    context, parsed.manualArtwork
+                )
+                val dirPath = artworkDir(context).absolutePath
+                fun rewrite(items: List<MediaItemData>) =
+                    items.map { AppBackup.rewriteItemArtwork(it, dirPath) }
+                val audios = rewrite(parsed.audios)
+                val videos = rewrite(parsed.videos)
+                val downloaded = rewrite(parsed.downloaded)
+                val playlists = parsed.playlists.map { playlist ->
+                    playlist.copy(items = rewrite(playlist.items))
+                }
+                val history = parsed.history.map { entry ->
+                    entry.copy(item = AppBackup.rewriteItemArtwork(entry.item, dirPath))
+                }
+                // كتابة دائمة متزامنة (لا حفظ مؤجل يضيع).
+                storage.saveAudios(audios)
+                storage.saveVideos(videos)
+                storage.saveDownloadedMedia(downloaded)
+                storage.savePlaylists(playlists)
+                storage.saveHistory(history)
+                AppBackup.applySettings(context, parsed.settings)
+                val report = AppBackup.reportFor(
+                    audios = audios,
+                    videos = videos,
+                    downloaded = downloaded,
+                    playlists = playlists,
+                    manualArtworkCount = writtenArtwork,
+                    skippedEntries = parsed.skippedEntries
+                )
+                withContext(Dispatchers.Main) {
+                    // حالة الواجهة كما بعد إقلاع جديد تماماً.
+                    val mergedVideos = (videos + downloaded.filter {
+                        it.mediaType == MediaType.VIDEO
+                    }).distinctBy { it.id }
+                    val mergedAudios = (audios + downloaded.filter {
+                        it.mediaType == MediaType.AUDIO
+                    }).distinctBy { it.id }
+                    _allVideos.value = mergedVideos
+                    _allAudios.value = mergedAudios
+                    _playbackHistory.value = history
+                    _playlists.value = ensureBuiltinPlaylists(playlists, downloaded)
+                    _videoSort.value = LibrarySort.fromName(
+                        prefs.getString(KEY_VIDEO_SORT, null)
+                    )
+                    _audioSort.value = LibrarySort.fromName(
+                        prefs.getString(KEY_AUDIO_SORT, null)
+                    )
+                    _exclusions.value =
+                        prefs.getStringSet(KEY_LIBRARY_EXCLUSIONS, null)?.toSet()
+                            ?: emptySet()
+                    _personOverrides.value = decodePersonOverrides(
+                        prefs.getStringSet(KEY_PERSON_OVERRIDES, null)?.toSet()
+                            ?: emptySet()
+                    )
+                    _coverHashes.value =
+                        (prefs.getStringSet(KEY_COVER_HASHES, null) ?: emptySet())
+                            .mapNotNull { line ->
+                                val parts = line.split('\t', limit = 2)
+                                val hash = parts.getOrNull(1)?.toLongOrNull()
+                                if (parts.size == 2 && hash != null && hash != 0L) {
+                                    parts[0] to hash
+                                } else {
+                                    null
+                                }
+                            }.toMap()
+                    playback.equalizerManager?.reloadFromPrefs()
+                    val artworkNote = if (writtenArtwork < parsed.manualArtwork.size) {
+                        " تعذّرت كتابة ${parsed.manualArtwork.size - writtenArtwork} غلاف يدوي."
+                    } else {
+                        ""
+                    }
+                    _backupResultText.value =
+                        report.summaryArabic(restored = true) + artworkNote
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value =
+                        "تعذّرت قراءة ملف النسخ الاحتياطي — تأكد من الملف وحاول مجدداً."
+                }
+            } finally {
+                withContext(Dispatchers.Main) { _backupBusy.value = false }
+            }
+        }
+    }
+
+    /** يضمن قائمتي «المفضلة» و«التحميلات» بعد استعادة بلا بهما. */
+    private fun ensureBuiltinPlaylists(
+        playlists: List<Playlist>,
+        downloaded: List<MediaItemData>
+    ): List<Playlist> {
+        val result = playlists.toMutableList()
+        if (result.none { it.id == "fav_playlist" }) {
+            result.add(
+                0,
+                Playlist(
+                    id = "fav_playlist",
+                    name = builtinPlaylistName("fav_playlist"),
+                    description = "المقاطع الصوتية والفيديوهات المفضلة لديك",
+                    items = emptyList()
+                )
+            )
+        }
+        if (result.none { it.id == "downloads_playlist" }) {
+            result.add(
+                Playlist(
+                    id = "downloads_playlist",
+                    name = builtinPlaylistName("downloads_playlist"),
+                    description = "الملفات المحمّلة مباشرة على الجهاز",
+                    items = downloaded
+                )
+            )
+        }
+        return result
     }
 
     fun importLocalMedia(uri: Uri, context: Context, isVideo: Boolean) {

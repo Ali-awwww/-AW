@@ -98,6 +98,16 @@ class AudioEqualizerManager(private val context: Context) {
         }
     }
 
+    /**
+     * الجولة 12 — إعادة قراءة ضبط المعادل من التفضيلات
+     * وتطبيقه فوراً (استعادة نسخ احتياطي كتبت التفضيلات
+     * من خارج المدير، فلا ينتظر إعادة تشغيل العملية).
+     */
+    fun reloadFromPrefs() {
+        _equalizerState.value = loadInitialState()
+        applyCurrentStateToHardware()
+    }
+
     fun setEqualizerEnabled(enabled: Boolean) {
         _equalizerState.value = _equalizerState.value.copy(isEnabled = enabled)
         prefs.edit().putBoolean("eq_enabled", enabled).apply()
