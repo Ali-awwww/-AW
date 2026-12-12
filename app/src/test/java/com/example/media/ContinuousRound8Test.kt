@@ -185,8 +185,13 @@ class ContinuousRound8Test {
 
     @Test
     fun `backup rules keep settings and playlists and exclude cookies`() {
-        // التزام فريم في الغرفة: الكوكيز/الجلسات مستثناة،
+        // التزام فريم في الغرفة: الكوكيز/الجلسات خارج النسخ،
         // والإعدادات والقوائم (في قاعدة المكتبة) تبقى.
+        // الآلية قائمة سماح: بوجود <include> ينسخ النظام
+        // المدرج فقط (وثائق Auto Backup الرسمية)، فلا حاجة
+        // لعناصر <exclude> — وكانت زائدة فأسقطها lintVitalRelease.
+        // لذلك يفرض الاختبار تطابقاً دقيقاً مع قائمة السماح:
+        // أي إضافة جديدة للنسخ يجب أن تمرّ من هنا قصداً.
         val sensitive = setOf(
             "sharedpref:media_player_storage.xml",
             "sharedpref:media_player_downloads_prefs.xml",
@@ -194,26 +199,28 @@ class ContinuousRound8Test {
             "file:app_webview/",
             "external:."
         )
-        val kept = setOf(
+        val allowlist = setOf(
             "sharedpref:vibe_player_eq.xml",
             "sharedpref:aw_player_banners_prefs.xml",
             "sharedpref:app_update_check.xml",
             "sharedpref:vibe_player_checkpoints.xml",
-            "database:aw_library.db"
+            "database:aw_library.db",
+            "database:aw_library.db-wal"
         )
         for (resId in listOf(R.xml.backup_rules, R.xml.data_extraction_rules)) {
             val (includes, excludes) = rules(resId)
-            assertTrue(
-                "settings and playlists kept: missing ${kept - includes}",
-                includes.containsAll(kept)
-            )
-            assertTrue(
-                "sensitive data excluded: missing ${sensitive - excludes}",
-                excludes.containsAll(sensitive)
+            assertEquals(
+                "backup allowlist must match exactly",
+                allowlist,
+                includes
             )
             assertTrue(
                 "no sensitive data included",
                 includes.intersect(sensitive).isEmpty()
+            )
+            assertTrue(
+                "redundant excludes dropped for lint: $excludes",
+                excludes.isEmpty()
             )
         }
     }
