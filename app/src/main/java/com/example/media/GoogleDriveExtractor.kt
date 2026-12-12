@@ -22,7 +22,8 @@ import okhttp3.Request
 fun extractGoogleDriveFileId(url: String): String? {
     val host = extractUrlHost(url) ?: return null
     if (!isHostOrSubdomain(host, "drive.google.com") &&
-        !isHostOrSubdomain(host, "drive.usercontent.google.com")
+        !isHostOrSubdomain(host, "drive.usercontent.google.com") &&
+        host != "docs.google.com"
     ) return null
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
     // /file/d/<id>/view وأمثالها — المجلد /drive/folders/ مرفوض.

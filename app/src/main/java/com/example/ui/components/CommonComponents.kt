@@ -99,6 +99,7 @@ import com.example.media.MediaItemData
 import com.example.media.MediaType
 import com.example.media.OneShotGuard
 import com.example.media.SleepTimerMode
+import com.example.media.addablePlaylists
 import com.example.media.librarySortLabel
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
@@ -618,6 +619,9 @@ fun SleepTimerDialog(
                     onSetEndOfTrack()
                     onDismiss()
                 },
+                // بلا مقطع جارٍ لا يُسلَّح المؤقّت لمقطع
+                // لاحق يفاجئ المستخدم (تدقيق P1).
+                enabled = currentTrackTitle != null,
                 colors = CardDefaults.cardColors(
                     containerColor = if (timerMode == SleepTimerMode.END_OF_TRACK)
                         MaterialTheme.colorScheme.secondaryContainer
@@ -661,6 +665,13 @@ fun SleepTimerDialog(
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.titleSmall
                         )
+                        if (currentTrackTitle == null) {
+                            Text(
+                                text = "شغّل مقطعاً أولاً",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }
@@ -815,10 +826,13 @@ fun SelectPlaylistDialog(
     itemTitle: String,
     playlists: List<com.example.media.Playlist>,
     onSelectPlaylist: (com.example.media.Playlist) -> Unit,
-    onCreatePlaylist: (name: String) -> Unit,
+    // يعيد هل أُنشئت القائمة وأُضيف المقطع إليها فعلاً.
+    onCreatePlaylist: (name: String) -> Boolean,
     onDismiss: () -> Unit
 ) {
     var newPlaylistName by remember { mutableStateOf("") }
+    // «التحميلات» والمجلد المتزامن ليستا هدف إضافة يدوية.
+    val targetPlaylists = addablePlaylists(playlists)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -881,11 +895,15 @@ fun SelectPlaylistDialog(
                     )
                     Button(
                         onClick = {
-                            if (newPlaylistName.isNotBlank()) {
-                                onCreatePlaylist(newPlaylistName.trim())
+                            // الإنشاء يضيف المقطع فوراً ويغلق —
+                            // لا قائمة فارغة يبحث عنها المستخدم
+                            // فيظن أن المقطع أُضيف (تدقيق P1).
+                            if (onCreatePlaylist(newPlaylistName.trim())) {
                                 newPlaylistName = ""
+                                onDismiss()
                             }
                         },
+                        enabled = newPlaylistName.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.tertiary,
                             contentColor = MaterialTheme.colorScheme.onTertiary
@@ -897,9 +915,9 @@ fun SelectPlaylistDialog(
                     }
                 }
 
-                if (playlists.isEmpty()) {
+                if (targetPlaylists.isEmpty()) {
                     Text(
-                        text = "لا توجد قوائم تشغيل بعد",
+                        text = "لا توجد قوائم تشغيل بعد — أنشئ واحدة بالأعلى",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -910,7 +928,7 @@ fun SelectPlaylistDialog(
                             .height(220.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(playlists, key = { it.id }) { pl ->
+                        items(targetPlaylists, key = { it.id }) { pl ->
                             Surface(
                                 onClick = {
                                     onSelectPlaylist(pl)

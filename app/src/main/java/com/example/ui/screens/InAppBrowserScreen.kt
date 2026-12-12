@@ -2,9 +2,11 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.media.detectExternalPlatform
 import com.example.media.upgradeKnownPlatformToHttps
 import com.example.media.isCanonicalVideoUrl
+import com.example.media.hasRegisteredExtractor
 import com.example.media.isFacebookCookieHost
 
 /**
@@ -82,13 +87,15 @@ fun resolveInAppBrowserNavigation(url: String): String? {
     return null
 }
 
-/** هل الرابط رابط فيديو قانوني لموقع مدعوم (يُعرَض زر تنزيله)؟ */
+/**
+ * هل الرابط رابط فيديو قانوني لمنصة مدعومة (يُعرَض زر
+ * تنزيله)؟ الجولة 13 (تدقيق P1): كل المنصات المسجّلة
+ * لا فيسبوك/إنستغرام/تيك توك فقط.
+ */
 fun isDownloadableVideoLink(url: String): Boolean {
     val platform = detectExternalPlatform(url) ?: return false
-    return when (platform) {
-        "Facebook", "Instagram", "TikTok" -> isCanonicalVideoUrl(platform, url)
-        else -> false
-    }
+    return hasRegisteredExtractor(platform) &&
+        isCanonicalVideoUrl(platform, url)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -102,6 +109,19 @@ fun InAppBrowserScreen(
 ) {
     var currentUrl by remember { mutableStateOf(upgradeKnownPlatformToHttps(url)) }
     var detectedVideoUrl by remember { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    // رجوع النظام: خطوة في تاريخ المتصفح أولاً، وإلا
+    // إغلاقه — لا خروج من التطبيق (تدقيق P1).
+    BackHandler {
+        val webView = webViewRef
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            onClose()
+        }
+    }
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -119,6 +139,15 @@ fun InAppBrowserScreen(
                 maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(
+                onClick = {
+                    loadError = null
+                    webViewRef?.reload()
+                },
+                modifier = Modifier.testTag("in_app_browser_reload_button")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = "إعادة تحميل الصفحة")
+            }
             if (detectedVideoUrl != null) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
@@ -131,11 +160,40 @@ fun InAppBrowserScreen(
                 }
             }
         }
+        if (isLoading) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("in_app_browser_loading")
+            )
+        }
+        loadError?.let { error ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    loadError = null
+                    webViewRef?.reload()
+                }) {
+                    Text("إعادة المحاولة")
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 factory = { context ->
                     WebView(context).apply {
+                        webViewRef = this
                         settings.javaScriptEnabled = true
                         // الجولة 8: صفحة https لا تحمّل موارد
                         // http داخلها (محتوى مختلط) أبداً.
@@ -153,9 +211,12 @@ fun InAppBrowserScreen(
                                 val resolved = resolveInAppBrowserNavigation(target)
                                     ?: return true // مخطط مجهول: حجب بلا صفحة خطأ.
                                 currentUrl = resolved
-                                if (isDownloadableVideoLink(resolved)) {
-                                    detectedVideoUrl = resolved
-                                }
+                                // الانتقال لصفحة غير فيديو يصفّر
+                                // الزر — لا تنزيل لفيديو سابق.
+                                detectedVideoUrl =
+                                    resolved.takeIf {
+                                        isDownloadableVideoLink(it)
+                                    }
                                 if (resolved != target) {
                                     view.loadUrl(resolved)
                                     return true
@@ -164,12 +225,42 @@ fun InAppBrowserScreen(
                                 return false
                             }
 
+                            override fun onPageStarted(
+                                view: WebView,
+                                pageUrl: String,
+                                favicon: android.graphics.Bitmap?
+                            ) {
+                                super.onPageStarted(view, pageUrl, favicon)
+                                isLoading = true
+                                loadError = null
+                                currentUrl = pageUrl
+                                detectedVideoUrl =
+                                    pageUrl.takeIf {
+                                        isDownloadableVideoLink(it)
+                                    }
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView,
+                                request: WebResourceRequest,
+                                error: WebResourceError
+                            ) {
+                                super.onReceivedError(view, request, error)
+                                if (request.isForMainFrame) {
+                                    isLoading = false
+                                    loadError =
+                                        "تعذّر تحميل الصفحة — تحقق من الاتصال وحاول مجدداً"
+                                }
+                            }
+
                             override fun onPageFinished(view: WebView, pageUrl: String) {
                                 super.onPageFinished(view, pageUrl)
+                                isLoading = false
                                 currentUrl = pageUrl
-                                if (isDownloadableVideoLink(pageUrl)) {
-                                    detectedVideoUrl = pageUrl
-                                }
+                                detectedVideoUrl =
+                                    pageUrl.takeIf {
+                                        isDownloadableVideoLink(it)
+                                    }
                                 // كوكيز الجلسة الحالية (فيسبوك فقط
                                 // تُستخدَم في الاستخراج) — في
                                 // الذاكرة فقط، بلا تخزين.
@@ -202,6 +293,7 @@ fun InAppBrowserScreen(
                 // الصفحة حيين بعد الإغلاق — صوت شبح وتسرب
                 // ذاكرة مع كل فتح.
                 onRelease = { webView ->
+                    if (webViewRef === webView) webViewRef = null
                     webView.stopLoading()
                     webView.onPause()
                     webView.destroy()

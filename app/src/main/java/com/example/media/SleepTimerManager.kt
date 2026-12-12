@@ -158,7 +158,12 @@ object SleepTimerManager {
         }
     }
 
-    /** مؤقّت «نهاية المقطع»: لا عدّاد هنا؛ الخدمة توقف التشغيل عند انتهاء المقطع. */
+    /**
+     * مؤقّت «نهاية المقطع»: لا عدّاد هنا؛ الخدمة توقف
+     * التشغيل عند انتهاء المقطع. حارس «بلا مقطع جارٍ لا
+     * يُسلَّح» في ViewModel/الحوار (تدقيق P1) حتى لا يبقى
+     * مسلحاً لمقطع لاحق.
+     */
     fun setEndOfTrack() {
         cancel()
         _mode.value = SleepTimerMode.END_OF_TRACK
@@ -192,5 +197,8 @@ object SleepTimerManager {
 
     fun setFadeOutEnabled(enabled: Boolean) {
         _fadeOutEnabled.value = enabled
+        // الجولة 13 (تدقيق P1): إطفاء التلاشي وسط نافذته
+        // كان يترك الصوت منخفضاً حتى انتهاء المؤقّت.
+        if (!enabled) restoreSavedVolume()
     }
 }

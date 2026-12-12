@@ -131,10 +131,41 @@ fun redditDashOptions(videoId: String, mpdText: String): List<ResolvedMediaOptio
     }
 }
 
+/**
+ * الجولة 13 (تدقيق P1) — رابط تضمين منشور Reddit من أي
+ * شكل رابط منشور: `redd.it/<postId>` المختصر (معرّفه
+ * معرّف منشور لا فيديو — كان يُبنى منه DASH ميت)، أو
+ * `reddit.com/r/<sub>/comments/<postId>/…`. null لغير
+ * المنشورات (و`v.redd.it` ملف فيديو لا منشور).
+ */
+fun redditEmbedUrlForPost(url: String): String? {
+    val host = extractUrlHost(url) ?: return null
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (host == "redd.it" || host == "www.redd.it") {
+        val postId = segments.firstOrNull()
+            ?.takeIf { it.all { c -> c.isLetterOrDigit() } }
+            ?: return null
+        return "https://embed.reddit.com/comments/$postId/"
+    }
+    if (!isHostOrSubdomain(host, "reddit.com")) return null
+    val commentsIndex = segments.indexOf("comments")
+    if (commentsIndex < 0 || commentsIndex + 1 >= segments.size) {
+        return null
+    }
+    val subreddit = segments.getOrNull(commentsIndex - 1)
+    val postId = segments[commentsIndex + 1]
+    return if (subreddit != null && commentsIndex >= 2) {
+        "https://embed.reddit.com/r/$subreddit/comments/$postId/"
+    } else {
+        "https://embed.reddit.com/comments/$postId/"
+    }
+}
+
 fun extractRedditVideo(url: String): PlatformMediaOutcome {
     val host = extractUrlHost(url)
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
-    if (isHostOrSubdomain(host, "redd.it") && segments.isNotEmpty()) {
+    // `v.redd.it/<videoId>/…` ملف الفيديو نفسه — DASH مباشرة.
+    if (host == "v.redd.it" && segments.isNotEmpty()) {
         val videoId = segments[0]
         val mpd = fetchPlatformPage("https://v.redd.it/$videoId/DASHPlaylist.mpd")
         return when (mpd) {
@@ -152,17 +183,10 @@ fun extractRedditVideo(url: String): PlatformMediaOutcome {
             }
         }
     }
-    val commentsIndex = segments.indexOf("comments")
-    if (commentsIndex < 0 || commentsIndex + 1 >= segments.size) {
-        return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
-    }
-    val subreddit = segments.getOrNull(commentsIndex - 1)
-    val postId = segments[commentsIndex + 1]
-    val embedUrl = if (subreddit != null && commentsIndex >= 2) {
-        "https://embed.reddit.com/r/$subreddit/comments/$postId/"
-    } else {
-        "https://embed.reddit.com/comments/$postId/"
-    }
+    val embedUrl = redditEmbedUrlForPost(url)
+        ?: return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
     val embed = fetchPlatformPage(embedUrl)
     val html = when (embed) {
         is PlatformFetch.NetworkError ->

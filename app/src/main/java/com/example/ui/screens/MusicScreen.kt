@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -86,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AlbumGroup
+import com.example.media.queueAddToast
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -231,15 +233,24 @@ fun MusicScreen(
             }
         )
     }
+    // رجوع النظام من عرض فرعي يعود للأغاني لا يخرج
+    // من التطبيق (تدقيق P1).
+    BackHandler(enabled = musicView != MusicLibraryView.SONGS) {
+        musicView = MusicLibraryView.SONGS
+    }
     // الجولة 4: تجميع الألبومات كان remember على الخيط
     // الرئيسي (231ms لمكتبة 10,000 على VM سريعة، وأبطأ
     // على الهاتف) عند فتح العرض وكل تغيّر بحث أثناءه.
     // الآن على Default كنمط مجلد الشخص/البحث، والسابق
     // يبقى معروضاً حتى يجهز الجديد فلا وميض فارغ.
     var albums by remember { mutableStateOf<List<AlbumGroup>>(emptyList()) }
-    LaunchedEffect(audios, musicView) {
+    // الألبومات من المكتبة كلها لا من نتائج بحث/فئة
+    // خفية في هذا العرض (تدقيق P1).
+    LaunchedEffect(allAudios, musicView) {
         if (musicView == MusicLibraryView.ALBUMS) {
-            albums = withContext(Dispatchers.Default) { groupAlbums(audios) }
+            albums = withContext(Dispatchers.Default) {
+                groupAlbums(allAudios)
+            }
         }
     }
     var playlistTargetAudio by remember { mutableStateOf<MediaItemData?>(null) }
@@ -292,12 +303,10 @@ fun MusicScreen(
     }
     val toggleGroupedFavorite: (MediaItemData) -> Unit = { viewModel.toggleFavorite(it) }
     val playGroupedNext: (MediaItemData) -> Unit = {
-        PlaybackManager.addToQueueNext(it)
-        Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(it), playNext = true), Toast.LENGTH_SHORT).show()
     }
     val addGroupedToQueue: (MediaItemData) -> Unit = {
-        PlaybackManager.addToQueueEnd(it)
-        Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(it), playNext = false), Toast.LENGTH_SHORT).show()
     }
     val addGroupedToPlaylist: (MediaItemData) -> Unit = { playlistTargetAudio = it }
     val shareGrouped: (MediaItemData) -> Unit = { shareMediaItem(context, it) }
@@ -351,11 +360,36 @@ fun MusicScreen(
             itemTitle = targetAudio.title,
             playlists = playlists,
             onSelectPlaylist = { pl ->
-                viewModel.addItemsToPlaylist(pl.id, listOf(targetAudio))
-                Toast.makeText(context, "تمت الإضافة إلى ${pl.name}", Toast.LENGTH_SHORT).show()
+                val added = viewModel.addItemsToPlaylist(
+                    pl.id, listOf(targetAudio)
+                )
+                Toast.makeText(
+                    context,
+                    if (added > 0) {
+                        "تمت الإضافة إلى ${pl.name}"
+                    } else {
+                        "المقطع موجود أصلاً في ${pl.name}"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
             },
             onCreatePlaylist = { newName ->
-                viewModel.createPlaylist(newName, "قائمة تشغيل مخصصة")
+                val created = viewModel.createPlaylist(
+                    newName, "قائمة تشغيل مخصصة"
+                )
+                if (created == null) {
+                    false
+                } else {
+                    viewModel.addItemsToPlaylist(
+                        created.id, listOf(targetAudio)
+                    )
+                    Toast.makeText(
+                        context,
+                        "أُنشئت ${created.name} وأُضيف المقطع إليها",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    true
+                }
             },
             onDismiss = { playlistTargetAudio = null }
         )
@@ -668,15 +702,20 @@ fun MusicScreen(
                                 audio = audio,
                                 isCurrentPlaying = isCurrent && isPlaying,
                                 isSelected = isCurrent,
-                                onClick = { viewModel.playAudio(audio) },
+                                onClick = {
+                                    viewModel.playAudioList(
+                                        audios,
+                                        audios.indexOfFirst {
+                                            it.id == audio.id
+                                        }.coerceAtLeast(0)
+                                    )
+                                },
                                 onToggleFavorite = { viewModel.toggleFavorite(audio) },
                                 onPlayNext = {
-                                    PlaybackManager.addToQueueNext(audio)
-                                    Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(audio), playNext = true), Toast.LENGTH_SHORT).show()
                                 },
                                 onAddToQueue = {
-                                    PlaybackManager.addToQueueEnd(audio)
-                                    Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(audio), playNext = false), Toast.LENGTH_SHORT).show()
                                 },
                                 onAddToPlaylist = { playlistTargetAudio = audio },
                                 onShare = { shareMediaItem(context, audio) },
