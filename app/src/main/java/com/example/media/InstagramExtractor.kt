@@ -74,6 +74,49 @@ private val INSTAGRAM_CONTENT_RULING_REGEX =
     Regex(""""content_ruling"\s*:\s*\{\s*"is_allowed_for_public"\s*:\s*(true|false)""")
 
 /**
+ * الجولة 15 (تدقيق P2) — shortcode المنشور من رابطه
+ * (`/p/<code>/` أو `/reel/<code>/` أو `/reels/<code>/`
+ * أو `/tv/<code>/`، وقد يسبقه اسم المستخدم). null لغير
+ * المنشورات (روابط قصيرة/ملفات شخصية) — عندها لا تثبيت
+ * ممكناً ويبقى السلوك القديم موثقاً كحدّ صادق.
+ */
+fun instagramShortcodeFromUrl(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    for (i in segments.indices) {
+        if (segments[i] in setOf("p", "reel", "reels", "tv") &&
+            i + 1 < segments.size
+        ) {
+            return segments[i + 1].takeIf {
+                it.length >= 5 && it.all { c ->
+                    c.isLetterOrDigit() || c == '-' || c == '_'
+                }
+            }
+        }
+    }
+    return null
+}
+
+private val INSTAGRAM_SHORTCODE_MARKER_REGEX =
+    Regex(""""shortcode"\s*:\s*"([A-Za-z0-9_-]{5,})"""")
+
+/** علامات ملكية الوسائط: shortcode كل منشور في الصفحة. */
+private fun instagramOwnerMarkers(
+    html: String,
+    wantedShortcode: String?
+): List<Pair<Int, String>> {
+    val markers = INSTAGRAM_SHORTCODE_MARKER_REGEX.findAll(html)
+        .map { it.range.first to it.groupValues[1] }.toMutableList()
+    // شكل آخر يحمل المنشور المطلوب بمفتاح "code" وحده —
+    // نطابق المطلوب حرفياً فقط حتى لا تلتقط علامات غريبة.
+    if (!wantedShortcode.isNullOrBlank()) {
+        Regex(""""code"\s*:\s*"""" + Regex.escape(wantedShortcode) + "\"")
+            .findAll(html)
+            .forEach { markers += it.range.first to wantedShortcode }
+    }
+    return markers
+}
+
+/**
  * جلب صفحة منشور إنستغرام بطلب متصفح كامل (نفس ترويسات
  * استخراج فيسبوك — وكيل سطح مكتب + `sec-fetch-*`).
  * ردّ غير ناجح → `Blocked`؛ استثناء → `NetworkError`.
@@ -126,9 +169,21 @@ fun instagramTitle(html: String): String? = extractPageTitle(html)
  * خيارات الوسائط من HTML الصفحة: `video_url` أولاً (فيديو
  * بلا صوت منفصل هنا — إنستغرام تقدّمي)، ثم `display_url`
  * (صورة) إن لم يوجد فيديو. بلا أيهما → قائمة فارغة.
+ *
+ * الجولة 15: التطابقات مثبَّتة بـshortcode المنشور
+ * المطلوب متى عُرف — أول `video_url` في الصفحة قد يكون
+ * لمنشور مقترح. وسائط مملوكة لغير المطلوب وحدها تُستبعد
+ * كلها (قائمة فارغة → فشل صادق) بدل تنزيل منشور آخر.
  */
-fun extractInstagramMediaOptions(html: String): List<ResolvedMediaOption> {
-    val videoUrl = INSTAGRAM_VIDEO_URL_REGEX.find(html)?.groupValues?.getOrNull(1)
+fun extractInstagramMediaOptions(
+    html: String,
+    shortcode: String? = null
+): List<ResolvedMediaOption> {
+    val markers = instagramOwnerMarkers(html, shortcode)
+    val videoUrl = pinMatchesToOwner(
+        INSTAGRAM_VIDEO_URL_REGEX.findAll(html).toList(),
+        markers, shortcode, precedingWindow = 20_000
+    ).firstOrNull()?.groupValues?.getOrNull(1)
     if (videoUrl != null) {
         val url = unescapeFacebookJsonString(videoUrl)
         if (url.isNotBlank()) {
@@ -140,7 +195,10 @@ fun extractInstagramMediaOptions(html: String): List<ResolvedMediaOption> {
             )
         }
     }
-    val displayUrl = INSTAGRAM_DISPLAY_URL_REGEX.find(html)?.groupValues?.getOrNull(1)
+    val displayUrl = pinMatchesToOwner(
+        INSTAGRAM_DISPLAY_URL_REGEX.findAll(html).toList(),
+        markers, shortcode, precedingWindow = 20_000
+    ).firstOrNull()?.groupValues?.getOrNull(1)
     if (displayUrl != null) {
         val url = unescapeFacebookJsonString(displayUrl)
         if (url.isNotBlank()) {
@@ -155,14 +213,40 @@ fun extractInstagramMediaOptions(html: String): List<ResolvedMediaOption> {
     return emptyList()
 }
 
+/**
+ * جدار دخول/حساب خاص بردّ 200 (تدقيق P2: كان يُصنَّف
+ * «غيّرت شكل صفحتها»). علامات قوية فقط — روابط تسجيل
+ * الدخول في تذييل الصفحات العامة لا تُحسَب.
+ */
+fun looksLikeInstagramLoginWall(html: String): Boolean {
+    if (Regex(""""is_private"\s*:\s*true""").containsMatchIn(html)) return true
+    if (html.contains("id=\"loginForm\"")) return true
+    val title = instagramTitle(html)?.lowercase().orEmpty()
+    return title.contains("login") && title.contains("instagram") ||
+        title.contains("log in") && title.contains("instagram")
+}
+
 /** تصنيف HTML صفحة إنستغرام: خيارات أو فشل مصنَّف. */
-fun instagramPageOutcome(html: String): InstagramPageOutcome {
+fun instagramPageOutcome(
+    html: String,
+    shortcode: String? = null
+): InstagramPageOutcome {
     if (!instagramContentAllowed(html)) {
         return InstagramPageOutcome.Failed(InstagramFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
-    val options = extractInstagramMediaOptions(html)
+    val options = extractInstagramMediaOptions(html, shortcode)
     if (options.isNotEmpty()) {
         return InstagramPageOutcome.Resolved(options, instagramTitle(html), extractInstagramChannelName(html), extractOgMeta(html, "image"))
+    }
+    // وسائط موجودة لكنها لمنشورات أخرى لا للمطلوب — لا
+    // ننزّل مقترحاً ولا ندّعي تغيّر بنية: المطلوب غير موجود.
+    if (!shortcode.isNullOrBlank() &&
+        extractInstagramMediaOptions(html).isNotEmpty()
+    ) {
+        return InstagramPageOutcome.Failed(InstagramFailureKind.NO_MEDIA_FOUND)
+    }
+    if (looksLikeInstagramLoginWall(html)) {
+        return InstagramPageOutcome.Failed(InstagramFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
     val title = instagramTitle(html)
     if (title != null && title.isNotBlank()) {
@@ -184,6 +268,7 @@ fun extractInstagramMedia(url: String): InstagramPageOutcome {
             InstagramPageOutcome.Failed(InstagramFailureKind.NETWORK_FAILURE)
         is InstagramFetch.Blocked ->
             InstagramPageOutcome.Failed(InstagramFailureKind.INSTAGRAM_BLOCKED)
-        is InstagramFetch.Html -> instagramPageOutcome(fetch.html)
+        is InstagramFetch.Html ->
+            instagramPageOutcome(fetch.html, instagramShortcodeFromUrl(normalized))
     }
 }

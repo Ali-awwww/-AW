@@ -124,7 +124,14 @@ data class ResolvedMediaOption(
      * منذ الحقبة، من معامل `oe`)؛ 0 = غير معروف. يُعاد
      * الاستخراج قبل الاستئناف عند انتهائه (خطة §8 خطوة 6).
      */
-    val expiresAtMs: Long = 0L
+    val expiresAtMs: Long = 0L,
+    /**
+     * الجولة 15 (تدقيق P2) — تسمية مميزة للخيار حين تكون
+     * الخيارات أعمالاً مختلفة لا درجات جودة لعمل واحد
+     * (ألبوم/حلقات Archive.org: اسم المقطع/الحلقة). null
+     * لخيارات الجودة العادية. الواجهة تعرضها متى وُجدت.
+     */
+    val label: String? = null
 )
 
 enum class FacebookFailureKind {

@@ -8,9 +8,15 @@ import okhttp3.Request
  * كوكيز/تسجيل، لا Accept-Encoding يدوي — درس Brotli):
  * - صفحة /file/d/<id>/view تعيد 200 وog:title اسم الملف.
  * - نقطة التنزيل drive.usercontent.google.com/download
- *   ?id=<id>&export=download&confirm=t تعيد 206 مع
+ *   ?id=<id>&export=download تعيد 206 مع
  *   Range: bytes=0-0، وContent-Range بالحجم الكامل،
- *   وContent-Disposition باسم الملف، ونوع الوسائط.
+ *   وContent-Disposition باسم الملف، ونوع الوسائط
+ *   (أُعيد التحقق حياً 2026-12-13 بلا `confirm=t`).
+ * - الجولة 15 (تدقيق P2): `confirm=t` كان يتجاوز تأكيد
+ *   فحص الفيروسات للملفات الكبيرة صامتاً نيابة عن
+ *   المستخدم — حُذف. ملف كبير يعيد صفحة التحذير HTML
+ *   فيُصنَّف `VIRUS_SCAN_CONFIRMATION` برسالة صادقة
+ *   توجّه لمتصفح التطبيق، لا تجاوز صامتاً.
  * - الغلاف drive.google.com/thumbnail?id=<id>&sz=w640
  *   يعيد image/jpeg للفيديو العام.
  * ملف خاص/محذوف يعيد صفحة HTML بدل الوسائط — يُصنَّف
@@ -48,10 +54,24 @@ private fun isDriveFileId(value: String): Boolean =
         it.isLetterOrDigit() || it == '-' || it == '_'
     }
 
-/** رابط التنزيل المباشر لملف Drive عام. */
+/**
+ * رابط التنزيل المباشر لملف Drive عام — بلا `confirm=t`
+ * قصداً (الجولة 15): لا نتجاوز تأكيد فحص الفيروسات
+ * للملفات الكبيرة نيابة عن المستخدم.
+ */
 fun googleDriveDownloadUrl(fileId: String): String =
     "https://drive.usercontent.google.com/download" +
-        "?id=$fileId&export=download&confirm=t"
+        "?id=$fileId&export=download"
+
+/** هل صفحة HTML هذه صفحة تحذير فحص الفيروسات؟ (درز نقي) */
+fun isDriveVirusScanPage(html: String): Boolean {
+    val lower = html.lowercase()
+    return lower.contains("can't scan this file for viruses") ||
+        lower.contains("cannot scan this file for viruses") ||
+        lower.contains("virus scan") && lower.contains("download anyway") ||
+        lower.contains("id=\"download-form\"") ||
+        lower.contains("uc-download-link")
+}
 
 /** غلاف ملف Drive العام (فيديو). */
 fun googleDriveThumbnailUrl(fileId: String): String =
@@ -91,7 +111,8 @@ fun parseGoogleDriveProbe(
     code: Int,
     contentType: String?,
     contentDisposition: String?,
-    contentRange: String?
+    contentRange: String?,
+    htmlBody: String? = null
 ): PlatformMediaOutcome {
     if (code == 404) {
         return PlatformMediaOutcome.Failed(
@@ -113,7 +134,13 @@ fun parseGoogleDriveProbe(
     val isVideo = type.startsWith("video/")
     val isAudio = type.startsWith("audio/")
     if (type.startsWith("text/html")) {
-        // صفحة بدل الملف: خاص أو يحتاج دخولاً.
+        // صفحة بدل الملف: تحذير فحص فيروسات لملف كبير
+        // (لا نتجاوزه) أو خاص/يحتاج دخولاً.
+        if (htmlBody != null && isDriveVirusScanPage(htmlBody)) {
+            return PlatformMediaOutcome.Failed(
+                PlatformFailureKind.VIRUS_SCAN_CONFIRMATION
+            )
+        }
         return PlatformMediaOutcome.Failed(
             PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
         )
@@ -165,12 +192,28 @@ fun extractGoogleDriveMedia(url: String): PlatformMediaOutcome {
         val response = platformHttpClient().newCall(builder.get().build())
             .execute()
         try {
+            val contentType = response.header("Content-Type")
+            // صفحة HTML تُقرأ (مقيَّدة) لتمييز تحذير فحص
+            // الفيروسات من جدار الدخول بصدق.
+            val htmlBody = if (contentType
+                    ?.startsWith("text/html", ignoreCase = true) == true
+            ) {
+                response.body?.byteStream()?.use { stream ->
+                    String(
+                        readCappedBytes(stream, 256 * 1024),
+                        Charsets.UTF_8
+                    )
+                }
+            } else {
+                null
+            }
             parseGoogleDriveProbe(
                 fileId = fileId,
                 code = response.code,
-                contentType = response.header("Content-Type"),
+                contentType = contentType,
                 contentDisposition = response.header("Content-Disposition"),
-                contentRange = response.header("Content-Range")
+                contentRange = response.header("Content-Range"),
+                htmlBody = htmlBody
             )
         } finally {
             response.close()

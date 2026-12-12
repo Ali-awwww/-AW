@@ -21,13 +21,35 @@ private fun qualityForHeightValue(height: Int): FacebookVideoQuality = when {
     height >= 700 -> FacebookVideoQuality.P720
     height >= 460 -> FacebookVideoQuality.P480
     height >= 340 -> FacebookVideoQuality.P360
-    else -> FacebookVideoQuality.SD
+    height > 0 -> FacebookVideoQuality.SD
+    // ارتفاع مجهول لا يُسمّى SD/HD ادعاءً (الجولة 15).
+    else -> FacebookVideoQuality.UNKNOWN
 }
 
 /** معرّف فيديو فيميو الرقمي من الرابط؛ null لغيره. */
-fun extractVimeoVideoId(url: String): String? {
+fun extractVimeoVideoId(url: String): String? =
+    extractVimeoVideoRef(url)?.first
+
+/**
+ * الجولة 15 (تدقيق P2) — مرجع فيديو فيميو: المعرّف
+ * وhash الرابط غير المدرج إن وُجد (`/id/hash` أو
+ * `?h=hash` في روابط المشغّل). كان الـhash يُسقَط فيفشل
+ * الفيديو غير المدرج كأنه خاص. null لغير الفيديوهات.
+ */
+fun extractVimeoVideoRef(url: String): Pair<String, String?>? {
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
-    return segments.lastOrNull { it.all { c -> c.isDigit() } && it.length >= 6 }
+    val idIndex = segments.indexOfLast {
+        it.all { c -> c.isDigit() } && it.length >= 6
+    }
+    if (idIndex < 0) return null
+    val id = segments[idIndex]
+    val queryHash = url.substringAfter('?', "").substringBefore('#')
+        .split('&').firstOrNull { it.startsWith("h=") }
+        ?.substringAfter('=')?.takeIf { it.isNotBlank() }
+    val pathHash = segments.getOrNull(idIndex + 1)?.takeIf {
+        it.length >= 6 && it.all { c -> c.isLetterOrDigit() }
+    }
+    return id to (queryHash ?: pathHash)
 }
 
 /** خيارات فيميو من JSON config المشغّل — خالصة للاختبار. */
@@ -51,52 +73,106 @@ fun vimeoConfigOptions(jsonText: String): List<ResolvedMediaOption> {
         }
     }
     if (byQuality.isEmpty()) {
-        val hlsUrl = files.optJSONObject("hls")
-            ?.optJSONObject("cdns")?.let { cdns ->
-                val keys = cdns.keys()
-                var found: String? = null
-                while (keys.hasNext() && found == null) {
-                    found = cdns.optJSONObject(keys.next())
-                        ?.optString("url")?.takeIf { it.isNotBlank() }
-                }
-                found
+        val hls = files.optJSONObject("hls")
+        val cdns = hls?.optJSONObject("cdns")
+        // CDN الافتراضي المعلن أولاً ثم أي CDN متاح.
+        val defaultCdn = hls?.optString("default_cdn")
+            ?.takeIf { it.isNotBlank() }
+        var hlsUrl = defaultCdn?.let {
+            cdns?.optJSONObject(it)?.optString("url")
+                ?.takeIf { url -> url.isNotBlank() }
+        }
+        if (hlsUrl == null && cdns != null) {
+            val keys = cdns.keys()
+            while (keys.hasNext() && hlsUrl == null) {
+                hlsUrl = cdns.optJSONObject(keys.next())
+                    ?.optString("url")?.takeIf { it.isNotBlank() }
             }
+        }
         if (hlsUrl != null) {
-            byQuality[FacebookVideoQuality.HD] =
-                ResolvedMediaOption(FacebookVideoQuality.HD, hlsUrl)
+            // الجولة 15: HLS لا يُسمّى HD ادعاءً — جودته
+            // أعلى ارتفاع حقيقي في streams (تحقق حي
+            // 2026-12-13: quality "720p" وأخواتها)، وإلا
+            // ارتفاع الفيديو نفسه، وإلا UNKNOWN بصدق.
+            val streamHeight = listOf("streams", "streams_avc")
+                .flatMap { key ->
+                    val array = hls?.optJSONArray(key)
+                    if (array == null) {
+                        emptyList()
+                    } else {
+                        (0 until array.length()).mapNotNull { i ->
+                            array.optJSONObject(i)?.optString("quality")
+                                ?.removeSuffix("p")?.toIntOrNull()
+                        }
+                    }
+                }.maxOrNull() ?: 0
+            val height = if (streamHeight > 0) {
+                streamHeight
+            } else {
+                root.optJSONObject("video")?.optInt("height", 0) ?: 0
+            }
+            val quality = qualityForHeightValue(height)
+            byQuality[quality] = ResolvedMediaOption(quality, hlsUrl)
         }
     }
     val order = listOf(
         FacebookVideoQuality.SD, FacebookVideoQuality.P360,
         FacebookVideoQuality.P480, FacebookVideoQuality.P720,
-        FacebookVideoQuality.P1080, FacebookVideoQuality.HD
+        FacebookVideoQuality.P1080, FacebookVideoQuality.HD,
+        FacebookVideoQuality.UNKNOWN
     )
     return order.mapNotNull { byQuality[it] }
 }
 
+/**
+ * تصنيف فشل فيميو من رمزي oEmbed وconfig (درز نقي):
+ * 403 بلا عنوان كان يُصنَّف جدار دخول رغم أنه قد يكون
+ * حجباً (تدقيق P2). oEmbed ناجح + config محجوب = حجب؛
+ * oEmbed 404 = غير موجود؛ oEmbed محجوب أيضاً = خاص/غير
+ * مدرج بلا hash؛ غير ذلك حجب مؤقت قابل لإعادة الفحص.
+ */
+fun vimeoFailureKind(oembedCode: Int, configCode: Int): PlatformFailureKind =
+    when {
+        oembedCode == 404 || configCode == 404 ->
+            PlatformFailureKind.NO_VIDEO_FOUND
+        oembedCode in 200..299 ->
+            PlatformFailureKind.PLATFORM_BLOCKED
+        oembedCode == 401 || oembedCode == 403 ->
+            PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+        else -> PlatformFailureKind.PLATFORM_BLOCKED
+    }
+
 fun extractVimeoVideo(url: String): PlatformMediaOutcome {
-    val videoId = extractVimeoVideoId(url)
+    val (videoId, hash) = extractVimeoVideoRef(url)
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
+    // hash غير المدرج يرافق كل طلب كما في الرابط الأصلي.
+    val pageUrl = "https://vimeo.com/$videoId" +
+        if (hash != null) "/$hash" else ""
     var title: String? = null
     var author: String? = null
     var thumbnail: String? = null
+    var oembedCode = -1
     val oembed = fetchPlatformPage(
         "https://vimeo.com/api/oembed.json?url=" +
-            URLEncoder.encode("https://vimeo.com/$videoId", "UTF-8")
+            URLEncoder.encode(pageUrl, "UTF-8")
     )
-    if (oembed is PlatformFetch.Body && oembed.code in 200..299) {
-        try {
-            val json = JSONObject(oembed.text)
-            title = json.optString("title").takeIf { it.isNotBlank() }
-            author = json.optString("author_name").takeIf { it.isNotBlank() }
-            thumbnail = json.optString("thumbnail_url").takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            // بيانات وصفية اختيارية — الملف هو الأساس.
+    if (oembed is PlatformFetch.Body) {
+        oembedCode = oembed.code
+        if (oembed.code in 200..299) {
+            try {
+                val json = JSONObject(oembed.text)
+                title = json.optString("title").takeIf { it.isNotBlank() }
+                author = json.optString("author_name").takeIf { it.isNotBlank() }
+                thumbnail = json.optString("thumbnail_url").takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                // بيانات وصفية اختيارية — الملف هو الأساس.
+            }
         }
     }
     val config = fetchPlatformPage(
-        "https://player.vimeo.com/video/$videoId/config",
-        mapOf("Referer" to "https://vimeo.com/$videoId")
+        "https://player.vimeo.com/video/$videoId/config" +
+            if (hash != null) "?h=$hash" else "",
+        mapOf("Referer" to pageUrl)
     )
     return when (config) {
         is PlatformFetch.NetworkError ->
@@ -104,8 +180,7 @@ fun extractVimeoVideo(url: String): PlatformMediaOutcome {
         is PlatformFetch.Body -> {
             if (config.code !in 200..299) {
                 PlatformMediaOutcome.Failed(
-                    if (title != null) PlatformFailureKind.PLATFORM_BLOCKED
-                    else PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+                    vimeoFailureKind(oembedCode, config.code)
                 )
             } else {
                 val options = vimeoConfigOptions(config.text)
@@ -138,8 +213,31 @@ fun dailymotionMetadataOutcome(jsonText: String): PlatformMediaOutcome {
     } catch (_: Exception) {
         return PlatformMediaOutcome.Failed(PlatformFailureKind.PAGE_STRUCTURE_CHANGED)
     }
-    if (root.optBoolean("private") || root.optBoolean("protected_delivery")) {
+    if (root.optBoolean("private") || root.optBoolean("protected_delivery") ||
+        root.optBoolean("is_password_protected")
+    ) {
         return PlatformMediaOutcome.Failed(PlatformFailureKind.LOGIN_WALL_OR_PRIVATE)
+    }
+    // الجولة 15 (تدقيق P2): كائن error — الحجب الجغرافي
+    // كان يعطي «لم أجد فيديو». نص الخطأ نفسه يحسم: بلد/
+    // منطقة/غير متاح في بلدك = GEO_BLOCKED بصدق.
+    val error = root.optJSONObject("error")
+    if (error != null) {
+        val errorText = listOf(
+            error.optString("title"), error.optString("message"),
+            error.optString("code")
+        ).joinToString(" ").lowercase()
+        val geo = listOf(
+            "country", "region", "geoblock", "geo-block",
+            "not available in your", "in your area"
+        ).any { errorText.contains(it) }
+        return PlatformMediaOutcome.Failed(
+            if (geo) {
+                PlatformFailureKind.GEO_BLOCKED
+            } else {
+                PlatformFailureKind.NO_VIDEO_FOUND
+            }
+        )
     }
     val title = root.optString("title").takeIf { it.isNotBlank() }
     val author = root.optJSONObject("owner")
@@ -148,22 +246,55 @@ fun dailymotionMetadataOutcome(jsonText: String): PlatformMediaOutcome {
     val thumbnail = listOf("720", "480", "360").firstNotNullOfOrNull { size ->
         thumbnails?.optString(size)?.takeIf { it.isNotBlank() }
     }
-    val auto = root.optJSONObject("qualities")?.optJSONArray("auto")
-    var hlsUrl: String? = null
-    if (auto != null) {
-        for (i in 0 until auto.length()) {
-            val entry = auto.optJSONObject(i) ?: continue
-            if (entry.optString("type").contains("mpegURL")) {
-                hlsUrl = entry.optString("url").takeIf { it.isNotBlank() }
-                if (hlsUrl != null) break
+    // كل الدرجات المعلنة لا auto وحده: مفاتيح رقمية
+    // (ارتفاع حقيقي) بملفاتها، وauto HLS بجودة أعلى
+    // ارتفاع في stream_formats (تحقق حي 2026-12-13:
+    // {"380":"fMP4",...,"1080":"fMP4"} مع auto وحده) —
+    // لا HD مدّعاة، وبلا ارتفاع معروف UNKNOWN.
+    val qualities = root.optJSONObject("qualities")
+    val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+    var autoHlsUrl: String? = null
+    if (qualities != null) {
+        val keys = qualities.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val entries = qualities.optJSONArray(key) ?: continue
+            for (i in 0 until entries.length()) {
+                val entry = entries.optJSONObject(i) ?: continue
+                val entryUrl = entry.optString("url")
+                    .takeIf { it.isNotBlank() } ?: continue
+                val height = key.toIntOrNull()
+                if (height != null && height > 0) {
+                    val quality = qualityForHeightValue(height)
+                    if (quality !in byQuality) {
+                        byQuality[quality] =
+                            ResolvedMediaOption(quality, entryUrl)
+                    }
+                } else if (key == "auto" &&
+                    entry.optString("type").contains("mpegURL")
+                ) {
+                    autoHlsUrl = entryUrl
+                }
             }
         }
     }
-    if (hlsUrl == null) {
+    if (byQuality.isEmpty() && autoHlsUrl != null) {
+        val streamFormats = root.optJSONObject("stream_formats")
+        val maxHeight = streamFormats?.keys()?.asSequence()
+            ?.mapNotNull { it.toIntOrNull() }?.maxOrNull() ?: 0
+        val quality = qualityForHeightValue(maxHeight)
+        byQuality[quality] = ResolvedMediaOption(quality, autoHlsUrl)
+    }
+    if (byQuality.isEmpty()) {
         return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }
+    val order = listOf(
+        FacebookVideoQuality.SD, FacebookVideoQuality.P360,
+        FacebookVideoQuality.P480, FacebookVideoQuality.P720,
+        FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
+    )
     return PlatformMediaOutcome.Resolved(
-        options = listOf(ResolvedMediaOption(FacebookVideoQuality.HD, hlsUrl)),
+        options = order.mapNotNull { byQuality[it] },
         title = title,
         author = author,
         thumbnailUrl = thumbnail

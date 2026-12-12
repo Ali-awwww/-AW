@@ -52,13 +52,63 @@ private fun qualityForHeight9(height: Int): FacebookVideoQuality = when {
     else -> FacebookVideoQuality.SD
 }
 
-/** تحليل صفحة منشور LinkedIn (درز نقي): data-sources. */
-fun parseLinkedInPage(html: String): PlatformMediaOutcome {
-    val raw = Regex("""data-sources="([^"]+)"""").find(html)
+/**
+ * الجولة 15 (تدقيق P2) — معرّف نشاط منشور LinkedIn من
+ * رابطه: `/posts/<slug>-activity-<id>-…` أو
+ * `/feed/update/urn:li:activity:<id>` (قد يكون مرمَّزاً).
+ */
+fun linkedInActivityIdFromUrl(url: String): String? {
+    val decoded = try {
+        java.net.URLDecoder.decode(url, "UTF-8")
+    } catch (_: Exception) {
+        url
+    }
+    return Regex("""activity[:-](\d{10,})""").find(decoded)
         ?.groupValues?.get(1)
-        ?: return PlatformMediaOutcome.Failed(
+}
+
+private val LINKEDIN_ACTIVITY_MARKER_REGEX =
+    Regex("""activity[:-](\d{10,})""")
+
+/** تحليل صفحة منشور LinkedIn (درز نقي): data-sources. */
+fun parseLinkedInPage(
+    html: String,
+    activityId: String? = null
+): PlatformMediaOutcome {
+    // تثبيت بمعرّف النشاط: أول data-sources في الصفحة قد
+    // يكون لتعليق/منشور مقترح لا للمنشور المطلوب. علامات
+    // الملكية ظهورات `activity-<id>`/`activity:<id>` في
+    // الصفحة؛ بلا علامات أو بلا معرّف يبقى الأول كما كان
+    // (حدّ صادق موثق). مصادر مملوكة لغير المطلوب وحدها
+    // تُستبعد كلها بفشل صادق.
+    val sourceMatches = Regex("""data-sources="([^"]+)"""")
+        .findAll(html).toList()
+    if (sourceMatches.isEmpty()) {
+        // جدار دخول بردّ 200 كان يعطي «لم أجد فيديو».
+        val wall = listOf(
+            "authwall", "Sign in to LinkedIn", "/uas/login",
+            "join_now", "auth_wall"
+        ).any { html.contains(it, ignoreCase = true) }
+        return PlatformMediaOutcome.Failed(
+            if (wall) {
+                PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+            } else {
+                PlatformFailureKind.NO_VIDEO_FOUND
+            }
+        )
+    }
+    val markers = LINKEDIN_ACTIVITY_MARKER_REGEX.findAll(html)
+        .map { it.range.first to it.groupValues[1] }.toList()
+    val pinned = pinMatchesToOwner(
+        sourceMatches, markers, activityId,
+        precedingWindow = 40_000
+    )
+    if (pinned.isEmpty()) {
+        return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NO_VIDEO_FOUND
         )
+    }
+    val raw = pinned.first().groupValues[1]
     val sources = try {
         JSONArray(unescapeHtml(raw))
     } catch (_: Exception) {
@@ -127,7 +177,9 @@ fun extractLinkedInVideo(url: String): PlatformMediaOutcome {
             fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
                 PlatformFailureKind.PLATFORM_BLOCKED
             )
-            else -> parseLinkedInPage(fetch.text)
+            else -> parseLinkedInPage(
+                fetch.text, linkedInActivityIdFromUrl(url)
+            )
         }
     }
 }

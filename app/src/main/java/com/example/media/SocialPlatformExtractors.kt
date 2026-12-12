@@ -69,9 +69,56 @@ fun extractTelegramVideo(url: String): PlatformMediaOutcome {
     }
 }
 
-/** معرّف فيديو v.redd.it من HTML embed — خالص للاختبار. */
-fun extractRedditVideoId(html: String): String? =
-    Regex("""v\.redd\.it/([A-Za-z0-9]+)/""").find(html)?.groupValues?.getOrNull(1)
+/**
+ * معرّف فيديو v.redd.it من HTML embed — خالص للاختبار.
+ *
+ * الجولة 15 (تدقيق P2): أول `v.redd.it` في الصفحة قد
+ * يكون لفيديو تعليق/منشور مرتبط لا للمنشور المطلوب.
+ * التثبيت بالأولوية: (1) معرّف سياقه القريب يحمل معرّف
+ * المنشور المطلوب (`comments/<postId>` أو `t3_<postId>`)؛
+ * (2) مشغّل المنشور نفسه `<shreddit-player src=…>`؛
+ * (3) معرّف وحيد في الصفحة كلها. معرّفات متعددة بلا أي
+ * رابط بالمطلوب → null بفشل صادق بدل تخمين مقترح.
+ * (تعذّر التحقق الحي من شكل embed الحالي: Reddit يردّ
+ * 403 من بيئة الفحص — البنية مثبَّتة على الشكل المختبر
+ * سابقاً وموثقة كحدّ.)
+ */
+fun extractRedditVideoId(html: String, postId: String? = null): String? {
+    val occurrences = Regex("""v\.redd\.it/([A-Za-z0-9]+)/""")
+        .findAll(html).toList()
+    if (occurrences.isEmpty()) return null
+    if (!postId.isNullOrBlank()) {
+        val linked = occurrences.firstOrNull { match ->
+            val start = maxOf(0, match.range.first - 3000)
+            val context = html.substring(start, match.range.first)
+            context.contains("comments/$postId") ||
+                context.contains("t3_$postId")
+        }
+        if (linked != null) return linked.groupValues[1]
+    }
+    val player = Regex(
+        """<shreddit-player[^>]+src="https://v\.redd\.it/([A-Za-z0-9]+)/"""
+    ).find(html)?.groupValues?.getOrNull(1)
+    if (player != null) return player
+    val distinct = occurrences.map { it.groupValues[1] }.distinct()
+    return distinct.singleOrNull()
+}
+
+/** معرّف منشور Reddit من رابطه (redd.it أو comments). */
+fun redditPostIdFromUrl(url: String): String? {
+    val host = extractUrlHost(url) ?: return null
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (host == "redd.it" || host == "www.redd.it") {
+        return segments.firstOrNull()
+            ?.takeIf { it.all { c -> c.isLetterOrDigit() } }
+    }
+    val commentsIndex = segments.indexOf("comments")
+    if (commentsIndex >= 0 && commentsIndex + 1 < segments.size) {
+        return segments[commentsIndex + 1]
+            .takeIf { it.all { c -> c.isLetterOrDigit() } }
+    }
+    return null
+}
 
 /**
  * خيارات ريديت من بيان DASH: ملفات CMAF/DASH بدرجات،
@@ -199,7 +246,7 @@ fun extractRedditVideo(url: String): PlatformMediaOutcome {
             embed.text
         }
     }
-    val videoId = extractRedditVideoId(html)
+    val videoId = extractRedditVideoId(html, redditPostIdFromUrl(url))
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     val title = extractOgMeta(html, "title")
         ?: Regex("""<title>([^<]+)</title>""").find(html)?.groupValues?.getOrNull(1)
@@ -231,11 +278,44 @@ fun extractRedditVideo(url: String): PlatformMediaOutcome {
  * مفاتيح video_list/videoList (الشكلان المثبتان حياً)
  * أو ld+json contentUrl. خالصة للاختبار.
  */
+/**
+ * مؤلف الـpin من كائنه لا أول `full_name` في الصفحة
+ * (الجولة 15، تدقيق P2): كائن `pinner`/`native_creator`
+ * الأقرب إلى فيديو الـpin، و`full_name` داخله. بلا كائن
+ * مؤلف (شكل مختصر) أقرب `full_name` إلى الفيديو مسافةً
+ * لا الأول في الصفحة — أسماء أصحاب pins مقترحة بعيدة
+ * لا تسرق المؤلف. بلا أيهما null، لا اسم مخترعاً.
+ */
+fun pinterestAuthor(html: String, videoPos: Int): String? {
+    val fullNamePattern =
+        Regex(""""full_name"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    fun nameIn(start: Int, end: Int): String? =
+        fullNamePattern.find(html.substring(start, end))
+            ?.groupValues?.getOrNull(1)
+            ?.let { unescapeFacebookJsonString(it) }
+            ?.takeIf { it.isNotBlank() }
+    val authorObjects = Regex(""""(?:pinner|native_creator)"\s*:\s*\{""")
+        .findAll(html).toList()
+    if (authorObjects.isNotEmpty()) {
+        val nearest = authorObjects.minByOrNull {
+            kotlin.math.abs(it.range.first - videoPos)
+        } ?: return null
+        val end = minOf(html.length, nearest.range.first + 1500)
+        nameIn(nearest.range.first, end)?.let { return it }
+    }
+    val nearestName = fullNamePattern.findAll(html)
+        .minByOrNull { kotlin.math.abs(it.range.first - videoPos) }
+        ?: return null
+    return unescapeFacebookJsonString(nearestName.groupValues[1])
+        .takeIf { it.isNotBlank() }
+}
+
 fun pinterestPageOutcome(html: String): PlatformMediaOutcome {
     val mp4Pattern = Regex(
         """"url"\s*:\s*"(https://v1\.pinimg\.com/videos/[^"]+\.mp4)""""
     )
-    val urls = mp4Pattern.findAll(html)
+    val mp4Matches = mp4Pattern.findAll(html).toList()
+    val urls = mp4Matches
         .map { unescapeFacebookJsonString(it.groupValues[1]) }
         .distinct().toList()
     val contentUrl = Regex(""""contentUrl"\s*:\s*"(https://[^"]+\.mp4)"""")
@@ -267,9 +347,10 @@ fun pinterestPageOutcome(html: String): PlatformMediaOutcome {
         FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
     )
     val title = extractOgMeta(html, "title")
-    val author = Regex(""""full_name"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        .find(html)?.groupValues?.getOrNull(1)
-        ?.let { unescapeFacebookJsonString(it) }?.takeIf { it.isNotBlank() }
+    val videoPos = mp4Matches.firstOrNull()?.range?.first
+        ?: Regex(""""contentUrl"\s*:""").find(html)?.range?.first
+        ?: 0
+    val author = pinterestAuthor(html, videoPos)
     return PlatformMediaOutcome.Resolved(
         options = order.mapNotNull { byQuality[it] },
         title = title,

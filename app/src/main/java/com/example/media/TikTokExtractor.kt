@@ -71,6 +71,50 @@ private val TIKTOK_DOWNLOAD_ADDR_REGEX =
     Regex(""""downloadAddr"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 
 /**
+ * الجولة 15 (تدقيق P2) — معرّف فيديو تيك توك من رابطه
+ * (`/@user/video/<id>`). null للروابط القصيرة وغيرها —
+ * عندها لا تثبيت ممكناً ويبقى السلوك القديم حدّاً صادقاً.
+ */
+fun tikTokVideoIdFromUrl(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    for (i in segments.indices) {
+        if (segments[i] == "video" && i + 1 < segments.size) {
+            return segments[i + 1].takeIf {
+                it.length >= 10 && it.all { c -> c.isDigit() }
+            }
+        }
+    }
+    return null
+}
+
+private val TIKTOK_ITEM_STRUCT_MARKER_REGEX =
+    Regex(""""itemStruct"\s*:\s*\{\s*"id"\s*:\s*"(\d+)"""")
+private val TIKTOK_ITEM_MODULE_MARKER_REGEX =
+    Regex(""""ItemModule"\s*:\s*\{\s*"(\d+)"""")
+
+/** علامات ملكية الفيديوهات في بيانات الصفحة المضمّنة. */
+private fun tikTokOwnerMarkers(
+    html: String,
+    wantedId: String?
+): List<Pair<Int, String>> {
+    val markers = mutableListOf<Pair<Int, String>>()
+    TIKTOK_ITEM_STRUCT_MARKER_REGEX.findAll(html)
+        .forEach { markers += it.range.first to it.groupValues[1] }
+    TIKTOK_ITEM_MODULE_MARKER_REGEX.findAll(html)
+        .forEach { markers += it.range.first to it.groupValues[1] }
+    // مفاتيح ItemModule اللاحقة: `"<id>":{"id":"<id>",...}`
+    // للمقترحات — نلتقط أي معرّف طويل بصيغة مفتاح كائن.
+    Regex(""""(\d{15,})"\s*:\s*\{\s*"id"\s*:\s*"\1"""").findAll(html)
+        .forEach { markers += it.range.first to it.groupValues[1] }
+    if (!wantedId.isNullOrBlank()) {
+        Regex(""""id"\s*:\s*"""" + Regex.escape(wantedId) + "\"")
+            .findAll(html)
+            .forEach { markers += it.range.first to wantedId }
+    }
+    return markers
+}
+
+/**
  * جلب صفحة فيديو تيك توك بطلب متصفح كامل (نفس ترويسات
  * استخراج فيسبوك — وكيل سطح مكتب + `sec-fetch-*`).
  * ردّ غير ناجح → `Blocked`؛ استثناء → `NetworkError`.
@@ -114,8 +158,19 @@ private fun fetchTikTokPage(url: String): TikTokFetch {
  * (`\u002F` وغيرها) — `unescapeFacebookJsonString` يفكّ
  * الطبقتين معاً. بلا أيهما → قائمة فارغة.
  */
-fun extractTikTokVideoOptions(html: String): List<ResolvedMediaOption> {
-    val playAddr = TIKTOK_PLAY_ADDR_REGEX.find(html)?.groupValues?.getOrNull(1)
+fun extractTikTokVideoOptions(
+    html: String,
+    videoId: String? = null
+): List<ResolvedMediaOption> {
+    // الجولة 15: تثبيت بمعرّف الفيديو المطلوب — أول
+    // playAddr قد يكون لفيديو مقترح في البيانات نفسها.
+    // كائن itemStruct كبير فالنافذة أوسع، وأقرب علامة
+    // سابقة تحسم الملكية فلا تسرق مقترحات لاحقة.
+    val markers = tikTokOwnerMarkers(html, videoId)
+    val playAddr = pinMatchesToOwner(
+        TIKTOK_PLAY_ADDR_REGEX.findAll(html).toList(),
+        markers, videoId, precedingWindow = 40_000
+    ).firstOrNull()?.groupValues?.getOrNull(1)
     if (playAddr != null) {
         val url = unescapeFacebookJsonString(playAddr)
         if (url.isNotBlank()) {
@@ -127,7 +182,10 @@ fun extractTikTokVideoOptions(html: String): List<ResolvedMediaOption> {
             )
         }
     }
-    val downloadAddr = TIKTOK_DOWNLOAD_ADDR_REGEX.find(html)?.groupValues?.getOrNull(1)
+    val downloadAddr = pinMatchesToOwner(
+        TIKTOK_DOWNLOAD_ADDR_REGEX.findAll(html).toList(),
+        markers, videoId, precedingWindow = 40_000
+    ).firstOrNull()?.groupValues?.getOrNull(1)
     if (downloadAddr != null) {
         val url = unescapeFacebookJsonString(downloadAddr)
         if (url.isNotBlank()) {
@@ -143,10 +201,25 @@ fun extractTikTokVideoOptions(html: String): List<ResolvedMediaOption> {
 }
 
 /** تصنيف HTML صفحة تيك توك: خيارات أو فشل مصنَّف. */
-fun tikTokPageOutcome(html: String): TikTokPageOutcome {
-    val options = extractTikTokVideoOptions(html)
+fun tikTokPageOutcome(
+    html: String,
+    videoId: String? = null
+): TikTokPageOutcome {
+    val options = extractTikTokVideoOptions(html, videoId)
     if (options.isNotEmpty()) {
         return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html), extractOgMeta(html, "image"))
+    }
+    // فيديوهات موجودة لكنها لغير المطلوب — فشل صادق لا
+    // تنزيل مقترح ولا ادعاء تغيّر بنية.
+    if (!videoId.isNullOrBlank() &&
+        extractTikTokVideoOptions(html).isNotEmpty()
+    ) {
+        return TikTokPageOutcome.Failed(TikTokFailureKind.NO_VIDEO_FOUND)
+    }
+    // فيديو خاص مصرَّح في البيانات (تدقيق P2: نوع جدار
+    // الدخول لم يكن يُنتَج أبداً). علامة صريحة فقط.
+    if (Regex(""""privateItem"\s*:\s*true""").containsMatchIn(html)) {
+        return TikTokPageOutcome.Failed(TikTokFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
     val title = extractPageTitle(html)
     if (title != null && title.isNotBlank()) {
@@ -168,6 +241,7 @@ fun extractTikTokVideo(url: String): TikTokPageOutcome {
             TikTokPageOutcome.Failed(TikTokFailureKind.NETWORK_FAILURE)
         is TikTokFetch.Blocked ->
             TikTokPageOutcome.Failed(TikTokFailureKind.TIKTOK_BLOCKED)
-        is TikTokFetch.Html -> tikTokPageOutcome(fetch.html)
+        is TikTokFetch.Html ->
+            tikTokPageOutcome(fetch.html, tikTokVideoIdFromUrl(normalized))
     }
 }

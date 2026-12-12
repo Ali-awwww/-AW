@@ -33,7 +33,15 @@ enum class PlatformFailureKind {
     /** بث مباشر جارٍ أو لم يبدأ — لا يُنزَّل حتى ينتهي. */
     LIVE_STREAM,
     /** رابط مقطع قصير (Clip) — معرّفه ليس معرّف فيديو. */
-    CLIP_LINK
+    CLIP_LINK,
+    /** محجوب جغرافياً في بلد المستخدم (الجولة 15). */
+    GEO_BLOCKED,
+    /**
+     * ملف Drive كبير لا يستطيع Google فحصه من الفيروسات
+     * ويطلب تأكيداً صريحاً — لا نتجاوزه نيابة عن المستخدم
+     * (الجولة 15، تدقيق P2: كان `confirm=t` يتجاوزه صامتاً).
+     */
+    VIRUS_SCAN_CONFIRMATION
 }
 
 /** رسالة الفشل العربية الدقيقة باسم المنصة. */
@@ -57,6 +65,10 @@ fun platformFailureMessage(platformName: String, kind: PlatformFailureKind): Str
             "هذا بث مباشر على $platformName — لا يُنزَّل أثناء البث. أعد فحص الرابط بعد انتهاء البث وتحوّله إلى فيديو"
         PlatformFailureKind.CLIP_LINK ->
             "هذا رابط مقطع قصير (Clip) من فيديو على $platformName — الصق رابط الفيديو الأصلي نفسه لتنزيله"
+        PlatformFailureKind.GEO_BLOCKED ->
+            "هذا الفيديو محجوب جغرافياً في بلدك على $platformName — لا يمكن تنزيله من هنا"
+        PlatformFailureKind.VIRUS_SCAN_CONFIRMATION ->
+            "هذا الملف كبير ولا يستطيع Google Drive فحصه من الفيروسات، ويطلب تأكيداً صريحاً قبل التنزيل — التطبيق لا يتجاوز هذا التحذير نيابة عنك. افتح الرابط في متصفح التطبيق واقرأ تحذير Google ثم نزّله بنفسك إن وثقت بمصدره"
     }
 
 /** هل يعرض فحص إعادة المحاولة بعد هذا الفشل؟ (شبكة/رفض فقط). */
@@ -66,6 +78,57 @@ fun platformFailureShowsRecheck(kind: PlatformFailureKind): Boolean = when (kind
     // البث ينتهي فيصير فيديو — إعادة الفحص لها معنى.
     PlatformFailureKind.LIVE_STREAM -> true
     else -> false
+}
+
+/**
+ * الجولة 15 (تدقيق P2) — تثبيت تطابقات الوسائط بمعرّف
+ * المنشور/الفيديو المطلوب، بنفس منطق تثبيت فيسبوك
+ * (الجولة 14): صفحات المنصات تحمل محتوى مقترحاً بمفاتيح
+ * الوسائط نفسها، وأول تطابق قد يكون لمقترح لا للمطلوب
+ * فيُنزَّل فيديو آخر صامتاً.
+ *
+ * مالك التطابق = أقرب علامة معرّف حوله (السابقة أولاً
+ * حتى [precedingWindow] حرفاً — كائن المنشور الواحد — أو
+ * اللاحقة حتى [followingWindow]). الاختيار: المملوك
+ * للمطلوب إن وُجد؛ وإلا غير المملوك لأحد (شكل صفحة بلا
+ * علامات — السلوك القديم فلا ينكسر استخراج يعمل)؛
+ * والمملوك لغير المطلوب وحده يُستبعد كله فيفشل الاستخراج
+ * بصدق بدل تنزيل محتوى آخر. بلا معرّف مطلوب أو بلا
+ * علامات أصلاً كل التطابقات كما كانت — عندها التحقق غير
+ * ممكن ويُوثَّق كحدّ صادق لا يُدَّعى.
+ */
+internal fun pinMatchesToOwner(
+    matches: List<MatchResult>,
+    markers: List<Pair<Int, String>>,
+    wantedId: String?,
+    precedingWindow: Int = 6000,
+    followingWindow: Int = 1500
+): List<MatchResult> {
+    if (wantedId.isNullOrBlank() || matches.isEmpty() || markers.isEmpty()) {
+        return matches
+    }
+    fun ownerOf(match: MatchResult): String? {
+        val pos = match.range.first
+        var preceding: Pair<Int, String>? = null
+        var following: Pair<Int, String>? = null
+        for ((markerPos, markerId) in markers) {
+            if (markerPos <= pos && pos - markerPos <= precedingWindow) {
+                val distance = pos - markerPos
+                if (preceding == null || distance < preceding.first) {
+                    preceding = distance to markerId
+                }
+            } else if (markerPos > pos && markerPos - pos <= followingWindow) {
+                val distance = markerPos - pos
+                if (following == null || distance < following.first) {
+                    following = distance to markerId
+                }
+            }
+        }
+        return (preceding ?: following)?.second
+    }
+    val owned = matches.filter { ownerOf(it) == wantedId }
+    if (owned.isNotEmpty()) return owned
+    return matches.filter { ownerOf(it) == null }
 }
 
 /**
