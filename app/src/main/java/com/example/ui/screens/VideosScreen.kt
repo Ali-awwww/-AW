@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,9 +101,11 @@ import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
+import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
@@ -165,6 +168,9 @@ fun VideosScreen(
     val categories = remember(allVideos) {
         listOf("All") + allVideos.map { it.category }.distinct()
     }
+    // الجولة 3: الزر العائم ينكمش عند التمرير للأسفل.
+    val gridState = rememberLazyGridState()
+    val fabExpanded = rememberFabExpanded(gridState)
 
     if (showAddDialog) {
         AddStreamDialog(
@@ -273,6 +279,7 @@ fun VideosScreen(
             headerNotice?.invoke()
 
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 280.dp),
                 modifier = Modifier
                     .fillMaxSize()
@@ -341,13 +348,23 @@ fun VideosScreen(
                         // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
                         // الجهاز في الإعدادات (المكتبة).
                         if (!showPersonFolder) {
+                        // الجولة 3: فئة واحدة لا تستحق صفاً —
+                        // الفرز في صف البحث (انظر MusicScreen).
+                        val hasRealCategories = categories.size > 2
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setVideoSearchQuery(it) },
                             placeholder = {
                                 Text(
                                     text = "ابحث في الفيديوهات...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             leadingIcon = {
@@ -375,10 +392,24 @@ fun VideosScreen(
                             ),
                             shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .testTag("search_videos_input")
                         )
+                        if (!hasRealCategories) {
+                            LibrarySortMenu(
+                                currentSort = videoSort,
+                                onSortSelected = { viewModel.setVideoSort(it) },
+                                options = listOf(
+                                    LibrarySort.DEFAULT,
+                                    LibrarySort.TITLE,
+                                    LibrarySort.DURATION,
+                                    LibrarySort.NEWEST
+                                )
+                            )
+                        }
+                        }
 
+                        if (hasRealCategories) {
                         // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -405,6 +436,7 @@ fun VideosScreen(
                                 onCategorySelected = { viewModel.setVideoCategory(it) },
                                 modifier = Modifier.weight(1f)
                             )
+                        }
                         }
 
                         if (recentVideos.isNotEmpty()) {
@@ -555,6 +587,7 @@ fun VideosScreen(
         }
 
         ExtendedFloatingActionButton(
+            expanded = fabExpanded,
             onClick = { videoPickerLauncher.launch(arrayOf("video/*")) },
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -602,7 +635,7 @@ fun RecentPlaybackStrip(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -629,10 +662,10 @@ fun RecentPlaybackStrip(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                    modifier = Modifier.width(196.dp)
+                    modifier = Modifier.width(184.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -808,7 +841,7 @@ fun VideoCardItem(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = video.category,
+                        text = categoryDisplayName(video.category),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,

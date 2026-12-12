@@ -58,7 +58,7 @@ fun instagramFailureShowsRecheck(kind: InstagramFailureKind): Boolean = when (ki
 
 /** نتيجة استخراج إنستغرام: خيارات أو فشل مصنَّف. */
 sealed class InstagramPageOutcome {
-    data class Resolved(val options: List<ResolvedMediaOption>, val title: String?, val channel: String? = null) : InstagramPageOutcome()
+    data class Resolved(val options: List<ResolvedMediaOption>, val title: String?, val channel: String? = null, val thumbnailUrl: String? = null) : InstagramPageOutcome()
     data class Failed(val kind: InstagramFailureKind) : InstagramPageOutcome()
 }
 
@@ -166,7 +166,7 @@ fun instagramPageOutcome(html: String): InstagramPageOutcome {
     }
     val options = extractInstagramMediaOptions(html)
     if (options.isNotEmpty()) {
-        return InstagramPageOutcome.Resolved(options, instagramTitle(html), extractInstagramChannelName(html))
+        return InstagramPageOutcome.Resolved(options, instagramTitle(html), extractInstagramChannelName(html), extractOgMeta(html, "image"))
     }
     val title = instagramTitle(html)
     if (title != null && title.isNotBlank()) {

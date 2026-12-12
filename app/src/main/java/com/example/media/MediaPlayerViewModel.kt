@@ -489,6 +489,27 @@ internal fun downloadItemToMediaItem(download: DownloadItem): MediaItemData? {
 }
 
 /**
+ * الجولة المستمرة 3 — درزا غلاف التحميل النقيان: رابط
+ * غلاف مقبول http(s) فقط (لا file/content من صفحة
+ * منصة)، ونوع محتوى صورة أو غائب (بعض CDN لا يرسله —
+ * فكّ الترميز في writeArtworkBytes هو الحكم الأخير).
+ */
+internal fun isPlausibleCoverUrl(url: String): Boolean {
+    val clean = url.trim()
+    return clean.startsWith("https://", ignoreCase = true) ||
+        clean.startsWith("http://", ignoreCase = true)
+}
+
+internal fun isCoverContentType(contentType: String?): Boolean {
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase()
+    return mime.isNullOrBlank() || mime.startsWith("image/")
+}
+
+/** مفتاح تفضيلات رابط غلاف تنزيل (ينجو من موت العملية بلا عمود Room). */
+internal fun downloadCoverUrlPrefKey(downloadId: String): String =
+    "cover_url_$downloadId"
+
+/**
  * v1.0.12 (192) — حدّ «التنزيل الكبير» لتحذير الاتصال
  * المقيد: 50 ميغابايت. عتبة اختيارية من التطبيق نفسه (لا
  * رقم رسمي من VLC) — ملف أصغر منها على بيانات الهاتف لا
@@ -628,7 +649,9 @@ data class PendingMeteredDownload(
     val needsAudioMux: Boolean = false,
     val expiresAtMs: Long = 0L,
     // مجلد الشخص — اسم قناة المصدر يُمرَّر عند التأكيد.
-    val sourceChannel: String = ""
+    val sourceChannel: String = "",
+    // الجولة 3 — رابط الغلاف يُمرَّر عند التأكيد أيضاً.
+    val thumbnailUrl: String = ""
 )
 
 /**
@@ -1017,7 +1040,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         needsAudioMux: Boolean = false,
         expiresAtMs: Long = 0L,
         // مجلد الشخص — اسم قناة المصدر ("" إن لم يُعرَف).
-        sourceChannel: String = ""
+        sourceChannel: String = "",
+        // الجولة 3 — رابط غلاف المنصة ("" إن لم يُعرَف).
+        thumbnailUrl: String = ""
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -1038,11 +1063,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 audioUrl = audioUrl,
                 needsAudioMux = needsAudioMux,
                 expiresAtMs = expiresAtMs,
-                sourceChannel = sourceChannel
+                sourceChannel = sourceChannel,
+                thumbnailUrl = thumbnailUrl
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -1050,7 +1076,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -1393,6 +1419,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    // الجولة 3: البحث/الفرز على Default لا الرئيسي —
+    // مكتبة آلاف المقاطع مع Collator عربي لكل ضغطة بحث
+    // كانت على خيط الواجهة (نمط إصلاح ANR مجلد الشخص).
     val filteredVideos: StateFlow<List<MediaItemData>> = combine(
         _allVideos,
         _videoSearchQuery,
@@ -1409,7 +1438,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // v1.0.18 (528): الفرز على النسخة المعروضة بعد
         // البحث والفئة — لا على القائمة المخزّنة.
         sortLibraryItems(filtered, sort)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
 
     val filteredAudios: StateFlow<List<MediaItemData>> = combine(
         _allAudios,
@@ -1426,7 +1456,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         // v1.0.18 (528): كما في الفيديوهات — عرضي فقط.
         sortLibraryItems(filtered, sort)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allAudios.value)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allAudios.value)
 
     fun setTab(tab: AppTab) {
         _currentTab.value = tab
@@ -3328,7 +3359,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             resolvedOptions = sizedOptions,
                             resolvedTitle = outcome.title,
                             originUrl = gate.url,
-                            sourceChannel = outcome.channel.orEmpty()
+                            sourceChannel = outcome.channel.orEmpty(),
+                            thumbnailUrl = outcome.thumbnailUrl.orEmpty()
                         )
                     }
                     is FacebookPageOutcome.Failed -> {
@@ -3409,7 +3441,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     resolvedOptions = outcome.options,
                     resolvedTitle = outcome.title,
                     originUrl = canonicalUrl,
-                    sourceChannel = outcome.channel.orEmpty()
+                    sourceChannel = outcome.channel.orEmpty(),
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
                 )
             }
             is InstagramPageOutcome.Failed -> {
@@ -3487,7 +3520,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // اسم مستخدم تيك توك في الرابط نفسه إن
                     // لم تحمله الصفحة.
                     sourceChannel = outcome.channel
-                        ?: tikTokChannelFromUrl(canonicalUrl).orEmpty()
+                        ?: tikTokChannelFromUrl(canonicalUrl).orEmpty(),
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
                 )
             }
             is TikTokPageOutcome.Failed -> {
@@ -3573,7 +3607,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     originUrl = canonicalUrl,
                     resolvedExtension = if (
                         defaultOption.quality == FacebookVideoQuality.AUDIO_ONLY
-                    ) "m4a" else "mp4"
+                    ) "m4a" else "mp4",
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
                 )
             }
             is PlatformMediaOutcome.Failed -> {
@@ -3711,7 +3746,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // لصوت فقط (ساوند كلاود).
         resolvedExtension: String = "mp4",
         // مجلد الشخص — اسم قناة المصدر؛ "" إن لم يُعرَف.
-        sourceChannel: String = ""
+        sourceChannel: String = "",
+        // الجولة 3 — رابط غلاف المنصة؛ "" إن لم يُعرَف.
+        thumbnailUrl: String = ""
     ) {
         _isInspectingLink.value = true
         val result = withContext(Dispatchers.IO) {
@@ -3778,7 +3815,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     resolvedOptions = resolvedOptions,
                     resolvedTitle = resolvedTitle,
                     originUrl = originUrl,
-                    sourceChannel = sourceChannel
+                    sourceChannel = sourceChannel,
+                    thumbnailUrl = thumbnailUrl
                 )
             } catch (_: Exception) {
                 // v1.0.21 (الشريحة 2): الخادم لم يُبلَغ أصلاً —
@@ -3797,7 +3835,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     if (isAudio) MediaType.AUDIO else MediaType.VIDEO
                     // v1.0.23 (580): الأصل يُحمَل حتى في الفشل —
                     // البطاقة نفسها لا تنزّل منه، لكنه لا يضيع بصمت.
-                ).copy(originUrl = originUrl, sourceChannel = sourceChannel)
+                ).copy(originUrl = originUrl, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl)
             }
         }
         _linkInspection.value = result
@@ -3835,7 +3873,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         needsAudioMux: Boolean = false,
         expiresAtMs: Long = 0L,
         // مجلد الشخص — اسم قناة المصدر يُحفَظ في العنصر.
-        sourceChannel: String = ""
+        sourceChannel: String = "",
+        // الجولة 3 — رابط غلاف المنصة يُحفَظ في العنصر.
+        thumbnailUrl: String = ""
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -3903,7 +3943,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // المنفصل وانتهاء صلاحية الرابط الموقَّع.
             audioUrl = audioUrl ?: "",
             expiresAtMs = expiresAtMs,
-            sourceChannel = sourceChannel
+            sourceChannel = sourceChannel,
+            // الجولة 3: الغلاف من المعامل الصريح، وإلا من
+            // فحص مطابق للرابط (مسارات مباشرة قديمة).
+            thumbnailUrl = thumbnailUrl.ifBlank {
+                inspection?.thumbnailUrl.orEmpty()
+            }
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
@@ -3932,7 +3977,60 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             facebookAudioSplits[id] = m4aName
         }
 
+        // الجولة 3 — غلاف المنصة يُجلَب الآن لا عند الاكتمال:
+        // رابطه موقّع غالباً وينتهي قبل تنزيل كبير، والملف
+        // المجلوب في ذاكرة الأغلفة يظهر في المكتبة ومجلد
+        // الشخص عند الاكتمال. الرابط نفسه في تفضيلات
+        // التنزيل فينجو من موت العملية (لا عمود Room له).
+        if (isPlausibleCoverUrl(newItem.thumbnailUrl)) {
+            downloadPrefs.edit()
+                .putString(downloadCoverUrlPrefKey(id), newItem.thumbnailUrl)
+                .apply()
+            viewModelScope.launch(Dispatchers.IO) {
+                fetchDownloadCover(id, newItem.thumbnailUrl)
+            }
+        }
+
         enqueueDownloadWorker(id, cleanUrl, finalName, mediaType)
+    }
+
+    /**
+     * الجولة 3 — يجلب غلاف منصة إلى ذاكرة الأغلفة بمفتاح
+     * عنصر المكتبة المستقبلي (`dl_<id>`، نوع EMBEDDED
+     * نفسه الذي يحذفه removeDownload). سقف 5MB، ترويسات
+     * متصفح، وبلا Accept-Encoding يدوي (درس Brotli).
+     * فشل أي خطوة → null ولا يسقط شيئاً. IO فقط.
+     */
+    private fun fetchDownloadCover(downloadId: String, thumbnailUrl: String): String? {
+        if (!isPlausibleCoverUrl(thumbnailUrl)) return null
+        return try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .build()
+            val requestBuilder = Request.Builder().url(thumbnailUrl.trim())
+            for ((name, value) in browserRequestHeaders()) {
+                requestBuilder.header(name, value)
+            }
+            client.newCall(requestBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) return null
+                if (!isCoverContentType(response.header("Content-Type"))) return null
+                val body = response.body ?: return null
+                val bytes = readCappedBytes(body.byteStream(), 5L * 1024 * 1024)
+                    ?: return null
+                if (bytes.isEmpty()) return null
+                writeArtworkBytes(
+                    getApplication<Application>(),
+                    ArtworkKind.EMBEDDED,
+                    "dl_$downloadId",
+                    bytes,
+                    640
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun pauseDownload(id: String) {
@@ -4188,7 +4286,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // التطبيق (البند 86): DownloadWorker لا يحذف أي .part أبداً.
         // يبقى كما هو تماماً: .part يُحذف عند الإلغاء الصريح فقط.
         val item = _activeDownloads.value.find { it.id == id }
-        downloadPrefs.edit().remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id").apply()
+        downloadPrefs.edit()
+            .remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id")
+            .remove(downloadCoverUrlPrefKey(id))
+            .apply()
         workManager?.cancelUniqueWork("dl_$id")
         activeWorkJobs.remove(id)?.cancel()
         // v1.0.23 (580): حذف أثناء إعادة الاستخراج يلغي الجلب.
@@ -4809,7 +4910,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // للتنزيل في المكتبة)؛ الفنان "" (بلا وسوم هنا).
             addedAtMs = System.currentTimeMillis(),
             mediaUri = savedUri,
-            artworkUri = "",
+            // الجولة 3: غلاف المنصة المجلوب مبكراً إن وصل —
+            // يظهر فوراً في المكتبة ومجلد الشخص (coverTrack
+            // يقرأ artworkUri وبصمته تُحسب منه).
+            artworkUri = artworkFileUriIfExists(
+                getApplication<Application>(), ArtworkKind.EMBEDDED, mediaId
+            ).orEmpty(),
             durationMs = 0L,
             mediaType = mediaType,
             category = "التحميلات",
@@ -4851,6 +4957,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // ملاحظة: `downloadItemToMediaItem` يبقى `artworkUri = ""`
         // قصداً — دالة نقية بلا Context/IO؛ الغلاف يُضبط هنا
         // عند الاكتمال لا في المُحوِّل.
+        // الجولة 3: غلاف منصة وصل مبكراً يسبق الكل؛ وإن لم
+        // يصل بعد (تنزيل سريع/قتل عملية) محاولة أخيرة من
+        // الرابط المحفوظ، وفشلها يعود للمسار القديم نفسه.
+        fun fallbackArtwork() {
         if (mediaType == MediaType.VIDEO) {
             ensureVideoThumbnail(newItem)
         } else {
@@ -4882,6 +4992,39 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
             }
+        }
+        }
+        val coverUrl = _activeDownloads.value
+            .firstOrNull { it.id == downloadId }?.thumbnailUrl
+            ?.takeIf { it.isNotBlank() }
+            ?: downloadPrefs.getString(downloadCoverUrlPrefKey(downloadId), null)
+        when {
+            newItem.artworkUri.isNotBlank() -> {
+                downloadPrefs.edit()
+                    .remove(downloadCoverUrlPrefKey(downloadId)).apply()
+            }
+            isPlausibleCoverUrl(coverUrl.orEmpty()) -> {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val artUri = fetchDownloadCover(downloadId, coverUrl.orEmpty())
+                    downloadPrefs.edit()
+                        .remove(downloadCoverUrlPrefKey(downloadId)).apply()
+                    if (artUri != null) {
+                        val found = withContext(Dispatchers.Main) {
+                            updateItemArtwork(mediaId, artUri)
+                        }
+                        if (!found) {
+                            deleteArtworkFile(
+                                getApplication<Application>(),
+                                ArtworkKind.EMBEDDED,
+                                mediaId
+                            )
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) { fallbackArtwork() }
+                    }
+                }
+            }
+            else -> fallbackArtwork()
         }
     }
 

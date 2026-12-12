@@ -9,6 +9,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
@@ -57,7 +59,11 @@ class ScreenshotTest {
             )
     }
 
-    private fun capture(name: String, content: @androidx.compose.runtime.Composable () -> Unit) {
+    private fun capture(
+        name: String,
+        interact: () -> Unit = {},
+        content: @androidx.compose.runtime.Composable () -> Unit
+    ) {
         assumeTrue(
             "screenshots gated",
             System.getProperty("screenshots") == "true"
@@ -74,6 +80,8 @@ class ScreenshotTest {
                 }
             }
         }
+        composeRule.waitForIdle()
+        interact()
         composeRule.waitForIdle()
         // التقاط النافذة لا يعمل تحت Robolectric؛ نرسم
         // AndroidComposeView يدوياً على Canvas.
@@ -129,5 +137,91 @@ class ScreenshotTest {
     fun settingsScreen() {
         val vm = viewModel()
         capture("settings") { SettingsScreen(viewModel = vm) }
+    }
+
+    // ---- الجولة 3: لقطات مبذورة (بيانات حقيقية الشكل) ----
+    // بلا بذر كانت اللقطات فارغة فلا يظهر حجب الزر العائم
+    // ولا طبقات الترويسة فوق أول مقطع. البذر بانعكاس على
+    // تدفقات ViewModel الخاصة — أداة لقطات فقط، لا إنتاج.
+
+    @Suppress("UNCHECKED_CAST")
+    private fun seed(vm: MediaPlayerViewModel, field: String, value: Any) {
+        val f = MediaPlayerViewModel::class.java.getDeclaredField(field)
+        f.isAccessible = true
+        (f.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<Any>).value = value
+    }
+
+    private fun seededAudios(count: Int) = (1..count).map { i ->
+        com.example.media.MediaItemData(
+            id = "seed_audio_$i",
+            title = "محاضرة في الصبر والثبات — الجزء $i",
+            artistOrDesc = "الشيخ سمير مصطفى",
+            mediaUri = "content://media/external/audio/media/$i",
+            artworkUri = "",
+            durationMs = 1_800_000L + i * 60_000L,
+            mediaType = com.example.media.MediaType.AUDIO,
+            category = "General",
+            isLocal = true,
+            artist = "سمير مصطفى"
+        )
+    }
+
+    private fun seededVideos(count: Int) = (1..count).map { i ->
+        com.example.media.MediaItemData(
+            id = "seed_video_$i",
+            title = "درس في التفسير — الحلقة $i",
+            artistOrDesc = "قناة الدروس",
+            mediaUri = "content://media/external/video/media/$i",
+            artworkUri = "",
+            durationMs = 2_400_000L + i * 60_000L,
+            mediaType = com.example.media.MediaType.VIDEO,
+            category = "General",
+            isLocal = true
+        )
+    }
+
+    private fun swipeListUp() {
+        val node = composeRule.onAllNodes(
+            androidx.compose.ui.test.hasScrollAction()
+        )[0]
+        node.performTouchInput {
+            swipeUp(startY = height * 0.85f, endY = height * 0.25f, durationMillis = 400)
+        }
+        composeRule.waitForIdle()
+        node.performTouchInput {
+            swipeUp(startY = height * 0.85f, endY = height * 0.25f, durationMillis = 400)
+        }
+    }
+
+    @Test
+    fun listenSeededScreen() {
+        val vm = viewModel()
+        val audios = seededAudios(30)
+        seed(vm, "_allAudios", audios)
+        seed(
+            vm, "_playbackHistory",
+            audios.take(3).map {
+                com.example.media.PlaybackHistoryEntry(it, 600_000L, it.durationMs)
+            }
+        )
+        capture("listen-seeded") { MusicScreen(viewModel = vm) }
+    }
+
+    @Test
+    fun listenSeededScrolledScreen() {
+        val vm = viewModel()
+        seed(vm, "_allAudios", seededAudios(30))
+        capture("listen-seeded-scrolled", interact = { swipeListUp() }) {
+            MusicScreen(viewModel = vm)
+        }
+    }
+
+    @Test
+    fun playSeededScrolledScreen() {
+        val vm = viewModel()
+        seed(vm, "_allVideos", seededVideos(30))
+        capture("play-seeded-scrolled", interact = { swipeListUp() }) {
+            VideosScreen(viewModel = vm)
+        }
     }
 }

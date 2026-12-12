@@ -452,6 +452,16 @@ fun isFuzzyPersonNameMatch(normalizedA: String, normalizedB: String): Boolean {
     if (normalizedA == normalizedB) return false
     val a = normalizedA.split(' ').filter { it.isNotBlank() }
     val b = normalizedB.split(' ').filter { it.isNotBlank() }
+    return isFuzzyPersonNameMatchTokens(a, b)
+}
+
+/**
+ * الجولة 3 — النسخة بكلمات جاهزة: حلقات الأزواج التربيعية
+ * في مجلد الشخص كانت تقسم الاسمين من جديد لكل زوج
+ * (عشرات آلاف القسمات لمكتبة كبيرة). القواعد نفسها حرفياً.
+ */
+fun isFuzzyPersonNameMatchTokens(a: List<String>, b: List<String>): Boolean {
+    if (a == b) return false
     if (a.size != b.size || a.size < 2) return false
     val differing = a.indices.filter { a[it] != b[it] }
     if (differing.size != 1) return false

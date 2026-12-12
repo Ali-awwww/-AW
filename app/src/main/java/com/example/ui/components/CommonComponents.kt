@@ -240,6 +240,13 @@ fun GeometricBackground(
     }
 }
 
+/** اسم عرض الفئة: القيم الداخلية الإنجليزية تُعرَض عربياً. */
+fun categoryDisplayName(category: String): String = when (category) {
+    "All" -> "الكل"
+    "General" -> "عام"
+    else -> category
+}
+
 @Composable
 fun CategoryFilterRow(
     categories: List<String>,
@@ -258,9 +265,11 @@ fun CategoryFilterRow(
                 onClick = { onCategorySelected(category) },
                 label = {
                     Text(
-                        // «All» قيمة داخلية (حارس فلتر «عرض الكل» في
-                        // MediaPlayerViewModel)؛ العرض عربي فقط.
-                        text = if (category == "All") "الكل" else category,
+                        // «All» و«General» قيمتان داخليتان
+                        // (حارس «عرض الكل» والفئة الافتراضية)؛
+                        // العرض عربي فقط — الجولة 3: General
+                        // كانت تظهر إنجليزية على الرقاقة.
+                        text = categoryDisplayName(category),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     )

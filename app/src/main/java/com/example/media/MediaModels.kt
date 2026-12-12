@@ -166,6 +166,15 @@ data class DownloadItem(
      * الاكتمال فيُجمَع به في «مجلد الشخص».
      */
     val sourceChannel: String = "",
+    /**
+     * الجولة المستمرة 3 — رابط غلاف المنصة المستخرج
+     * ("" إن لم يُعرَف). يُجلَب مبكراً عند بدء التنزيل إلى
+     * ذاكرة الأغلفة (رابط موقّع قد ينتهي) ويظهر في
+     * المكتبة ومجلد الشخص عند الاكتمال. لا عمود Room له:
+     * الملف المجلوب + نسخة في تفضيلات التنزيل يكفيان،
+     * فلا ترحيل قاعدة لأجل رابط عابر.
+     */
+    val thumbnailUrl: String = "",
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -218,5 +227,11 @@ data class LinkInspectionResult(
      * من صفحة المنصة ("" إن لم يُعرَف)؛ يُمرَّر صراحةً إلى
      * `requestDownload` كالأصل تماماً.
      */
-    val sourceChannel: String = ""
+    val sourceChannel: String = "",
+    /**
+     * الجولة المستمرة 3 — رابط غلاف المنصة المستخرج
+     * ("" إن لم يُعرَف)؛ يُمرَّر صراحةً إلى
+     * `requestDownload` كالقناة تماماً.
+     */
+    val thumbnailUrl: String = ""
 )

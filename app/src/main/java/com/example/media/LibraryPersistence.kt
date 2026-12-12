@@ -186,6 +186,8 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
                     // (لا يعطّل الاستعادة ولا يُسقِط العنصر).
                     originUrl = obj.optString("originUrl"),
                     sourceChannel = obj.optString("sourceChannel"),
+                    // الجولة 3: JSON قديم بلا المفتاح → "".
+                    thumbnailUrl = obj.optString("thumbnailUrl"),
                     timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                 )
             )

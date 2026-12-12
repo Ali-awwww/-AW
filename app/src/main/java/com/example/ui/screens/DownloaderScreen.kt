@@ -573,10 +573,11 @@ fun DownloaderScreen(
                                                 audioUrl = chosen.audioUrl,
                                                 needsAudioMux = chosen.needsAudioMux,
                                                 expiresAtMs = chosen.expiresAtMs,
-                                                sourceChannel = info.sourceChannel
+                                                sourceChannel = info.sourceChannel,
+                                                thumbnailUrl = info.thumbnailUrl
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
+                                            viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
                                         }
                                     },
                                     enabled = info.errorNote == null,
@@ -615,10 +616,11 @@ fun DownloaderScreen(
                                                 // v1.0.23 (580): أصل فيسبوك
                                                 // يُحفَظ في العنصر للاستئناف.
                                                 originUrl = info.originUrl,
-                                                sourceChannel = info.sourceChannel
+                                                sourceChannel = info.sourceChannel,
+                                                thumbnailUrl = info.thumbnailUrl
                                             )
                                         } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel)
+                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
                                         }
                                     },
                                     enabled = info.errorNote == null,

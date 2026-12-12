@@ -58,7 +58,7 @@ fun tikTokFailureShowsRecheck(kind: TikTokFailureKind): Boolean = when (kind) {
 
 /** نتيجة استخراج تيك توك: خيارات أو فشل مصنَّف. */
 sealed class TikTokPageOutcome {
-    data class Resolved(val options: List<ResolvedMediaOption>, val title: String?, val channel: String? = null) : TikTokPageOutcome()
+    data class Resolved(val options: List<ResolvedMediaOption>, val title: String?, val channel: String? = null, val thumbnailUrl: String? = null) : TikTokPageOutcome()
     data class Failed(val kind: TikTokFailureKind) : TikTokPageOutcome()
 }
 
@@ -146,7 +146,7 @@ fun extractTikTokVideoOptions(html: String): List<ResolvedMediaOption> {
 fun tikTokPageOutcome(html: String): TikTokPageOutcome {
     val options = extractTikTokVideoOptions(html)
     if (options.isNotEmpty()) {
-        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html))
+        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html), extractOgMeta(html, "image"))
     }
     val title = extractPageTitle(html)
     if (title != null && title.isNotBlank()) {

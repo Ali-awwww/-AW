@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -96,6 +97,7 @@ import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.EqualizerDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
+import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
@@ -257,6 +259,10 @@ fun MusicScreen(
     val categories = remember(allAudios) {
         listOf("All") + allAudios.map { it.category }.distinct()
     }
+    // الجولة 3: الزر العائم ينكمش لأيقونة عند التمرير
+    // للأسفل فلا يحجب الصفوف، ويعود عند الصعود/القمة.
+    val listState = rememberLazyListState()
+    val fabExpanded = rememberFabExpanded(listState)
 
     // v1.0.20 (557): إجراءات صفوف المقاطع داخل عرضي
     // الألبومات والفنانين — الإجراءات نفسها في قائمة
@@ -470,6 +476,7 @@ fun MusicScreen(
                 )
             } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp),
@@ -477,7 +484,7 @@ fun MusicScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // ترتيب التركيز: العرض والبحث والفرز والمتابعة أولاً،
                         // وإضافة رابط ومسح الجهاز (أداتان ثانويتان) أخيراً.
                         // v1.0.20 (557): مبدّل طرق العرض — أغانٍ /
@@ -495,13 +502,26 @@ fun MusicScreen(
                         // شاشة التشغيل.
                         if (musicView == MusicLibraryView.SONGS) {
 
+                        // الجولة 3 — طبقات فوق أول مقطع: فئة
+                        // واحدة (الكل + فئة) لا تستحق صفاً
+                        // كاملاً؛ الفرز ينتقل لصف البحث نفسه
+                        // فيسقط صف من الترويسة. فئات حقيقية
+                        // متعددة تبقي صف الفرز والفئات كما كان.
+                        val hasRealCategories = categories.size > 2
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setAudioSearchQuery(it) },
                             placeholder = {
                                 Text(
                                     text = "ابحث في المقاطع الصوتية...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             leadingIcon = {
@@ -525,10 +545,18 @@ fun MusicScreen(
                             ),
                             shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .testTag("search_audio_input")
                         )
+                        if (!hasRealCategories) {
+                            LibrarySortMenu(
+                                currentSort = audioSort,
+                                onSortSelected = { viewModel.setAudioSort(it) }
+                            )
+                        }
+                        }
 
+                        if (hasRealCategories) {
                         // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -552,6 +580,7 @@ fun MusicScreen(
                                 onCategorySelected = { viewModel.setAudioCategory(it) },
                                 modifier = Modifier.weight(1f)
                             )
+                        }
                         }
 
                         if (recentAudios.isNotEmpty()) {
@@ -739,6 +768,7 @@ fun MusicScreen(
 
         if (musicView != MusicLibraryView.PLAYLISTS) {
         ExtendedFloatingActionButton(
+            expanded = fabExpanded,
             onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,

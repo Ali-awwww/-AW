@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -107,6 +108,7 @@ import com.example.media.PlaybackManager
 import com.example.media.Playlist
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaArtworkThumb
+import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.theme.MonoTextStyle
 
@@ -124,6 +126,9 @@ fun PlaylistsScreen(
     val allVideos by viewModel.allVideos.collectAsState()
     val allAudios by viewModel.allAudios.collectAsState()
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    // الجولة 3: زر «قائمة جديدة» ينكمش عند التمرير للأسفل.
+    val listState = rememberLazyListState()
+    val fabExpanded = rememberFabExpanded(listState)
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     // v1.0.14 (212): قائمة بانتظار تأكيد الحذف — حذف قائمة
@@ -254,6 +259,7 @@ fun PlaylistsScreen(
                 headerNotice?.invoke()
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp),
@@ -310,6 +316,7 @@ fun PlaylistsScreen(
             }
 
             ExtendedFloatingActionButton(
+                expanded = fabExpanded,
                 onClick = { showCreateDialog = true },
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,

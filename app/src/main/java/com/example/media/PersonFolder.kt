@@ -260,6 +260,14 @@ fun groupPersonFolders(
         if (!isGenericCoverHash(hash)) cluster.coverHashes.add(hash)
     }
 
+    // الجولة 3 — عضوية حية O(1): فحوص `x in clusters`
+    // داخل حلقات تربيعية كانت تجعل التجميع تكعيبياً
+    // (1800 مقطع = 2.6 ث على VM سريعة؛ قياس
+    // ContinuousRound3Test). FolderCluster صنف عادي
+    // فالمساواة هوية، والمجموعة مرآة للقائمة تماماً:
+    // تُبنى بعد البذر ويحذف منها mergeClusters وحده.
+    val alive: MutableSet<FolderCluster> = clusters.toMutableSet()
+
     // غلاف منتشر عند أربعة أشخاص مسمّين فأكثر غلاف عام
     // (شعار منصة/صورة افتراضية) — تُسقَط إشارته كلها.
     val namedKeysByHash = mutableMapOf<Long, MutableSet<String>>()
@@ -282,6 +290,7 @@ fun groupPersonFolders(
         if (into === from) return
         into.absorb(from)
         clusters.remove(from)
+        alive.remove(from)
     }
 
     val manualKeys = (overrides.merges.values + overrides.trackAssignments.values)
@@ -294,10 +303,14 @@ fun groupPersonFolders(
                 it.nameKey !in manualKeys
         }
         val candidates = mutableMapOf<FolderCluster, MutableSet<FolderCluster>>()
+        val tokensByCluster = named.associateWith { normalizedTokens(it.nameKey) }
         for (i in named.indices) {
             for (j in i + 1 until named.size) {
                 val (a, b) = named[i] to named[j]
-                if (isFuzzyPersonNameMatch(a.nameKey, b.nameKey)) {
+                if (isFuzzyPersonNameMatchTokens(
+                        tokensByCluster.getValue(a), tokensByCluster.getValue(b)
+                    )
+                ) {
                     candidates.getOrPut(a) { mutableSetOf() }.add(b)
                     candidates.getOrPut(b) { mutableSetOf() }.add(a)
                 }
@@ -306,7 +319,7 @@ fun groupPersonFolders(
         for ((a, partners) in candidates) {
             val b = partners.singleOrNull() ?: continue
             if (candidates[b]?.singleOrNull() != a) continue
-            if (a in clusters && b in clusters) mergeClusters(a, b)
+            if (a in alive && b in alive) mergeClusters(a, b)
         }
     }
 
@@ -314,18 +327,53 @@ fun groupPersonFolders(
     // أو اسم قناته يطابق اسم شخص/يحتويه. مرشح وحيد فقط.
     run {
         val named = clusters.filter { it.nameKey.isNotBlank() }
+        // الجولة 3: كلمات كل اسم مرة واحدة — توحيدها داخل
+        // حلقة (مجهول × مسمّى) كان النمط نفسه الذي جمّد
+        // هاتف علي في حلقة الاقتراحات (أُصلح هناك وبقي هنا).
+        val nameTokensByCluster = named.associateWith {
+            normalizedTokens(it.nameKey)
+        }
+        // الجولة 3 — فهرس كلمات: مرشح المطابقة لا بد أن
+        // يشارك العنوان/القناة كلمة أولى من اسمه، أو يحوي
+        // اسمه أول كلمة قناة، أو يطابق مفتاح القناة تماماً.
+        // الفهرس مجموعة شاملة للمرشحين والمسند الأصلي
+        // يحكم وحده — بلا تغيير دلالة، وبلا مسح كل
+        // المسمّين لكل مجهول (450 ألف زوج في القياس).
+        val byFirstToken = mutableMapOf<String, MutableList<FolderCluster>>()
+        val byAnyToken = mutableMapOf<String, MutableList<FolderCluster>>()
+        val byNameKey = mutableMapOf<String, MutableList<FolderCluster>>()
+        for (person in named) {
+            val tokens = nameTokensByCluster.getValue(person)
+            tokens.firstOrNull()?.let {
+                byFirstToken.getOrPut(it) { mutableListOf() }.add(person)
+            }
+            for (token in tokens.toSet()) {
+                byAnyToken.getOrPut(token) { mutableListOf() }.add(person)
+            }
+            byNameKey.getOrPut(person.nameKey) { mutableListOf() }.add(person)
+        }
         val unnamed = clusters.filter {
             it.nameKey.isBlank() && it.manualDisplay == null
         }
         for (cluster in unnamed.toList()) {
-            if (cluster !in clusters) continue
+            if (cluster !in alive) continue
             val titleTokens = cluster.tracks.flatMap {
                 normalizedTokens(stripMediaExtension(it.title))
             }
             val channelTokens = normalizedTokens(cluster.channelKey)
-            val matches = named.filter { person ->
-                if (person !in clusters) return@filter false
-                val nameTokens = normalizedTokens(person.nameKey)
+            val candidates = LinkedHashSet<FolderCluster>()
+            for (token in (titleTokens + channelTokens).toSet()) {
+                byFirstToken[token]?.let { candidates.addAll(it) }
+            }
+            channelTokens.firstOrNull()?.let { token ->
+                byAnyToken[token]?.let { candidates.addAll(it) }
+            }
+            if (cluster.channelKey.isNotBlank()) {
+                byNameKey[cluster.channelKey]?.let { candidates.addAll(it) }
+            }
+            val matches = candidates.filter { person ->
+                if (person !in alive) return@filter false
+                val nameTokens = nameTokensByCluster.getValue(person)
                 val inTitle = nameTokens.size >= 2 &&
                     containsTokenSequence(titleTokens, nameTokens)
                 val channelMatch = cluster.channelKey.isNotBlank() &&
@@ -361,7 +409,7 @@ fun groupPersonFolders(
                 val target = group.firstOrNull { it.nameKey.isNotBlank() }
                     ?: group.first()
                 for (other in group) {
-                    if (other !== target && other in clusters) {
+                    if (other !== target && other in alive) {
                         target.signals.add(PersonSignal.CHANNEL)
                         mergeClusters(target, other)
                     }
@@ -384,10 +432,13 @@ fun groupPersonFolders(
         var mergedAny = true
         while (mergedAny) {
             mergedAny = false
-            outer@ for (i in clusters.indices) {
-                for (j in i + 1 until clusters.size) {
-                    val (a, b) = clusters[i] to clusters[j]
-                    if (a.coverHashes.isEmpty() || b.coverHashes.isEmpty()) continue
+            // الجولة 3: أزواج حاملي البصمات فقط — مكتبة
+            // آلاف بلا أغلفة كانت تمسح كل الأزواج عبثاً.
+            val hashed = clusters.filter { it.coverHashes.isNotEmpty() }
+            outer@ for (i in hashed.indices) {
+                for (j in i + 1 until hashed.size) {
+                    val (a, b) = hashed[i] to hashed[j]
+                    if (a !in alive || b !in alive) continue
                     val near = a.coverHashes.any { ha ->
                         b.coverHashes.any { hb ->
                             coverHashDistance(ha, hb) <= COVER_HASH_MAX_DISTANCE
@@ -507,7 +558,7 @@ fun groupPersonFolders(
         into: FolderCluster,
         reason: String
     ) {
-        if (from === into || from !in clusters || into !in clusters) return
+        if (from === into || from !in alive || into !in alive) return
         val intoName = displayNameOf(into)
         if (intoName.isBlank()) return
         val fromName = displayNameOf(from)
@@ -545,9 +596,18 @@ fun groupPersonFolders(
         // التربيعية كان قلب تجميد ANR على هاتف علي
         // (bugreport 2026-12-12: main في normalizePersonName).
         val tokensByCluster = named.associateWith { normalizedTokens(it.nameKey) }
+        // الجولة 3: حاوٍ محتمل لا بد أن يحوي أول كلمة من
+        // الاسم الجزئي — فهرس كلمات بدل مسح الكل لكل اسم.
+        val byAnyToken = mutableMapOf<String, MutableList<FolderCluster>>()
+        for (person in named) {
+            for (token in tokensByCluster.getValue(person).toSet()) {
+                byAnyToken.getOrPut(token) { mutableListOf() }.add(person)
+            }
+        }
         for (small in named) {
             val smallTokens = tokensByCluster.getValue(small)
-            val containers = named.filter { big ->
+            val containers = (smallTokens.firstOrNull()
+                ?.let { byAnyToken[it] } ?: emptyList()).filter { big ->
                 big !== small &&
                     tokensByCluster.getValue(big).size > smallTokens.size &&
                     containsTokenSequence(tokensByCluster.getValue(big), smallTokens)
@@ -562,7 +622,10 @@ fun groupPersonFolders(
         for (cluster in named) {
             val fuzzy = named.filter {
                 it !== cluster &&
-                    isFuzzyPersonNameMatch(cluster.nameKey, it.nameKey)
+                    isFuzzyPersonNameMatchTokens(
+                        tokensByCluster.getValue(cluster),
+                        tokensByCluster.getValue(it)
+                    )
             }
             if (fuzzy.size >= 2) {
                 val biggest = fuzzy.maxByOrNull { it.tracks.size } ?: continue
