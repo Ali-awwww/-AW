@@ -15,7 +15,7 @@ class ContinuousRound10Test {
 
     @Test
     fun `registry has 22 platforms`() {
-        assertEquals(23, registeredExtractorSites().size)
+        assertEquals(23, ExtractorSite.values().size)
         assertEquals(
             ExtractorSite.GOOGLE_DRIVE,
             extractorSiteForPlatform("Google Drive")

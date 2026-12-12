@@ -203,27 +203,72 @@ data class SoundCloudTrackInfo(
     val failure: PlatformFailureKind?
 )
 
-fun parseSoundCloudHydration(html: String): SoundCloudTrackInfo {
+fun parseSoundCloudHydration(
+    html: String,
+    expectedSlug: String? = null
+): SoundCloudTrackInfo {
     val clientId = Regex(""""apiClient"\s*:\s*\{\s*"id"\s*:\s*"([A-Za-z0-9]+)"""")
         .find(html)?.groupValues?.getOrNull(1)
         ?: Regex(""""client_id"\s*:\s*"([A-Za-z0-9]+)"""")
             .find(html)?.groupValues?.getOrNull(1)
+    // الجولة 14 (تدقيق P2): أول title/username/policy في
+    // الصفحة قد يكون لكائن المستخدم أو مقطع مقترح لا
+    // للمقطع المطلوب. التثبيت على كائن
+    // `"hydratable":"sound"` وحده: حقوله من بعده حتى
+    // كائن hydratable التالي. بلا كائن صوت (صفحة مجموعة
+    // مثلاً) لا يُستخرَج أول مقطع صامتاً — فشل صادق.
+    val soundAnchor = Regex(""""hydratable"\s*:\s*"sound"""")
+        .find(html)
+    val region: String = if (soundAnchor != null) {
+        val start = soundAnchor.range.last + 1
+        val next = Regex(""""hydratable"\s*:""")
+            .find(html, start)?.range?.first ?: html.length
+        html.substring(start, next)
+    } else if (html.contains("\"hydratable\"")) {
+        // صفحة hydration بلا مقطع (مجموعة/قناة): لا تخمين.
+        return SoundCloudTrackInfo(
+            clientId, null, null, null, null,
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
+    } else {
+        // شكل قديم/مختصر بلا hydration أصلاً — الصفحة كلها.
+        html
+    }
+    // تحقق هوية: permalink المقطع يجب أن ينتهي بمعرّف
+    // الرابط المطلوب إن عُرفا معاً؛ اختلافهما يعني أن
+    // كائن الصوت لغير المطلوب فلا يُنزَّل.
+    if (expectedSlug != null) {
+        val permalink = Regex(""""permalink_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+            .find(region)?.groupValues?.getOrNull(1)
+            ?.let { unescapeFacebookJsonString(it) }
+        val permalinkSlug = permalink
+            ?.substringBefore('?')?.trimEnd('/')
+            ?.substringAfterLast('/')
+        if (permalinkSlug != null && permalinkSlug.isNotBlank() &&
+            permalinkSlug != expectedSlug
+        ) {
+            return SoundCloudTrackInfo(
+                clientId, null, null, null, null,
+                PlatformFailureKind.NO_VIDEO_FOUND
+            )
+        }
+    }
     val title = Regex(""""title"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        .find(html)?.groupValues?.getOrNull(1)
+        .find(region)?.groupValues?.getOrNull(1)
         ?.let { unescapeFacebookJsonString(it) }?.takeIf { it.isNotBlank() }
     val author = Regex(""""username"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        .find(html)?.groupValues?.getOrNull(1)
+        .find(region)?.groupValues?.getOrNull(1)
         ?.let { unescapeFacebookJsonString(it) }?.takeIf { it.isNotBlank() }
     val artwork = Regex(""""artwork_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        .find(html)?.groupValues?.getOrNull(1)
+        .find(region)?.groupValues?.getOrNull(1)
         ?.let { unescapeFacebookJsonString(it) }?.takeIf { it.isNotBlank() }
     val policy = Regex(""""policy"\s*:\s*"([A-Z_]+)"""")
-        .find(html)?.groupValues?.getOrNull(1)
+        .find(region)?.groupValues?.getOrNull(1)
     val transcodingPattern = Regex(
         """"url"\s*:\s*"(https://api-v2\.soundcloud\.com/media/[^"]+)"\s*,\s*"preset"\s*:\s*"([^"]+)"\s*,\s*"duration"\s*:\s*\d+\s*,\s*"snipped"\s*:\s*(true|false)\s*,\s*"format"\s*:\s*\{\s*"protocol"\s*:\s*"([^"]+)""""
     )
     var transcodingUrl: String? = null
-    for (match in transcodingPattern.findAll(html)) {
+    for (match in transcodingPattern.findAll(region)) {
         val preset = match.groupValues[2]
         val snipped = match.groupValues[3] == "true"
         val protocol = match.groupValues[4]
@@ -242,6 +287,16 @@ fun parseSoundCloudHydration(html: String): SoundCloudTrackInfo {
 }
 
 fun extractSoundCloudAudio(url: String): PlatformMediaOutcome {
+    // رابط مجموعة (/sets/) ليس مقطعاً واحداً — كان يستخرج
+    // أول مقطع فيها صامتاً (تدقيق P2).
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if ("sets" in segments) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
+    }
+    val expectedSlug = segments.lastOrNull()
+        ?.takeIf { segments.size >= 2 }
     val page = fetchPlatformPage(url)
     val html = when (page) {
         is PlatformFetch.NetworkError ->
@@ -253,7 +308,7 @@ fun extractSoundCloudAudio(url: String): PlatformMediaOutcome {
             page.text
         }
     }
-    val info = parseSoundCloudHydration(html)
+    val info = parseSoundCloudHydration(html, expectedSlug)
     if (info.failure != null || info.transcodingUrl == null || info.clientId == null) {
         return PlatformMediaOutcome.Failed(
             info.failure ?: PlatformFailureKind.PAGE_STRUCTURE_CHANGED

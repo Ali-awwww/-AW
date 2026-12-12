@@ -152,14 +152,16 @@ fun parseBandcampPage(html: String): PlatformMediaOutcome {
         ?: return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NO_VIDEO_FOUND
         )
-    val duration = track.optDouble("duration", 0.0)
-    val size = if (duration > 0) (duration * 128_000 / 8).toLong() else -1L
+    // الجولة 14 (تدقيق P2): الحجم كان تقديرياً من المدة
+    // (128kbps × المدة) ويُعرض كحجم فعلي ويُحفظ totalBytes
+    // فيكسر مطابقة استئناف الحجم. الآن مجهول هنا (-1)
+    // ويُملأ بالفحص الفعلي في extractBandcampAudio.
     return PlatformMediaOutcome.Resolved(
         options = listOf(
             ResolvedMediaOption(
                 quality = FacebookVideoQuality.AUDIO_ONLY,
                 url = mp3,
-                sizeBytes = size
+                sizeBytes = -1L
             )
         ),
         title = track.optString("title").takeIf { it.isNotBlank() }
@@ -192,7 +194,20 @@ fun extractBandcampAudio(url: String): PlatformMediaOutcome {
             fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
                 PlatformFailureKind.PLATFORM_BLOCKED
             )
-            else -> parseBandcampPage(fetch.text)
+            else -> when (val outcome = parseBandcampPage(fetch.text)) {
+                is PlatformMediaOutcome.Failed -> outcome
+                is PlatformMediaOutcome.Resolved -> {
+                    // حجم فعلي بفحص Range (206 مثبت حياً
+                    // جولة 9)؛ فشل الفحص يبقيه مجهولاً.
+                    val sized = outcome.options.map { option ->
+                        if (option.sizeBytes > 0) option
+                        else option.copy(
+                            sizeBytes = probeRemoteFileSize(option.url)
+                        )
+                    }
+                    outcome.copy(options = sized)
+                }
+            }
         }
     }
 }

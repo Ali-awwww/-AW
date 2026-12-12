@@ -2,17 +2,18 @@ package com.example.media
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
  * v1.0.24 — مستخرج إنستغرام (خطة SnapTube §8 خطوة 4).
  *
  * نظيف الغرفة من السلوك الموثَّق في تحليل SnapTube
- * (ANALYSIS.md §2.2ج): إنستغرام GraphQL أولاً ثم نقاط
- * `api/v1/...`، مع فحص قواعد المحتوى (`content_ruling`)
- * قبل أي تنزيل، وتوحيد `/p/` إلى `/tv/` في الروابط، وروابط
- * `ig.me` القصيرة عبر حلّ إعادة التوجيه (خطوة 1).
+ * (ANALYSIS.md §2.2ج) مع فحص قواعد المحتوى
+ * (`content_ruling`) قبل أي تنزيل، وروابط `ig.me`
+ * القصيرة عبر حلّ إعادة التوجيه (خطوة 1). القناة
+ * الوحيدة HTML الصفحة العامة — قناة `api/v1` المعلنة
+ * سابقاً لم تكن موصولة أصلاً فحُذفت (الجولة 14،
+ * تدقيق P3) بدل ادعاء دعم غير موجود.
  *
  * بلا تسجيل دخول ولا كوكيز ولا رموز: روابط عامة فقط.
  * رابط خاص/مقفل يرجع `InstagramFailureKind.LOGIN_WALL_OR_PRIVATE`
@@ -65,17 +66,12 @@ sealed class InstagramPageOutcome {
 private const val INSTAGRAM_FETCH_TIMEOUT_MS: Long = 10_000
 private const val INSTAGRAM_BODY_CAP_BYTES: Int = 2 * 1024 * 1024
 
-private val INSTAGRAM_SHORTCODE_REGEX =
-    Regex("""https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)/?""")
 private val INSTAGRAM_VIDEO_URL_REGEX =
     Regex(""""video_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 private val INSTAGRAM_DISPLAY_URL_REGEX =
     Regex(""""display_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 private val INSTAGRAM_CONTENT_RULING_REGEX =
     Regex(""""content_ruling"\s*:\s*\{\s*"is_allowed_for_public"\s*:\s*(true|false)""")
-
-/** معرّف إنستغرام الرقمي من رابط منشور؛ null لغير روابط المنشورات. */
-fun instagramPostMediaId(url: String): Long? = instagramMediaIdFromUrl(url)
 
 /**
  * جلب صفحة منشور إنستغرام بطلب متصفح كامل (نفس ترويسات
@@ -177,9 +173,9 @@ fun instagramPageOutcome(html: String): InstagramPageOutcome {
 
 /**
  * الاستخراج الكامل لرابط منشور إنستغرام: جلب HTML ثم
- * تصنيف. بلا إعادة محاولة بصيغة بديلة — إنستغرام لا
- * صيغ بديلة له هنا (خطوة 4: GraphQL/`api/v1` تتطلب
- * رموزاً لا نملكها؛ HTML العامة هي القناة المتاحة).
+ * تصنيف. بلا إعادة محاولة بصيغة بديلة — GraphQL
+ * و`api/v1` تتطلب رموزاً لا نملكها؛ HTML العامة هي
+ * القناة المتاحة الوحيدة.
  */
 fun extractInstagramMedia(url: String): InstagramPageOutcome {
     val normalized = url.trim()
@@ -189,38 +185,5 @@ fun extractInstagramMedia(url: String): InstagramPageOutcome {
         is InstagramFetch.Blocked ->
             InstagramPageOutcome.Failed(InstagramFailureKind.INSTAGRAM_BLOCKED)
         is InstagramFetch.Html -> instagramPageOutcome(fetch.html)
-    }
-}
-
-/**
- * `__a=1` نقطة `api/v1/media/{id}/info/` — بلا رموز
- * ولا كوكيز؛ تُستخدم عند توفر معرّف رقمي للمنشور.
- * (قناة SnapTube الثانية `api/v1/...` — نفس الاستخدام
- * العام بلا مصادقة؛ تُرجَع `null` عند أي فشل، فيسقط
- * المتصل إلى HTML الصفحة.)
- */
-fun fetchInstagramMediaInfoJson(mediaId: Long): JSONObject? {
-    return try {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(INSTAGRAM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(INSTAGRAM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(INSTAGRAM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .build()
-        val requestBuilder = Request.Builder()
-            .url("https://www.instagram.com/api/v1/media/$mediaId/info/")
-        for ((name, value) in browserRequestHeaders()) {
-            requestBuilder.header(name, value)
-        }
-        val response = client.newCall(requestBuilder.get().build()).execute()
-        try {
-            if (!response.isSuccessful) return null
-            val body = response.body?.string() ?: return null
-            JSONObject(body)
-        } finally {
-            response.close()
-        }
-    } catch (_: Exception) {
-        null
     }
 }

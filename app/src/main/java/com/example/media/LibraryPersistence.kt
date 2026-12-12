@@ -250,7 +250,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
     }
 
     companion object {
@@ -787,7 +787,8 @@ internal fun DownloadItem.toEntity() = DownloadTaskEntity(
     originUrl = originUrl,
     audioUrl = audioUrl,
     expiresAtMs = expiresAtMs,
-    sourceChannel = sourceChannel
+    sourceChannel = sourceChannel,
+    thumbnailUrl = thumbnailUrl
 )
 
 /** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). v1.0.24 — يحمل أيضاً `audioUrl` و`expiresAtMs`. */
@@ -815,6 +816,7 @@ internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
         audioUrl = audioUrl,
         expiresAtMs = expiresAtMs,
         sourceChannel = sourceChannel,
+        thumbnailUrl = thumbnailUrl,
         timestamp = timestamp
     )
 }

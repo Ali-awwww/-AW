@@ -265,15 +265,6 @@ class DownloadUpgrade1024Test {
     }
 
     @Test
-    fun `instagramShortcodeToId decodes base64 shortcode`() {
-        // "B" وحده = 1؛ "BA" = 64.
-        assertEquals(1L, instagramShortcodeToId("B"))
-        assertEquals(64L, instagramShortcodeToId("BA"))
-        assertNull(instagramShortcodeToId("not valid!"))
-        assertNull(instagramShortcodeToId(""))
-    }
-
-    @Test
     fun `extractInstagramMediaOptions prefers video_url over display_url`() {
         val html = "<html><body>" +
             "\"video_url\":\"https://scontent.cdninstagram.com/v/123.mp4\"," +

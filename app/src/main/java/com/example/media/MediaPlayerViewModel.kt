@@ -5299,6 +5299,35 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             if (it.id == id) it.copy(status = DownloadStatus.QUEUED, errorMessage = null) else it
         }
         persistDownloads()
+        // الجولة 14 (تدقيق P3): `expiresAtMs` يُقارَن فعلاً
+        // — رابط موقَّع لم ينتهِ بعد (بهامش أمان) يُستأنَف
+        // مباشرة بلا إعادة استخراج: أسرع، وفشل استخراج
+        // عابر لا يقتل تنزيلاً رابطه سليم. الدمج/الفصل
+        // يُعاد تسجيلهما من العنصر المخزَّن (موت العملية
+        // يمسح الذاكرة والتفضيلات تحفظهما أصلاً).
+        if (item.originUrl.isNotBlank() &&
+            signedUrlStillValid(
+                item.expiresAtMs, System.currentTimeMillis()
+            )
+        ) {
+            if (item.mediaType == MediaType.VIDEO &&
+                item.audioUrl.isNotBlank()
+            ) {
+                registerFacebookAudioMux(item.id, item.audioUrl)
+            }
+            registerFacebookAudioSplitIfNeeded(item, item.url)
+            if (item.mediaType == MediaType.AUDIO &&
+                isAudioSplitSourceUrl(item.url)
+            ) {
+                registerFacebookAudioSplit(
+                    item.id, audioSplitTargetName(item.fileName)
+                )
+            }
+            enqueueDownloadWorker(
+                item.id, item.url, item.fileName, item.mediaType
+            )
+            return
+        }
         // v1.0.23 (580): بلا أصل مخزَّن، أو رابط غير محلول
         // (رابط مباشر) — المسار نفسه كما في v1.0.22: يُعاد
         // إدراج الرابط المخزَّن كما هو.

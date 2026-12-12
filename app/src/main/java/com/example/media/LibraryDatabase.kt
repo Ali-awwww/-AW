@@ -147,7 +147,12 @@ data class DownloadTaskEntity(
     val expiresAtMs: Long,
     // مجلد الشخص — عمود أخير (الترتيب نفسه): اسم قناة
     // المصدر عند التنزيل؛ "" إن لم يُعرَف.
-    val sourceChannel: String
+    val sourceChannel: String,
+    // الجولة 14 (تدقيق P3) — عمود أخير: رابط غلاف
+    // المنصة؛ كان يضيع عند موت العملية إلا عبر تفضيل
+    // جانبي. "" إن لم يُعرَف.
+    @ColumnInfo(defaultValue = "''")
+    val thumbnailUrl: String = ""
 )
 
 /**
@@ -478,9 +483,21 @@ val MIGRATION_7_8: Migration = object : Migration(7, 8) {
     }
 }
 
+/**
+ * الجولة 14 (حزمة C) — ترحيل v8→v9: عمود `thumbnailUrl`
+ * في `download_tasks` فقط (رابط غلاف المنصة ينجو من موت
+ * العملية)؛ بقية الجداول بلا مساس. لا
+ * `fallbackToDestructiveMigration` أبداً.
+ */
+val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN thumbnailUrl TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

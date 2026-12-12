@@ -577,11 +577,27 @@ fun groupPersonFolders(
 
     val groups = clusters.map { cluster ->
         val name = displayNameOf(cluster)
+        // الجولة 14 (تدقيق): مقطع واحد باسمه وقناة مختلفة
+        // تماماً عنه كان يأخذ ثقة عالية كأن القناة أكدت
+        // الاسم. القناة تؤكد فقط إن حملت الاسم (أو حمله
+        // اسمها) أو تكرر الاسم+القناة في مقطعين فأكثر.
+        val channelCorroborates =
+            PersonSignal.CHANNEL in cluster.signals &&
+                cluster.channelKey.isNotBlank() &&
+                (cluster.tracks.size >= 2 ||
+                    containsTokenSequence(
+                        normalizedTokens(cluster.channelKey),
+                        normalizedTokens(cluster.nameKey)
+                    ) ||
+                    containsTokenSequence(
+                        normalizedTokens(cluster.nameKey),
+                        normalizedTokens(cluster.channelKey)
+                    ))
         val confidence = when {
             PersonSignal.MANUAL in cluster.signals ->
                 PersonFolderConfidence.HIGH
             cluster.nameKey.isNotBlank() &&
-                (PersonSignal.CHANNEL in cluster.signals ||
+                (channelCorroborates ||
                     PersonSignal.COVER in cluster.signals ||
                     cluster.nameSource == ArtistNameSource.METADATA) ->
                 PersonFolderConfidence.HIGH

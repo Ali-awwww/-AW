@@ -43,7 +43,8 @@ fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
         """tgme_widget_message_video_thumb[^>]*background-image:url\('([^']+)'\)"""
     ).find(html)?.groupValues?.getOrNull(1)
     return PlatformMediaOutcome.Resolved(
-        options = listOf(ResolvedMediaOption(FacebookVideoQuality.HD, videoUrl)),
+        // الجولة 14: أبعاد ملف embed غير معروفة — لا HD مدّعاة.
+        options = listOf(ResolvedMediaOption(FacebookVideoQuality.UNKNOWN, videoUrl)),
         title = title,
         author = author,
         thumbnailUrl = thumbnail
@@ -253,7 +254,8 @@ fun pinterestPageOutcome(html: String): PlatformMediaOutcome {
             heightOf(videoUrl) >= 700 -> FacebookVideoQuality.P720
             heightOf(videoUrl) >= 460 -> FacebookVideoQuality.P480
             heightOf(videoUrl) >= 340 -> FacebookVideoQuality.P360
-            else -> FacebookVideoQuality.HD
+            // ارتفاع مجهول/منخفض لا يُسمّى HD (الجولة 14).
+            else -> FacebookVideoQuality.UNKNOWN
         }
         if (quality !in byQuality) {
             byQuality[quality] = ResolvedMediaOption(quality, videoUrl)
@@ -262,7 +264,7 @@ fun pinterestPageOutcome(html: String): PlatformMediaOutcome {
     val order = listOf(
         FacebookVideoQuality.SD, FacebookVideoQuality.P360,
         FacebookVideoQuality.P480, FacebookVideoQuality.P720,
-        FacebookVideoQuality.P1080, FacebookVideoQuality.HD
+        FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
     )
     val title = extractOgMeta(html, "title")
     val author = Regex(""""full_name"\s*:\s*"((?:[^"\\]|\\.)*)"""")
