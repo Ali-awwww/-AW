@@ -15,7 +15,9 @@ import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Rational
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -90,7 +92,9 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
+import com.example.media.shouldCloseVideoScreen
 import com.example.media.shouldRequestNotificationPermission
+import com.example.media.videoScreenItem
 import com.example.ui.components.BackgroundShieldDialog
 import com.example.ui.components.GeometricBackground
 import com.example.ui.components.RedownloadFormatHost
@@ -127,6 +131,35 @@ private fun currentNotificationPermission(context: Context): Boolean =
     } else {
         true
     }
+
+/** فعل زر «تفعيل الإشعارات» — درز نقي (تدقيق P1). */
+internal enum class NotificationEnableAction {
+    REQUEST_PERMISSION,
+    OPEN_APP_NOTIFICATION_SETTINGS,
+    NONE
+}
+
+/**
+ * زر التفعيل كان ميتاً عند الرفض النهائي («لا تسأل
+ * مجدداً» يعيد الرفض فوراً بلا حوار) وقبل Android 13
+ * (لا إذن يُطلب والإشعارات معطلة من الإعدادات). الآن:
+ * طلب إذن حين يمكن أن يظهر الحوار فعلاً، وإلا صفحة
+ * إعدادات إشعارات التطبيق حيث التفعيل ممكن دائماً.
+ */
+internal fun notificationEnableAction(
+    isTiramisuOrLater: Boolean,
+    hasPermission: Boolean,
+    notificationsEnabled: Boolean,
+    askedBefore: Boolean,
+    shouldShowRationale: Boolean
+): NotificationEnableAction = when {
+    notificationsEnabled && hasPermission ->
+        NotificationEnableAction.NONE
+    isTiramisuOrLater && !hasPermission &&
+        (!askedBefore || shouldShowRationale) ->
+        NotificationEnableAction.REQUEST_PERMISSION
+    else -> NotificationEnableAction.OPEN_APP_NOTIFICATION_SETTINGS
+}
 
 /**
  * v1.0.11 (N5/N7) — درز نقي قابل للاختبار: فحص إغلاق لافتة مقابل
@@ -401,6 +434,22 @@ fun MainAppContent(
     val activeDownloads by viewModel.activeDownloads.collectAsState()
     val currentItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
+    // الجولة 13 (تدقيق P1): خطأ التشغيل كان يُكتب ولا
+    // يعرضه أحد — ملف محذوف/تالف صمت أو قفز بلا تفسير.
+    val playbackError by PlaybackManager.errorMessage.collectAsState()
+    LaunchedEffect(playbackError) {
+        playbackError?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            PlaybackManager.clearError()
+        }
+    }
+    // الطابور تقدّم لمقطع صوتي وشاشة الفيديو مفتوحة:
+    // تُغلَق ويبقى الصوت للمشغّل المصغّر (تدقيق P1).
+    LaunchedEffect(selectedVideo, currentItem) {
+        if (shouldCloseVideoScreen(selectedVideo, currentItem)) {
+            viewModel.moveVideoToBackgroundAudio()
+        }
+    }
 
     var showBackgroundShieldDialog by remember { mutableStateOf(false) }
     var isBatteryProtected by remember {
@@ -455,11 +504,6 @@ fun MainAppContent(
     fun dismissNotificationBanner() {
         notificationBannerDismissed = true
         bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, true).apply()
-    }
-
-    fun resetNotificationBanner() {
-        notificationBannerDismissed = false
-        bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_DISMISSED, false).apply()
     }
 
     // v1.0.11 (N5/N7): يعيد فحص اللافتتين مقابل آخر حالة مسجَّلة
@@ -531,20 +575,63 @@ fun MainAppContent(
         // هنا ثم سحب الإذن من الإعدادات لاحقاً يُعاد إظهار لافتته.
         notificationBannerLastGranted = granted
         bannerPrefs.edit().putBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, granted).apply()
-        if (!granted) {
-            resetNotificationBanner()
-        }
+        // الجولة 13 (تدقيق P1): الرفض لا يعيد إظهار اللافتة
+        // فوراً — إغلاق المستخدم يُحترَم، وإعادة الإظهار
+        // عند انتقال جيد→سيئ فقط (refreshBannerDismissal).
     }
 
-    val requestNotificationsIfNeeded = remember(hasNotificationPermission) {
+    val requestNotificationsIfNeeded = remember(
+        hasNotificationPermission,
+        notificationPermissionAsked
+    ) {
         {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
-                // طلب صريح من المستخدم (زر في حوار الحماية) —
-                // لا يمرّ ببوابة «مرة واحدة» التلقائية، لكنه
-                // يُسجَّل طلباً حتى لا يعود المسار التلقائي
-                // يطلبه لاحقاً.
-                markNotificationPermissionAsked()
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            // طلب صريح من المستخدم (زر اللافتة/حوار الحماية):
+            // حوار إذن حين يمكن ظهوره، وإلا إعدادات إشعارات
+            // التطبيق — لا زر ميت عند الرفض النهائي أو قبل
+            // Android 13 (تدقيق P1).
+            val notificationsEnabled =
+                BackgroundRestrictionManager
+                    .getProtectionState(context).isNotificationsEnabled
+            when (
+                notificationEnableAction(
+                    isTiramisuOrLater = Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.TIRAMISU,
+                    hasPermission = hasNotificationPermission,
+                    notificationsEnabled = notificationsEnabled,
+                    askedBefore = notificationPermissionAsked,
+                    shouldShowRationale = activity
+                        ?.shouldShowRequestPermissionRationale(
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == true
+                )
+            ) {
+                NotificationEnableAction.REQUEST_PERMISSION -> {
+                    markNotificationPermissionAsked()
+                    notificationPermissionLauncher.launch(
+                        Manifest.permission.POST_NOTIFICATIONS
+                    )
+                }
+                NotificationEnableAction
+                    .OPEN_APP_NOTIFICATION_SETTINGS -> {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings
+                                    .ACTION_APP_NOTIFICATION_SETTINGS
+                            ).putExtra(
+                                Settings.EXTRA_APP_PACKAGE,
+                                context.packageName
+                            )
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(
+                            context,
+                            "افتح إعدادات التطبيق وفعّل الإشعارات",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                NotificationEnableAction.NONE -> Unit
             }
         }
     }
@@ -576,6 +663,14 @@ fun MainAppContent(
     BackHandler(enabled = selectedVideo == null && !isAudioPlayerExpanded && hasActiveBackgroundWork) {
         activity?.moveTaskToBack(true)
     }
+    // الجولة 13 (تدقيق P1): رجوع النظام في الإعدادات يعود
+    // لآخر مهمة كزر الرجوع المرئي، لا يخرج من التطبيق.
+    BackHandler(
+        enabled = currentTab == AppTab.SETTINGS &&
+            selectedVideo == null && !isAudioPlayerExpanded
+    ) {
+        viewModel.setTab(lastTaskTab)
+    }
 
     if (showBackgroundShieldDialog) {
         BackgroundShieldDialog(
@@ -592,16 +687,23 @@ fun MainAppContent(
     }
 
     if (selectedVideo != null) {
+        // العنوان/الترجمة يتبعان الجاري فعلاً بعد تقدّم
+        // الطابور، لا أول مقطع فُتحت به الشاشة (تدقيق P1).
+        val effectiveVideo = videoScreenItem(selectedVideo, currentItem)
+            ?: selectedVideo!!
         VideoPlayerScreen(
-            video = selectedVideo!!,
+            video = effectiveVideo,
             onClose = { viewModel.closeVideoPlayer() },
             isInPipMode = isInPipMode,
             onEnterPip = onEnterPip,
             onPlayInBackgroundAudio = { viewModel.moveVideoToBackgroundAudio() },
             onUpdatePipParams = onUpdatePipParams,
             onAttachSubtitle = { uri, fileName ->
-                selectedVideo?.id?.let { videoId ->
-                    viewModel.updateVideoSubtitleUri(videoId, uri, fileName)
+                val videoId = PlaybackManager.currentMediaItem.value
+                    ?.takeIf { it.mediaType == MediaType.VIDEO }?.id
+                    ?: selectedVideo?.id
+                videoId?.let {
+                    viewModel.updateVideoSubtitleUri(it, uri, fileName)
                 }
             }
         )

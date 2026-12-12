@@ -115,6 +115,9 @@ class AudioEqualizerManager(private val context: Context) {
     }
 
     fun selectPreset(presetId: String) {
+        // «مخصص» وصف لضبط المستخدم لا نمط — اختياره كان
+        // يصفّر النطاقات ويمسح الضبط (تدقيق P1).
+        if (presetId == "custom") return
         val preset = DefaultEqualizerData.presets.find { it.id == presetId } ?: return
         val newBands = _equalizerState.value.bands.mapIndexed { index, band ->
             val level = preset.bandLevelsDb.getOrElse(index) { 0 }

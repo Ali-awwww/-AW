@@ -55,6 +55,36 @@ class InspectionCache(
             entries.remove(entries.keys.first())
         }
     }
+
+    /**
+     * الجولة 13 (تدقيق P1): النتيجة تُخزَّن بكل مفاتيحها —
+     * الملصوق والمحلول والأصل — فاللصق الثاني لأيٍّ منها
+     * يصيب الذاكرة (كان مفتاح الأصل وحده فلا يصيبها
+     * الملصوق أبداً).
+     */
+    @Synchronized
+    fun putAll(
+        urls: Collection<String>,
+        result: LinkInspectionResult,
+        nowMs: Long
+    ) {
+        for (url in urls) {
+            if (url.isNotBlank()) put(url, result, nowMs)
+        }
+    }
+
+    /**
+     * الجولة 13 (تدقيق P1): «إعادة فحص» تُخلي الذاكرة
+     * فعلاً — كانت تعيد اللصق نفسه فتصيب النتيجة القديمة
+     * بلا أي شبكة وتبدو ميتة.
+     */
+    @Synchronized
+    fun remove(urls: Collection<String>) {
+        for (url in urls) {
+            entries.remove(url)
+            entries.remove(url.trim())
+        }
+    }
 }
 
 /** قرار استئناف منصة عامة بعد إعادة الاستخراج. */

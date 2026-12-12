@@ -124,6 +124,11 @@ object PlaybackManager {
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
+    // الجولة 13 (تدقيق P1): حالة التخزين المؤقت لم تكن
+    // معروضة في أي مشغّل — بث بطيء يبدو زراً ميتاً.
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
+
     private val _currentPositionMs = MutableStateFlow(0L)
     val currentPositionMs: StateFlow<Long> = _currentPositionMs.asStateFlow()
 
@@ -280,6 +285,8 @@ object PlaybackManager {
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        _isBuffering.value =
+                            playbackState == Player.STATE_BUFFERING
                         when (playbackState) {
                             Player.STATE_READY -> {
                                 consecutivePlaybackErrors = 0
@@ -300,19 +307,27 @@ object PlaybackManager {
                         // بلا تفسير). تخطٍّ للتالي بحدّ محاولات
                         // متتالية حتى لا يدور على قائمة كلها تالفة.
                         consecutivePlaybackErrors++
+                        _isBuffering.value = false
                         val q = _queue.value
                         val idx = _queueIndex.value
+                        // الجولة 13 (تدقيق P1): مع تكرار الكل
+                        // يوجد تالٍ دائماً (يلتف الطابور) ولو
+                        // كان الجاري آخره — التخطي لا يتوقف.
+                        val hasNext = idx < q.size - 1 ||
+                            (_repeatMode.value == RepeatState.ALL &&
+                                q.size > 1)
                         if (consecutivePlaybackErrors <= MAX_ERROR_SKIPS &&
-                            idx < q.size - 1
+                            hasNext
                         ) {
                             _errorMessage.value =
-                                "تعذر تشغيل مقطع — تم تخطيه"
+                                playbackErrorMessage(skipped = true)
                             seekToNextMediaItem()
                             prepare()
                             play()
                         } else {
+                            // لا نص استثناء إنجليزي خام للمستخدم.
                             _errorMessage.value =
-                                error.localizedMessage ?: "تعذر تشغيل المقطع"
+                                playbackErrorMessage(skipped = false)
                             _isPlaying.value = false
                         }
                     }
@@ -493,29 +508,33 @@ object PlaybackManager {
     }
 
     // Dynamic Queue Operations (Musicolet / Poweramp style)
-    fun addToQueueNext(item: MediaItemData) {
+    /** يعيد true إن أُضيف للطابور، false إن شُغِّل فوراً لفراغه. */
+    fun addToQueueNext(item: MediaItemData): Boolean {
         val player = exoPlayer
         val currentQueue = _queue.value.toMutableList()
         if (currentQueue.isEmpty() || player == null) {
             play(item)
-            return
+            return false
         }
         val insertIdx = (_queueIndex.value + 1).coerceIn(0, currentQueue.size)
         currentQueue.add(insertIdx, item)
         _queue.value = currentQueue
         player.addMediaItem(insertIdx, toMedia3Item(item))
+        return true
     }
 
-    fun addToQueueEnd(item: MediaItemData) {
+    /** يعيد true إن أُضيف للطابور، false إن شُغِّل فوراً لفراغه. */
+    fun addToQueueEnd(item: MediaItemData): Boolean {
         val player = exoPlayer
         val currentQueue = _queue.value.toMutableList()
         if (currentQueue.isEmpty() || player == null) {
             play(item)
-            return
+            return false
         }
         currentQueue.add(item)
         _queue.value = currentQueue
         player.addMediaItem(toMedia3Item(item))
+        return true
     }
 
     fun playQueueItemAt(index: Int) {
@@ -566,28 +585,19 @@ object PlaybackManager {
         val q = _queue.value
         val curIdx = _queueIndex.value
         if (curIdx !in q.indices) return
-        val current = q[curIdx]
-        val player = exoPlayer
-        if (player != null && q.size > 1) {
-            // الجولة 5: حذف جماعي بنطاقين لا عنصراً عنصراً —
-            // آلاف عمليات إعادة بناء Timeline على الخيط
-            // الرئيسي كانت تجميداً واضحاً.
-            if (curIdx < q.lastIndex) {
-                player.removeMediaItems(curIdx + 1, q.size)
-            }
-            if (curIdx > 0) {
-                player.removeMediaItems(0, curIdx)
-            }
-        }
-        _queue.value = listOf(current)
-        _queueIndex.value = 0
-        // v1.0.14 (214): الترتيب الأصلي المحفوظ قبل الخلط
-        // يصير بالياً هنا — فالمقاطع التي يحفظها أُزيلت من
-        // الطابور؛ يُصفَّر مع المسح حتى لا تبقى حالة قديمة
-        // يستعيدها إيقاف الخلط لاحقاً. آمن اليوم (إيقاف
-        // الخلط يقارن مجموعات المعرّفات) لكن التصفير هو
-        // الصحيح، لا الاعتماد على المقارنة.
+        // الجولة 13 (تدقيق P1): الحوار يعد بمسح «القادم بعد
+        // الجاري» فقط — التنفيذ كان يمسح السابق أيضاً خلافاً
+        // للوعد وبلا تراجع. الآن يُمسح ما بعد الجاري حصراً،
+        // ويبقى السابق والجاري ومؤشره كما هي.
+        val remaining = queueAfterClearUpcoming(q, curIdx)
+        if (remaining.size == q.size) return
+        exoPlayer?.removeMediaItems(curIdx + 1, q.size)
+        _queue.value = remaining
+        // الترتيب الأصلي قبل الخلط صار بالياً (يحوي مقاطع
+        // مُزالة) وعلامة الخلط معه: الباقي بترتيبه الحالي
+        // هو الأساس، فلا «مخلوط» على طابور مقصوص.
         queueOriginalOrder = null
+        _isShuffle.value = false
     }
     // A-B Repeat Loop
     fun togglePointA() {
@@ -867,6 +877,24 @@ object PlaybackManager {
         _errorMessage.value = null
     }
 
+    /**
+     * الجولة 13 (تدقيق P1): قلب المفضلة كان عالقاً في
+     * المشغّل — نسخة العنصر الجاري ونسخ الطابور لا تُحدَّث
+     * عند التبديل من أي مكان. تُضبط هنا صراحة (لا قلباً
+     * أعمى) فتتفق كل النسخ على القيمة نفسها.
+     */
+    fun updateFavoriteState(itemId: String, isFavorite: Boolean) {
+        _currentMediaItem.value = _currentMediaItem.value?.let {
+            if (it.id == itemId) it.copy(isFavorite = isFavorite) else it
+        }
+        if (_queue.value.any { it.id == itemId }) {
+            _queue.value = _queue.value.map {
+                if (it.id == itemId) it.copy(isFavorite = isFavorite)
+                else it
+            }
+        }
+    }
+
     private fun handleTrackEnded() {
         if (onTrackEndedListener?.invoke() == true) {
             _isPlaying.value = false
@@ -944,4 +972,55 @@ fun upcomingQueueCount(queueSize: Int, currentIndex: Int): Int {
     if (queueSize <= 0) return 0
     if (currentIndex !in 0 until queueSize) return 0
     return queueSize - currentIndex - 1
+}
+
+/**
+ * الجولة 13 (تدقيق P1) — الطابور بعد «مسح القادم»: السابق
+ * والجاري يبقيان، وما بعد الجاري وحده يُمسح كما يعد
+ * الحوار. مؤشر خارج النطاق يعيد الطابور كما هو.
+ */
+fun <T> queueAfterClearUpcoming(queue: List<T>, currentIndex: Int): List<T> {
+    if (currentIndex !in queue.indices) return queue
+    return queue.take(currentIndex + 1)
+}
+
+/** رسالة خطأ تشغيل عربية واحدة — لا نص استثناء خام أبداً. */
+fun playbackErrorMessage(skipped: Boolean): String =
+    if (skipped) {
+        "تعذر تشغيل مقطع — تم تخطيه"
+    } else {
+        "تعذر تشغيل المقطع — قد يكون الملف محذوفاً أو تالفاً"
+    }
+
+/**
+ * الجولة 13 (تدقيق P1) — عنصر شاشة الفيديو الفعلي: الجاري
+ * إن كان فيديو (الطابور تقدّم لغير الأول)، وإلا المحدد
+ * الذي فُتحت به الشاشة. العنوان والترجمة يتبعان هذا.
+ */
+fun videoScreenItem(
+    selected: MediaItemData?,
+    current: MediaItemData?
+): MediaItemData? =
+    current?.takeIf { it.mediaType == MediaType.VIDEO } ?: selected
+
+/**
+ * هل تُغلَق شاشة الفيديو لأن الطابور تقدّم لمقطع صوتي؟
+ * بقاؤها شاشة سوداء تتحكم بصوت؛ الإغلاق يترك الصوت
+ * للمشغّل المصغّر. بلا محدد أو بلا جارٍ لا إغلاق.
+ */
+fun shouldCloseVideoScreen(
+    selected: MediaItemData?,
+    current: MediaItemData?
+): Boolean =
+    selected != null && current != null &&
+        current.mediaType == MediaType.AUDIO
+
+/**
+ * نص Toast إضافة الطابور بصدق: طابور فارغ يعني تشغيلاً
+ * فورياً لا «سيتم تشغيله تالياً» (تدقيق P1).
+ */
+fun queueAddToast(queued: Boolean, playNext: Boolean): String = when {
+    !queued -> "يُشغَّل الآن"
+    playNext -> "سيتم تشغيله تالياً"
+    else -> "تمت الإضافة للطابور"
 }

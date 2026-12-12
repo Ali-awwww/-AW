@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -98,6 +101,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.downloadItemToMediaItem
 import com.example.media.facebookQualityLabel
+import com.example.media.isHttpUrlText
 import com.example.media.isInventedFallbackName
 import com.example.media.mediaTypeArabicLabel
 import com.example.media.selectBrowserPackages
@@ -230,6 +234,17 @@ fun DownloaderScreen(
 
         headerNotice?.invoke()
 
+        // الجولة 13 (تدقيق P1): الشاشة لم تكن قابلة للتمرير
+        // فتخرج أزرار التحميل من الشاشة القصيرة/الأفقية.
+        // بطاقة الفحص الآن بسقف نسبي من الارتفاع المتاح
+        // وقابلة للتمرير داخلها، وقائمة التحميلات تأخذ
+        // الباقي دائماً.
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+        val inspectionCardMaxHeight = maxHeight * 0.55f
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -335,7 +350,12 @@ fun DownloaderScreen(
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = inspectionCardMaxHeight)
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp)
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = Icons.Default.Public,
@@ -434,7 +454,7 @@ fun DownloaderScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.setDownloadUrl(downloadUrl.ifBlank { info.url })
+                                        viewModel.recheckDownloadUrl()
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -454,7 +474,12 @@ fun DownloaderScreen(
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = inspectionCardMaxHeight)
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp)
+                        ) {
                             // الجولة 9: غلاف الفيديو بجانب
                             // العنوان — البطاقة كانت نصاً فقط.
                             if (info.thumbnailUrl.isNotBlank()) {
@@ -485,8 +510,14 @@ fun DownloaderScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val sizeStr = if (info.contentLengthBytes > 0) {
-                                formatSize(info.contentLengthBytes)
+                            // الحجم حجم الجودة المختارة فعلاً لا
+                            // الافتراضية بعد تغيير الاختيار.
+                            val displayedSizeBytes =
+                                selectedQualityOption?.sizeBytes
+                                    ?.takeIf { it > 0 }
+                                    ?: info.contentLengthBytes
+                            val sizeStr = if (displayedSizeBytes > 0) {
+                                formatSize(displayedSizeBytes)
                             } else {
                                 "حجم غير محدد"
                             }
@@ -495,9 +526,21 @@ fun DownloaderScreen(
                             // ثانوي بين قوسين فقط، لا الكلمة نفسها.
                             val typeLabel = mediaTypeArabicLabel(info.detectedMediaType)
                             val mimeDetail = info.mimeType?.let { " (${it})" } ?: ""
-                            val resumeLabel = if (info.supportsRange) "يدعم الاستئناف" else "تحميل متواصل"
+                            // لا ادعاء استئناف لخيارات محلولة لم
+                            // يُفحص Range لها (تدقيق P1).
+                            val resumeLabel = when {
+                                info.resolvedOptions.isNotEmpty() -> ""
+                                info.supportsRange -> " • يدعم الاستئناف"
+                                else -> " • تحميل متواصل"
+                            }
+                            val platformLabel =
+                                if (info.platformName != "رابط مباشر") {
+                                    "${info.platformName} • "
+                                } else {
+                                    ""
+                                }
                             Text(
-                                text = "$typeLabel$mimeDetail • $sizeStr • $resumeLabel",
+                                text = "$platformLabel$typeLabel$mimeDetail • $sizeStr$resumeLabel",
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelSmall
                             )
@@ -574,7 +617,7 @@ fun DownloaderScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.setDownloadUrl(downloadUrl.ifBlank { info.url })
+                                        viewModel.recheckDownloadUrl()
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -735,6 +778,7 @@ fun DownloaderScreen(
             if (linkInspection == null && !isInspecting && downloadUrl.isNotBlank()) {
                 // الجولة 12 (P0): رابط معروف النوع من امتداده
                 // لا يُصنَّف عكسه حتى قبل الفحص.
+                val isLinkText = isHttpUrlText(downloadUrl)
                 val fallbackKinds = uninspectedKindAvailability(downloadUrl)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
@@ -746,7 +790,7 @@ fun DownloaderScreen(
                             onRequestNotificationPermission()
                             viewModel.requestDownload(context, downloadUrl, MediaType.VIDEO)
                         },
-                        enabled = fallbackKinds.video,
+                        enabled = isLinkText && fallbackKinds.video,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -765,7 +809,7 @@ fun DownloaderScreen(
                                 needsAudioSplit = fallbackKinds.audioNeedsSplit
                             )
                         },
-                        enabled = fallbackKinds.audio,
+                        enabled = isLinkText && fallbackKinds.audio,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -778,7 +822,14 @@ fun DownloaderScreen(
                         Text("تحميل صوت", style = MaterialTheme.typography.labelLarge)
                     }
                 }
-                if (fallbackKinds.note != null) {
+                if (!isLinkText) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "هذا ليس رابطاً — الصق رابطاً يبدأ بـ https://",
+                        color = MaterialTheme.colorScheme.tertiary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (fallbackKinds.note != null) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = fallbackKinds.note,
@@ -937,6 +988,7 @@ fun DownloaderScreen(
                     }
                 }
             }
+        }
         }
 
         // البند 130: حوار تأكيد حذف التنزيل — للمكتمل يشرح أن الملف

@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -117,6 +118,7 @@ import com.example.media.LONG_PRESS_TEMP_SPEED
 import com.example.media.MediaItemData
 import com.example.media.PlaybackManager
 import com.example.media.restoreSpeedAfterLongPress
+import com.example.media.videoScreenItem
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.TrackAndSubtitleDialog
 import com.example.ui.theme.MonoTextStyle
@@ -153,6 +155,10 @@ fun VideoPlayerScreen(
     val durationMs by PlaybackManager.durationMs.collectAsState()
     val speed by PlaybackManager.playbackSpeed.collectAsState()
     val abLoop by PlaybackManager.abLoopState.collectAsState()
+    val isBuffering by PlaybackManager.isBuffering.collectAsState()
+    // العنوان يتبع الجاري بعد تقدّم الطابور (تدقيق P1).
+    val currentItem by PlaybackManager.currentMediaItem.collectAsState()
+    val displayedVideo = videoScreenItem(video, currentItem) ?: video
     val coroutineScope = rememberCoroutineScope()
 
     var showControls by remember { mutableStateOf(true) }
@@ -188,7 +194,7 @@ fun VideoPlayerScreen(
 
     if (showTracksDialog) {
         TrackAndSubtitleDialog(
-            videoId = video.id,
+            videoId = displayedVideo.id,
             onAttachSubtitle = onAttachSubtitle,
             onDismiss = { showTracksDialog = false }
         )
@@ -519,6 +525,17 @@ fun VideoPlayerScreen(
         }
 
         if (!isInPipMode) {
+            // مؤشر تخزين مؤقت — بث بطيء لا يبدو تجمّداً.
+            if (isBuffering && !isInPipMode) {
+                CircularProgressIndicator(
+                    color = primaryColor,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(48.dp)
+                        .testTag("video_buffering_indicator")
+                )
+            }
+
             doubleTapFeedback?.let { label ->
                 val align = if (label.startsWith("-")) Alignment.CenterStart else Alignment.CenterEnd
                 Surface(
@@ -606,14 +623,14 @@ fun VideoPlayerScreen(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = video.title,
+                            text = displayedVideo.title,
                             color = Color.White,
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = video.artistOrDesc,
+                            text = displayedVideo.artistOrDesc,
                             color = Color.White.copy(alpha = 0.72f),
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,

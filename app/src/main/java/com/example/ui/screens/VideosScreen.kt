@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -91,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.LibrarySort
+import com.example.media.queueAddToast
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
@@ -136,6 +138,11 @@ fun VideosScreen(
     val currentPlayingItem by PlaybackManager.currentMediaItem.collectAsState()
     val isPlaying by PlaybackManager.isPlaying.collectAsState()
     var showPersonFolder by remember { mutableStateOf(false) }
+    // رجوع النظام من مجلد الشخص يعود للفيديوهات لا يخرج
+    // من التطبيق (تدقيق P1).
+    BackHandler(enabled = showPersonFolder) {
+        showPersonFolder = false
+    }
 
     val recentVideos = remember(history) {
         history.filter { it.item.mediaType == MediaType.VIDEO }
@@ -193,11 +200,36 @@ fun VideosScreen(
             itemTitle = targetVideo.title,
             playlists = playlists,
             onSelectPlaylist = { pl ->
-                viewModel.addItemsToPlaylist(pl.id, listOf(targetVideo))
-                Toast.makeText(context, "تمت الإضافة إلى ${pl.name}", Toast.LENGTH_SHORT).show()
+                val added = viewModel.addItemsToPlaylist(
+                    pl.id, listOf(targetVideo)
+                )
+                Toast.makeText(
+                    context,
+                    if (added > 0) {
+                        "تمت الإضافة إلى ${pl.name}"
+                    } else {
+                        "المقطع موجود أصلاً في ${pl.name}"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
             },
             onCreatePlaylist = { newName ->
-                viewModel.createPlaylist(newName, "قائمة تشغيل مخصصة")
+                val created = viewModel.createPlaylist(
+                    newName, "قائمة تشغيل مخصصة"
+                )
+                if (created == null) {
+                    false
+                } else {
+                    viewModel.addItemsToPlaylist(
+                        created.id, listOf(targetVideo)
+                    )
+                    Toast.makeText(
+                        context,
+                        "أُنشئت ${created.name} وأُضيف المقطع إليها",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    true
+                }
             },
             onDismiss = { playlistTargetVideo = null }
         )
@@ -596,15 +628,20 @@ fun VideosScreen(
                     VideoCardItem(
                         video = video,
                         viewModel = viewModel,
-                        onClick = { viewModel.playVideo(video) },
+                        onClick = {
+                            viewModel.playVideoList(
+                                videos,
+                                videos.indexOfFirst {
+                                    it.id == video.id
+                                }.coerceAtLeast(0)
+                            )
+                        },
                         onToggleFavorite = { viewModel.toggleFavorite(video) },
                         onPlayNext = {
-                            PlaybackManager.addToQueueNext(video)
-                            Toast.makeText(context, "سيتم تشغيله تالياً", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(video), playNext = true), Toast.LENGTH_SHORT).show()
                         },
                         onAddToQueue = {
-                            PlaybackManager.addToQueueEnd(video)
-                            Toast.makeText(context, "تمت الإضافة للطابور", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(video), playNext = false), Toast.LENGTH_SHORT).show()
                         },
                         onAddToPlaylist = { playlistTargetVideo = video },
                         onShare = { shareMediaItem(context, video) },

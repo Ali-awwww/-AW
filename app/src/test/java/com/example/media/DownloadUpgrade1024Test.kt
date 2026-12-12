@@ -405,7 +405,13 @@ class DownloadUpgrade1024Test {
         assertTrue(isDownloadableVideoLink("https://www.instagram.com/p/AbCdEfG123/"))
         assertTrue(isDownloadableVideoLink("https://www.tiktok.com/@user/video/1234567890123456789"))
         assertFalse(isDownloadableVideoLink("https://www.facebook.com/somepage/"))
-        assertFalse(isDownloadableVideoLink("https://www.youtube.com/watch?v=123"))
+        // الجولة 13 (تدقيق P1): كل المنصات المسجّلة لا
+        // ثلاثاً فقط — يوتيوب القانوني قابل للتنزيل.
+        assertTrue(
+            isDownloadableVideoLink(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            )
+        )
         assertFalse(isDownloadableVideoLink("https://example.com/video.mp4"))
     }
 }

@@ -50,6 +50,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +72,8 @@ import androidx.compose.ui.unit.sp
 import com.example.media.DefaultEqualizerData
 import com.example.media.EqualizerBand
 import com.example.media.MediaPlayerViewModel
+import com.example.media.equalizerDragTargetDb
+import com.example.media.selectableEqualizerPresets
 import com.example.ui.theme.MonoTextStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -168,13 +174,23 @@ fun EqualizerDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelLarge
                     )
+                    // «مخصص» وصف ضبط المستخدم لا نمط يُنقر —
+                    // نقره كان يصفّر النطاقات (تدقيق P1).
+                    if (eqState.currentPresetId == "custom") {
+                        Text(
+                            text = "مخصص",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(DefaultEqualizerData.presets) { preset ->
+                    items(selectableEqualizerPresets()) { preset ->
                         val isSelected = eqState.currentPresetId == preset.id
                         FilterChip(
                             selected = isSelected,
@@ -465,19 +481,39 @@ fun VerticalEqualizerFader(
                     .background(Color.White.copy(alpha = 0.28f))
             )
 
+            // السحب يتراكم من قيمة بدئه — لا قيمة قديمة
+            // ملتقطة عند أول تركيب ولا ابتلاع للدلتا
+            // الصغيرة (تدقيق P1).
+            val currentLevel by rememberUpdatedState(band.levelDb)
+            var dragStartDb by remember(band.index) {
+                mutableFloatStateOf(band.levelDb.toFloat())
+            }
+            var totalDragPx by remember(band.index) {
+                mutableFloatStateOf(0f)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isEnabled) {
+                    .pointerInput(isEnabled, band.index) {
                         if (isEnabled) {
-                            detectVerticalDragGestures { change, dragAmount ->
-                                change.consume()
-                                val deltaDb = -(dragAmount / totalHeightPx) * 20f
-                                val targetDb = (band.levelDb + deltaDb).toInt().coerceIn(-10, 10)
-                                if (targetDb != band.levelDb) {
-                                    onLevelChange(targetDb)
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragStartDb = currentLevel.toFloat()
+                                    totalDragPx = 0f
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    totalDragPx += dragAmount
+                                    val targetDb = equalizerDragTargetDb(
+                                        dragStartDb,
+                                        totalDragPx,
+                                        totalHeightPx
+                                    )
+                                    if (targetDb != currentLevel) {
+                                        onLevelChange(targetDb)
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
             ) {

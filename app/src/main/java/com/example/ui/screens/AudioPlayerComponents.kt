@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -101,6 +102,7 @@ fun BottomMiniPlayer(
     val currentPosMs by PlaybackManager.currentPositionMs.collectAsState()
     val durationMs by PlaybackManager.durationMs.collectAsState()
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
+    val isBuffering by PlaybackManager.isBuffering.collectAsState()
     var showQueueDialog by remember { mutableStateOf(false) }
 
     if (currentItem == null) return
@@ -207,11 +209,20 @@ fun BottomMiniPlayer(
                         .size(40.dp)
                         .testTag("mini_player_play_pause")
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "تشغيل أو إيقاف مؤقت",
-                        modifier = Modifier.size(22.dp)
-                    )
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .testTag("mini_player_buffering"),
+                            strokeWidth = 2.5.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "تشغيل أو إيقاف مؤقت",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(4.dp))
@@ -272,6 +283,7 @@ fun FullScreenAudioPlayer(
     val sleepTimerMode by viewModel.sleepTimerMode.collectAsState()
     val isFadeOut by viewModel.isFadeOutEnabled.collectAsState()
     val abLoop by PlaybackManager.abLoopState.collectAsState()
+    val isBuffering by PlaybackManager.isBuffering.collectAsState()
     val equalizerState by viewModel.equalizerState.collectAsState()
     val isEqualizerActive = equalizerState.isEnabled &&
         (equalizerState.currentPresetId != "flat" || equalizerState.bassBoostStrength > 0 ||
@@ -581,6 +593,15 @@ fun FullScreenAudioPlayer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (isBuffering) {
+                            Text(
+                                text = "جاري التحميل…",
+                                color = primaryColor,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .testTag("full_player_buffering")
+                            )
+                        }
                     }
 
                     currentItem?.let { item ->

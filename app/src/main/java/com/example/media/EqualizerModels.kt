@@ -31,6 +31,32 @@ object DefaultEqualizerData {
     )
 }
 
+/**
+ * الجولة 13 (تدقيق P1) — هدف منزلق نطاق أثناء السحب:
+ * يُحسَب من قيمة بدء السحب ومجموع إزاحته، لا من قيمة
+ * النطاق لحظة أول تركيب (كانت الإيماءة تلتقط قيمة قديمة
+ * و`toInt()` يبتلع الدلتا الصغيرة فلا يتحرك المنزلق).
+ * التقريب لأقرب dB والسحب البطيء يتراكم بصدق.
+ */
+fun equalizerDragTargetDb(
+    startLevelDb: Float,
+    totalDragPx: Float,
+    trackHeightPx: Float
+): Int {
+    if (trackHeightPx <= 0f) return startLevelDb.toInt()
+    val deltaDb = -(totalDragPx / trackHeightPx) * 20f
+    return kotlin.math.round(startLevelDb + deltaDb)
+        .toInt().coerceIn(-10, 10)
+}
+
+/**
+ * الأنماط القابلة للنقر: «مخصص» وصف لضبط المستخدم لا
+ * نمط يُختار — نقره كان يصفّر النطاقات الخمسة ويمسح
+ * الضبط بلا تأكيد ولا تراجع.
+ */
+fun selectableEqualizerPresets(): List<EqualizerPreset> =
+    DefaultEqualizerData.presets.filter { it.id != "custom" }
+
 data class EqualizerState(
     val isEnabled: Boolean = true,
     val currentPresetId: String = "flat",

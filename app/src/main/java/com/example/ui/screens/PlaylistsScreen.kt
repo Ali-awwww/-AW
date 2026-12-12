@@ -106,6 +106,8 @@ import com.example.media.formatTotalDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.Playlist
+import com.example.media.canManuallyAddToPlaylist
+import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
@@ -685,6 +687,9 @@ fun PlaylistDetailView(
                         Spacer(modifier = Modifier.width(6.dp))
                     }
 
+                    // «التحميلات»/المتزامنة لا تقبلان إضافة
+                    // يدوية تخالف طبيعتهما (تدقيق P1).
+                    if (canManuallyAddToPlaylist(playlist)) {
                     FilledTonalIconButton(
                         onClick = { showAddFromLibraryDialog = true },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -694,6 +699,7 @@ fun PlaylistDetailView(
                         modifier = Modifier.testTag("playlist_add_from_library_button")
                     ) {
                         Icon(Icons.Default.LibraryAdd, contentDescription = "إضافة من المكتبة")
+                    }
                     }
                 }
 
@@ -745,6 +751,16 @@ fun PlaylistDetailView(
                                         Text("استئناف", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
 
+                                    FilledTonalButton(
+                                        onClick = onPlayFromStart,
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(
+                                            "من البداية",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                    }
                                     FilledTonalIconButton(onClick = onShufflePlay) {
                                         Icon(Icons.Default.Shuffle, contentDescription = "تشغيل عشوائي")
                                     }
@@ -958,7 +974,9 @@ fun PlaylistDetailView(
                                         onShare(item)
                                     }
                                 )
-                                if (playlist.id != "fav_playlist") {
+                                if (playlist.id != "fav_playlist" &&
+                                    canManuallyRemoveFromPlaylist(playlist)
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text("إزالة من القائمة", style = MaterialTheme.typography.bodyMedium) },
                                         leadingIcon = {

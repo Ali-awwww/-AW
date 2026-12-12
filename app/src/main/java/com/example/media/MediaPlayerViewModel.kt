@@ -26,6 +26,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -660,6 +661,24 @@ internal fun shouldRequestNotificationPermission(
     isTiramisuOrLater: Boolean,
     hasCurrentItem: Boolean
 ): Boolean = !alreadyAsked && !hasPermission && isTiramisuOrLater && hasCurrentItem
+
+/**
+ * الجولة 13 (تدقيق P1) — فئة مختفية من المكتبة (استُبعد
+ * آخر مقاطعها) كانت تحبس العرض في فراغ وصف الفئات نفسه
+ * مختفٍ فلا عودة إلى «الكل». الفئة الفعالة تسقط إلى
+ * «All» إن لم يعد لها أي مقطع.
+ */
+internal fun effectiveLibraryCategory(
+    selected: String,
+    items: List<MediaItemData>
+): String =
+    if (selected == "All" ||
+        items.any { it.category.equals(selected, ignoreCase = true) }
+    ) {
+        selected
+    } else {
+        "All"
+}
 
 /** v1.0.12 (192): تنزيل كبير بانتظار تأكيد المستخدم على اتصال مقيد. عامة لا داخلية لأنها نوع خاصية عامة في ViewModel. */
 data class PendingMeteredDownload(
@@ -1793,7 +1812,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _videoSearchQuery,
         _selectedVideoCategory,
         _videoSort
-    ) { videos, query, category, sort ->
+    ) { videos, query, selectedCategory, sort ->
+        val category = effectiveLibraryCategory(selectedCategory, videos)
         val filtered = videos.filter { video ->
             val matchesCategory = category == "All" || video.category.equals(category, ignoreCase = true)
             val matchesQuery = query.isBlank() ||
@@ -1812,7 +1832,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _audioSearchQuery,
         _selectedAudioCategory,
         _audioSort
-    ) { audios, query, category, sort ->
+    ) { audios, query, selectedCategory, sort ->
+        val category = effectiveLibraryCategory(selectedCategory, audios)
         val filtered = audios.filter { audio ->
             val matchesCategory = category == "All" || audio.category.equals(category, ignoreCase = true)
             val matchesQuery = query.isBlank() ||
@@ -2398,6 +2419,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         playback.play(item = video, newQueue = _allVideos.value, playlistId = null)
     }
 
+    /**
+     * الجولة 13 (تدقيق P1): تشغيل فيديو من العرض الحالي
+     * (بحث/فئة/فرز) بطابور المعروض نفسه لا المكتبة كلها
+     * بترتيب الإدخال الخام — نظير `playAudioList`.
+     */
+    fun playVideoList(videos: List<MediaItemData>, startIndex: Int) {
+        if (videos.isEmpty()) return
+        val index = startIndex.coerceIn(0, videos.lastIndex)
+        _selectedVideo.value = videos[index]
+        playback.play(item = videos[index], newQueue = videos, playlistId = null)
+    }
+
     fun closeVideoPlayer() {
         _selectedVideo.value = null
         if (playback.currentMediaItem.value?.mediaType == MediaType.VIDEO) {
@@ -2552,27 +2585,68 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         playback.attachExternalSubtitle(subtitleUri, fileName)
     }
 
+    /**
+     * الجولة 13 (تدقيق P1) — قلب المفضلة كان عالقاً:
+     * القرار من نسخة المتصل القديمة، والتحديث للمكتبة
+     * وقائمة المفضلة فقط، فقلب المشغّل/القوائم لا يتغير
+     * والنقرة الثانية تكرر الاتجاه نفسه. الآن الحالة
+     * الحالية من مصدر موثوق (نسخة المكتبة، وإلا عضوية
+     * قائمة المفضلة، وإلا نسخة المتصل) والضبط صريح
+     * يصل كل النسخ: المكتبة، كل القوائم، الفيديو المحدد،
+     * والعنصر الجاري وطابوره.
+     */
     fun toggleFavorite(item: MediaItemData) {
-        val updatedVideos = _allVideos.value.map {
-            if (it.id == item.id) it.copy(isFavorite = !it.isFavorite) else it
-        }
-        val updatedAudios = _allAudios.value.map {
-            if (it.id == item.id) it.copy(isFavorite = !it.isFavorite) else it
-        }
-        _allVideos.value = updatedVideos
-        _allAudios.value = updatedAudios
+        val libraryCopy = _allAudios.value.firstOrNull { it.id == item.id }
+            ?: _allVideos.value.firstOrNull { it.id == item.id }
+        val inFavPlaylist = _playlists.value
+            .firstOrNull { it.id == FAVORITES_PLAYLIST_ID }
+            ?.items?.any { it.id == item.id } == true
+        val isCurrentlyFav = libraryCopy?.isFavorite
+            ?: if (inFavPlaylist) true else item.isFavorite
+        setFavorite(item, !isCurrentlyFav)
+    }
 
-        val isCurrentlyFav = item.isFavorite
-        val newItem = item.copy(isFavorite = !isCurrentlyFav)
-
-        val favPlaylist = _playlists.value.find { it.id == "fav_playlist" } ?: return
-        val newFavItems = if (!isCurrentlyFav) {
-            if (favPlaylist.items.any { it.id == newItem.id }) favPlaylist.items else favPlaylist.items + newItem
-        } else {
-            favPlaylist.items.filterNot { it.id == item.id }
+    /** ضبط المفضلة صراحة في كل نسخ العنصر دفعة واحدة. */
+    fun setFavorite(item: MediaItemData, isFavorite: Boolean) {
+        _allVideos.value = _allVideos.value.map {
+            if (it.id == item.id) it.copy(isFavorite = isFavorite) else it
         }
-        _playlists.value = _playlists.value.map {
-            if (it.id == "fav_playlist") it.copy(items = newFavItems) else it
+        _allAudios.value = _allAudios.value.map {
+            if (it.id == item.id) it.copy(isFavorite = isFavorite) else it
+        }
+        if (_selectedVideo.value?.id == item.id) {
+            _selectedVideo.value =
+                _selectedVideo.value?.copy(isFavorite = isFavorite)
+        }
+        playback.updateFavoriteState(item.id, isFavorite)
+        val favItem = item.copy(isFavorite = isFavorite)
+        _playlists.value = _playlists.value.map { pl ->
+            when {
+                pl.id == FAVORITES_PLAYLIST_ID -> {
+                    val items = if (isFavorite) {
+                        if (pl.items.any { it.id == item.id }) {
+                            pl.items.map {
+                                if (it.id == item.id) {
+                                    it.copy(isFavorite = true)
+                                } else it
+                            }
+                        } else {
+                            pl.items + favItem
+                        }
+                    } else {
+                        pl.items.filterNot { it.id == item.id }
+                    }
+                    pl.copy(items = items)
+                }
+                pl.items.any { it.id == item.id } -> pl.copy(
+                    items = pl.items.map {
+                        if (it.id == item.id) {
+                            it.copy(isFavorite = isFavorite)
+                        } else it
+                    }
+                )
+                else -> pl
+            }
         }
         persistVideos()
         persistAudios()
@@ -3875,17 +3949,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun createPlaylist(name: String, description: String) {
-        if (name.isBlank()) return
+    /**
+     * ينشئ قائمة ويعيدها (null لاسم فارغ) — حوار «إضافة
+     * إلى قائمة» يحتاجها ليضيف المقطع إليها فوراً بدل
+     * قائمة فارغة يبحث عنها المستخدم بنفسه (تدقيق P1).
+     */
+    fun createPlaylist(name: String, description: String): Playlist? {
+        if (name.isBlank()) return null
         val newPl = Playlist(
             id = UUID.randomUUID().toString(),
-            name = name,
+            name = name.trim(),
             description = description,
             items = emptyList(),
             checkpoint = null
         )
         _playlists.value = _playlists.value + newPl
         persistPlaylists()
+        return newPl
     }
 
     fun renamePlaylist(playlistId: String, newName: String) {
@@ -3898,29 +3978,85 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deletePlaylist(playlistId: String) {
         if (playlistId == "fav_playlist" || playlistId == "downloads_playlist") return
+        clearSavedCheckpoint(playlistId)
         _playlists.value = _playlists.value.filterNot { it.id == playlistId }
         persistPlaylists()
     }
 
-    fun addItemsToPlaylist(playlistId: String, items: List<MediaItemData>) {
-        if (items.isEmpty()) return
+    /**
+     * إضافة يدوية لقائمة — يعيد عدد المضاف فعلاً حتى لا
+     * يكذب Toast النجاح عند التكرار/الرفض. الجولة 13
+     * (تدقيق P1): «التحميلات» والمجلد المتزامن يرفضان
+     * (طبيعتهما)، و«المفضلة» تعني تفضيلاً بعلمه.
+     */
+    fun addItemsToPlaylist(
+        playlistId: String,
+        items: List<MediaItemData>
+    ): Int {
+        if (items.isEmpty()) return 0
+        val target = _playlists.value.firstOrNull { it.id == playlistId }
+            ?: return 0
+        if (!canManuallyAddToPlaylist(target)) return 0
+        if (playlistId == FAVORITES_PLAYLIST_ID) {
+            var added = 0
+            for (item in items) {
+                val already = _playlists.value
+                    .firstOrNull { it.id == FAVORITES_PLAYLIST_ID }
+                    ?.items?.any { it.id == item.id } == true
+                setFavorite(item, true)
+                if (!already) added++
+            }
+            return added
+        }
+        val existingIds = target.items.map { it.id }.toSet()
+        val toAdd = items.filterNot { it.id in existingIds }
+            .distinctBy { it.id }
+        if (toAdd.isEmpty()) return 0
         _playlists.value = _playlists.value.map { pl ->
             if (pl.id == playlistId) {
-                val existingIds = pl.items.map { it.id }.toSet()
-                val toAdd = items.filterNot { it.id in existingIds }
                 pl.copy(items = pl.items + toAdd)
+            } else pl
+        }
+        persistPlaylists()
+        return toAdd.size
+    }
+
+    fun removeItemFromPlaylist(playlistId: String, itemId: String) {
+        val target = _playlists.value.firstOrNull { it.id == playlistId }
+            ?: return
+        // «التحميلات»/المتزامنة: الإزالة اليدوية يعيدها
+        // الدمج/المزامنة — تُرفض بصدق (تدقيق P1).
+        if (!canManuallyRemoveFromPlaylist(target)) return
+        if (playlistId == FAVORITES_PLAYLIST_ID) {
+            val item = target.items.firstOrNull { it.id == itemId }
+                ?: return
+            setFavorite(item, false)
+            return
+        }
+        // نقطة توقف لمقطع مُزال تُمسح — لا تبقى معروضة
+        // بعنوانه والاستئناف يبدأ من الأول (تدقيق P1).
+        if (target.checkpoint?.trackId == itemId) {
+            clearSavedCheckpoint(playlistId)
+        }
+        _playlists.value = _playlists.value.map { pl ->
+            if (pl.id == playlistId) {
+                pl.copy(
+                    items = pl.items.filterNot { it.id == itemId },
+                    checkpoint = pl.checkpoint
+                        ?.takeIf { it.trackId != itemId }
+                )
             } else pl
         }
         persistPlaylists()
     }
 
-    fun removeItemFromPlaylist(playlistId: String, itemId: String) {
-        _playlists.value = _playlists.value.map { pl ->
-            if (pl.id == playlistId) {
-                pl.copy(items = pl.items.filterNot { it.id == itemId })
-            } else pl
-        }
-        persistPlaylists()
+    private fun clearSavedCheckpoint(playlistId: String) {
+        prefs.edit()
+            .remove("cp_trackId_$playlistId")
+            .remove("cp_trackTitle_$playlistId")
+            .remove("cp_pos_$playlistId")
+            .remove("cp_dur_$playlistId")
+            .apply()
     }
 
     fun saveQueueAsPlaylist(name: String) {
@@ -4003,7 +4139,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
+        if (!isHttpUrlText(trimmed)) {
             _isInspectingLink.value = false
             _linkInspection.value = null
             return
@@ -4014,6 +4150,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _linkInspection.value = cached
             return
         }
+
+        // الجولة 13 (تدقيق P1): بطاقة الفحص القديمة تُمسح
+        // فور بدء فحص رابط مختلف — كانت أزرارها تبقى قابلة
+        // للنقر وتنزّل الرابط القديم والحقل يعرض الجديد.
+        _linkInspection.value = null
+        _isInspectingLink.value = true
 
         if (detectExternalPlatform(trimmed) != null) {
             // v1.0.21 (الشريحة 5): لا رفض فوري قبل الحلّ — روابط
@@ -4034,6 +4176,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             delay(150)
             inspectDirectUrl(trimmed)
         }
+    }
+
+    /**
+     * الجولة 13 (تدقيق P1) — «إعادة فحص الرابط» فعلاً:
+     * تُخلي ذاكرة الفحص بكل مفاتيح النتيجة الحالية ثم
+     * تعيد الفحص، فتصل الشبكة حتماً بدل نتيجة مخزنة
+     * عمرها حتى 5 دقائق برابط موقّع قديم.
+     */
+    fun recheckDownloadUrl() {
+        val current = _linkInspection.value
+        val url = _downloadUrl.value.trim()
+            .ifBlank { current?.originUrl?.trim().orEmpty() }
+            .ifBlank { current?.url?.trim().orEmpty() }
+        if (url.isBlank()) return
+        inspectionCache.remove(
+            listOfNotNull(
+                url,
+                current?.url,
+                current?.originUrl,
+                current?.resolvedUrl
+            )
+        )
+        _linkInspection.value = null
+        setDownloadUrl(url)
     }
 
     // البند 131 (v1.0.8): كشف المنصات الخارجية يعيش الآن في
@@ -4141,7 +4307,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // إعادة التوجيه إلى ملف مباشر تفوز: يُفحَص الرابط
             // المحلول كرابط مباشر (inspectDirectUrl يملأ البطاقة
             // ويصفّر _isInspectingLink بنفسه).
-            inspectDirectUrl(finalUrl)
+            inspectDirectUrl(finalUrl, cacheKey = url)
+        } catch (e: CancellationException) {
+            // الجولة 13 (تدقيق P1): إلغاء فحص قديم لا يُبتلَع
+            // فيكتب نتيجة رفض/فشل فوق فحص أحدث ويطفئ مؤشره.
+            throw e
         } catch (_: Exception) {
             // بلا شبكة (أو DNS/مهلة): الحلّ مستحيل — تصنيف
             // الملصوق كما كان، بالسبب الدقيق لرابطه.
@@ -4250,7 +4420,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             resolvedTitle = outcome.title,
                             originUrl = gate.url,
                             sourceChannel = outcome.channel.orEmpty(),
-                            thumbnailUrl = outcome.thumbnailUrl.orEmpty()
+                            thumbnailUrl = outcome.thumbnailUrl.orEmpty(),
+                            platformName = "Facebook",
+                            cacheKey = pastedUrl
                         )
                     }
                     is FacebookPageOutcome.Failed -> {
@@ -4332,7 +4504,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     resolvedTitle = outcome.title,
                     originUrl = canonicalUrl,
                     sourceChannel = outcome.channel.orEmpty(),
-                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty(),
+                    platformName = "Instagram",
+                    cacheKey = pastedUrl
                 )
             }
             is InstagramPageOutcome.Failed -> {
@@ -4411,7 +4585,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // لم تحمله الصفحة.
                     sourceChannel = outcome.channel
                         ?: tikTokChannelFromUrl(canonicalUrl).orEmpty(),
-                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty(),
+                    platformName = "TikTok",
+                    cacheKey = pastedUrl
                 )
             }
             is TikTokPageOutcome.Failed -> {
@@ -4498,7 +4674,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     resolvedExtension = if (
                         defaultOption.quality == FacebookVideoQuality.AUDIO_ONLY
                     ) "m4a" else "mp4",
-                    thumbnailUrl = outcome.thumbnailUrl.orEmpty()
+                    thumbnailUrl = outcome.thumbnailUrl.orEmpty(),
+                    platformName = platform,
+                    cacheKey = pastedUrl
                 )
             }
             is PlatformMediaOutcome.Failed -> {
@@ -4638,7 +4816,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // مجلد الشخص — اسم قناة المصدر؛ "" إن لم يُعرَف.
         sourceChannel: String = "",
         // الجولة 3 — رابط غلاف المنصة؛ "" إن لم يُعرَف.
-        thumbnailUrl: String = ""
+        thumbnailUrl: String = "",
+        // الجولة 13 (تدقيق P1): اسم المنصة الحقيقي للبطاقة
+        // (كان يضيع ويظهر «رابط مباشر» لكل منصة)، ومفتاح
+        // ذاكرة إضافي هو الرابط الملصوق قبل حلّ توجيهه.
+        platformName: String = "رابط مباشر",
+        cacheKey: String = ""
     ) {
         _isInspectingLink.value = true
         // الجولة 9: خيارات محلولة من الاستخراج تكفي لبناء
@@ -4649,17 +4832,28 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 ?: resolvedOptions.first()
             val isAudio = defaultOption.quality ==
                 FacebookVideoQuality.AUDIO_ONLY
+            // الامتداد والميم من رابط الخيار نفسه لا مفروضان
+            // mp4/m4a (تدقيق P1) — إلا إن مرّر المستدعي
+            // امتداداً غير الافتراضي صراحة.
+            val extension = if (resolvedExtension != "mp4") {
+                resolvedExtension
+            } else {
+                resolvedMediaExtension(defaultOption.url, isAudio)
+            }
             val result = LinkInspectionResult(
                 url = url,
                 isSupportedPlatformPage = false,
-                platformName = "رابط مباشر",
+                platformName = platformName,
                 suggestedFileName = resolvedTitle
                     ?.takeIf { it.isNotBlank() }
-                    ?.let { "$it.$resolvedExtension" }
+                    ?.let { "$it.$extension" }
                     ?: extractFileName(url, null, null),
-                mimeType = if (isAudio) "audio/mp4" else "video/mp4",
+                mimeType = mimeTypeForExtension(extension)
+                    ?: if (isAudio) "audio/mp4" else "video/mp4",
                 contentLengthBytes = defaultOption.sizeBytes,
-                supportsRange = true,
+                // لا ادعاء استئناف بلا فحص Range فعلي —
+                // العامل يتحقق عند التحميل (تدقيق P1).
+                supportsRange = false,
                 detectedMediaType = if (isAudio) {
                     MediaType.AUDIO
                 } else {
@@ -4672,11 +4866,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 thumbnailUrl = thumbnailUrl
             )
             _linkInspection.value = result
-            if (originUrl.isNotBlank()) {
-                inspectionCache.put(
-                    originUrl, result, System.currentTimeMillis()
-                )
-            }
+            inspectionCache.putAll(
+                listOf(url, originUrl, cacheKey),
+                result,
+                System.currentTimeMillis()
+            )
             _isInspectingLink.value = false
             return
         }
@@ -4747,6 +4941,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     sourceChannel = sourceChannel,
                     thumbnailUrl = thumbnailUrl
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // v1.0.21 (الشريحة 2): الخادم لم يُبلَغ أصلاً —
                 // الأزرار تتعطل مع ملاحظة صادقة (الدرز النقي
@@ -4768,7 +4964,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         _linkInspection.value = result
-        inspectionCache.put(url, result, System.currentTimeMillis())
+        inspectionCache.putAll(
+            listOf(url, originUrl, cacheKey),
+            result,
+            System.currentTimeMillis()
+        )
         _isInspectingLink.value = false
     }
 

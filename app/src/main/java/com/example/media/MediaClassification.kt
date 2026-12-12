@@ -77,6 +77,28 @@ val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
 fun mediaExtensionOf(fileName: String): String =
     fileName.substringAfterLast('.', "").lowercase()
 
+/**
+ * الجولة 13 (تدقيق P1) — امتداد ملف خيار محلول من رابط
+ * الخيار نفسه إن كان امتداد وسائط معروفاً (webm/flac/mp3
+ * من Archive/Bandcamp/Drive لا تُسمّى mp4/m4a كذباً)،
+ * وإلا الافتراضي بنوع الخيار.
+ */
+fun resolvedMediaExtension(url: String, isAudio: Boolean): String {
+    val extension = mediaExtensionOf(
+        extractUrlPath(url).split('/').lastOrNull { it.isNotEmpty() }
+            .orEmpty()
+    )
+    return if (extension in MEDIA_AUDIO_EXTENSIONS ||
+        extension in MEDIA_VIDEO_EXTENSIONS
+    ) {
+        extension
+    } else if (isAudio) {
+        "m4a"
+    } else {
+        "mp4"
+    }
+}
+
 /** نوع MIME المقابل لامتداد ما، أو null إن كان الامتداد غير معروف. */
 fun mimeTypeForExtension(extension: String): String? =
     EXTENSION_MIME_TYPES[extension.lowercase()]
@@ -334,12 +356,48 @@ fun isHostOrSubdomain(host: String?, domain: String): Boolean {
  * بما فيه ملف وسائط مباشر — يُحلّ أولاً (الشريحة 5) ثم
  * يُصنَّف المضيف المحلول.
  */
+/**
+ * الجولة 13 (تدقيق P1): مضيف Pinterest الحقيقي — نطاقات
+ * الدول المعروفة حصراً. `host.startsWith("pinterest.")`
+ * القديم كان يصنّف `pinterest.evil.com` منصة فيُجلَب منه
+ * بترويسات متصفح. النطاق الفرعي اللغوي (`ar.pinterest.com`)
+ * يمرّ عبر قاعدة النطاق الفرعي.
+ */
+fun isPinterestHost(host: String?): Boolean {
+    val lower = host?.lowercase() ?: return false
+    if (isHostOrSubdomain(lower, "pinterest.com")) return true
+    val bare = lower.removePrefix("www.")
+    return bare in PINTEREST_COUNTRY_HOSTS
+}
+
+private val PINTEREST_COUNTRY_HOSTS = setOf(
+    "pinterest.co.uk", "pinterest.ca", "pinterest.com.au",
+    "pinterest.de", "pinterest.fr", "pinterest.es",
+    "pinterest.it", "pinterest.nl", "pinterest.se",
+    "pinterest.dk", "pinterest.no", "pinterest.fi",
+    "pinterest.pl", "pinterest.pt", "pinterest.com.br",
+    "pinterest.com.mx", "pinterest.co.jp", "pinterest.co.kr",
+    "pinterest.in", "pinterest.ie", "pinterest.nz",
+    "pinterest.co.za", "pinterest.ch", "pinterest.at",
+    "pinterest.be", "pinterest.cz", "pinterest.gr",
+    "pinterest.hu", "pinterest.ro", "pinterest.cl",
+    "pinterest.co", "pinterest.ph", "pinterest.id"
+)
+
+/** هل النص رابط http/https فعلاً؟ غيره ليس رابطاً يُنزَّل. */
+fun isHttpUrlText(text: String): Boolean {
+    val trimmed = text.trim()
+    return trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+}
+
 fun detectExternalPlatform(url: String): String? {
     val host = extractUrlHost(url) ?: return null
     return when {
         isHostOrSubdomain(host, "youtube.com") || isHostOrSubdomain(host, "youtu.be") -> "YouTube"
         isHostOrSubdomain(host, "youtube-nocookie.com") -> "YouTube"
-        isHostOrSubdomain(host, "instagram.com") || isHostOrSubdomain(host, "instagr.am") -> "Instagram"
+        isHostOrSubdomain(host, "instagram.com") || isHostOrSubdomain(host, "instagr.am") ||
+            isHostOrSubdomain(host, "ig.me") -> "Instagram"
         isHostOrSubdomain(host, "tiktok.com") -> "TikTok"
         isHostOrSubdomain(host, "facebook.com") || isHostOrSubdomain(host, "fb.watch") ||
             isHostOrSubdomain(host, "fb.com") -> "Facebook"
@@ -350,8 +408,8 @@ fun detectExternalPlatform(url: String): String? {
         isHostOrSubdomain(host, "vimeo.com") -> "Vimeo"
         isHostOrSubdomain(host, "dailymotion.com") || isHostOrSubdomain(host, "dai.ly") -> "Dailymotion"
         isHostOrSubdomain(host, "soundcloud.com") -> "SoundCloud"
-        isHostOrSubdomain(host, "pinterest.com") || isHostOrSubdomain(host, "pin.it") ||
-            host.startsWith("pinterest.") -> "Pinterest"
+        isHostOrSubdomain(host, "pin.it") ||
+            isPinterestHost(host) -> "Pinterest"
         isHostOrSubdomain(host, "snapchat.com") -> "Snapchat"
         isHostOrSubdomain(host, "threads.net") || isHostOrSubdomain(host, "threads.com") -> "Threads"
         // الجولة 5: توسعة المنصات — Archive.org.
@@ -364,13 +422,16 @@ fun detectExternalPlatform(url: String): String? {
         // الجولة 8: توسعة المنصات — Imgur وKwai.
         // i.imgur.com رابط وسائط مباشر لا صفحة، فلا يُصنَّف.
         host == "imgur.com" || host == "www.imgur.com" -> "Imgur"
-        isHostOrSubdomain(host, "kwai.com") -> "Kwai"
+        isHostOrSubdomain(host, "kwai.com") ||
+            isHostOrSubdomain(host, "kw.ai") -> "Kwai"
         // الجولة 9: توسعة المنصات — LinkedIn وBandcamp.
-        isHostOrSubdomain(host, "linkedin.com") -> "LinkedIn"
+        isHostOrSubdomain(host, "linkedin.com") ||
+            isHostOrSubdomain(host, "lnkd.in") -> "LinkedIn"
         isHostOrSubdomain(host, "bandcamp.com") -> "Bandcamp"
         // الجولة 10: توسعة المنصات — Google Drive (ملف عام).
         host == "drive.google.com" ||
-            host == "drive.usercontent.google.com" -> "Google Drive"
+            host == "drive.usercontent.google.com" ||
+            host == "docs.google.com" -> "Google Drive"
         // الجولة 11: توسعة المنصات — Dropbox (ملف عام).
         isHostOrSubdomain(host, "dropbox.com") ||
             host == "dl.dropboxusercontent.com" ||
@@ -501,7 +562,10 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         // دعم جميع المنصات العامة (2026-12-12).
         "YouTube" -> extractYouTubeVideoId(url) != null
         "Telegram" -> segments.size >= 2 && segments[1].all { it.isDigit() }
-        "Reddit" -> segments.contains("comments") || isHostOrSubdomain(extractUrlHost(url), "redd.it")
+        // الجولة 13 (تدقيق P1): `redd.it/<id>` معرّف منشور
+        // لا فيديو — ليس قانونياً فيُحلّ توجيهه أولاً إلى
+        // رابط المنشور، ولا يُبنى منه رابط DASH ميت.
+        "Reddit" -> segments.contains("comments")
         "Vimeo" -> segments.any { it.all { c -> c.isDigit() } && it.length >= 6 }
         "Dailymotion" -> segments.firstOrNull() == "video" && segments.size >= 2 ||
             isHostOrSubdomain(extractUrlHost(url), "dai.ly")
