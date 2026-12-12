@@ -671,7 +671,11 @@ data class PendingMeteredDownload(
     // مجلد الشخص — اسم قناة المصدر يُمرَّر عند التأكيد.
     val sourceChannel: String = "",
     // الجولة 3 — رابط الغلاف يُمرَّر عند التأكيد أيضاً.
-    val thumbnailUrl: String = ""
+    val thumbnailUrl: String = "",
+    // الجولة 12 (P0): مصدر فيديو لطلب صوت يُفصَل صوته
+    // عند الاكتمال — يُمرَّر عند التأكيد فلا يبقى فيديو
+    // كاملاً في مكتبة الصوت.
+    val needsAudioSplit: Boolean = false
 )
 
 /**
@@ -951,45 +955,45 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val meteredWarnedUrls = mutableSetOf<String>()
 
     /**
-     * v1.0.22 (الشريحة B، حكم 10) — فصل صوت فيسبوك المعلق:
-     * معرّف التنزيل → اسم ملف .m4a الهدف. يُستهلَك عند
-     * SUCCEEDED. الجولة 5: التسجيل في تفضيلات التنزيل أيضاً
-     * فينجو من موت العملية (كان في الذاكرة فقط فيضيع الفصل
-     * ويبقى MP4 إن قُتل التطبيق قبل الاكتمال).
+     * فصل الصوت المعلَّق ودمج صوت DASH المعلَّق (معرّف
+     * التنزيل → اسم .m4a الهدف / رابط الصوت). يُستهلَكان
+     * عند SUCCEEDED، ومحفوظان في تفضيلات التنزيل أيضاً
+     * فينجوان من موت العملية.
+     * الجولة 12 (P0): التسجيل كان يستدعي نفسه لا نهائياً
+     * (`registerFacebookAudioSplit` تنادي نفسها بدل
+     * الكتابة في الخريطة) فينهار أي تنزيل يحتاج فصلاً أو
+     * دمجاً بـ StackOverflow — الآن في
+     * [PendingAudioWorkRegistry] كتابة فعلية مختبَرة.
      */
-    private val facebookAudioSplits = mutableMapOf<String, String>()
-
-    /**
-     * v1.0.24 (خطة §8 خطوة 5) — دمج صوت DASH المعلق:
-     * معرّف التنزيل → رابط الصوت المنفصل. يُستهلَك عند
-     * SUCCEEDED. الجولة 5: محفوظ في التفضيلات كالفصل —
-     * فيديو يكتمل بعد موت العملية يُدمج صوته لا يبقى أخرس.
-     */
-    private val facebookAudioMuxes = mutableMapOf<String, String>()
+    private val pendingAudioWork = PendingAudioWorkRegistry()
 
     private fun registerFacebookAudioSplit(id: String, m4aName: String) {
-        registerFacebookAudioSplit(id, m4aName)
+        pendingAudioWork.registerSplit(id, m4aName)
         downloadPrefs.edit().putString("fb_split_$id", m4aName).apply()
     }
 
     private fun registerFacebookAudioMux(id: String, audioUrl: String) {
-        registerFacebookAudioMux(id, audioUrl)
+        pendingAudioWork.registerMux(id, audioUrl)
         downloadPrefs.edit().putString("fb_mux_$id", audioUrl).apply()
     }
 
-    private fun consumeFacebookAudioSplit(id: String): String? {
-        val value = facebookAudioSplits.remove(id)
-            ?: downloadPrefs.getString("fb_split_$id", null)
-        downloadPrefs.edit().remove("fb_split_$id").apply()
-        return value
-    }
+    private fun consumeFacebookAudioSplit(id: String): String? =
+        pendingAudioWork.consumeSplit(
+            id,
+            persisted = { downloadPrefs.getString("fb_split_$id", null) },
+            clearPersisted = {
+                downloadPrefs.edit().remove("fb_split_$id").apply()
+            }
+        )
 
-    private fun consumeFacebookAudioMux(id: String): String? {
-        val value = facebookAudioMuxes.remove(id)
-            ?: downloadPrefs.getString("fb_mux_$id", null)
-        downloadPrefs.edit().remove("fb_mux_$id").apply()
-        return value
-    }
+    private fun consumeFacebookAudioMux(id: String): String? =
+        pendingAudioWork.consumeMux(
+            id,
+            persisted = { downloadPrefs.getString("fb_mux_$id", null) },
+            clearPersisted = {
+                downloadPrefs.edit().remove("fb_mux_$id").apply()
+            }
+        )
 
     /**
      * v1.0.24 (خطة §8 خطوة 9) — كوكيز جلسة المتصفح
@@ -1087,7 +1091,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // مجلد الشخص — اسم قناة المصدر ("" إن لم يُعرَف).
         sourceChannel: String = "",
         // الجولة 3 — رابط غلاف المنصة ("" إن لم يُعرَف).
-        thumbnailUrl: String = ""
+        thumbnailUrl: String = "",
+        // الجولة 12 (P0): طلب صوت مصدره فيديو قابل للفصل.
+        needsAudioSplit: Boolean = false
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -1109,11 +1115,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 needsAudioMux = needsAudioMux,
                 expiresAtMs = expiresAtMs,
                 sourceChannel = sourceChannel,
-                thumbnailUrl = thumbnailUrl
+                thumbnailUrl = thumbnailUrl,
+                needsAudioSplit = needsAudioSplit
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl, needsAudioSplit = needsAudioSplit)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -1121,7 +1128,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl, needsAudioSplit = pending.needsAudioSplit)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -4029,7 +4036,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // مجلد الشخص — اسم قناة المصدر يُحفَظ في العنصر.
         sourceChannel: String = "",
         // الجولة 3 — رابط غلاف المنصة يُحفَظ في العنصر.
-        thumbnailUrl: String = ""
+        thumbnailUrl: String = "",
+        // الجولة 12 (P0): طلب صوت مصدره فيديو قابل للفصل
+        // (خيار منصة غير فيسبوك أو رابط مباشر) — يُفصَل
+        // صوته إلى .m4a عند الاكتمال بدل بقاء فيديو كامل
+        // في مكتبة الصوت.
+        needsAudioSplit: Boolean = false
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -4041,8 +4053,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // `https` + `*.xx.fbcdn.net` + `.mp4` + استعلام) لا
         // يُرفَض ثانيةً أبداً — فحص الشكل وحده، بلا حلّ هنا
         // لأن startDownload متزامنة والمحلِّل معلَّق (suspend).
+        // الجولة 12 (P0): كذلك رابط ملف مستخرَج من Drive/
+        // Dropbox/Archive.org/Streamable/Reddit — مضيفه
+        // مصنَّف منصة فكانت البوابة ترفضه بعد استخراج ناجح
+        // برسالة «تعذّر استخراجه» الكاذبة. القبول بشكل ملف
+        // الوسائط الصارم وحده (isExtractedPlatformMediaUrl)؛
+        // صفحة المنصة تبقى مرفوضة كما كانت.
         val rejectedPlatform = detectExternalPlatform(cleanUrl)
-        if (rejectedPlatform != null && !isResolvedMediaUrl(cleanUrl)) {
+        if (rejectedPlatform != null && !isResolvedMediaUrl(cleanUrl) &&
+            !isExtractedPlatformMediaUrl(cleanUrl)
+        ) {
             _linkInspection.value = LinkInspectionResult(
                 url = cleanUrl,
                 isSupportedPlatformPage = true,
@@ -4077,7 +4097,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             suggested
         }
-        val finalName = if (typedSuggested.contains(".")) typedSuggested else "$typedSuggested.$defaultExt"
+        // الجولة 12 (P0): صوت فقط بلا فصل (خيار صوت صريح أو
+        // صوت DASH منفصل) لا يُحفَظ باسم .mp4 — عنوان
+        // البطاقة بامتداد الفيديو الافتراضي. مصدر الفصل
+        // يبقى .mp4 حتى يُفصَل ويُبدَّل إلى .m4a.
+        val kindSuggested = if (
+            mediaType == MediaType.AUDIO && !needsAudioSplit &&
+            !isResolvedMediaUrl(cleanUrl)
+        ) {
+            audioOnlyFileName(typedSuggested)
+        } else {
+            typedSuggested
+        }
+        val finalName = if (kindSuggested.contains(".")) kindSuggested else "$kindSuggested.$defaultExt"
         val id = UUID.randomUUID().toString()
 
         val newItem = DownloadItem(
@@ -4119,16 +4151,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         // v1.0.22 (الشريحة B، حكم 10): طلب صوت على رابط
         // محلول = تنزيل MP4 الـ SD ثم فصل مسار AAC إلى .m4a
-        // عند الاكتمال. يُسجَّل هنا باسم الهدف؛ وإن قُتل
-        // التطبيق قبل الفصل ضاع التسجيل وبقي MP4 (يُعاد
-        // الضغط على الصوت) — حدّ صادق مسجَّل في BUILD §8.
-        if (mediaType == MediaType.AUDIO && isResolvedMediaUrl(cleanUrl)) {
-            val m4aName = if (finalName.endsWith(".mp4", ignoreCase = true)) {
-                finalName.dropLast(4) + ".m4a"
-            } else {
-                "$finalName.m4a"
-            }
-            registerFacebookAudioSplit(id, m4aName)
+        // عند الاكتمال. الجولة 12 (P0): عمِّم على كل مصدر
+        // فيديو قابل للفصل اختاره زر الصوت صراحةً
+        // (needsAudioSplit) لا فيسبوك وحده — وإلا نزل فيديو
+        // كامل في مكتبة الصوت. التسجيل محفوظ في التفضيلات
+        // فينجو من موت العملية قبل الاكتمال.
+        if (mediaType == MediaType.AUDIO &&
+            (needsAudioSplit || isResolvedMediaUrl(cleanUrl))
+        ) {
+            registerFacebookAudioSplit(id, audioSplitTargetName(finalName))
         }
 
         // الجولة 3 — غلاف المنصة يُجلَب الآن لا عند الاكتمال:
@@ -4307,8 +4338,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // الجولة 9: الملف نفسه بحجم مطابق يُستأنَف من
                 // الجزئي — لا حذف ولا بدء من الصفر لمجرد
                 // تغيّر الرابط الموقّع.
-                when (val choice = genericResumeChoice(
-                    outcome.options, item.totalBytes, item.bytesDownloaded
+                // الجولة 12 (P0): الاختيار بنوع العنصر — عنصر
+                // صوتي لا يستأنف خيار فيديو مصنَّفاً صوتاً،
+                // وعنصر فيديو لا يستأنف صوتاً فقط.
+                when (val choice = resumeChoiceForMediaType(
+                    outcome.options, item.mediaType,
+                    item.totalBytes, item.bytesDownloaded
                 )) {
                     null -> {
                         updateDownloadItem(item.id) {
@@ -4323,6 +4358,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     is GenericResumeChoice.SameFile -> {
                         registerFacebookAudioMuxIfNeeded(item, choice.option)
+                        registerAudioSplitIfNeeded(item, choice.option)
                         updateDownloadItem(item.id) {
                             it.copy(
                                 url = choice.option.url,
@@ -4347,6 +4383,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         } catch (_: Exception) {
                         }
                         registerFacebookAudioMuxIfNeeded(item, choice.option)
+                        registerAudioSplitIfNeeded(item, choice.option)
                         updateDownloadItem(item.id) {
                             it.copy(
                                 url = choice.option.url,
@@ -4459,12 +4496,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private fun registerFacebookAudioSplitIfNeeded(item: DownloadItem, freshUrl: String) {
         if (item.mediaType != MediaType.AUDIO || !isResolvedMediaUrl(freshUrl)) return
-        val m4aName = if (item.fileName.endsWith(".mp4", ignoreCase = true)) {
-            item.fileName.dropLast(4) + ".m4a"
-        } else {
-            "${item.fileName}.m4a"
-        }
-        registerFacebookAudioSplit(item.id, m4aName)
+        registerFacebookAudioSplit(item.id, audioSplitTargetName(item.fileName))
+    }
+
+    /**
+     * الجولة 12 (P0) — إعادة تسجيل فصل الصوت عند استئناف
+     * منصة عامة: عنصر صوتي خياره المستأنَف فيديو قابل
+     * للفصل يُفصَل عند الاكتمال؛ خيار صوت فقط صريح لا فصل.
+     */
+    private fun registerAudioSplitIfNeeded(
+        item: DownloadItem,
+        chosenOption: ResolvedMediaOption
+    ) {
+        if (item.mediaType != MediaType.AUDIO) return
+        if (chosenOption.quality == FacebookVideoQuality.AUDIO_ONLY) return
+        if (!isAudioSplitSourceUrl(chosenOption.url)) return
+        registerFacebookAudioSplit(item.id, audioSplitTargetName(item.fileName))
     }
 
     fun removeDownload(id: String) {

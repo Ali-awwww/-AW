@@ -86,12 +86,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.DownloadItem
+import com.example.media.DownloadKindChoice
+import com.example.media.audioDownloadChoice
+import com.example.media.directDownloadKindAvailability
+import com.example.media.uninspectedKindAvailability
+import com.example.media.videoDownloadChoice
 import com.example.media.DownloadStatus
 import com.example.media.FACEBOOK_PERSONAL_USE_NOTE
-import com.example.media.FacebookVideoQuality
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
-import com.example.media.audioSourceOption
 import com.example.media.downloadItemToMediaItem
 import com.example.media.facebookQualityLabel
 import com.example.media.isInventedFallbackName
@@ -581,6 +584,47 @@ fun DownloaderScreen(
                                 }
                             }
 
+                            // الجولة 12 (P0): زرّا الفيديو/الصوت
+                            // بخيار من نوعهما فعلاً — صوت فقط لا
+                            // يُنزَّل فيديو، وفيديو لا يبقى كاملاً
+                            // في مكتبة الصوت (يُفصَل صوته)، وغياب
+                            // الخيار يُعطِّل الزر مع ملاحظة صادقة.
+                            val videoChoice = if (
+                                info.resolvedOptions.isNotEmpty()
+                            ) {
+                                videoDownloadChoice(
+                                    info.resolvedOptions,
+                                    selectedQualityOption
+                                )
+                            } else null
+                            val audioChoice = if (
+                                info.resolvedOptions.isNotEmpty()
+                            ) {
+                                audioDownloadChoice(info.resolvedOptions)
+                            } else null
+                            val directKinds = if (
+                                info.resolvedOptions.isEmpty()
+                            ) {
+                                directDownloadKindAvailability(
+                                    info.url,
+                                    info.detectedMediaType,
+                                    info.mimeType
+                                )
+                            } else null
+                            val videoAvailable =
+                                videoChoice is DownloadKindChoice.Available ||
+                                    directKinds?.video == true
+                            val audioAvailable =
+                                audioChoice is DownloadKindChoice.Available ||
+                                    directKinds?.audio == true
+                            val kindNotes = listOfNotNull(
+                                (videoChoice as?
+                                    DownloadKindChoice.Unavailable)?.reason,
+                                (audioChoice as?
+                                    DownloadKindChoice.Unavailable)?.reason,
+                                directKinds?.note
+                            ).distinct()
+
                             Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -589,25 +633,17 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        // v1.0.22 (الشريحة B، حكم 5):
-                                        // زر الفيديو ينزّل الخيار
-                                        // المختار لا الرابط المفحوص
-                                        // (الافتراضي SD)؛ ولغير
-                                        // فيسبوك كما كان.
-                                        if (info.resolvedOptions.isNotEmpty()) {
-                                            val chosen = selectedQualityOption
-                                                ?: info.resolvedOptions.first()
+                                        val chosen = videoChoice as?
+                                            DownloadKindChoice.Available
+                                        if (chosen != null) {
                                             viewModel.requestDownload(
                                                 context,
                                                 chosen.url,
                                                 MediaType.VIDEO,
                                                 info.suggestedFileName,
                                                 knownTotalBytes = chosen.sizeBytes,
-                                                // v1.0.23 (580): أصل فيسبوك
-                                                // يُحفَظ في العنصر للاستئناف.
                                                 originUrl = info.originUrl,
-                                                // v1.0.24 (خطة §8 خطوة 5):
-                                                // خيار DASH بصوت منفصل —
+                                                // خيار DASH بصوت منفصل
                                                 // يُدمَج بعد الاكتمال.
                                                 audioUrl = chosen.audioUrl,
                                                 needsAudioMux = chosen.needsAudioMux,
@@ -615,11 +651,12 @@ fun DownloaderScreen(
                                                 sourceChannel = info.sourceChannel,
                                                 thumbnailUrl = info.thumbnailUrl
                                             )
-                                        } else {
+                                        } else if (directKinds?.video == true) {
                                             viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
                                         }
                                     },
-                                    enabled = info.errorNote == null,
+                                    enabled = info.errorNote == null &&
+                                        videoAvailable,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -633,36 +670,38 @@ fun DownloaderScreen(
                                 Button(
                                     onClick = {
                                         onRequestNotificationPermission()
-                                        // v1.0.22 (الشريحة B، حكم 10):
-                                        // زر الصوت ينزّل MP4 الـ SD
-                                        // ثم يفصل AAC إلى .m4a عند
-                                        // الاكتمال؛ ولغير فيسبوك كما كان.
-                                        if (info.resolvedOptions.isNotEmpty()) {
-                                            // خيار صوت فقط صريح
-                                            // (يوتيوب/ساوند كلاود)
-                                            // يُنزَّل مباشرة؛ وإلا
-                                            // مصدر الفصل كما كان.
-                                            val source = info.resolvedOptions.firstOrNull {
-                                                it.quality == FacebookVideoQuality.AUDIO_ONLY
-                                            } ?: audioSourceOption(info.resolvedOptions)
-                                                ?: info.resolvedOptions.first()
+                                        val chosen = audioChoice as?
+                                            DownloadKindChoice.Available
+                                        if (chosen != null) {
                                             viewModel.requestDownload(
                                                 context,
-                                                source.url,
+                                                chosen.url,
                                                 MediaType.AUDIO,
                                                 info.suggestedFileName,
-                                                knownTotalBytes = source.sizeBytes,
-                                                // v1.0.23 (580): أصل فيسبوك
-                                                // يُحفَظ في العنصر للاستئناف.
+                                                knownTotalBytes = chosen.sizeBytes,
+                                                originUrl = info.originUrl,
+                                                expiresAtMs = chosen.expiresAtMs,
+                                                sourceChannel = info.sourceChannel,
+                                                thumbnailUrl = info.thumbnailUrl,
+                                                // مصدر فيديو يُفصَل
+                                                // صوته إلى .m4a.
+                                                needsAudioSplit = chosen.needsAudioSplit
+                                            )
+                                        } else if (directKinds?.audio == true) {
+                                            viewModel.requestDownload(
+                                                context,
+                                                info.url,
+                                                MediaType.AUDIO,
+                                                info.suggestedFileName,
                                                 originUrl = info.originUrl,
                                                 sourceChannel = info.sourceChannel,
-                                                thumbnailUrl = info.thumbnailUrl
+                                                thumbnailUrl = info.thumbnailUrl,
+                                                needsAudioSplit = directKinds.audioNeedsSplit
                                             )
-                                        } else {
-                                            viewModel.requestDownload(context, info.url, MediaType.AUDIO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
                                         }
                                     },
-                                    enabled = info.errorNote == null,
+                                    enabled = info.errorNote == null &&
+                                        audioAvailable,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.tertiary,
                                         contentColor = MaterialTheme.colorScheme.onTertiary
@@ -677,12 +716,25 @@ fun DownloaderScreen(
                                     Text("تحميل صوت", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
+                            if (kindNotes.isNotEmpty() &&
+                                info.errorNote == null
+                            ) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = kindNotes.joinToString(" • "),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     }
                 }
             }
 
             if (linkInspection == null && !isInspecting && downloadUrl.isNotBlank()) {
+                // الجولة 12 (P0): رابط معروف النوع من امتداده
+                // لا يُصنَّف عكسه حتى قبل الفحص.
+                val fallbackKinds = uninspectedKindAvailability(downloadUrl)
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -693,6 +745,7 @@ fun DownloaderScreen(
                             onRequestNotificationPermission()
                             viewModel.requestDownload(context, downloadUrl, MediaType.VIDEO)
                         },
+                        enabled = fallbackKinds.video,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp)
                     ) {
@@ -704,8 +757,14 @@ fun DownloaderScreen(
                     Button(
                         onClick = {
                             onRequestNotificationPermission()
-                            viewModel.requestDownload(context, downloadUrl, MediaType.AUDIO)
+                            viewModel.requestDownload(
+                                context,
+                                downloadUrl,
+                                MediaType.AUDIO,
+                                needsAudioSplit = fallbackKinds.audioNeedsSplit
+                            )
                         },
+                        enabled = fallbackKinds.audio,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -717,6 +776,14 @@ fun DownloaderScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("تحميل صوت", style = MaterialTheme.typography.labelLarge)
                     }
+                }
+                if (fallbackKinds.note != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = fallbackKinds.note,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
 

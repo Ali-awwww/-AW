@@ -155,9 +155,16 @@ fun platformDownloadTitle(author: String?, title: String?): String? {
     }
 }
 
-/** توزيع الاستخراج على مستخرج المنصة المسجَّلة. */
+/**
+ * توزيع الاستخراج على مستخرج المنصة المسجَّلة.
+ * الجولة 12 (P0): إنستغرام وتيك توك داخل الموزّع أيضاً —
+ * استئنافهما كان يوجَّه إليه وهو لا يحويهما فيفشل دائماً
+ * بـ«لم أجد فيديو» رغم سلامة الرابط والأصل المحفوظ.
+ */
 fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome =
     when (platform) {
+        "Instagram" -> instagramOutcomeToPlatform(extractInstagramMedia(url))
+        "TikTok" -> tikTokOutcomeToPlatform(extractTikTokVideo(url))
         "YouTube" -> extractYouTubeVideo(url)
         "X / Twitter" -> extractTwitterVideo(url)
         "Telegram" -> extractTelegramVideo(url)
@@ -180,3 +187,59 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Dropbox" -> extractDropboxMedia(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }
+
+/** تحويل نتيجة إنستغرام إلى نتيجة المنصات العامة (درز نقي للاستئناف). */
+fun instagramOutcomeToPlatform(
+    outcome: InstagramPageOutcome
+): PlatformMediaOutcome = when (outcome) {
+    is InstagramPageOutcome.Resolved -> PlatformMediaOutcome.Resolved(
+        options = outcome.options,
+        title = outcome.title,
+        author = outcome.channel,
+        thumbnailUrl = outcome.thumbnailUrl
+    )
+    is InstagramPageOutcome.Failed -> PlatformMediaOutcome.Failed(
+        when (outcome.kind) {
+            InstagramFailureKind.NOT_SINGLE_MEDIA ->
+                PlatformFailureKind.NOT_SINGLE_VIDEO
+            InstagramFailureKind.NO_MEDIA_FOUND ->
+                PlatformFailureKind.NO_VIDEO_FOUND
+            InstagramFailureKind.LOGIN_WALL_OR_PRIVATE ->
+                PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+            InstagramFailureKind.PAGE_STRUCTURE_CHANGED ->
+                PlatformFailureKind.PAGE_STRUCTURE_CHANGED
+            InstagramFailureKind.NETWORK_FAILURE ->
+                PlatformFailureKind.NETWORK_FAILURE
+            InstagramFailureKind.INSTAGRAM_BLOCKED ->
+                PlatformFailureKind.PLATFORM_BLOCKED
+        }
+    )
+}
+
+/** تحويل نتيجة تيك توك إلى نتيجة المنصات العامة (درز نقي للاستئناف). */
+fun tikTokOutcomeToPlatform(
+    outcome: TikTokPageOutcome
+): PlatformMediaOutcome = when (outcome) {
+    is TikTokPageOutcome.Resolved -> PlatformMediaOutcome.Resolved(
+        options = outcome.options,
+        title = outcome.title,
+        author = outcome.channel,
+        thumbnailUrl = outcome.thumbnailUrl
+    )
+    is TikTokPageOutcome.Failed -> PlatformMediaOutcome.Failed(
+        when (outcome.kind) {
+            TikTokFailureKind.NOT_SINGLE_VIDEO ->
+                PlatformFailureKind.NOT_SINGLE_VIDEO
+            TikTokFailureKind.NO_VIDEO_FOUND ->
+                PlatformFailureKind.NO_VIDEO_FOUND
+            TikTokFailureKind.LOGIN_WALL_OR_PRIVATE ->
+                PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+            TikTokFailureKind.PAGE_STRUCTURE_CHANGED ->
+                PlatformFailureKind.PAGE_STRUCTURE_CHANGED
+            TikTokFailureKind.NETWORK_FAILURE ->
+                PlatformFailureKind.NETWORK_FAILURE
+            TikTokFailureKind.TIKTOK_BLOCKED ->
+                PlatformFailureKind.PLATFORM_BLOCKED
+        }
+    )
+}

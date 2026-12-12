@@ -40,6 +40,24 @@ private fun streamableQualityForHeight(height: Int): FacebookVideoQuality =
     }
 
 /**
+ * تطبيع رابط ملف Streamable (درز نقي): رابط بلا مخطط
+ * (`//cdn…streamable.com/…mp4`) أو http على نطاقه الفرعي
+ * يُرقَّى https — وإلا رفضته بوابة بدء التحميل صامتاً رغم
+ * نجاح الاستخراج (الجولة 12، P0). غير ذلك كما هو.
+ */
+fun normalizeStreamableFileUrl(fileUrl: String): String {
+    val trimmed = fileUrl.trim()
+    if (trimmed.startsWith("//")) return "https:$trimmed"
+    if (trimmed.startsWith("http://", ignoreCase = true)) {
+        val host = extractUrlHost(trimmed)
+        if (host != null && host.endsWith(".streamable.com")) {
+            return "https://" + trimmed.substring("http://".length)
+        }
+    }
+    return trimmed
+}
+
+/**
  * تحليل بيانات فيديو Streamable (درز نقي): خيارات mp4
  * مرتبة بالارتفاع تنازلياً مع الحجم الفعلي، والعنوان
  * والغلاف. ملف بلا رابط (original) يُستبعد.
@@ -67,7 +85,7 @@ fun parseStreamableVideo(jsonText: String): PlatformMediaOutcome {
         candidates += Candidate(
             option = ResolvedMediaOption(
                 quality = streamableQualityForHeight(height),
-                url = fileUrl,
+                url = normalizeStreamableFileUrl(fileUrl),
                 sizeBytes = file.optLong("size", -1L)
             ),
             height = height
