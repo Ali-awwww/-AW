@@ -100,6 +100,9 @@ fun PersonFolderScreen(
     onToggleFavorite: (MediaItemData) -> Unit,
     onShare: (MediaItemData) -> Unit,
     onAcceptSuggestion: (PersonMergeSuggestion) -> Unit,
+    onRejectSuggestion: (PersonMergeSuggestion) -> Unit = {},
+    canUndoDecision: Boolean = false,
+    onUndoDecision: () -> Unit = {},
     onMergeGroup: (PersonFolderGroup, intoName: String) -> Unit,
     onMoveTrackToPerson: (MediaItemData, intoName: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -111,7 +114,8 @@ fun PersonFolderScreen(
     onAcceptAlbumSuggestion: (AlbumTrackAssignment) -> Unit = {},
     onRejectAlbumSuggestion: (AlbumTrackAssignment) -> Unit = {},
     onRenameAlbum: (albumId: String, name: String) -> Unit = { _, _ -> },
-    onCreateAlbum: (name: String) -> Unit = {},
+    onCreateAlbum: (name: String, mediaType: MediaType) -> Unit =
+        { _, _ -> },
     onMergeAlbums: (fromAlbumId: String, intoAlbumId: String) -> Unit =
         { _, _ -> },
     onDeleteAlbum: (albumId: String) -> Unit = {},
@@ -119,7 +123,9 @@ fun PersonFolderScreen(
         track: MediaItemData, toAlbumId: String, fromAlbumId: String?
     ) -> Unit = { _, _, _ -> },
     onRemoveTrackFromAlbum: (track: MediaItemData, albumId: String) -> Unit =
-        { _, _ -> }
+        { _, _ -> },
+    /** نوع هذا العرض: ألبومات الصوت منفصلة عن الفيديو. */
+    mediaType: MediaType = MediaType.AUDIO
 ) {
     var mergeGroup by remember { mutableStateOf<PersonFolderGroup?>(null) }
     var moveTrack by remember { mutableStateOf<MediaItemData?>(null) }
@@ -133,7 +139,13 @@ fun PersonFolderScreen(
     ) {
         Text(
             text = if (showAlbums) {
-                "مجلد الشخص — ألبومات بصوت المتحدث على جهازك، و«غير مصنّف» عند الشك"
+                if (mediaType == MediaType.AUDIO) {
+                    "مجلد الشخص — ألبومات صوت بصوت المتحدث على جهازك، " +
+                        "منفصلة عن ألبومات الفيديو، و«غير مصنّف» عند الشك"
+                } else {
+                    "مجلد الشخص — ألبومات فيديو بصوت المتحدث على جهازك، " +
+                        "منفصلة عن ألبومات الصوت، و«غير مصنّف» عند الشك"
+                }
             } else {
                 "مجلد الشخص — يجمع مقاطع الشخص ذاته بالاسم والقناة والصورة"
             },
@@ -163,7 +175,7 @@ fun PersonFolderScreen(
                 onAcceptSuggestion = onAcceptAlbumSuggestion,
                 onRejectSuggestion = onRejectAlbumSuggestion,
                 onRenameAlbum = onRenameAlbum,
-                onCreateAlbum = onCreateAlbum,
+                onCreateAlbum = { name -> onCreateAlbum(name, mediaType) },
                 onMergeAlbums = onMergeAlbums,
                 onDeleteAlbum = onDeleteAlbum,
                 onMoveTrackToAlbum = onMoveTrackToAlbum,
@@ -215,10 +227,23 @@ fun PersonFolderScreen(
             }
         }
 
+        if (!showAlbums && canUndoDecision) {
+            OutlinedButton(
+                onClick = onUndoDecision,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("person_folder_undo")
+            ) {
+                Text("تراجع عن آخر قرار (دمج/نقل/رفض)")
+            }
+        }
+
         if (!showAlbums) result.suggestions.forEach { suggestion ->
             SuggestionCard(
                 suggestion = suggestion,
-                onAccept = { onAcceptSuggestion(suggestion) }
+                onAccept = { onAcceptSuggestion(suggestion) },
+                onReject = { onRejectSuggestion(suggestion) }
             )
         }
 
@@ -274,7 +299,8 @@ fun PersonFolderScreen(
 @Composable
 private fun SuggestionCard(
     suggestion: PersonMergeSuggestion,
-    onAccept: () -> Unit
+    onAccept: () -> Unit,
+    onReject: () -> Unit = {}
 ) {
     val fromLabel = suggestion.fromName.ifBlank {
         "${suggestion.fromTrackKeys.size} مقطع بلا اسم"
@@ -313,6 +339,18 @@ private fun SuggestionCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("دمج في «${suggestion.intoName}»")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onReject,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag(
+                        "person_merge_suggestion_reject_${suggestion.intoName}"
+                    )
+            ) {
+                Text("ليس الشخص نفسه — لا تقترحه مجدداً")
             }
         }
     }
@@ -715,9 +753,39 @@ internal fun PersonPickerDialog(
                 )
                 if (persons.isEmpty()) {
                     Text(
-                        text = "لا يوجد شخص آخر للاختيار منه بعد.",
+                        text = "لا يوجد شخص آخر للاختيار منه بعد — " +
+                            "أنشئ شخصاً جديداً بالأسفل.",
                         style = MaterialTheme.typography.bodyMedium
                     )
+                }
+                // إنشاء شخص جديد من المنتقي نفسه (كان
+                // النقل/الدمج لأشخاص موجودين فقط).
+                var newPersonName by remember { mutableStateOf("") }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newPersonName,
+                        onValueChange = { newPersonName = it },
+                        label = { Text("شخص جديد") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("person_picker_new_name")
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val name = newPersonName.trim()
+                            if (name.isNotBlank()) onPick(name)
+                        },
+                        enabled = newPersonName.isNotBlank(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("person_picker_create")
+                    ) {
+                        Text("إنشاء")
+                    }
                 }
                 persons.forEach { person ->
                     Surface(
@@ -996,7 +1064,9 @@ private fun SpeakerAlbumsSection(
             title = "دمج هذا الألبوم مع ألبوم آخر",
             explanation = "ستنتقل مقاطع «${album.def.displayName}» كلها " +
                 "إلى الألبوم المختار ويُحذف هذا الألبوم.",
-            albums = result.albums.filter { it.def.id != album.def.id },
+            albums = result.albums.filter {
+                    it.def.id != album.def.id && it.mediaType == album.mediaType
+                },
             onPick = { targetId ->
                 onMergeAlbums(album.def.id, targetId)
                 mergeAlbum = null
@@ -1041,7 +1111,10 @@ private fun SpeakerAlbumsSection(
             explanation = "«${stripMediaExtension(assignment.track.title)}» " +
                 "سينتقل إلى الألبوم المختار، ويتعلّم التطبيق من نقلك " +
                 "فلا يعود إلى ألبومه السابق وحده.",
-            albums = result.albums.filter { it.def.id != assignment.albumId },
+            albums = result.albums.filter {
+                    it.def.id != assignment.albumId &&
+                        it.mediaType == assignment.track.mediaType
+                },
             onPick = { targetId ->
                 onMoveTrackToAlbum(
                     assignment.track, targetId, assignment.albumId

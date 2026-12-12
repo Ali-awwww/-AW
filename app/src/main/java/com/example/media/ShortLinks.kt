@@ -174,33 +174,19 @@ fun extractMediaUrlExpiryMs(url: String): Long? {
 }
 
 /**
- * تحويل اختصار إنستغرام (`/p/<shortcode>/`) إلى معرّفه الرقمي:
- * فكّ base64 بأبجدية إنستغرام (`A-Za-z0-9-_`)؛ null عند أي
- * حرف غير صالح أو فراغ — لا يرمي أبداً.
+ * الجولة 14 (تدقيق P3) — هل الرابط الموقَّع المخزَّن ما
+ * زال صالحاً للاستئناف المباشر بلا إعادة استخراج؟
+ * `expiresAtMs` كان يُحفَظ ولا يُقارَن أبداً فيُعاد
+ * الاستخراج عند كل استئناف (بطء، وفشل استخراج عابر
+ * يقتل تنزيلاً رابطه سليم). صالح فقط بانتهاء معروف
+ * يبعد عن الآن بهامش أمان؛ المجهول (0) والمنتهي
+ * والقريب من الانتهاء → إعادة استخراج كما كان.
  */
-fun instagramShortcodeToId(shortcode: String): Long? {
-    val clean = shortcode.trim()
-    if (clean.isEmpty() || clean.length > 12) return null
-    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-    var value = 0L
-    for (c in clean) {
-        val digit = alphabet.indexOf(c)
-        if (digit < 0) return null
-        value = value * 64L + digit
-        if (value < 0L) return null
-    }
-    return value
-}
-
-/** معرّف إنستغرام الرقمي من رابط `/p/<shortcode>/` أو `/reel/<shortcode>/`؛ null لغيره. */
-fun instagramMediaIdFromUrl(url: String): Long? {
-    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
-    if (segments.size < 2) return null
-    if (segments[0] != "p" && segments[0] != "reel" && segments[0] != "reels" && segments[0] != "tv") {
-        return null
-    }
-    return instagramShortcodeToId(segments[1])
-}
+fun signedUrlStillValid(
+    expiresAtMs: Long,
+    nowMs: Long,
+    safetyMarginMs: Long = 120_000L
+): Boolean = expiresAtMs > 0L && expiresAtMs - nowMs > safetyMarginMs
 
 /**
  * أول رابط http(s) في نص (نص مشاركة `ACTION_SEND`)؛ null

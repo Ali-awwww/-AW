@@ -866,7 +866,7 @@ fun DownloaderScreen(
                     )
                     IconButton(
                         onClick = { viewModel.dismissDownloadCapNote() },
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             Icons.Default.Close,
@@ -1183,11 +1183,11 @@ fun DownloadCard(
                 )
 
                 if (download.status == DownloadStatus.DOWNLOADING || download.status == DownloadStatus.QUEUED) {
-                    IconButton(onClick = onPause, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Pause, contentDescription = "إيقاف مؤقت", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.FAILED) {
-                    IconButton(onClick = onResume, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.PlayArrow, contentDescription = "استئناف", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
@@ -1206,12 +1206,12 @@ fun DownloadCard(
                 }
 
                 if (download.status == DownloadStatus.COMPLETED && !download.savedUri.isNullOrBlank()) {
-                    IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     }
                 }
 
-                IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }

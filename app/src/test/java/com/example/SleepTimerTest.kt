@@ -43,9 +43,11 @@ class SleepTimerTest {
     }
 
     @Test
-    fun `test setting end of track sleep timer`() {
-        viewModel.setSleepTimerEndOfTrack()
-        assertEquals(SleepTimerMode.END_OF_TRACK, viewModel.sleepTimerMode.value)
+    fun `test end of track timer refuses without current track`() {
+        // الجولة 14: بلا مقطع جارٍ لا يُسلَّح المؤقّت
+        // لمقطع لاحق يفاجئ المستخدم (كان يُسلَّح دائماً).
+        assertEquals(false, viewModel.setSleepTimerEndOfTrack())
+        assertEquals(SleepTimerMode.OFF, viewModel.sleepTimerMode.value)
         assertEquals(0, viewModel.sleepTimerSeconds.value)
     }
 

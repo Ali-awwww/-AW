@@ -73,6 +73,7 @@ import com.example.media.DefaultEqualizerData
 import com.example.media.EqualizerBand
 import com.example.media.MediaPlayerViewModel
 import com.example.media.equalizerDragTargetDb
+import com.example.media.equalizerFreqLabel
 import com.example.media.selectableEqualizerPresets
 import com.example.ui.theme.MonoTextStyle
 
@@ -239,6 +240,8 @@ fun EqualizerDialog(
                         VerticalEqualizerFader(
                             band = band,
                             isEnabled = eqState.isEnabled,
+                            minDb = eqState.minBandDb,
+                            maxDb = eqState.maxBandDb,
                             onLevelChange = { newDb ->
                                 viewModel.setEqualizerBandLevel(band.index, newDb)
                             },
@@ -436,9 +439,11 @@ fun VerticalEqualizerFader(
     band: EqualizerBand,
     isEnabled: Boolean,
     onLevelChange: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    minDb: Int = -10,
+    maxDb: Int = 10
 ) {
-    val freqLabel = if (band.centerFreqHz >= 1000) "${band.centerFreqHz / 1000}k" else "${band.centerFreqHz}"
+    val freqLabel = equalizerFreqLabel(band.centerFreqHz)
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val disabledColor = MaterialTheme.colorScheme.outlineVariant
@@ -463,7 +468,8 @@ fun VerticalEqualizerFader(
         ) {
             val totalHeightPx = constraints.maxHeight.toFloat()
             val availableH = maxHeight - 24.dp
-            val normalizedLevel = ((band.levelDb.toFloat() + 10f) / 20f).coerceIn(0f, 1f)
+            val normalizedLevel = ((band.levelDb.toFloat() - minDb) /
+                (maxDb - minDb).coerceAtLeast(1)).coerceIn(0f, 1f)
             val topOffset = availableH * (1f - normalizedLevel)
 
             Box(
@@ -507,7 +513,8 @@ fun VerticalEqualizerFader(
                                     val targetDb = equalizerDragTargetDb(
                                         dragStartDb,
                                         totalDragPx,
-                                        totalHeightPx
+                                        totalHeightPx,
+                                        minDb, maxDb
                                     )
                                     if (targetDb != currentLevel) {
                                         onLevelChange(targetDb)

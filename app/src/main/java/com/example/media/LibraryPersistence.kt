@@ -250,7 +250,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
     }
 
     companion object {
@@ -560,18 +560,6 @@ class LibraryPersistence(
             db.mediaItemDao().replaceList(LIST_AUDIOS, items.map { it.toEntity(LIST_AUDIOS) })
         }
 
-    fun savePlaylistsAsync(playlists: List<Playlist>) =
-        scheduleSave("playlists") {
-            ensureMigrated()
-            db.playlistDao().replaceAll(playlists.map { it.toEntity() })
-        }
-
-    fun saveHistoryAsync(entries: List<PlaybackHistoryEntry>) =
-        scheduleSave("history") {
-            ensureMigrated()
-            db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
-        }
-
     /**
      * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
      * عنصر واحد في قائمة واحدة (`videos` / `audios` /
@@ -787,7 +775,8 @@ internal fun DownloadItem.toEntity() = DownloadTaskEntity(
     originUrl = originUrl,
     audioUrl = audioUrl,
     expiresAtMs = expiresAtMs,
-    sourceChannel = sourceChannel
+    sourceChannel = sourceChannel,
+    thumbnailUrl = thumbnailUrl
 )
 
 /** v1.0.23 (580) — صف Room → عنصر تنزيل (يحمل `originUrl`). v1.0.24 — يحمل أيضاً `audioUrl` و`expiresAtMs`. */
@@ -815,6 +804,7 @@ internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
         audioUrl = audioUrl,
         expiresAtMs = expiresAtMs,
         sourceChannel = sourceChannel,
+        thumbnailUrl = thumbnailUrl,
         timestamp = timestamp
     )
 }

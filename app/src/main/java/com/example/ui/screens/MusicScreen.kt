@@ -196,7 +196,6 @@ fun MusicScreen(
     viewModel: MediaPlayerViewModel,
     onOpenSettings: () -> Unit = {},
     headerNotice: (@Composable () -> Unit)? = null,
-    initialPlaylistsView: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -207,8 +206,9 @@ fun MusicScreen(
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val audioSort by viewModel.audioSort.collectAsState()
-    val personFolders by viewModel.personFolders.collectAsState()
-    val speakerAlbums by viewModel.speakerAlbums.collectAsState()
+    val personFolders by viewModel.personFoldersAudio.collectAsState()
+    val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
+    val speakerAlbums by viewModel.speakerAlbumsAudio.collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -231,13 +231,7 @@ fun MusicScreen(
     var showSleepDialog by remember { mutableStateOf(false) }
     // v1.0.20 (557): طريقة عرض التبويب — أغانٍ افتراضياً.
     var musicView by remember {
-        mutableStateOf(
-            if (initialPlaylistsView) {
-                MusicLibraryView.PLAYLISTS
-            } else {
-                MusicLibraryView.SONGS
-            }
-        )
+        mutableStateOf(MusicLibraryView.SONGS)
     }
     // رجوع النظام من عرض فرعي يعود للأغاني لا يخرج
     // من التطبيق (تدقيق P1).
@@ -787,6 +781,7 @@ fun MusicScreen(
                                 viewModel.ensureVoiceprintsLoaded()
                             }
                             PersonFolderScreen(
+                                mediaType = MediaType.AUDIO,
                                 result = personFolders,
                                 currentPlayingItem = currentPlayingItem,
                                 isPlaying = isPlaying,
@@ -806,6 +801,11 @@ fun MusicScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
+                                onRejectSuggestion = { suggestion ->
+                                    viewModel.rejectPersonMergeSuggestion(suggestion)
+                                },
+                                canUndoDecision = canUndoPersonDecision,
+                                onUndoDecision = { viewModel.undoPersonDecision() },
                                 onMergeGroup = { group, intoName ->
                                     viewModel.mergePersonFolderGroup(group, intoName)
                                     Toast.makeText(
@@ -840,8 +840,8 @@ fun MusicScreen(
                                 onRenameAlbum = { albumId, name ->
                                     viewModel.renameSpeakerAlbum(albumId, name)
                                 },
-                                onCreateAlbum = { name ->
-                                    viewModel.createSpeakerAlbum(name)
+                                onCreateAlbum = { name, type ->
+                                    viewModel.createSpeakerAlbum(name, type)
                                 },
                                 onMergeAlbums = { fromId, intoId ->
                                     viewModel.mergeSpeakerAlbums(fromId, intoId)
@@ -1023,7 +1023,7 @@ fun AudioTrackRowItem(
 
             IconButton(
                 onClick = onToggleFavorite,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = if (audio.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,

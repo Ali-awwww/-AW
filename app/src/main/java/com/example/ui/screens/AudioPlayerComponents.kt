@@ -229,7 +229,7 @@ fun BottomMiniPlayer(
 
                 IconButton(
                     onClick = { PlaybackManager.next() },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
@@ -241,7 +241,7 @@ fun BottomMiniPlayer(
 
                 IconButton(
                     onClick = { showQueueDialog = true },
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -440,7 +440,7 @@ fun FullScreenAudioPlayer(
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                 ),
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Speed,

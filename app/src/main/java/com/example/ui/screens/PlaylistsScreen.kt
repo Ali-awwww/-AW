@@ -927,7 +927,7 @@ fun PlaylistDetailView(
                         // صف هادئ: المفضلة ظاهرة، وبقية الإجراءات
                         // (تشغيل تالياً/مشاركة/إزالة) في قائمة خيارات —
                         // النمط نفسه في صفوف الموسيقى والفيديو.
-                        IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { onToggleFavorite(item) }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "المفضلة",
@@ -939,7 +939,7 @@ fun PlaylistDetailView(
                         Box {
                             IconButton(
                                 onClick = { menuExpanded = true },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Default.MoreVert,

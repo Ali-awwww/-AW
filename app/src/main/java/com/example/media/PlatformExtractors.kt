@@ -126,6 +126,38 @@ internal fun fetchPlatformPage(
     }
 }
 
+/**
+ * الجولة 14 — حجم ملف بعيد فعلي بفحص Range ببايت واحد:
+ * الحجم الكلي من `Content-Range` عند 206، أو
+ * `Content-Length` عند 200. أي فشل → -1 (مجهول بصدق،
+ * لا تقدير يُعرض كفعلي). بلا Accept-Encoding يدوي.
+ */
+internal fun probeRemoteFileSize(url: String): Long {
+    return try {
+        val builder = Request.Builder().url(url)
+            .header("Range", "bytes=0-0")
+        for ((name, value) in browserRequestHeaders()) {
+            builder.header(name, value)
+        }
+        val response = platformHttpClient()
+            .newCall(builder.get().build()).execute()
+        try {
+            when (response.code) {
+                206 -> driveTotalSizeFromContentRange(
+                    response.header("Content-Range")
+                )
+                in 200..299 -> response.header("Content-Length")
+                    ?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
+                else -> -1L
+            }
+        } finally {
+            response.close()
+        }
+    } catch (_: Exception) {
+        -1L
+    }
+}
+
 /** جلب POST JSON (واجهات Innertube وأمثالها) بلا Accept-Encoding يدوي. */
 internal fun postPlatformJson(
     url: String,

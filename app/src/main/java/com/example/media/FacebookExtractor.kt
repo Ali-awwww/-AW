@@ -96,7 +96,15 @@ enum class FacebookVideoQuality {
     P360,
     P480,
     P720,
-    P1080
+    P1080,
+    /**
+     * الجولة 14 (تدقيق P2) — جودة غير مقاسة: ملف واحد
+     * بلا أبعاد معروفة (تيليغرام/Drive/Dropbox وبنترست
+     * بلا ارتفاع). كانت تُسمّى SD أو HD ادعاءً بلا قياس —
+     * فيُعرَض «الملف الأصلي» بصدق. آخر قيمة قصداً حتى لا
+     * تتغير أرقام ترتيب الدرجات القائمة.
+     */
+    UNKNOWN
 }
 
 data class ResolvedMediaOption(
@@ -183,6 +191,7 @@ fun facebookQualityLabel(quality: FacebookVideoQuality): String = when (quality)
     FacebookVideoQuality.P480 -> "480p"
     FacebookVideoQuality.P720 -> "720p"
     FacebookVideoQuality.P1080 -> "1080p"
+    FacebookVideoQuality.UNKNOWN -> "الملف الأصلي"
 }
 
 /**
@@ -196,6 +205,8 @@ fun estimatedBytesPerMinute(quality: FacebookVideoQuality): Long = when (quality
     FacebookVideoQuality.P480 -> 1_200_000L * 60 / 8
     FacebookVideoQuality.HD, FacebookVideoQuality.P720 -> 2_500_000L * 60 / 8
     FacebookVideoQuality.P1080 -> 5_000_000L * 60 / 8
+    // جودة غير مقاسة: تقدير وسطي يُعرَض بـ«≈» كغيره.
+    FacebookVideoQuality.UNKNOWN -> 1_200_000L * 60 / 8
 }
 
 // ---------------------------------------------------------------------
@@ -483,8 +494,13 @@ private fun parseDashXmlReps(manifest: String): Pair<List<DashRep>, String?> {
     return videoReps to audioUrl
 }
 
-fun parseFacebookDashOptions(html: String): List<ResolvedMediaOption> {
-    val manifestEscaped = DASH_MANIFEST_REGEX.find(html)?.groupValues?.getOrNull(1)
+fun parseFacebookDashOptions(
+    html: String,
+    videoId: String? = null
+): List<ResolvedMediaOption> {
+    val manifestEscaped = selectFacebookMatchesForVideo(
+        html, DASH_MANIFEST_REGEX.findAll(html).toList(), videoId
+    ).firstOrNull()?.groupValues?.getOrNull(1)
         ?: return emptyList()
     val manifest = try {
         unescapeFacebookJsonString(manifestEscaped)
@@ -538,8 +554,10 @@ fun parseFacebookDashOptions(html: String): List<ResolvedMediaOption> {
  * أندرويد لا تشغّل AV1 ولا تدمجه — عندها يُفضَّل الملف
  * التدريجي إن وُجد على سلّم DASH.
  */
-fun facebookDashIsAv1Only(html: String): Boolean {
-    val manifestEscaped = DASH_MANIFEST_REGEX.find(html)?.groupValues?.getOrNull(1) ?: return false
+fun facebookDashIsAv1Only(html: String, videoId: String? = null): Boolean {
+    val manifestEscaped = selectFacebookMatchesForVideo(
+        html, DASH_MANIFEST_REGEX.findAll(html).toList(), videoId
+    ).firstOrNull()?.groupValues?.getOrNull(1) ?: return false
     val manifest = try {
         unescapeFacebookJsonString(manifestEscaped)
     } catch (_: Exception) {
@@ -626,6 +644,61 @@ private fun isLoginTitlePage(html: String): Boolean {
 // الاستخراج P1–P3 — القائمة النهائية للخيارات
 // ---------------------------------------------------------------------
 
+
+/**
+ * الجولة 14 (تدقيق P2) — تثبيت تطابقات الوسائط بمعرّف
+ * الفيديو المطلوب: صفحة فيسبوك تحمل فيديوهات مقترحة
+ * بمفاتيح الوسائط نفسها، وأول تطابق في الصفحة قد يكون
+ * لمقترح لا للمطلوب فيُنزَّل فيديو آخر صامتاً.
+ *
+ * مالك التطابق = أقرب علامة `"video_id"`/`"videoID"`
+ * حوله (قبلاً حتى 6000 حرف — كائن الفيديو الواحد — أو
+ * بعداً حتى 1500). الاختيار: المملوك للمطلوب إن وُجد؛
+ * وإلا غير المملوك لأحد (شكل صفحة بلا علامات — السلوك
+ * القديم كما هو فلا ينكسر استخراج يعمل)؛ والمملوك
+ * لغير المطلوب وحده يُستبعد كله فيسقط للاستراتيجية
+ * التالية بصدق بدل تنزيل فيديو آخر. بلا معرّف معروف
+ * كل التطابقات كما كانت.
+ */
+private val FACEBOOK_VIDEO_ID_MARKER_REGEX =
+    Regex(""""video_?[iI][dD]"\s*:\s*"?(\d+)"?""")
+
+internal fun selectFacebookMatchesForVideo(
+    html: String,
+    matches: List<MatchResult>,
+    videoId: String?
+): List<MatchResult> {
+    if (videoId.isNullOrBlank() || matches.isEmpty()) return matches
+    val markers = FACEBOOK_VIDEO_ID_MARKER_REGEX.findAll(html)
+        .map { it.range.first to it.groupValues[1] }.toList()
+    if (markers.isEmpty()) return matches
+    fun ownerOf(match: MatchResult): String? {
+        val pos = match.range.first
+        // العلامة السابقة أولاً دائماً: معرّف الفيديو يسبق
+        // مفاتيح وسائطه في كائنه، وعلامة الفيديو التالي
+        // القريبة بعداً لا تسرق ملكية تطابق سابقها.
+        var preceding: Pair<Int, String>? = null
+        var following: Pair<Int, String>? = null
+        for ((markerPos, markerId) in markers) {
+            if (markerPos <= pos && pos - markerPos <= 6000) {
+                val distance = pos - markerPos
+                if (preceding == null || distance < preceding.first) {
+                    preceding = distance to markerId
+                }
+            } else if (markerPos > pos && markerPos - pos <= 1500) {
+                val distance = markerPos - pos
+                if (following == null || distance < following.first) {
+                    following = distance to markerId
+                }
+            }
+        }
+        return (preceding ?: following)?.second
+    }
+    val owned = matches.filter { ownerOf(it) == videoId }
+    if (owned.isNotEmpty()) return owned
+    return matches.filter { ownerOf(it) == null }
+}
+
 /**
  * استخراج خيارات الفيديو من HTML الصفحة، بالترتيب P0→P1→P2→P3→P4،
  * ويُتوقَّف عند أول نمط يعطي رابطاً صالحاً.
@@ -638,18 +711,29 @@ private fun isLoginTitlePage(html: String): Boolean {
  * ملاحظة: روابط DASH التقدمية نفسها تُقبَل هنا (fbcdn + `.mp4` +
  * استعلام) — فالدالة لا تفرّق بين مصدرَي الرابط، بل بين الصيغ.
  */
-fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
-    val dashOptions = parseFacebookDashOptions(html)
+fun extractFacebookVideoOptions(
+    html: String,
+    videoId: String? = null
+): List<ResolvedMediaOption> {
+    val dashOptions = parseFacebookDashOptions(html, videoId)
     // سلّم AV1 وحده قد لا يُشغَّل ولا يُدمَج على الجهاز —
     // إن وُجد ملف تدريجي يُفضَّل عليه؛ وبلا تدريجي يبقى السلّم.
-    val hasProgressive = BROWSER_NATIVE_URL_REGEX.containsMatchIn(html) ||
-        EMBED_VIDEO_URL_REGEX.containsMatchIn(html)
-    if (dashOptions.isNotEmpty() && !(facebookDashIsAv1Only(html) && hasProgressive)) {
+    val browserMatches = selectFacebookMatchesForVideo(
+        html, BROWSER_NATIVE_URL_REGEX.findAll(html).toList(), videoId
+    )
+    val embedMatches = selectFacebookMatchesForVideo(
+        html, EMBED_VIDEO_URL_REGEX.findAll(html).toList(), videoId
+    )
+    val hasProgressive = browserMatches.isNotEmpty() ||
+        embedMatches.isNotEmpty()
+    if (dashOptions.isNotEmpty() &&
+        !(facebookDashIsAv1Only(html, videoId) && hasProgressive)
+    ) {
         return dashOptions
     }
     var sdUrl: String? = null
     var hdUrl: String? = null
-    for (match in BROWSER_NATIVE_URL_REGEX.findAll(html)) {
+    for (match in browserMatches) {
         val url = unescapeFacebookJsonString(match.groupValues[2])
         if (!isValidExtractedMediaUrl(url)) continue
         if (match.groupValues[1] == "sd") {
@@ -664,7 +748,9 @@ fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
             hdUrl?.let { ResolvedMediaOption(FacebookVideoQuality.HD, it, expiresAtMs = extractMediaUrlExpiryMs(it) ?: 0L) }
         )
     }
-    val playable = PLAYABLE_URL_REGEX.find(html)?.groupValues?.getOrNull(1)
+    val playable = selectFacebookMatchesForVideo(
+        html, PLAYABLE_URL_REGEX.findAll(html).toList(), videoId
+    ).firstOrNull()?.groupValues?.getOrNull(1)
     if (playable != null) {
         val url = unescapeFacebookJsonString(playable)
         if (isValidExtractedMediaUrl(url)) {
@@ -690,7 +776,7 @@ fun extractFacebookVideoOptions(html: String): List<ResolvedMediaOption> {
     }
     var embedSdUrl: String? = null
     var embedHdUrl: String? = null
-    for (match in EMBED_VIDEO_URL_REGEX.findAll(html)) {
+    for (match in embedMatches) {
         val url = unescapeFacebookJsonString(match.groupValues[2])
         if (!isValidExtractedMediaUrl(url)) continue
         if (match.groupValues[1] == "sd_src") {
@@ -721,9 +807,10 @@ fun isFacebookErrorPage(html: String): Boolean {
  * علامة `"is_live":true`، أو بيان DASH بلا ملف تدريجي.
  * يُختبَر بعلامة `is_live` فقط؛ وتأكيد جهاز حقيقي مطلوب.
  */
-fun looksLikeLiveVideoPage(html: String): Boolean {
+fun looksLikeLiveVideoPage(html: String, videoId: String? = null): Boolean {
     if (IS_LIVE_REGEX.containsMatchIn(html)) return true
-    return html.contains(DASH_MANIFEST_MARKER) && extractFacebookVideoOptions(html).isEmpty()
+    return html.contains(DASH_MANIFEST_MARKER) &&
+        extractFacebookVideoOptions(html, videoId).isEmpty()
 }
 
 // ---------------------------------------------------------------------
@@ -742,11 +829,11 @@ sealed interface FacebookPageOutcome {
  * الترتيب مقصود: صفحة فيديو حية تحمل عنواناً، فلا تُحسَب F-4.
  */
 fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
-    val options = extractFacebookVideoOptions(html)
+    val options = extractFacebookVideoOptions(html, videoId)
     if (options.isNotEmpty()) {
         return FacebookPageOutcome.Resolved(options, extractFacebookVideoTitle(html, videoId), extractFacebookChannelName(html), extractOgMeta(html, "image"))
     }
-    if (looksLikeLiveVideoPage(html)) {
+    if (looksLikeLiveVideoPage(html, videoId)) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.LIVE_NOT_READY)
     }
     if (isLoginTitlePage(html)) {

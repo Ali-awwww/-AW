@@ -13,7 +13,7 @@ class ContinuousRound9Test {
 
     @Test
     fun `registry has 22 platforms`() {
-        assertEquals(23, registeredExtractorSites().size)
+        assertEquals(23, ExtractorSite.values().size)
         assertEquals(
             ExtractorSite.LINKEDIN,
             extractorSiteForPlatform("LinkedIn")
@@ -105,7 +105,9 @@ class ContinuousRound9Test {
             FacebookVideoQuality.AUDIO_ONLY,
             outcome.options[0].quality
         )
-        assertTrue(outcome.options[0].sizeBytes > 0)
+        // الجولة 14: لا حجم تقديري من المدة يُعرض كفعلي —
+        // الحجم مجهول من التحليل ويُفحص فعلياً عند الاستخراج.
+        assertEquals(-1L, outcome.options[0].sizeBytes)
         assertEquals("Sweden", outcome.title)
         assertEquals("C418", outcome.author)
         assertTrue(

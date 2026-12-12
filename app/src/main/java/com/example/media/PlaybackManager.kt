@@ -256,6 +256,15 @@ object PlaybackManager {
                             }
                         }
                         val id = mediaItem?.mediaId ?: return
+                        // الجولة 14: انتقال يدوي لمقطع غير
+                        // المسلَّح له مؤقّت «نهاية المقطع»
+                        // يلغيه — لا يبقى مسلحاً لنهاية
+                        // مقطع لم يقصده المستخدم.
+                        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                            reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                        ) {
+                            SleepTimerManager.onManualTrackChanged(id)
+                        }
                         val q = _queue.value
                         // المؤشر من المشغّل نفسه لا بحث بالمعرّف:
                         // المقطع نفسه مرتين في الطابور كان يقفز

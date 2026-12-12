@@ -124,7 +124,7 @@ class SleepTimerManagerTest {
         SleepTimerManager.addFiveMinutes()
         assertEquals(10 * 60 + 300, SleepTimerManager.remainingSeconds.value)
 
-        SleepTimerManager.setEndOfTrack()
+        SleepTimerManager.setEndOfTrack("track-1")
         SleepTimerManager.addFiveMinutes()
         assertEquals(SleepTimerMode.END_OF_TRACK, SleepTimerManager.mode.value)
         assertEquals(0, SleepTimerManager.remainingSeconds.value)
@@ -133,7 +133,7 @@ class SleepTimerManagerTest {
     @Test
     fun `end of track cancels a running duration timer`() {
         SleepTimerManager.start(10, fadeOut = false)
-        SleepTimerManager.setEndOfTrack()
+        SleepTimerManager.setEndOfTrack("track-1")
         assertEquals(SleepTimerMode.END_OF_TRACK, SleepTimerManager.mode.value)
         assertEquals(0, SleepTimerManager.remainingSeconds.value)
 

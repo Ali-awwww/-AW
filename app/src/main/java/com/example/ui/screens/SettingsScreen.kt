@@ -184,33 +184,6 @@ private fun SettingsGroupTitle(title: String) {
     )
 }
 
-@Composable
-fun SettingsScreen(
-    viewModel: MediaPlayerViewModel,
-    headerNotice: (@Composable () -> Unit)? = null
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        headerNotice?.invoke()
-        Text(
-            text = "الإعدادات",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        UpdateSection()
-        ArtworkCacheSection(viewModel = viewModel)
-        BackupSection(viewModel = viewModel)
-        VoiceprintSection(viewModel = viewModel)
-        ExclusionsSection(viewModel = viewModel)
-        Spacer(modifier = Modifier.height(8.dp))
-    }
-}
-
 /**
  * v1.0.17 (253/254) — قسم «ذاكرة الغلاف»: إجراءان يدويان
  * فقط، بلا أي تشغيل تلقائي.

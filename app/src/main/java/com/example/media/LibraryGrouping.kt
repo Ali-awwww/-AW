@@ -815,7 +815,36 @@ fun resolveArtistName(item: MediaItemData): Pair<String, ArtistNameSource> {
  */
 data class PersonOverrides(
     val merges: Map<String, String> = emptyMap(),
-    val trackAssignments: Map<String, String> = emptyMap()
+    val trackAssignments: Map<String, String> = emptyMap(),
+    /**
+     * الجولة 14: اقتراحات دمج رفضها المستخدم
+     * («ليس الشخص نفسه») بمفتاح [personSuggestionKey] —
+     * لا تعود في كل فتح كما كانت.
+     */
+    val rejectedSuggestions: Set<String> = emptySet()
+)
+
+/** مفتاح اقتراح دمج ثابت لرفضه: المصدر والهدف موحَّدين. */
+fun personSuggestionKey(
+    fromName: String,
+    fromTrackKeys: List<String>,
+    intoName: String
+): String {
+    val from = normalizePersonName(fromName).ifBlank {
+        fromTrackKeys.sorted().joinToString(",")
+    }
+    return "$from\u0001${normalizePersonName(intoName)}"
+}
+
+/** رفض اقتراح دمج — يُحفَظ فلا يتكرر. */
+fun rejectPersonSuggestion(
+    overrides: PersonOverrides,
+    fromName: String,
+    fromTrackKeys: List<String>,
+    intoName: String
+): PersonOverrides = overrides.copy(
+    rejectedSuggestions = overrides.rejectedSuggestions +
+        personSuggestionKey(fromName, fromTrackKeys, intoName)
 )
 
 /** مفتاح مقطع ثابت عبر المسحات: رابط وسائطه، وإلا معرّفه. */
@@ -838,7 +867,7 @@ fun mergePersonOverrides(
         .filterKeys { it != normalizePersonName(into) }
         .mapValues { (_, target) -> repoint(target) } + (fromKey to into)
     val tracks = overrides.trackAssignments.mapValues { (_, target) -> repoint(target) }
-    return PersonOverrides(merges = merges, trackAssignments = tracks)
+    return PersonOverrides(merges, tracks, overrides.rejectedSuggestions)
 }
 
 /** نقل مقطع واحد إلى شخص آخر بقرار يدوي. */
@@ -858,22 +887,25 @@ fun assignTrackToPerson(
 fun encodePersonOverrides(overrides: PersonOverrides): Set<String> {
     fun clean(value: String) = value.replace('\t', ' ').replace('\n', ' ')
     return overrides.merges.map { (key, target) -> "merge\t${clean(key)}\t${clean(target)}" }.toSet() +
-        overrides.trackAssignments.map { (key, target) -> "track\t${clean(key)}\t${clean(target)}" }
+        overrides.trackAssignments.map { (key, target) -> "track\t${clean(key)}\t${clean(target)}" } +
+        overrides.rejectedSuggestions.map { "reject\t${clean(it)}\t-" }
 }
 
 /** فك ترميز القرارات؛ سطر تالف يُتخطى لا يُسقط الكل. */
 fun decodePersonOverrides(encoded: Set<String>): PersonOverrides {
     val merges = mutableMapOf<String, String>()
     val tracks = mutableMapOf<String, String>()
+    val rejected = mutableSetOf<String>()
     for (line in encoded) {
         val parts = line.split('\t', limit = 3)
         if (parts.size != 3 || parts[1].isBlank() || parts[2].isBlank()) continue
         when (parts[0]) {
             "merge" -> merges[parts[1]] = parts[2]
             "track" -> tracks[parts[1]] = parts[2]
+            "reject" -> rejected.add(parts[1])
         }
     }
-    return PersonOverrides(merges = merges, trackAssignments = tracks)
+    return PersonOverrides(merges, tracks, rejected)
 }
 
 /** هدف الدمج اليدوي لمفتاح، متتبعاً السلسلة بحارس دورة. */

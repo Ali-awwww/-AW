@@ -41,12 +41,57 @@ object DefaultEqualizerData {
 fun equalizerDragTargetDb(
     startLevelDb: Float,
     totalDragPx: Float,
-    trackHeightPx: Float
+    trackHeightPx: Float,
+    minDb: Int = -10,
+    maxDb: Int = 10
 ): Int {
     if (trackHeightPx <= 0f) return startLevelDb.toInt()
-    val deltaDb = -(totalDragPx / trackHeightPx) * 20f
+    val rangeDb = (maxDb - minDb).coerceAtLeast(1).toFloat()
+    val deltaDb = -(totalDragPx / trackHeightPx) * rangeDb
     return kotlin.math.round(startLevelDb + deltaDb)
-        .toInt().coerceIn(-10, 10)
+        .toInt().coerceIn(minDb, maxDb)
+}
+
+/**
+ * الجولة 14 — مستويات نمط جاهز (مكتوبة لخمسة ترددات
+ * قياسية) على نطاقات جهاز فعلي قد تكون أقل أو أكثر:
+ * كل نطاق جهاز يأخذ مستوى أقرب تردد قياسي إليه
+ * (بمقياس لوغاريتمي)، مقصوصاً لمدى الجهاز.
+ */
+fun mapPresetLevelsToBands(
+    presetLevelsDb: List<Int>,
+    bandFrequenciesHz: List<Int>,
+    minDb: Int = -10,
+    maxDb: Int = 10
+): List<Int> {
+    if (presetLevelsDb.isEmpty()) {
+        return bandFrequenciesHz.map { 0 }
+    }
+    val presetFreqs = DefaultEqualizerData.defaultFrequencies
+    return bandFrequenciesHz.map { freq ->
+        val nearest = presetFreqs.indices.minByOrNull { i ->
+            kotlin.math.abs(
+                kotlin.math.ln(freq.coerceAtLeast(1).toDouble()) -
+                    kotlin.math.ln(presetFreqs[i].toDouble())
+            )
+        } ?: 0
+        presetLevelsDb.getOrElse(nearest) { 0 }.coerceIn(minDb, maxDb)
+    }
+}
+
+/** تسمية تردد صادقة: 3600 → «3.6k» لا «3k». */
+fun equalizerFreqLabel(freqHz: Int): String = when {
+    freqHz >= 10000 -> "${freqHz / 1000}k"
+    freqHz >= 1000 -> {
+        val khz = freqHz / 1000.0
+        val text = if (khz % 1.0 == 0.0) {
+            khz.toInt().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", khz)
+        }
+        "${text}k"
+    }
+    else -> freqHz.toString()
 }
 
 /**
@@ -62,5 +107,8 @@ data class EqualizerState(
     val currentPresetId: String = "flat",
     val bands: List<EqualizerBand> = DefaultEqualizerData.defaultBands,
     val bassBoostStrength: Int = 0, // 0 to 100%
-    val preampGainPercent: Int = 0 // 0 to 100% (up to +15dB via LoudnessEnhancer)
+    val preampGainPercent: Int = 0, // 0 to 100% (up to +15dB via LoudnessEnhancer)
+    /** مدى نطاق الجهاز الفعلي بالديسيبل (يُقرأ من العتاد). */
+    val minBandDb: Int = -10,
+    val maxBandDb: Int = 10
 )

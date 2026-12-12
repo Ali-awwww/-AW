@@ -74,5 +74,3 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
 fun hasRegisteredExtractor(platform: String?): Boolean =
     extractorSiteForPlatform(platform) != null
 
-/** أسماء المواقع المسجَّلة في السجل (لعرضها في واجهة أو سجل). */
-fun registeredExtractorSites(): List<ExtractorSite> = ExtractorSite.values().toList()

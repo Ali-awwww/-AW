@@ -129,10 +129,11 @@ fun parseGoogleDriveProbe(
     return PlatformMediaOutcome.Resolved(
         options = listOf(
             ResolvedMediaOption(
+                // الجولة 14: ملف أصلي بأي دقة — لا SD مدّعاة.
                 quality = if (isAudio) {
                     FacebookVideoQuality.AUDIO_ONLY
                 } else {
-                    FacebookVideoQuality.SD
+                    FacebookVideoQuality.UNKNOWN
                 },
                 url = googleDriveDownloadUrl(fileId),
                 sizeBytes = driveTotalSizeFromContentRange(contentRange)

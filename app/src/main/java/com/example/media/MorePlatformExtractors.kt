@@ -92,24 +92,32 @@ fun twitterSyndicationOutcome(jsonText: String): PlatformMediaOutcome {
     val optionsByQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
     var thumbnail: String? = null
     if (mediaDetails != null) {
+        // الجولة 14 (تدقيق P2): تغريدة بعدة فيديوهات كانت
+        // تُدمَج خياراتها في خريطة جودة واحدة فقد ينزّل
+        // المستخدم فيديو آخر من التغريدة وهو يظنه الأول.
+        // الآن أول وسيط فيديو فقط بدرجاته وغلافه.
         for (i in 0 until mediaDetails.length()) {
             val media = mediaDetails.optJSONObject(i) ?: continue
-            if (thumbnail == null) {
-                thumbnail = media.optString("media_url_https").takeIf { it.isNotBlank() }
-            }
             val variants = media.optJSONObject("video_info")?.optJSONArray("variants")
                 ?: continue
+            var foundMp4 = false
             for (j in 0 until variants.length()) {
                 val variant = variants.optJSONObject(j) ?: continue
                 if (!variant.optString("content_type").startsWith("video/mp4")) continue
                 val variantUrl = variant.optString("url").takeIf { it.isNotBlank() }
                     ?: continue
+                foundMp4 = true
                 val quality = qualityForMinDimension(
                     twitterVariantMinDimension(variantUrl) ?: 0
                 )
                 if (quality !in optionsByQuality) {
                     optionsByQuality[quality] = ResolvedMediaOption(quality, variantUrl)
                 }
+            }
+            if (foundMp4) {
+                thumbnail = media.optString("media_url_https")
+                    .takeIf { it.isNotBlank() }
+                break
             }
         }
     }

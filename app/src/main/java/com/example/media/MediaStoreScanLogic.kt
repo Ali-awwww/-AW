@@ -406,6 +406,145 @@ fun mergeScannedTracks(
     return MediaStoreMergeResult(newItems = newItems, alreadyPresentCount = alreadyPresent)
 }
 
+/** نتيجة مصالحة مكتبة مع مسح جديد. */
+data class ScanReconcileResult(
+    val items: List<MediaItemData>,
+    val removedMissing: Int,
+    val updatedCount: Int
+)
+
+/**
+ * الجولة 14 — مصالحة المسح مع المكتبة (كان الدمج
+ * إضافياً فقط: المحذوف من الجهاز يبقى للأبد وأعيد
+ * وسمه يبقى بعنوانه القديم):
+ *
+ * - عنصر ممسوح (`mediastore_…`) غاب عن مسح
+ *   [authoritative] يُحذف من المكتبة — ملفه حُذف أو
+ *   نُقل خارج التطبيق. عناصر الاستيراد/التنزيل لا
+ *   تُمسّ أبداً.
+ * - عنصر ممسوح حاضر تُحدَّث وسومه من المسح الجديد
+ *   (عنوان/فنان/ألبوم/مدة/مجلد/غلاف ألبوم) مع حفظ
+ *   المفضلة ووقت الإضافة والغلاف اليدوي والترجمة.
+ * - [authoritative] false (إذن جزئي لهذا النوع، أو
+ *   استعلام فاشل، أو اقتطاع عند حدّ العشرة آلاف، أو
+ *   مسح فارغ مريب) = لا حذف إطلاقاً، تحديث فقط.
+ */
+fun reconcileScannedLibrary(
+    existing: List<MediaItemData>,
+    scanned: List<MediaItemData>,
+    authoritative: Boolean
+): ScanReconcileResult {
+    val scannedById = scanned.associateBy { it.id }
+    var removed = 0
+    var updated = 0
+    val items = existing.mapNotNull { old ->
+        val fresh = scannedById[old.id]
+        when {
+            fresh != null && old.id.startsWith("mediastore_") -> {
+                val merged = old.copy(
+                    title = fresh.title,
+                    artistOrDesc = fresh.artistOrDesc,
+                    artist = fresh.artist,
+                    album = fresh.album,
+                    trackNumber = fresh.trackNumber,
+                    discNumber = fresh.discNumber,
+                    durationMs = fresh.durationMs,
+                    folderPath = fresh.folderPath,
+                    category = fresh.category,
+                    artworkUri = if (isManualArtworkUri(old.artworkUri)) {
+                        old.artworkUri
+                    } else {
+                        fresh.artworkUri.ifBlank { old.artworkUri }
+                    }
+                )
+                if (merged != old) updated++
+                merged
+            }
+            authoritative && old.id.startsWith("mediastore_") -> {
+                removed++
+                null
+            }
+            else -> old
+        }
+    }
+    return ScanReconcileResult(items, removed, updated)
+}
+
+/**
+ * الجولة 14 — استيراد (ملفات متعددة/مجلد) كان يعيش
+ * في قائمة فقط: لا يظهر في الأغاني/الفيديوهات/مجلد
+ * الشخص/البحث. الآن يُدمج في المكتبة أيضاً: عنصر
+ * موجود أصلاً برابطه أو مسار ملفه يُعاد استعماله
+ * بمعرّفه ومفضلته ووقت إضافته (لا نسخة مكررة)،
+ * والجديد يُلحَق. يعيد القائمة المدمجة وعدد المضاف.
+ */
+fun mergeImportedIntoLibrary(
+    existing: List<MediaItemData>,
+    imported: List<MediaItemData>
+): Pair<List<MediaItemData>, Int> {
+    val knownKeys = existing.flatMapTo(mutableSetOf()) { dedupeKeys(it) }
+    val fresh = mutableListOf<MediaItemData>()
+    for (item in imported) {
+        val keys = dedupeKeys(item)
+        if (keys.any { it in knownKeys }) continue
+        fresh.add(item)
+        knownKeys.addAll(keys)
+    }
+    return (existing + fresh) to fresh.size
+}
+
+/**
+ * عناصر استيراد بمعرّفات المكتبة القائمة عند تطابق
+ * الرابط/المسار — فالقائمة والمكتبة تشيران للعنصر
+ * نفسه لا لنسختين بمعرّفين.
+ */
+fun resolveImportedItems(
+    existingLibrary: List<MediaItemData>,
+    imported: List<MediaItemData>
+): List<MediaItemData> {
+    val byKey = mutableMapOf<String, MediaItemData>()
+    for (item in existingLibrary) {
+        for (key in dedupeKeys(item)) byKey.putIfAbsent(key, item)
+    }
+    return imported.map { item ->
+        val match = dedupeKeys(item).firstNotNullOfOrNull { byKey[it] }
+        if (match == null) {
+            item
+        } else {
+            item.copy(
+                id = match.id,
+                isFavorite = match.isFavorite,
+                addedAtMs = if (match.addedAtMs != 0L) {
+                    match.addedAtMs
+                } else {
+                    item.addedAtMs
+                },
+                artworkUri = item.artworkUri.ifBlank { match.artworkUri }
+            )
+        }
+    }
+}
+
+/**
+ * قائمة استيراد ملفات قائمة بنفس مجموعة الروابط —
+ * إعادة استيراد الملفات نفسها تعيد استعمالها بدل
+ * إنشاء قائمة مكررة كل مرة. قوائم المجلدات المتزامنة
+ * والمدمجة (مفضلة/تحميلات) ليست مرشحة.
+ */
+fun findReusableImportedPlaylist(
+    playlists: List<Playlist>,
+    items: List<MediaItemData>
+): Playlist? {
+    if (items.isEmpty()) return null
+    val uris = items.map { it.mediaUri }.toSet()
+    return playlists.firstOrNull { playlist ->
+        playlist.sourceTreeUri.isNullOrBlank() &&
+            playlist.id != "fav_playlist" &&
+            playlist.id != "downloads_playlist" &&
+            playlist.items.map { it.mediaUri }.toSet() == uris
+    }
+}
+
 /**
  * الأذونات التي يحتاجها المسح حسب إصدار النظام — دالة نقية قابلة للاختبار:
  *
@@ -448,7 +587,15 @@ sealed interface MediaStoreScanState {
         val alreadyPresent: Int,
         val audioScanned: Boolean = true,
         val videoScanned: Boolean = true,
-        val rawScannedTotal: Int = scannedTotal
+        val rawScannedTotal: Int = scannedTotal,
+        /** عناصر ممسوحة حُذفت من المكتبة لأن ملفاتها غابت. */
+        val removedMissing: Int = 0,
+        /**
+         * تجاوز المسح حدّ [MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND]
+         * لنوع ما فلم تدخل بقية ملفاته — يُقال بصدق، ولا
+         * يُحذف مفقود عندها لأن الغائب قد يكون وراء الحد.
+         */
+        val scanTruncated: Boolean = false
     ) : MediaStoreScanState
 
     /** رفض المستخدم إذن الوسائط — لا يمكن المسح بدونه. */
