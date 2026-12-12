@@ -464,14 +464,29 @@ fun isShareLinkUrl(url: String): Boolean {
  * فيديو واحداً. يوتيوب لا يدخل هنا أبداً (رفضه (iii) يسبق
  * هذا الفحص)، وبلا منصة لا فيديو أصلاً.
  */
+/**
+ * هل يجوز إرفاق كوكيز جلسة فيسبوك بهذا الرابط؟ https ومضيف
+ * `facebook.com` أو نطاق فرعي منه حصراً. أي مضيف آخر — ولو
+ * حمل مساراً يشبه مسار فيديو فيسبوك — لا يستلم الكوكيز أبداً
+ * (ثغرة كونان 2026-12-12: `next` خبيث كان يمرّر مضيف المهاجم).
+ */
+fun isFacebookCookieHost(url: String): Boolean {
+    if (!url.trim().startsWith("https://", ignoreCase = true)) return false
+    return isHostOrSubdomain(extractUrlHost(url), "facebook.com")
+}
+
 fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
     if (platform == null) return false
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
     return when (platform) {
+        // المضيف شرط لا المسار وحده: رابط مهاجم بمسار /reel/
+        // ليس فيديو فيسبوك (ثغرة كونان 2026-12-12).
         "Facebook" -> isShareLinkUrl(url) ||
-            (segments.firstOrNull() == "watch" && hasQueryParam(url, "v")) ||
-            (segments.size >= 3 && segments[1] == "videos") ||
-            (segments.size >= 2 && segments[0] == "reel")
+            ((isHostOrSubdomain(extractUrlHost(url), "facebook.com") ||
+                isHostOrSubdomain(extractUrlHost(url), "fb.com")) &&
+                ((segments.firstOrNull() == "watch" && hasQueryParam(url, "v")) ||
+                    (segments.size >= 3 && segments[1] == "videos") ||
+                    (segments.size >= 2 && segments[0] == "reel")))
         "TikTok" -> segments.size >= 3 && segments[1] == "video"
         "Instagram" -> segments.size >= 2 &&
             segments[0] in setOf("p", "reel", "reels", "tv")

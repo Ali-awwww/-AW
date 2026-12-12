@@ -35,6 +35,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.media.detectExternalPlatform
 import com.example.media.upgradeKnownPlatformToHttps
 import com.example.media.isCanonicalVideoUrl
+import com.example.media.isFacebookCookieHost
 
 /**
  * v1.0.24 — متصفح التطبيق الداخلي (خطة SnapTube §8 خطوة 9):
@@ -175,22 +176,22 @@ fun InAppBrowserScreen(
                                 // الجولة 8: الكوكيز تُجمَع من
                                 // صفحات https فقط، فلا تُمرَّر
                                 // جلسة التقطت من صفحة مكشوفة.
-                                // الجولة 9 (أمني): الالتقاط
-                                // لنطاقات فيسبوك https فقط —
-                                // كوكيز أي موقع آخر لا تُجمَع
-                                // ولا تُرسَل مع استخراج فيسبوك.
-                                val cookies = if (
-                                    com.example.media.isFacebookHostUrl(pageUrl)
+                                // أمني (الجولة 9 + إصلاح كونان):
+                                // الالتقاط لمضيف facebook.com عبر
+                                // https حصراً — كوكيز أي موقع آخر
+                                // لا تُجمَع ولا تحلّ محلّ جلسة
+                                // فيسبوك، وصفحة غير فيسبوك لا
+                                // تمسّ الجلسة المحفوظة.
+                                if (com.example.media.isFacebookHostUrl(pageUrl) &&
+                                    isFacebookCookieHost(pageUrl)
                                 ) {
-                                    try {
+                                    val cookies = try {
                                         CookieManager.getInstance().getCookie(pageUrl)
                                     } catch (_: Exception) {
                                         null
                                     }
-                                } else {
-                                    null
+                                    onCookiesChanged(cookies)
                                 }
-                                onCookiesChanged(cookies)
                             }
                         }
                         // الجولة 8: الرابط الابتدائي أيضاً يُرقَّى إن كان منصة معروفة.

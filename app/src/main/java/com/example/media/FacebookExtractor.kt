@@ -1119,16 +1119,18 @@ private fun fetchFacebookPageText(url: String, cookies: String? = null): Faceboo
             .connectTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(FACEBOOK_PAGE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            // الجولة 9 (أمني): تحويلات يدوية — Cookie
-            // اليدوية مع followRedirects كانت تعبر لأي
-            // نطاق يحوّل إليه فيسبوك. الآن الكوكيز تُرسَل
-            // لنطاقات فيسبوك https فقط وتُسقَط عند الخروج.
+            // أمني (الجولة 9 + إصلاح كونان): تحويلات يدوية —
+            // Cookie اليدوية مع followRedirects كانت تعبر لأي
+            // نطاق يحوّل إليه فيسبوك. الآن كل قفزة تُفحص:
+            // الكوكيز لمضيف facebook.com عبر https فقط
+            // وتُسقَط عند أي تحويل خارجه.
             .followRedirects(false)
             .build()
         var hops = 0
         while (true) {
             val safeCookies = cookies?.takeIf {
-                shouldSendFacebookCookies(current)
+                shouldSendFacebookCookies(current) &&
+                    isFacebookCookieHost(current)
             }
             val requestBuilder = Request.Builder().url(current)
             for ((name, value) in browserRequestHeaders(safeCookies)) {
