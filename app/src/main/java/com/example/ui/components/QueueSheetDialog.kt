@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,6 +64,14 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
 import com.example.media.upcomingQueueCount
+
+/**
+ * الجولة 15 (تدقيق 23): موضع التمرير الابتدائي لورقة
+ * الطابور — المقطع الجاري عند فتحها، مقصوصاً لحدود
+ * الطابور (فارغ/مؤشر سالب/مؤشر تجاوز الحجم بعد حذف).
+ */
+fun queueInitialScrollIndex(queueSize: Int, currentIndex: Int): Int =
+    if (queueSize <= 0) 0 else currentIndex.coerceIn(0, queueSize - 1)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -202,7 +211,10 @@ fun QueueSheetDialog(
                         onClick = { showSaveDialog = true },
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("queue_save_playlist")
                     ) {
                         Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -224,7 +236,10 @@ fun QueueSheetDialog(
                             }
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("queue_shuffle")
                     ) {
                         Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -242,7 +257,10 @@ fun QueueSheetDialog(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.tertiary),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("queue_clear_upcoming")
                         ) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -270,13 +288,15 @@ fun QueueSheetDialog(
                 // الجولة 14: الفتح على المقطع الجاري لا
                 // أول الطابور — في طابور مكتبة كاملة قد
                 // يكون الجاري على بعد آلاف الصفوف.
+                val initialIndex = remember {
+                    queueInitialScrollIndex(queue.size, currentIndex)
+                }
                 val queueListState = rememberLazyListState(
-                    initialFirstVisibleItemIndex =
-                        currentIndex.coerceIn(0, queue.lastIndex)
+                    initialFirstVisibleItemIndex = initialIndex
                 )
                 LaunchedEffect(Unit) {
-                    if (currentIndex in queue.indices) {
-                        queueListState.scrollToItem(currentIndex)
+                    if (queue.isNotEmpty()) {
+                        queueListState.scrollToItem(initialIndex)
                     }
                 }
                 LazyColumn(
@@ -299,6 +319,13 @@ fun QueueSheetDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(MaterialTheme.shapes.medium)
+                                .then(
+                                    if (isCurrent) {
+                                        Modifier.testTag("queue_current_item")
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable { PlaybackManager.playQueueItemAt(index) }
                         ) {
                             Row(
@@ -351,7 +378,9 @@ fun QueueSheetDialog(
                                 if (index > 0) {
                                     IconButton(
                                         onClick = { PlaybackManager.moveQueueItem(index, index - 1) },
-                                        modifier = Modifier.size(48.dp)
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("queue_move_up_$index")
                                     ) {
                                         Icon(Icons.Default.ArrowUpward, contentDescription = "نقل لأعلى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
@@ -359,7 +388,9 @@ fun QueueSheetDialog(
                                 if (index < queue.lastIndex) {
                                     IconButton(
                                         onClick = { PlaybackManager.moveQueueItem(index, index + 1) },
-                                        modifier = Modifier.size(48.dp)
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("queue_move_down_$index")
                                     ) {
                                         Icon(Icons.Default.ArrowDownward, contentDescription = "نقل لأسفل", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
@@ -367,7 +398,9 @@ fun QueueSheetDialog(
                                 if (queue.size > 1 && !isCurrent) {
                                     IconButton(
                                         onClick = { PlaybackManager.removeFromQueue(index) },
-                                        modifier = Modifier.size(48.dp)
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("queue_remove_$index")
                                     ) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "إزالة من الطابور", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                                     }

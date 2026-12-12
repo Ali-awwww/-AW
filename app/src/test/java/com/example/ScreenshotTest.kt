@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
@@ -290,6 +291,148 @@ class ScreenshotTest {
         seed(vm, "_allVideos", seededVideos(30))
         capture("play-seeded-scrolled", interact = { swipeListUp() }) {
             VideosScreen(viewModel = vm)
+        }
+    }
+
+    // ---- الجولة 15 (حزمة C): ألبومات/تفاصيل قائمة/طابور ----
+
+    private fun round15Track(
+        id: String,
+        title: String,
+        artist: String = "",
+        album: String = "",
+        trackNumber: Int = 0
+    ) = com.example.media.MediaItemData(
+        id = id,
+        title = title,
+        artistOrDesc = artist,
+        mediaUri = "content://media/external/audio/media/$id",
+        artworkUri = "",
+        durationMs = 1_800_000L,
+        mediaType = com.example.media.MediaType.AUDIO,
+        category = "General",
+        isLocal = true,
+        artist = artist,
+        album = album,
+        trackNumber = trackNumber
+    )
+
+    @Test
+    fun albumsSeededScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        seed(
+            vm, "_allAudios",
+            listOf(
+                round15Track("r15_a1", "المقدمة", "سمير مصطفى", "شرح التوحيد", 1),
+                round15Track("r15_a2", "الأصول", "سمير مصطفى", "شرح التوحيد", 2),
+                round15Track("r15_b1", "المقدمة", "صالح الفوزان", "شرح التوحيد", 1),
+                round15Track("r15_b2", "الأصول", "صالح الفوزان", "شرح التوحيد", 2),
+                round15Track("r15_c1", "محاضرة بلا وسم ألبوم", "سمير مصطفى"),
+                round15Track("r15_c2", "درس بلا وسم ألبوم", "صالح الفوزان")
+            )
+        )
+        capture(
+            "albums-seeded",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test.hasTestTag("music_view_albums")
+                ).performClick()
+                // تجميع الألبومات على Dispatchers.Default —
+                // waitForIdle لا ينتظره، والمعالج مشترك
+                // بطيء أثناء البناءات المتوازية.
+                val deadline = System.currentTimeMillis() + 30_000
+                while (System.currentTimeMillis() < deadline &&
+                    composeRule.onAllNodes(
+                        androidx.compose.ui.test.hasText("لا توجد ألبومات بعد")
+                    ).fetchSemanticsNodes().isNotEmpty()
+                ) {
+                    Thread.sleep(500)
+                    composeRule.mainClock.advanceTimeBy(500)
+                }
+                composeRule.waitForIdle()
+            }
+        ) { MusicScreen(viewModel = vm) }
+    }
+
+    @Test
+    fun playlistDetailCheckpointScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val items = (1..6).map { i ->
+            round15Track("r15_p$i", "محاضرة الصبر — الجزء $i", "سمير مصطفى")
+        }
+        val playlist = com.example.media.Playlist(
+            id = "r15_playlist",
+            name = "دروس الصبر",
+            items = items,
+            checkpoint = com.example.media.PlaylistCheckpoint(
+                playlistId = "r15_playlist",
+                trackId = items[2].id,
+                trackTitle = items[2].title,
+                positionMs = 754_000L,
+                durationMs = items[2].durationMs
+            )
+        )
+        capture("playlist-detail-checkpoint") {
+            com.example.ui.screens.PlaylistDetailView(
+                playlist = playlist,
+                viewModel = vm,
+                libraryItems = items,
+                onBack = {},
+                onResume = {},
+                onPlayFromStart = {},
+                onShufflePlay = {},
+                onSyncFolder = {},
+                onAddItems = {},
+                onRemoveItem = {},
+                onPlayItem = {},
+                onAddToQueueNext = {},
+                onToggleFavorite = {},
+                onShare = {}
+            )
+        }
+    }
+
+    @Test
+    fun queueSheetSeededScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val items = (1..30).map { i ->
+            round15Track("r15_q$i", "مقطع الطابور رقم $i", "سمير مصطفى")
+        }
+        @Suppress("UNCHECKED_CAST")
+        fun playbackField(name: String) =
+            com.example.media.PlaybackManager::class.java
+                .getDeclaredField(name)
+                .apply { isAccessible = true }
+                .get(com.example.media.PlaybackManager)
+                as kotlinx.coroutines.flow.MutableStateFlow<Any>
+        val queueFlow = playbackField("_queue")
+        val indexFlow = playbackField("_queueIndex")
+        val oldQueue = queueFlow.value
+        val oldIndex = indexFlow.value
+        try {
+            queueFlow.value = items
+            indexFlow.value = 24
+            capture("queue-sheet-seeded") {
+                com.example.ui.components.QueueSheetDialog(
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        } finally {
+            queueFlow.value = oldQueue
+            indexFlow.value = oldIndex
         }
     }
 }

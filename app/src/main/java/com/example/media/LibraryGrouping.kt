@@ -9,11 +9,15 @@ import java.util.Locale
  * العرض، بلا قائمة مخزَّنة ثانية (درس عرض المجلدات:
  * مكتبة واحدة، قائمة واحدة بعد إزالة التكرار).
  *
- * - المفتاح اسم الألبوم / الفنان وحده (مقصوصاً، بلا
- *   حساسية لحالة الأحرف اللاتينية) — ألبوما فنانين
- *   مختلفين بالاسم نفسه يندمجان في مجموعة واحدة (لا حقل
- *   `albumArtist`؛ إصلاحه من مشروع محرر الوسوم 525،
- *   لا هذه النسخة). الإملاء المعروض من أول ظهور.
+ * - المفتاح اسم الألبوم / الفنان (مقصوصاً، بلا حساسية
+ *   لحالة الأحرف اللاتينية). الجولة 15 (تدقيق 46):
+ *   ألبوما فنانين مختلفين بالاسم نفسه لا يندمجان إن دلّ
+ *   دليل على أنهما ألبومان (تكرار موضع قرص/رقم بين
+ *   فنانين، أو مجلدات منفصلة لكل فنان)؛ والألبوم
+ *   التجميعي الحقيقي (مواضع مكمّلة بلا تكرار) يبقى
+ *   مجموعة واحدة. بلا دليل ولا حقل `albumArtist` لا
+ *   يمكن التمييز فيبقى الدمج — حدّ صادق موثق في
+ *   [groupAlbums]. الإملاء المعروض من أول ظهور.
  * - صوت فقط: الفيديو `album`/`artist` "" بالبناء فلا
  *   يظهر هنا أبداً.
  * - ترتيب المقطع داخل الألبوم (جوهر 557 وشكوى Retro):
@@ -51,7 +55,15 @@ fun sortAlbumTracks(items: List<MediaItemData>): List<MediaItemData> {
  */
 data class AlbumGroup(
     val album: String,
-    val tracks: List<MediaItemData>
+    val tracks: List<MediaItemData>,
+    /**
+     * الجولة 15: مفتاح مجموعة ثابت فريد حتى عند تشابه
+     * الاسم (ألبومان بالاسم نفسه لفنانين، أو «بدون
+     * ألبوم») — لحالة التوسيع ووسوم الاختبار في الواجهة
+     * فلا تنتقل حالة بطاقة لأخرى. فارغ لمجموعة مبنية
+     * يدوياً خارج [groupAlbums].
+     */
+    val groupKey: String = ""
 ) {
     val artists: List<String>
         get() = tracks.map { it.artist.trim() }
@@ -64,12 +76,26 @@ data class AlbumGroup(
 
 /**
  * يجمّع الصوتيات في ألبومات: الألبوم الفارغ يُستبعَد
- * افتراضياً (بلا اسم لا عرض له)؛ ومع `includeUnknown`
- * يجتمع في مجموعة أخيرة باسم "" (تعرضها الواجهة
- * «بدون ألبوم»). المجموعات بترتيب اسم عربي
- * (`Collator`)، والمجهولة أخيراً دائماً؛ والمقاطع في
- * كل مجموعة بترتيب المقطع ([sortAlbumTracks]).
- * لا يعدّل المدخَلة أبداً.
+ * افتراضياً؛ ومع `includeUnknown` يجتمع في مجموعة
+ * أخيرة باسم "" (تعرضها الواجهة «بدون ألبوم» — الجولة
+ * 15: عرض الألبومات يطلبها فلا تختفي مقاطع بلا وسم).
+ * المجموعات بترتيب اسم عربي (`Collator`)، والمجهولة
+ * أخيراً دائماً؛ والمقاطع في كل مجموعة بترتيب المقطع
+ * ([sortAlbumTracks]). لا يعدّل المدخَلة أبداً.
+ *
+ * ألبوما فنانين بالاسم نفسه (تدقيق 46): لا حقل
+ * `albumArtist`، فالفصل بدليل لا بتخمين أعمى:
+ * - تكرار موضع (قرص، رقم مقطع معروف) بين فنانين
+ *   مختلفين: ألبومان — التجميعي الحقيقي مواضعه مكمّلة.
+ * - مجلدات معروفة لكل فنان ومنفصلة تماماً بينهم:
+ *   ألبومان (مجلد لكل ألبوم على الجهاز).
+ * - غير ذلك (مواضع مكمّلة أو مجهولة ومجلد مشترك/مجهول):
+ *   مجموعة واحدة — قد يكون تجميعياً، والفصل الأعمى
+ *   كان سيفتّته. حدّ صادق: ألبومان بالاسم نفسه بلا
+ *   أرقام وفي مجلد واحد يبقيان مدموجين لانعدام الدليل.
+ * عند الفصل: مقاطع بلا فنان مجموعة مستقلة بالاسم نفسه
+ * (لا تُنسب لأيٍّ منهما تخميناً)، وكل مجموعة بمفتاح
+ * [AlbumGroup.groupKey] فريد.
  */
 fun groupAlbums(
     items: List<MediaItemData>,
@@ -89,13 +115,94 @@ fun groupAlbums(
         }
         byAlbum.getValue(key).add(item)
     }
-    val groups = byAlbum.entries.map { (key, tracks) ->
-        AlbumGroup(album = displayName.getValue(key), tracks = sortAlbumTracks(tracks))
+    val groups = mutableListOf<AlbumGroup>()
+    for ((key, tracks) in byAlbum) {
+        val albumName = displayName.getValue(key)
+        if (albumName.isBlank()) {
+            groups.add(
+                AlbumGroup(
+                    album = albumName,
+                    tracks = sortAlbumTracks(tracks),
+                    groupKey = "unknown-album"
+                )
+            )
+            continue
+        }
+        groups.addAll(splitSameNameAlbum(key, albumName, tracks))
     }
     return groups.sortedWith(
         compareBy<AlbumGroup> { it.album.isBlank() }
             .thenBy(collator) { it.album }
+            .thenBy(collator) { it.artistDisplay }
     )
+}
+
+/** مفتاح فنان موحَّد لفصل الألبومات؛ "" لبلا فنان. */
+private fun albumArtistKey(item: MediaItemData): String {
+    val artist = item.artist.trim()
+    if (artist.isBlank()) return ""
+    return normalizePersonName(artist).ifBlank {
+        artist.lowercase(Locale.ROOT)
+    }
+}
+
+/** فصل ألبوم واحد بالاسم نفسه بين فنانين عند قيام الدليل. */
+private fun splitSameNameAlbum(
+    albumKey: String,
+    albumName: String,
+    tracks: List<MediaItemData>
+): List<AlbumGroup> {
+    val byArtist = linkedMapOf<String, MutableList<MediaItemData>>()
+    for (track in tracks) {
+        byArtist.getOrPut(albumArtistKey(track)) { mutableListOf() }
+            .add(track)
+    }
+    val namedArtists = byArtist.keys.filter { it.isNotBlank() }
+    fun singleGroup(): List<AlbumGroup> = listOf(
+        AlbumGroup(
+            album = albumName,
+            tracks = sortAlbumTracks(tracks),
+            groupKey = "album:$albumKey|${namedArtists.singleOrNull().orEmpty()}"
+        )
+    )
+    if (namedArtists.size <= 1) return singleGroup()
+
+    // دليل 1: موضع قرص/رقم معروف مكرر بين فنانين.
+    val artistsByPosition = mutableMapOf<Pair<Int, Int>, MutableSet<String>>()
+    for (track in tracks) {
+        val artistKey = albumArtistKey(track)
+        if (artistKey.isBlank() || track.trackNumber <= 0) continue
+        val disc = if (track.discNumber > 0) track.discNumber else 1
+        artistsByPosition.getOrPut(disc to track.trackNumber) {
+            mutableSetOf()
+        }.add(artistKey)
+    }
+    val duplicatedPosition = artistsByPosition.values.any { it.size > 1 }
+
+    // دليل 2: مجلد معروف لكل فنان، منفصل عن مجلدات غيره.
+    val foldersByArtist = namedArtists.associateWith { artistKey ->
+        byArtist.getValue(artistKey)
+            .map { it.folderPath.trim().trim('/').lowercase(Locale.ROOT) }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+    val separateFolders = foldersByArtist.values.all { it.isNotEmpty() } &&
+        namedArtists.indices.all { i ->
+            namedArtists.indices.all { j ->
+                i == j || foldersByArtist.getValue(namedArtists[i])
+                    .intersect(foldersByArtist.getValue(namedArtists[j]))
+                    .isEmpty()
+            }
+        }
+
+    if (!duplicatedPosition && !separateFolders) return singleGroup()
+    return byArtist.entries.map { (artistKey, artistTracks) ->
+        AlbumGroup(
+            album = albumName,
+            tracks = sortAlbumTracks(artistTracks),
+            groupKey = "album:$albumKey|$artistKey"
+        )
+    }
 }
 
 /**
@@ -142,6 +249,56 @@ fun groupArtists(items: List<MediaItemData>): List<ArtistGroup> {
         )
     }.sortedWith(compareBy(collator) { it.artist })
 }
+
+/**
+ * الجولة 15 (تدقيق 36) — توحيد نص البحث عربياً:
+ * الهمزات (أ إ آ ٱ ← ا، ؤ ← و، ئ ← ي)، التاء المربوطة
+ * ← هاء، الألف المقصورة ← ياء، حذف التشكيل والتطويل،
+ * الترقيم والشرطات والمسارات ← مسافات، ولاتيني صغير.
+ * توحيد أحرف فقط — لا حذف ألقاب/كلمات قناة كما في
+ * [normalizePersonName]، فبحث «الشيخ» أو «قناة» يبقى
+ * بحثاً عنهما فعلاً لا عن فراغ.
+ */
+fun normalizeSearchText(text: String): String =
+    normalizeArabicChars(text)
+        .split(WHITESPACE_REGEX)
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+
+/** كلمات استعلام موحَّدة؛ فارغة لاستعلام فارغ/ترقيم فقط. */
+fun librarySearchTokens(query: String): List<String> =
+    normalizeSearchText(query).split(' ').filter { it.isNotBlank() }
+
+/**
+ * هل يطابق مقطع كلمات بحث موحَّدة؟ كل كلمة يجب أن تظهر
+ * (جزئياً) في أحد الحقول مجتمعة: العنوان، الوصف/الفنان
+ * المعروض، الفنان، الألبوم، قناة المصدر، مجلد الملف،
+ * الفئة — فبحث اسم قناة أو مجلد أو ألبوم يجد مقاطعه،
+ * وبإملاء همزة/تاء مختلف عن الوسم. كلمات فارغة تطابق
+ * الكل (لا بحث). لا يعدّل المقطع.
+ */
+fun matchesLibrarySearch(
+    item: MediaItemData,
+    tokens: List<String>
+): Boolean {
+    if (tokens.isEmpty()) return true
+    val haystack = normalizeSearchText(
+        listOf(
+            item.title,
+            item.artistOrDesc,
+            item.artist,
+            item.album,
+            item.sourceChannel,
+            item.folderPath,
+            item.category
+        ).joinToString(" ")
+    )
+    return tokens.all { it in haystack }
+}
+
+/** صيغة الاستعلام الخام؛ للتدفقات استعمل الكلمات الجاهزة. */
+fun matchesLibrarySearch(item: MediaItemData, query: String): Boolean =
+    matchesLibrarySearch(item, librarySearchTokens(query))
 
 /**
  * فرز الصوتيات في ألبوم لكل شخص (قارئ/شيخ/فنان) —

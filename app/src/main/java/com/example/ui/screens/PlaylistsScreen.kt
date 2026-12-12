@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -744,24 +745,41 @@ fun PlaylistDetailView(
                                     Button(
                                         onClick = onResume,
                                         shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("playlist_resume")
                                     ) {
                                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("استئناف", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                     }
 
+                                    // الجولة 15 (تدقيق 38): «تشغيل
+                                    // الكل» حاضرة حتى مع نقطة
+                                    // توقف — بدء القائمة من أولها
+                                    // لا يختفي خلف الاستئناف.
                                     FilledTonalButton(
                                         onClick = onPlayFromStart,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("playlist_play_all")
                                     ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            "من البداية",
+                                            "تشغيل الكل",
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1
                                         )
                                     }
-                                    FilledTonalIconButton(onClick = onShufflePlay) {
+                                    FilledTonalIconButton(
+                                        onClick = onShufflePlay,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("playlist_shuffle")
+                                    ) {
                                         Icon(Icons.Default.Shuffle, contentDescription = "تشغيل عشوائي")
                                     }
                                 }
@@ -775,7 +793,10 @@ fun PlaylistDetailView(
                             Button(
                                 onClick = onPlayFromStart,
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("playlist_play_all")
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -783,7 +804,10 @@ fun PlaylistDetailView(
                             }
                             FilledTonalButton(
                                 onClick = onShufflePlay,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("playlist_shuffle")
                             ) {
                                 Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))

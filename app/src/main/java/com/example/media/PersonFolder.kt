@@ -177,6 +177,28 @@ private class FolderCluster {
     var manualDisplay: String? = null
     var nameKey: String = ""
     var channelKey: String = ""
+
+    /**
+     * الجولة 15 (تدقيق 20): كل مفاتيح الأسماء والقنوات
+     * التي دخلت العنقود، لا أولها فقط. قبلها كان
+     * [absorb] والبذر يبقيان أول `nameKey/channelKey`
+     * فينسى العنقود المدموج اسمه/قناته الثانيين، وفحوص
+     * التعارض اللاحقة (صورة/قناة) لا تراهما فقد تدمج
+     * شخصاً ثالثاً كان سيتعارض مع الاسم المنسي.
+     * [nameKey]/[channelKey] يبقيان الأساسيين للعرض
+     * والمفتاح، والمجموعتان للفحص.
+     */
+    val nameKeys = mutableSetOf<String>()
+    val channelKeys = mutableSetOf<String>()
+
+    /** كل مفاتيح الأسماء شاملة الأساسي، بلا فراغ. */
+    fun allNameKeys(): Set<String> =
+        (nameKeys + nameKey).filter { it.isNotBlank() }.toSet()
+
+    /** كل مفاتيح القنوات شاملة الأساسي، بلا فراغ. */
+    fun allChannelKeys(): Set<String> =
+        (channelKeys + channelKey).filter { it.isNotBlank() }.toSet()
+
     var nameSource: ArtistNameSource = ArtistNameSource.UNKNOWN
     val signals = mutableSetOf<PersonSignal>()
     val coverHashes = mutableListOf<Long>()
@@ -186,6 +208,8 @@ private class FolderCluster {
         tracks.addAll(other.tracks)
         nameVariants.addAll(other.nameVariants)
         channelVariants.addAll(other.channelVariants)
+        nameKeys.addAll(other.allNameKeys())
+        channelKeys.addAll(other.allChannelKeys())
         if (manualDisplay == null) manualDisplay = other.manualDisplay
         if (nameKey.isBlank()) nameKey = other.nameKey
         if (channelKey.isBlank()) channelKey = other.channelKey
@@ -194,8 +218,9 @@ private class FolderCluster {
         }
         signals.addAll(other.signals)
         coverHashes.addAll(other.coverHashes)
-        val otherAnonymous = other.nameKey.isBlank() &&
-            other.channelKey.isBlank() && other.manualDisplay == null
+        val otherAnonymous = other.allNameKeys().isEmpty() &&
+            other.allChannelKeys().isEmpty() &&
+            other.manualDisplay == null
         joinedByCoverOnly = joinedByCoverOnly && otherAnonymous
     }
 }
@@ -260,6 +285,7 @@ fun groupPersonFolders(
         if (rawName.isNotBlank()) {
             cluster.nameVariants.add(rawName)
             if (cluster.nameKey.isBlank()) cluster.nameKey = rawNameKey
+            if (rawNameKey.isNotBlank()) cluster.nameKeys.add(rawNameKey)
             cluster.signals.add(PersonSignal.NAME)
         }
         // مقطع منقول يدوياً لا يجرّ قناته ولا صورته إلى
@@ -267,6 +293,7 @@ fun groupPersonFolders(
         if (assigned == null && channel.isNotBlank() && channelKey.isNotBlank()) {
             cluster.channelVariants.add(channel)
             if (cluster.channelKey.isBlank()) cluster.channelKey = channelKey
+            cluster.channelKeys.add(channelKey)
             cluster.signals.add(PersonSignal.CHANNEL)
         }
         if (manualTarget != null) {
@@ -274,6 +301,8 @@ fun groupPersonFolders(
             if (cluster.nameKey.isBlank()) {
                 cluster.nameKey = manualTargetKey.orEmpty()
             }
+            manualTargetKey?.takeIf { it.isNotBlank() }
+                ?.let { cluster.nameKeys.add(it) }
             cluster.signals.add(PersonSignal.MANUAL)
         }
         val source = if (manualTarget != null) ArtistNameSource.MANUAL else rawSource
@@ -298,9 +327,11 @@ fun groupPersonFolders(
     // (شعار منصة/صورة افتراضية) — تُسقَط إشارته كلها.
     val namedKeysByHash = mutableMapOf<Long, MutableSet<String>>()
     for (cluster in clusters) {
-        if (cluster.nameKey.isBlank()) continue
+        if (cluster.allNameKeys().isEmpty()) continue
         for (hash in cluster.coverHashes) {
-            namedKeysByHash.getOrPut(hash) { mutableSetOf() }.add(cluster.nameKey)
+            // كل أسماء العنقود لا أولها (تدقيق 20).
+            namedKeysByHash.getOrPut(hash) { mutableSetOf() }
+                .addAll(cluster.allNameKeys())
         }
     }
     val genericHashes = namedKeysByHash.filterValues { it.size >= 4 }.keys
@@ -364,13 +395,15 @@ fun groupPersonFolders(
 
     // ---- اسم شخص معروف داخل عنوان/اسم ملف مقطع بلا اسم،
     // أو اسم قناته يطابق اسم شخص/يحتويه. مرشح وحيد فقط.
+    // الجولة 15 (تدقيق 20): كل أسماء العنقود المدموج
+    // مفهرسة لا أولها — عنوان يحمل الاسم الثاني يجده.
     run {
-        val named = clusters.filter { it.nameKey.isNotBlank() }
+        val named = clusters.filter { it.allNameKeys().isNotEmpty() }
         // الجولة 3: كلمات كل اسم مرة واحدة — توحيدها داخل
         // حلقة (مجهول × مسمّى) كان النمط نفسه الذي جمّد
         // هاتف علي في حلقة الاقتراحات (أُصلح هناك وبقي هنا).
-        val nameTokensByCluster = named.associateWith {
-            normalizedTokens(it.nameKey)
+        val nameTokensByCluster = named.associateWith { person ->
+            person.allNameKeys().map { normalizedTokens(it) }
         }
         // الجولة 3 — فهرس كلمات: مرشح المطابقة لا بد أن
         // يشارك العنوان/القناة كلمة أولى من اسمه، أو يحوي
@@ -382,49 +415,60 @@ fun groupPersonFolders(
         val byAnyToken = mutableMapOf<String, MutableList<FolderCluster>>()
         val byNameKey = mutableMapOf<String, MutableList<FolderCluster>>()
         for (person in named) {
-            val tokens = nameTokensByCluster.getValue(person)
-            tokens.firstOrNull()?.let {
-                byFirstToken.getOrPut(it) { mutableListOf() }.add(person)
+            for (tokens in nameTokensByCluster.getValue(person)) {
+                tokens.firstOrNull()?.let {
+                    byFirstToken.getOrPut(it) { mutableListOf() }.add(person)
+                }
+                for (token in tokens.toSet()) {
+                    byAnyToken.getOrPut(token) { mutableListOf() }.add(person)
+                }
             }
-            for (token in tokens.toSet()) {
-                byAnyToken.getOrPut(token) { mutableListOf() }.add(person)
+            for (key in person.allNameKeys()) {
+                byNameKey.getOrPut(key) { mutableListOf() }.add(person)
             }
-            byNameKey.getOrPut(person.nameKey) { mutableListOf() }.add(person)
         }
         val unnamed = clusters.filter {
-            it.nameKey.isBlank() && it.manualDisplay == null
+            it.allNameKeys().isEmpty() && it.manualDisplay == null
         }
         for (cluster in unnamed.toList()) {
             if (cluster !in alive) continue
             val titleTokens = cluster.tracks.flatMap {
                 normalizedTokens(stripMediaExtension(it.title))
             }
-            val channelTokens = normalizedTokens(cluster.channelKey)
+            val channelKeys = cluster.allChannelKeys()
+            val channelTokenLists = channelKeys.map { normalizedTokens(it) }
             val candidates = LinkedHashSet<FolderCluster>()
-            for (token in (titleTokens + channelTokens).toSet()) {
+            val probeTokens = titleTokens + channelTokenLists.flatten()
+            for (token in probeTokens.toSet()) {
                 byFirstToken[token]?.let { candidates.addAll(it) }
             }
-            channelTokens.firstOrNull()?.let { token ->
-                byAnyToken[token]?.let { candidates.addAll(it) }
+            for (channelTokens in channelTokenLists) {
+                channelTokens.firstOrNull()?.let { token ->
+                    byAnyToken[token]?.let { candidates.addAll(it) }
+                }
             }
-            if (cluster.channelKey.isNotBlank()) {
-                byNameKey[cluster.channelKey]?.let { candidates.addAll(it) }
+            for (key in channelKeys) {
+                byNameKey[key]?.let { candidates.addAll(it) }
             }
             val matches = candidates.filter { person ->
                 if (person !in alive) return@filter false
-                val nameTokens = nameTokensByCluster.getValue(person)
-                val inTitle = nameTokens.size >= 2 &&
-                    containsTokenSequence(titleTokens, nameTokens)
-                val channelMatch = cluster.channelKey.isNotBlank() &&
-                    (cluster.channelKey == person.nameKey ||
+                nameTokensByCluster.getValue(person).any { nameTokens ->
+                    val inTitle = nameTokens.size >= 2 &&
+                        containsTokenSequence(titleTokens, nameTokens)
+                    val channelMatch = channelKeys.any { channelKey ->
+                        channelKey == person.nameKey ||
+                            channelKey in person.allNameKeys()
+                    } || channelTokenLists.any { channelTokens ->
                         (nameTokens.size >= 2 &&
                             containsTokenSequence(channelTokens, nameTokens)) ||
-                        (channelTokens.size >= 2 &&
-                            containsTokenSequence(nameTokens, channelTokens)))
-                inTitle || channelMatch
+                            (channelTokens.size >= 2 &&
+                                containsTokenSequence(nameTokens, channelTokens))
+                    }
+                    inTitle || channelMatch
+                }
             }
             val target = matches.singleOrNull() ?: continue
-            if (cluster.channelKey.isNotBlank()) {
+            if (channelKeys.isNotEmpty()) {
                 target.signals.add(PersonSignal.CHANNEL)
             }
             target.signals.add(PersonSignal.NAME)
@@ -433,20 +477,35 @@ fun groupPersonFolders(
     }
 
     // ---- القناة: نفس القناة تجمع ما لم تعارض اسمين مختلفين.
+    // الجولة 15 (تدقيق 20): العنقود قد يحمل قنوات عدة
+    // (نفس الشخص من منصات عدة) فيظهر في مجموعة كل قناة
+    // منها، وأسماؤه المميزة كلها لا أولها — قناة تجمع
+    // عنقوداً مدموجاً بشخص يتعارض مع اسمه الثاني لا
+    // تدمجهما صامتاً بل تقترح.
     val channelConflicts = mutableListOf<Pair<FolderCluster, FolderCluster>>()
     run {
-        val byChannel = clusters
-            .filter { it.channelKey.isNotBlank() }
-            .groupBy { it.channelKey }
-        for ((_, group) in byChannel) {
+        val byChannel = mutableMapOf<String, MutableList<FolderCluster>>()
+        for (cluster in clusters) {
+            for (key in cluster.allChannelKeys()) {
+                byChannel.getOrPut(key) { mutableListOf() }.add(cluster)
+            }
+        }
+        for ((_, rawGroup) in byChannel) {
+            val group = rawGroup.filter { it in alive }.distinct()
             if (group.size < 2) continue
-            val distinctNames = group.map { it.nameKey }
-                .filter { it.isNotBlank() }.distinct()
-            val fuzzySamePerson = distinctNames.size == 2 &&
-                isFuzzyPersonNameMatch(distinctNames[0], distinctNames[1])
+            val distinctNames = group.flatMap { it.allNameKeys() }.distinct()
+            val fuzzySamePerson = distinctNames.size >= 2 &&
+                distinctNames.indices.all { i ->
+                    distinctNames.indices.all { j ->
+                        i >= j || isFuzzyPersonNameMatch(
+                            distinctNames[i], distinctNames[j]
+                        )
+                    }
+                }
             if (distinctNames.size <= 1 || fuzzySamePerson) {
-                val target = group.firstOrNull { it.nameKey.isNotBlank() }
-                    ?: group.first()
+                val target = group.firstOrNull {
+                    it.allNameKeys().isNotEmpty()
+                } ?: group.first()
                 for (other in group) {
                     if (other !== target && other in alive) {
                         target.signals.add(PersonSignal.CHANNEL)
@@ -455,10 +514,17 @@ fun groupPersonFolders(
                 }
             } else {
                 // قناة تنشر لأشخاص عدة: لا دمج — اقتراحات فقط.
-                val namedGroup = group.filter { it.nameKey.isNotBlank() }
+                val namedGroup = group.filter {
+                    it.allNameKeys().isNotEmpty()
+                }
                 for (i in namedGroup.indices) {
                     for (j in i + 1 until namedGroup.size) {
-                        channelConflicts.add(namedGroup[i] to namedGroup[j])
+                        val pair = namedGroup[i] to namedGroup[j]
+                        if (pair !in channelConflicts &&
+                            (pair.second to pair.first) !in channelConflicts
+                        ) {
+                            channelConflicts.add(pair)
+                        }
                     }
                 }
             }
@@ -520,12 +586,23 @@ fun groupPersonFolders(
                     b.coverHashes.any { hb -> coverHashDistance(ha, hb) > 12 }
                 }
                 if (chained) continue
-                val nameConflict = a.nameKey.isNotBlank() &&
-                    b.nameKey.isNotBlank() && a.nameKey != b.nameKey &&
-                    !isFuzzyPersonNameMatch(a.nameKey, b.nameKey)
-                val channelConflict = a.channelKey.isNotBlank() &&
-                    b.channelKey.isNotBlank() &&
-                    a.channelKey != b.channelKey
+                // الجولة 15 (تدقيق 20): التعارض يُفحص على
+                // كل أسماء/قنوات الطرفين لا أولها. اسم
+                // يتعارض مع أي اسم في الطرف الآخر (لا
+                // يطابقه ولا يقاربه تقريبياً) يمنع دمج
+                // الصورة ويحوّله اقتراحاً. القناة تتعارض
+                // فقط إن لم تتقاطع قنوات الطرفين أصلاً —
+                // شخص بقناتين معروفين يلتقي بثالثة إحداهما.
+                val nameConflict = a.allNameKeys().any { nameA ->
+                    b.allNameKeys().any { nameB ->
+                        nameA != nameB &&
+                            !isFuzzyPersonNameMatch(nameA, nameB)
+                    }
+                }
+                val channelConflict = a.allChannelKeys().isNotEmpty() &&
+                    b.allChannelKeys().isNotEmpty() &&
+                    a.allChannelKeys().intersect(b.allChannelKeys())
+                        .isEmpty()
                 if (nameConflict || channelConflict) {
                     if ((a to b) !in coverConflictPairs &&
                         (b to a) !in coverConflictPairs
@@ -536,13 +613,14 @@ fun groupPersonFolders(
                     continue
                 }
                 val target = when {
-                    a.nameKey.isNotBlank() -> a
-                    b.nameKey.isNotBlank() -> b
-                    a.channelKey.isNotBlank() -> a
+                    a.allNameKeys().isNotEmpty() -> a
+                    b.allNameKeys().isNotEmpty() -> b
                     else -> a
                 }
                 val from = if (target === a) b else a
-                if (target.nameKey.isBlank() && target.channelKey.isBlank()) {
+                if (target.allNameKeys().isEmpty() &&
+                    target.allChannelKeys().isEmpty()
+                ) {
                     target.joinedByCoverOnly = true
                 }
                 target.signals.add(PersonSignal.COVER)
@@ -556,7 +634,8 @@ fun groupPersonFolders(
     // ---- المجهول الباقي: مجموعة «غير معروف» واحدة أخيرة.
     run {
         val unknown = clusters.filter {
-            it.nameKey.isBlank() && it.channelKey.isBlank() &&
+            it.allNameKeys().isEmpty() &&
+                it.allChannelKeys().isEmpty() &&
                 it.manualDisplay == null && !it.joinedByCoverOnly
         }
         if (unknown.size > 1) {
@@ -581,18 +660,22 @@ fun groupPersonFolders(
         // تماماً عنه كان يأخذ ثقة عالية كأن القناة أكدت
         // الاسم. القناة تؤكد فقط إن حملت الاسم (أو حمله
         // اسمها) أو تكرر الاسم+القناة في مقطعين فأكثر.
+        // أي قناة معروفة تحمل أي اسم معروف تؤكد (تدقيق 20).
         val channelCorroborates =
             PersonSignal.CHANNEL in cluster.signals &&
-                cluster.channelKey.isNotBlank() &&
+                cluster.allChannelKeys().isNotEmpty() &&
                 (cluster.tracks.size >= 2 ||
-                    containsTokenSequence(
-                        normalizedTokens(cluster.channelKey),
-                        normalizedTokens(cluster.nameKey)
-                    ) ||
-                    containsTokenSequence(
-                        normalizedTokens(cluster.nameKey),
-                        normalizedTokens(cluster.channelKey)
-                    ))
+                    cluster.allChannelKeys().any { channelKey ->
+                        cluster.allNameKeys().any { nameKey ->
+                            containsTokenSequence(
+                                normalizedTokens(channelKey),
+                                normalizedTokens(nameKey)
+                            ) || containsTokenSequence(
+                                normalizedTokens(nameKey),
+                                normalizedTokens(channelKey)
+                            )
+                        }
+                    })
         val confidence = when {
             PersonSignal.MANUAL in cluster.signals ->
                 PersonFolderConfidence.HIGH
