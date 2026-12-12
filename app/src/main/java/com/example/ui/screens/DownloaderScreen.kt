@@ -484,7 +484,7 @@ fun DownloaderScreen(
                                         val optionSize = if (option.sizeBytes > 0) {
                                             formatSize(option.sizeBytes)
                                         } else {
-                                            "حجم غير محدد"
+                                            "≈ ${formatSize(com.example.media.estimatedBytesPerMinute(option.quality))}/دقيقة"
                                         }
                                         val optionLabel = "${facebookQualityLabel(option.quality)} • $optionSize"
                                         val isSelected = selectedQualityOption?.url == option.url

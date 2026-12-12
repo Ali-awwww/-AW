@@ -162,6 +162,19 @@ fun facebookQualityLabel(quality: FacebookVideoQuality): String = when (quality)
     FacebookVideoQuality.P1080 -> "1080p"
 }
 
+/**
+ * حجم تقديري لكل دقيقة عند غياب الحجم الفعلي — معدلات
+ * بت نموذجية لكل درجة، تُعرَض بعلامة «≈» و«/دقيقة» بصدق
+ * لا حجماً مؤكداً (فجوة القمة: الحجم بجانب كل جودة).
+ */
+fun estimatedBytesPerMinute(quality: FacebookVideoQuality): Long = when (quality) {
+    FacebookVideoQuality.AUDIO_ONLY -> 128_000L * 60 / 8
+    FacebookVideoQuality.SD, FacebookVideoQuality.P360 -> 700_000L * 60 / 8
+    FacebookVideoQuality.P480 -> 1_200_000L * 60 / 8
+    FacebookVideoQuality.HD, FacebookVideoQuality.P720 -> 2_500_000L * 60 / 8
+    FacebookVideoQuality.P1080 -> 5_000_000L * 60 / 8
+}
+
 // ---------------------------------------------------------------------
 // تطبيع الرابط — RESEARCH-1.0.22 §3.1 خطوة 2
 // ---------------------------------------------------------------------

@@ -541,12 +541,16 @@ fun groupPersonFolders(
         val named = clusters.filter {
             it.nameKey.isNotBlank() && it.manualDisplay == null
         }
+        // توحيد كل اسم مرة واحدة — تكراره داخل الحلقة
+        // التربيعية كان قلب تجميد ANR على هاتف علي
+        // (bugreport 2026-12-12: main في normalizePersonName).
+        val tokensByCluster = named.associateWith { normalizedTokens(it.nameKey) }
         for (small in named) {
-            val smallTokens = normalizedTokens(small.nameKey)
+            val smallTokens = tokensByCluster.getValue(small)
             val containers = named.filter { big ->
                 big !== small &&
-                    normalizedTokens(big.nameKey).size > smallTokens.size &&
-                    containsTokenSequence(normalizedTokens(big.nameKey), smallTokens)
+                    tokensByCluster.getValue(big).size > smallTokens.size &&
+                    containsTokenSequence(tokensByCluster.getValue(big), smallTokens)
             }
             val target = containers.singleOrNull() ?: continue
             addSuggestion(

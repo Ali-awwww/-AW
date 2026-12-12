@@ -34,7 +34,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -813,6 +815,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allAudios, _allVideos, _personOverrides, _coverHashes
     ) { audios, videos, overrides, hashes ->
         groupPersonFolders(audios + videos, overrides, hashes)
+    }.flowOn(Dispatchers.Default).catch {
+        // حماية من الانهيار: فشل التجميع على بيانات حقيقية
+        // شاذة لا يسقط التطبيق — قسم فارغ حتى تتغير المدخلات.
+        emit(PersonFolderResult(emptyList(), emptyList()))
     }.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000),
         PersonFolderResult(emptyList(), emptyList())
