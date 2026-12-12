@@ -163,12 +163,16 @@ object SleepTimerManager {
         cancel()
         _mode.value = SleepTimerMode.END_OF_TRACK
         _remainingSeconds.value = 0
+        // الجولة 5: بلا هذا لا يصل STATE_ENDED مع التكرار
+        // ولا وسط الطابور فيستمر الصوت طوال الليل.
+        PlaybackManager.setPauseAtEndOfTrack(true)
     }
 
     /** يلغي أي مؤقّت ويعيد الصوت المحفوظ قبل التلاشي ويصفّر الحالة. */
     fun cancel() {
         timerJob?.cancel()
         timerJob = null
+        PlaybackManager.setPauseAtEndOfTrack(false)
         // البند 155: يُعاد المستوى المحفوظ فقط؛ إن لم يبدأ أي تلاشي
         // لم يُمسّ الصوت أصلاً فلا قفزة إلى 1.0f عند الإلغاء.
         restoreSavedVolume()

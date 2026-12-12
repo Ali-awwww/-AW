@@ -50,8 +50,13 @@ enum class DownloadStopOutcome {
 fun resolveDownloadStopOutcome(
     isPaused: Boolean,
     isStopped: Boolean,
-    error: Throwable?
+    error: Throwable?,
+    hasSavedFile: Boolean = false
 ): DownloadStopOutcome = when {
+    // الجولة 5: إيقاف أثناء النسخ النهائي — الملف حُفظ فعلاً
+    // وحُذف الجزئي، فإبلاغه إيقافاً يعني استئنافاً من الصفر
+    // ونسخة ثانية وملفاً يتيماً. المحفوظ نجاح مهما كان العلم.
+    hasSavedFile -> DownloadStopOutcome.KEEP_ON_ERROR
     isPaused -> DownloadStopOutcome.PAUSED
     isStopped -> DownloadStopOutcome.KEEP_RESUMABLE
     error != null -> DownloadStopOutcome.KEEP_ON_ERROR
@@ -216,7 +221,10 @@ class DownloadWorker(
                 notificationId = notificationId
             )
             val isPaused = prefs.getBoolean("$PAUSED_FLAG_PREFIX$downloadId", false)
-            when (resolveDownloadStopOutcome(isPaused, isStopped, null)) {
+            when (resolveDownloadStopOutcome(
+                isPaused, isStopped, null,
+                hasSavedFile = outcome.savedUri.isNotBlank()
+            )) {
                 DownloadStopOutcome.PAUSED -> {
                     notificationManager.cancel(notificationId)
                     return Result.failure(workDataOf(KEY_ERROR_MESSAGE to "PAUSED"))

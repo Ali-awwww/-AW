@@ -118,15 +118,25 @@ fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
 }
 
 /**
- * يُخلي الذاكرة بعد كل كتابة ناجحة: إن تجاوز العدد 200 ملف
+ * يُخلي الذاكرة: إن تجاوز العدد [MAX_ARTWORK_CACHE_FILES]
  * أو الحجم 50MB يُحذف الأقدم (`lastModified`) أولاً حتى
  * يتحقق الحدان معاً (`selectArtworkEvictions`).
  *
  * v1.0.18 (521): كل ملفات ‎.jpg‎ تمرَّر إلى المنتقي وهو
  * وحده يقرر القابل للإخلاء ([isEvictableArtworkFile]) —
  * اليدوي لا يُحذف ولا يُحسَب في الحدّين.
+ *
+ * الجولة 5: الإخلاء دفعي — مسح المجلد كله + stat لكل ملف
+ * بعد كل كتابة كان يدفع ثمنه كل مصغّر أثناء التمرير.
+ * الفحص الفعلي كل 32 كتابة؛ تجاوز مؤقت بحدود 31 ملفاً
+ * فوق السقف لا أثر له مع سقف الحجم القائم.
  */
+private val artworkWritesSinceEvictCheck =
+    java.util.concurrent.atomic.AtomicInteger(0)
+
 fun evictArtworkIfNeeded(context: Context) {
+    if (artworkWritesSinceEvictCheck.incrementAndGet() < 32) return
+    artworkWritesSinceEvictCheck.set(0)
     try {
         val dir = artworkDir(context)
         val files = dir.listFiles()

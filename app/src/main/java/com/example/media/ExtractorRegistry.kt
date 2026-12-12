@@ -29,7 +29,8 @@ enum class ExtractorSite {
     SOUNDCLOUD,
     PINTEREST,
     SNAPCHAT,
-    THREADS
+    THREADS,
+    ARCHIVE_ORG
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -47,6 +48,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Pinterest" -> ExtractorSite.PINTEREST
     "Snapchat" -> ExtractorSite.SNAPCHAT
     "Threads" -> ExtractorSite.THREADS
+    "Archive.org" -> ExtractorSite.ARCHIVE_ORG
     else -> null
 }
 

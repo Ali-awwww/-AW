@@ -152,6 +152,24 @@ object PlaybackManager {
 
     var onTrackEndedListener: (() -> Boolean)? = null
 
+    /** أخطاء تشغيل متتالية — تُصفَّر عند أول تشغيل ناجح. */
+    private var consecutivePlaybackErrors = 0
+
+    private const val MAX_ERROR_SKIPS = 5
+
+    /**
+     * الجولة 5 — مؤقّت «نهاية المقطع»: إيقاف المشغّل عند
+     * نهاية المقطع الحالي نفسه (لا نهاية الطابور) ولو كان
+     * التكرار مفعّلاً. يُضبط عند تسليح المؤقّت ويُرفع عند
+     * إلغائه أو إطلاقه.
+     */
+    fun setPauseAtEndOfTrack(enabled: Boolean) {
+        try {
+            exoPlayer?.setPauseAtEndOfMediaItems(enabled)
+        } catch (_: Exception) {
+        }
+    }
+
     fun init(context: Context) {
         val application = context.applicationContext
         appContext = application
@@ -194,9 +212,35 @@ object PlaybackManager {
                     }
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        // الجولة 5: مؤقّت «نهاية المقطع» — انتقال
+                        // تلقائي/تكرار يعني المقطع السابق انتهى
+                        // طبيعياً؛ STATE_ENDED وحده لا يصل مع
+                        // التكرار ولا وسط الطابور فكان المؤقّت
+                        // لا يعمل أبداً. الحارس الأساسي
+                        // pauseAtEndOfMediaItems (انظر
+                        // setPauseAtEndOfTrack) وهذا احتياطه.
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                        ) {
+                            if (onTrackEndedListener?.invoke() == true) {
+                                pause()
+                                _isPlaying.value = false
+                                stopProgressUpdates()
+                            }
+                        }
                         val id = mediaItem?.mediaId ?: return
                         val q = _queue.value
-                        val idx = q.indexOfFirst { it.id == id }
+                        // المؤشر من المشغّل نفسه لا بحث بالمعرّف:
+                        // المقطع نفسه مرتين في الطابور كان يقفز
+                        // المؤشر لأول ظهور دائماً.
+                        val playerIdx = currentMediaItemIndex
+                        val idx = if (playerIdx in q.indices &&
+                            q[playerIdx].id == id
+                        ) {
+                            playerIdx
+                        } else {
+                            q.indexOfFirst { it.id == id }
+                        }
                         if (idx >= 0) {
                             _queueIndex.value = idx
                             _currentMediaItem.value = q[idx]
@@ -216,6 +260,7 @@ object PlaybackManager {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         when (playbackState) {
                             Player.STATE_READY -> {
+                                consecutivePlaybackErrors = 0
                                 _durationMs.value = duration.coerceAtLeast(0L)
                                 _bufferedPositionMs.value = bufferedPosition.coerceAtLeast(0L)
                                 equalizerManager?.attachToSession(audioSessionId)
@@ -228,8 +273,26 @@ object PlaybackManager {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        _errorMessage.value = error.localizedMessage ?: "تعذر تشغيل المقطع"
-                        _isPlaying.value = false
+                        // الجولة 5: ملف محذوف/تالف وسط قائمة كان
+                        // يوقف التشغيل نهائياً (في الخلفية: صمت
+                        // بلا تفسير). تخطٍّ للتالي بحدّ محاولات
+                        // متتالية حتى لا يدور على قائمة كلها تالفة.
+                        consecutivePlaybackErrors++
+                        val q = _queue.value
+                        val idx = _queueIndex.value
+                        if (consecutivePlaybackErrors <= MAX_ERROR_SKIPS &&
+                            idx < q.size - 1
+                        ) {
+                            _errorMessage.value =
+                                "تعذر تشغيل مقطع — تم تخطيه"
+                            seekToNextMediaItem()
+                            prepare()
+                            play()
+                        } else {
+                            _errorMessage.value =
+                                error.localizedMessage ?: "تعذر تشغيل المقطع"
+                            _isPlaying.value = false
+                        }
                     }
                 })
             }
@@ -463,10 +526,14 @@ object PlaybackManager {
         val current = q[curIdx]
         val player = exoPlayer
         if (player != null && q.size > 1) {
-            for (i in q.lastIndex downTo 0) {
-                if (i != curIdx) {
-                    player.removeMediaItem(i)
-                }
+            // الجولة 5: حذف جماعي بنطاقين لا عنصراً عنصراً —
+            // آلاف عمليات إعادة بناء Timeline على الخيط
+            // الرئيسي كانت تجميداً واضحاً.
+            if (curIdx < q.lastIndex) {
+                player.removeMediaItems(curIdx + 1, q.size)
+            }
+            if (curIdx > 0) {
+                player.removeMediaItems(0, curIdx)
             }
         }
         _queue.value = listOf(current)

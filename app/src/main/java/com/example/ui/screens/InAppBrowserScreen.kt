@@ -174,6 +174,14 @@ fun InAppBrowserScreen(
                         loadUrl(url)
                     }
                 },
+                // الجولة 5: بلا تدمير يبقى WebView وجافاسكربت
+                // الصفحة حيين بعد الإغلاق — صوت شبح وتسرب
+                // ذاكرة مع كل فتح.
+                onRelease = { webView ->
+                    webView.stopLoading()
+                    webView.onPause()
+                    webView.destroy()
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -788,7 +788,13 @@ fun DownloaderScreen(
                             // عند تغيّر الحالة فقط لا كل إطار
                             // تقدّم.
                             artworkUri = remember(
-                                download.id, download.status
+                                download.id, download.status,
+                                // الجولة 5: الغلاف يُجلب غير متزامن
+                                // بعد بدء التحميل دون تغيّر الحالة
+                                // فكان يبقى مخفياً طوال التحميل.
+                                // دلو تقدّم 10% يعيد الفحص بحدود
+                                // 10 مرات لا كل إطار.
+                                (download.progress * 10).toInt()
                             ) {
                                 viewModel.downloadArtworkUri(download.id)
                             },
@@ -1222,7 +1228,9 @@ internal fun downloadCardStatusText(
             formatSize(download.bytesDownloaded)
         }
         val speedPart = if (download.speedBytesPerSec > 0) {
-            " • \u2066${formatSize(download.speedBytesPerSec)}/ث\u2069"
+            // «ث» خارج العزل اللاتيني وإلا قفزت يسار الرقم
+            // (لقطة الجولة 5: «ث1.14 MB/»).
+            " • \u2066${formatSize(download.speedBytesPerSec)}\u2069/ث"
         } else {
             ""
         }

@@ -250,9 +250,20 @@ object UpdateChecker {
         val lastCheckDate = prefs(context).getString(KEY_LAST_CHECK_DATE, null)
         val cached = validCachedUpdate(context)
         if (lastCheckDate == today()) return cached
-        prefs(context).edit().putString(KEY_LAST_CHECK_DATE, today()).apply()
+        // الجولة 5: تاريخ اليوم يُسجَّل بعد نجاح الجلب لا
+        // قبله — فشل شبكة صباحاً كان يمنع إعادة المحاولة
+        // طوال اليوم.
         return when (val result = fetchLatestUpdate(context)) {
-            is LatestCheckResult.Available -> result.update
+            is LatestCheckResult.Available -> {
+                prefs(context).edit()
+                    .putString(KEY_LAST_CHECK_DATE, today()).apply()
+                result.update
+            }
+            LatestCheckResult.UpToDate -> {
+                prefs(context).edit()
+                    .putString(KEY_LAST_CHECK_DATE, today()).apply()
+                cached
+            }
             else -> cached
         }
     }

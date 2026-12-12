@@ -336,6 +336,8 @@ fun detectExternalPlatform(url: String): String? {
             host.startsWith("pinterest.") -> "Pinterest"
         isHostOrSubdomain(host, "snapchat.com") -> "Snapchat"
         isHostOrSubdomain(host, "threads.net") || isHostOrSubdomain(host, "threads.com") -> "Threads"
+        // الجولة 5: توسعة المنصات — Archive.org.
+        isHostOrSubdomain(host, "archive.org") -> "Archive.org"
         else -> null
     }
 }
@@ -456,6 +458,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
             isHostOrSubdomain(extractUrlHost(url), "pin.it")
         "Snapchat" -> segments.isNotEmpty()
         "Threads" -> segments.size >= 3 && segments[1] == "post"
+        "Archive.org" -> extractArchiveOrgIdentifier(url) != null
         else -> false
     }
 }

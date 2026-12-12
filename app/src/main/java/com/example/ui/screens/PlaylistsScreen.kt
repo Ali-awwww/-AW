@@ -1009,8 +1009,18 @@ private fun AddFromLibrarySheet(
     // معروض كان خطياً بعدد المحدد.
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchQuery by remember { mutableStateOf("") }
-    val visibleItems = remember(availableItems, searchQuery) {
-        filterAddFromLibraryItems(availableItems, searchQuery)
+    // الجولة 5: الفلتر على Default لا الرئيسي (نمط بحث
+    // الشاشات الرئيسية) — مكتبة آلاف مع كل ضغطة حرف كانت
+    // على خيط الواجهة. السابق يبقى معروضاً حتى يجهز الجديد.
+    var visibleItems by remember(availableItems) {
+        mutableStateOf(availableItems)
+    }
+    androidx.compose.runtime.LaunchedEffect(availableItems, searchQuery) {
+        visibleItems = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.Default
+        ) {
+            filterAddFromLibraryItems(availableItems, searchQuery)
+        }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 

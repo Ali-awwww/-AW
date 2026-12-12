@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -940,19 +941,44 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * v1.0.22 (الشريحة B، حكم 10) — فصل صوت فيسبوك المعلق:
-     * معرّف التنزيل → اسم ملف .m4a الهدف. في الذاكرة فقط —
-     * يُنسى بإغلاق التطبيق (حدّ صادق: الفصل الضائع يُعاد
-     * يدوياً والـ MP4 يبقى). يُستهلَك عند SUCCEEDED.
+     * معرّف التنزيل → اسم ملف .m4a الهدف. يُستهلَك عند
+     * SUCCEEDED. الجولة 5: التسجيل في تفضيلات التنزيل أيضاً
+     * فينجو من موت العملية (كان في الذاكرة فقط فيضيع الفصل
+     * ويبقى MP4 إن قُتل التطبيق قبل الاكتمال).
      */
     private val facebookAudioSplits = mutableMapOf<String, String>()
 
     /**
      * v1.0.24 (خطة §8 خطوة 5) — دمج صوت DASH المعلق:
-     * معرّف التنزيل → رابط الصوت المنفصل. في الذاكرة فقط —
-     * يُنسى بإغلاق التطبيق (حدّ صادق: الدمج الضائع يُعاد
-     * يدوياً والفيديو بلا صوت يبقى). يُستهلَك عند SUCCEEDED.
+     * معرّف التنزيل → رابط الصوت المنفصل. يُستهلَك عند
+     * SUCCEEDED. الجولة 5: محفوظ في التفضيلات كالفصل —
+     * فيديو يكتمل بعد موت العملية يُدمج صوته لا يبقى أخرس.
      */
     private val facebookAudioMuxes = mutableMapOf<String, String>()
+
+    private fun registerFacebookAudioSplit(id: String, m4aName: String) {
+        registerFacebookAudioSplit(id, m4aName)
+        downloadPrefs.edit().putString("fb_split_$id", m4aName).apply()
+    }
+
+    private fun registerFacebookAudioMux(id: String, audioUrl: String) {
+        registerFacebookAudioMux(id, audioUrl)
+        downloadPrefs.edit().putString("fb_mux_$id", audioUrl).apply()
+    }
+
+    private fun consumeFacebookAudioSplit(id: String): String? {
+        val value = facebookAudioSplits.remove(id)
+            ?: downloadPrefs.getString("fb_split_$id", null)
+        downloadPrefs.edit().remove("fb_split_$id").apply()
+        return value
+    }
+
+    private fun consumeFacebookAudioMux(id: String): String? {
+        val value = facebookAudioMuxes.remove(id)
+            ?: downloadPrefs.getString("fb_mux_$id", null)
+        downloadPrefs.edit().remove("fb_mux_$id").apply()
+        return value
+    }
 
     /**
      * v1.0.24 (خطة §8 خطوة 9) — كوكيز جلسة المتصفح
@@ -1152,6 +1178,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // مستمع «نهاية المقطع» يعيش في PlaybackService (مع المؤقّت) لا هنا،
         // حتى يعمل مؤقّت نهاية المقطع أيضاً بعد سحب الواجهة (البند 80).
         loadPersistedLibrary()
+        rebindActiveDownloads()
         observePlaybackForCheckpointsAndHistory()
         syncAllFolderPlaylistsInBackground()
         // v1.0.21 (الشريحة 4): مستمع الشبكة لملاحظة الانتظار —
@@ -1282,7 +1309,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         _playlists.value = resolvedPlaylists
-        persistPlaylists()
+        // الجولة 5: لا إعادة كتابة جدول القوائم كله عند كل
+        // إقلاع إن لم يتغير شيء فعلياً (اسم مصحح/قائمة
+        // مدمجة ناقصة/دمج تنزيلات).
+        if (resolvedPlaylists != savedPlaylists) {
+            persistPlaylists()
+        }
     }
 
     private fun persistVideos() = storage.saveVideos(_allVideos.value)
@@ -1336,21 +1368,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var lastCheckpointPersistMs = 0L
 
     private fun updateHistoryEntry(item: MediaItemData, posMs: Long, durMs: Long) {
+        // الجولة 5: نبضة الموضع كل 250ms كانت تستبدل قائمة
+        // السجل 4 مرات/ثانية (إعادة تركيب كل شاشة تجمعها)
+        // وتحفظ runBlocking على الخيط الرئيسي كل ثانيتين.
+        // الآن: تحديث ذاكرة مرة/ثانية كحد أقصى (أو فوراً عند
+        // مقطع جديد)، والحفظ على IO بلا حجب.
         val current = _playbackHistory.value
         val existingIdx = current.indexOfFirst { it.item.id == item.id }
+        val now = System.currentTimeMillis()
+        if (existingIdx == 0 && now - lastHistoryPersistMs < 1000L) return
         val updatedEntry = PlaybackHistoryEntry(
             item = item,
             lastPositionMs = posMs,
             durationMs = durMs,
-            playedAt = System.currentTimeMillis()
+            playedAt = now
         )
         val trimmed = prependHistoryEntry(current, updatedEntry)
         _playbackHistory.value = trimmed
 
-        val now = System.currentTimeMillis()
-        if (now - lastHistoryPersistMs >= 2000L || existingIdx != 0) {
+        if (now - lastHistoryPersistMs >= 5000L || existingIdx != 0) {
             lastHistoryPersistMs = now
-            storage.saveHistory(trimmed)
+            viewModelScope.launch(Dispatchers.IO) {
+                storage.saveHistory(trimmed)
+            }
         }
     }
 
@@ -1395,14 +1435,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             durationMs = durMs
         )
 
-        _playlists.value = _playlists.value.map { pl ->
-            if (pl.id == playlistId) pl.copy(checkpoint = newCp) else pl
-        }
-
+        // الجولة 5: استبدال قائمة القوائم كل نبضة (250ms)
+        // وإعادة كتابة جداولها كاملة runBlocking كل ثانيتين
+        // كانا تقطيعاً دورياً أثناء الاستماع. نقطة الحفظ
+        // محفوظة أصلاً في prefs أدناه وتُستعاد منها عند
+        // الإقلاع (loadSavedCheckpoint) — فلا persistPlaylists
+        // هنا، وتحديث الذاكرة مرة/ثانية كحد أقصى.
         val now = System.currentTimeMillis()
-        if (now - lastCheckpointPersistMs >= 2000L) {
+        if (now - lastCheckpointPersistMs >= 1000L) {
             lastCheckpointPersistMs = now
-            persistPlaylists()
+            _playlists.value = _playlists.value.map { pl ->
+                if (pl.id == playlistId) pl.copy(checkpoint = newCp) else pl
+            }
         }
 
         prefs.edit()
@@ -2024,6 +2068,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (!shouldStart) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // الجولة 5: عناصر مسح المجلدات غلافها فارغ
+                // دائماً فكان المصغّر يُعاد توليده (loadThumbnail
+                // + ضغط JPEG) عند كل إقلاع ولو ملفه موجوداً.
+                // الموجود يُعاد ربطه بلا توليد.
+                val cachedUri = artworkFileUriIfExists(
+                    getApplication<Application>(),
+                    ArtworkKind.VIDEO_THUMB,
+                    item.id
+                )
+                if (cachedUri != null) {
+                    withContext(Dispatchers.Main) {
+                        updateItemArtwork(item.id, cachedUri)
+                    }
+                    return@launch
+                }
                 // v1.0.17 (515/A2): التوليد + الكتابة تحت رخصة
                 // السيمافور (3)؛ التحديث على Main خارجها.
                 val artUri = thumbnailSemaphore.withPermit {
@@ -3968,7 +4027,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // يُسجَّل رابط الصوت ليُدمَج بعد الاكتمال. (فصل
         // الصوت .m4a أدناه يبقى لطلب الصوت وحده.)
         if (mediaType == MediaType.VIDEO && needsAudioMux && !audioUrl.isNullOrBlank()) {
-            facebookAudioMuxes[id] = audioUrl
+            registerFacebookAudioMux(id, audioUrl)
         }
 
         // v1.0.22 (الشريحة B، حكم 10): طلب صوت على رابط
@@ -3982,7 +4041,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } else {
                 "$finalName.m4a"
             }
-            facebookAudioSplits[id] = m4aName
+            registerFacebookAudioSplit(id, m4aName)
         }
 
         // الجولة 3 — غلاف المنصة يُجلَب الآن لا عند الاكتمال:
@@ -4124,7 +4183,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (item.mediaType != MediaType.VIDEO) return
         val audio = chosenOption?.audioUrl
         if (chosenOption?.needsAudioMux == true && !audio.isNullOrBlank()) {
-            facebookAudioMuxes[item.id] = audio
+            registerFacebookAudioMux(item.id, audio)
         }
     }
 
@@ -4286,7 +4345,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             "${item.fileName}.m4a"
         }
-        facebookAudioSplits[item.id] = m4aName
+        registerFacebookAudioSplit(item.id, m4aName)
     }
 
     fun removeDownload(id: String) {
@@ -4466,9 +4525,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             workRequest
         )
 
+        observeDownloadWork(
+            downloadId, fileName, mediaType,
+            wm.getWorkInfoByIdFlow(workRequest.id)
+        )
+    }
+
+    /**
+     * مراقبة عمل تحميل واحد — للإدراج الجديد ولإعادة الربط
+     * بعد موت العملية (الجولة 5) بالجسم نفسه حرفياً.
+     */
+    private fun observeDownloadWork(
+        downloadId: String,
+        fileName: String,
+        mediaType: MediaType,
+        workInfoFlow: kotlinx.coroutines.flow.Flow<WorkInfo?>
+    ) {
         activeWorkJobs.remove(downloadId)?.cancel()
         activeWorkJobs[downloadId] = viewModelScope.launch {
-            wm.getWorkInfoByIdFlow(workRequest.id).collect { workInfo ->
+            workInfoFlow.collect { workInfo ->
                 if (workInfo == null) return@collect
 
                 val progressValue = workInfo.progress.getInt(DownloadWorker.PROGRESS, -1)
@@ -4520,7 +4595,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         // فيسبوك — فصل AAC إلى .m4a بعد
                         // الاكتمال، على IO؛ فشله يُبقي MP4
                         // مع A-1، ولا يُسقِط التنزيل أبداً.
-                        val m4aName = facebookAudioSplits.remove(downloadId)
+                        val m4aName = consumeFacebookAudioSplit(downloadId)
                         if (m4aName != null && !savedUri.isNullOrBlank()) {
                             viewModelScope.launch(Dispatchers.IO) {
                                 runFacebookAudioSplit(downloadId, savedUri, m4aName)
@@ -4531,7 +4606,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         // الفيديو بعد الاكتمال، على IO؛ فشله
                         // يُبقي الفيديو بلا صوت مع تنبيه، ولا
                         // يُسقِط التنزيل أبداً.
-                        val muxAudioUrl = facebookAudioMuxes.remove(downloadId)
+                        val muxAudioUrl = consumeFacebookAudioMux(downloadId)
                         if (muxAudioUrl != null && !savedUri.isNullOrBlank()) {
                             viewModelScope.launch(Dispatchers.IO) {
                                 runFacebookAudioMux(downloadId, savedUri, muxAudioUrl)
@@ -4565,6 +4640,59 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         if (downloadPrefs.getBoolean("${DownloadWorker.PAUSED_FLAG_PREFIX}$downloadId", false)) {
                             updateDownloadItem(downloadId) {
                                 it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
+                            }
+                            persistDownloads()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * الجولة 5 — إعادة ربط التحميلات الجارية بعد موت
+     * العملية: المراقبة الوحيدة كانت عند الإدراج، فعامل
+     * يكمل بعد قتل النظام للعملية كان ينهي الملف في
+     * التنزيلات بينما العنصر يبقى «يُحمَّل» للأبد ولا يدخل
+     * المكتبة. الآن عند الإقلاع: كل تحميل DOWNLOADING/QUEUED
+     * يُعاد ربطه بعمله الفريد (نتيجته النهائية تُطبَّق إن
+     * انتهى)، وإن لم يوجد عمل أصلاً يُحوَّل PAUSED قابلاً
+     * للاستئناف بصدق بدل عالق.
+     */
+    private fun rebindActiveDownloads() {
+        val wm = workManager ?: return
+        val active = _activeDownloads.value.filter {
+            it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.QUEUED
+        }
+        for (item in active) {
+            observeDownloadWork(
+                item.id, item.fileName, item.mediaType,
+                wm.getWorkInfosForUniqueWorkFlow("dl_${item.id}")
+                    .map { infos -> infos.firstOrNull() }
+            )
+            // لا عمل مسجلاً إطلاقاً (مات قبل الإدراج أو نُظّف):
+            // PAUSED بدل «يُحمَّل» للأبد. الفحص مرة واحدة؛
+            // إن وُجد عمل فالمراقب أعلاه يحكم وحده.
+            viewModelScope.launch(Dispatchers.IO) {
+                val infos = try {
+                    wm.getWorkInfosForUniqueWork("dl_${item.id}").get()
+                } catch (_: Exception) {
+                    null
+                }
+                if (infos != null && infos.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        val current = _activeDownloads.value
+                            .find { it.id == item.id }
+                        if (current != null &&
+                            (current.status == DownloadStatus.DOWNLOADING ||
+                                current.status == DownloadStatus.QUEUED)
+                        ) {
+                            updateDownloadItem(item.id) {
+                                it.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    speedBytesPerSec = 0L
+                                )
                             }
                             persistDownloads()
                         }
