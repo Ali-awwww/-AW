@@ -371,6 +371,10 @@ fun detectExternalPlatform(url: String): String? {
         // الجولة 10: توسعة المنصات — Google Drive (ملف عام).
         host == "drive.google.com" ||
             host == "drive.usercontent.google.com" -> "Google Drive"
+        // الجولة 11: توسعة المنصات — Dropbox (ملف عام).
+        isHostOrSubdomain(host, "dropbox.com") ||
+            host == "dl.dropboxusercontent.com" ||
+            host.endsWith(".dl.dropboxusercontent.com") -> "Dropbox"
         else -> null
     }
 }
@@ -515,6 +519,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "LinkedIn" -> isLinkedInPostUrl(url)
         "Bandcamp" -> isBandcampTrackUrl(url)
         "Google Drive" -> extractGoogleDriveFileId(url) != null
+        "Dropbox" -> isDropboxFileUrl(url)
         else -> false
     }
 }

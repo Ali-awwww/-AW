@@ -38,7 +38,8 @@ enum class ExtractorSite {
     KWAI,
     LINKEDIN,
     BANDCAMP,
-    GOOGLE_DRIVE
+    GOOGLE_DRIVE,
+    DROPBOX
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -65,6 +66,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "LinkedIn" -> ExtractorSite.LINKEDIN
     "Bandcamp" -> ExtractorSite.BANDCAMP
     "Google Drive" -> ExtractorSite.GOOGLE_DRIVE
+    "Dropbox" -> ExtractorSite.DROPBOX
     else -> null
 }
 
