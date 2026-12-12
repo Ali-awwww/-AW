@@ -90,7 +90,15 @@ data class MediaItemEntity(
     @ColumnInfo(defaultValue = "''")
     val sourceChannel: String,
     @ColumnInfo(defaultValue = "''")
-    val folderPath: String
+    val folderPath: String,
+    /**
+     * الجولة 13 (حزمة B) — الرابط الأصلي القابل لإعادة
+     * الفحص («إعادة التحميل بصيغة أخرى»)؛ "" إن لم يُعرَف.
+     * آخر عمود قصداً (ترتيب الإعلان = ما يضيفه ALTER TABLE
+     * في آخر الجدول عند الترحيل v7→v8).
+     */
+    @ColumnInfo(defaultValue = "''")
+    val sourceUrl: String
 )
 
 @Entity(tableName = "playlists")
@@ -382,9 +390,25 @@ val MIGRATION_6_7: Migration = object : Migration(6, 7) {
     }
 }
 
+/**
+ * الجولة 13 (حزمة B) — ترحيل v7→v8: عمود `sourceUrl`
+ * في `media_items` فقط (الرابط الأصلي القابل لإعادة
+ * الفحص لـ«إعادة التحميل بصيغة أخرى»)؛ الجداول الثلاثة
+ * الأخرى بلا مساس، والمفتاح المركّب (`list`, `id`) كما
+ * هو. `DEFAULT ''` يملأ الصفوف القائمة (أصلها غير محفوظ
+ * بعد — يُعبَّأ رجعياً من صفوف التنزيل عند الإقلاع إن
+ * بقيت)؛ لا `NULL` يصل إلى حقل Kotlin غير قابل للغياب،
+ * ولا `fallbackToDestructiveMigration` أبداً.
+ */
+val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_items ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

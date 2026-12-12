@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -95,6 +96,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.isDownloadedLibraryItem
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
@@ -972,6 +974,22 @@ fun VideoCardItem(
                                     menuExpanded = false
                                     onRemoveManualArtwork()
                                 }
+                            )
+                        }
+                        if (isDownloadedLibraryItem(video)) {
+                            DropdownMenuItem(
+                                // الجولة 13 (حزمة B): إعادة
+                                // التحميل بصيغة أخرى — نسخة
+                                // إضافية، الحالية كما هي.
+                                text = { Text("إعادة التحميل بصيغة أخرى", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    viewModel.beginRedownload(video)
+                                },
+                                modifier = Modifier.testTag("video_redownload_${video.id}")
                             )
                         }
                         DropdownMenuItem(

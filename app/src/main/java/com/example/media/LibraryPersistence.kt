@@ -38,7 +38,9 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     discNumber = optLong("discNumber", 0L).toInt(),
     // مجلد الشخص: JSON قديم بلا المفتاحين → "".
     sourceChannel = optString("sourceChannel", ""),
-    folderPath = optString("folderPath", "")
+    folderPath = optString("folderPath", ""),
+    // الجولة 13 (حزمة B): JSON قديم بلا المفتاح → "".
+    sourceUrl = optString("sourceUrl", "")
 )
 
 internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
@@ -65,6 +67,9 @@ internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
     put("discNumber", discNumber)
     put("sourceChannel", sourceChannel)
     put("folderPath", folderPath)
+    // الجولة 13 (حزمة B): الرابط الأصلي يعبر JSON
+    // (قوائم/سجل/نسخ احتياطي) كما يعبر Room.
+    put("sourceUrl", sourceUrl)
 }
 
 /**
@@ -245,7 +250,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
     }
 
     companion object {
@@ -630,7 +635,8 @@ class LibraryPersistence(
         subtitleUri = subtitleUri,
         list = list,
         sourceChannel = sourceChannel,
-        folderPath = folderPath
+        folderPath = folderPath,
+        sourceUrl = sourceUrl
     )
 
     private fun MediaItemEntity.toMediaItem() = MediaItemData(
@@ -651,7 +657,8 @@ class LibraryPersistence(
         isLocal = isLocal,
         subtitleUri = subtitleUri,
         sourceChannel = sourceChannel,
-        folderPath = folderPath
+        folderPath = folderPath,
+        sourceUrl = sourceUrl
     )
 
     private fun Playlist.toEntity(): PlaylistEntity {
