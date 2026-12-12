@@ -60,3 +60,7 @@ app/build/outputs/apk/debug/app-debug.apk
 - الإصدارات: https://github.com/Ali-awwww/-AW/releases
 - المشكلات والاقتراحات: https://github.com/Ali-awwww/-AW/issues
 - سير عمل البناء: https://github.com/Ali-awwww/-AW/actions
+
+---
+
+© 2026 Ali Abu Mu'adh — All rights reserved.
