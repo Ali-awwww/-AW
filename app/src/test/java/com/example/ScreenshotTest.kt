@@ -392,7 +392,7 @@ class ScreenshotTest {
                 onSyncFolder = {},
                 onAddItems = {},
                 onRemoveItem = {},
-                onPlayItem = {},
+                onPlayItem = { _, _ -> },
                 onAddToQueueNext = {},
                 onToggleFavorite = {},
                 onShare = {}

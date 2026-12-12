@@ -171,7 +171,7 @@ class Round15cUiTest {
                 onSyncFolder = {},
                 onAddItems = {},
                 onRemoveItem = {},
-                onPlayItem = {},
+                onPlayItem = { _, _ -> },
                 onAddToQueueNext = {},
                 onToggleFavorite = {},
                 onShare = {}

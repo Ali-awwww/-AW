@@ -472,4 +472,20 @@ class ContinuousRound15aTest {
             FacebookVideoQuality.UNKNOWN, unknown.options[0].quality
         )
     }
+
+    @Test
+    fun `option label shows album track name before quality and size`() {
+        val track = ResolvedMediaOption(
+            FacebookVideoQuality.AUDIO_ONLY, "https://x/02.mp3",
+            label = "الحلقة الثانية"
+        )
+        assertEquals(
+            "الحلقة الثانية • صوت فقط (M4A) • 3 MB",
+            resolvedOptionLabel(track, "3 MB")
+        )
+        val plain = ResolvedMediaOption(
+            FacebookVideoQuality.P720, "https://x/v.mp4"
+        )
+        assertEquals("720p • 10 MB", resolvedOptionLabel(plain, "10 MB"))
+    }
 }

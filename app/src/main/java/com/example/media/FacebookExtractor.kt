@@ -202,6 +202,18 @@ fun facebookQualityLabel(quality: FacebookVideoQuality): String = when (quality)
 }
 
 /**
+ * تسمية صف خيار التحميل: اسم المقطع/الحلقة أولاً متى وُجد
+ * (ألبوم Archive.org — الخيارات أعمال مختلفة)، ثم الجودة
+ * والحجم. بلا تسمية يبقى النص القديم حرفياً.
+ */
+fun resolvedOptionLabel(option: ResolvedMediaOption, sizeLabel: String): String {
+    val quality = facebookQualityLabel(option.quality)
+    val name = option.label?.trim().orEmpty()
+    return if (name.isEmpty()) "$quality • $sizeLabel"
+    else "$name • $quality • $sizeLabel"
+}
+
+/**
  * حجم تقديري لكل دقيقة عند غياب الحجم الفعلي — معدلات
  * بت نموذجية لكل درجة، تُعرَض بعلامة «≈» و«/دقيقة» بصدق
  * لا حجماً مؤكداً (فجوة القمة: الحجم بجانب كل جودة).

@@ -564,13 +564,13 @@ fun DownloaderScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    info.resolvedOptions.forEach { option ->
+                                    info.resolvedOptions.forEachIndexed { optionIndex, option ->
                                         val optionSize = if (option.sizeBytes > 0) {
                                             formatSize(option.sizeBytes)
                                         } else {
                                             "≈ ${formatSize(com.example.media.estimatedBytesPerMinute(option.quality))}/دقيقة"
                                         }
-                                        val optionLabel = "${facebookQualityLabel(option.quality)} • $optionSize"
+                                        val optionLabel = com.example.media.resolvedOptionLabel(option, optionSize)
                                         val isSelected = selectedQualityOption?.url == option.url
                                         if (isSelected) {
                                             FilledTonalButton(
@@ -579,7 +579,7 @@ fun DownloaderScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .heightIn(min = 44.dp)
-                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
+                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
                                             ) {
                                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(8.dp))
@@ -592,7 +592,7 @@ fun DownloaderScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .heightIn(min = 44.dp)
-                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_button")
+                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
                                             ) {
                                                 Text(optionLabel, style = MaterialTheme.typography.labelLarge)
                                             }
