@@ -56,12 +56,25 @@ data class PersonFolderGroup(
     val confidence: PersonFolderConfidence,
     val nameSource: ArtistNameSource
 ) {
-    val coverTrack: MediaItemData?
-        get() = tracks.firstOrNull { it.artworkUri.isNotBlank() }
+    // الجولة 18 (حزمة B): إحصاءات البطاقة مخزّنة كسولاً
+    // مرة واحدة لكل مجموعة — كانت تُمسَح قائمة آلاف
+    // المقاطع عند كل إعادة تركيب لرأس البطاقة (تبدّل
+    // التشغيل مثلاً). خارج equals/hashCode كسائر جسم
+    // data class، فلا أثر على مقارنة المجموعات.
+    val coverTrack: MediaItemData? by lazy {
+        tracks.firstOrNull { it.artworkUri.isNotBlank() }
             ?: tracks.firstOrNull()
+    }
 
-    val audioCount: Int get() = tracks.count { it.mediaType == MediaType.AUDIO }
-    val videoCount: Int get() = tracks.count { it.mediaType == MediaType.VIDEO }
+    val audioCount: Int by lazy {
+        tracks.count { it.mediaType == MediaType.AUDIO }
+    }
+    val videoCount: Int by lazy {
+        tracks.count { it.mediaType == MediaType.VIDEO }
+    }
+    val totalDurationMs: Long by lazy {
+        tracks.sumOf { it.durationMs }
+    }
 
     /** سطر مصدر التجميع الصادق على البطاقة. */
     val signalLabel: String

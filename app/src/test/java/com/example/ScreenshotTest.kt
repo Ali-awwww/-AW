@@ -495,7 +495,76 @@ class ScreenshotTest {
                 result = result,
                 currentPlayingItem = null,
                 isPlaying = false,
-                onPlayTrack = { _, _ -> },
+                onPlayTrack = { _, _, _ -> },
+                onShufflePlay = {},
+                onToggleFavorite = {},
+                onShare = {},
+                onAcceptSuggestion = {},
+                onMergeGroup = { _, _ -> },
+                onMoveTrackToPerson = { _, _ -> }
+            )
+        }
+    }
+
+    // الجولة 18 (حزمة B): مجلد شخص موسّع فيه نسخة
+    // مكررة متطابقة (نفس المعرّف والبيانات) في موضعين —
+    // قبل: نقرة النسخة الثانية تقفز لأول ظهور؛ بعد:
+    // تُشغَّل من ظهورها المنقور. الشكل واحد، الفرق سلوك.
+    @Test
+    fun personFolderDuplicateScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val duplicate = round15Track(
+            "r18_dup", "محاضرة الصبر — نسخة مكررة", "سمير مصطفى"
+        )
+        val tracks = buildList {
+            add(round15Track("r18_p1", "محاضرة رقم 1", "سمير مصطفى"))
+            add(duplicate)
+            add(round15Track("r18_p3", "محاضرة رقم 3", "سمير مصطفى"))
+            add(round15Track("r18_p4", "محاضرة رقم 4", "سمير مصطفى"))
+            add(duplicate)
+            addAll(
+                (6..60).map { i ->
+                    round15Track("r18_p$i", "محاضرة رقم $i", "سمير مصطفى")
+                }
+            )
+        }
+        val result = com.example.media.PersonFolderResult(
+            groups = listOf(
+                com.example.media.PersonFolderGroup(
+                    key = "samir",
+                    name = "سمير مصطفى",
+                    channelName = "سمير مصطفى",
+                    tracks = tracks,
+                    signals = setOf(
+                        com.example.media.PersonSignal.NAME,
+                        com.example.media.PersonSignal.CHANNEL
+                    ),
+                    confidence =
+                        com.example.media.PersonFolderConfidence.HIGH,
+                    nameSource =
+                        com.example.media.ArtistNameSource.METADATA
+                )
+            ),
+            suggestions = emptyList()
+        )
+        capture(
+            "person-folder-duplicate",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasTestTag("person_folder_card_سمير مصطفى")
+                ).performClick()
+                composeRule.waitForIdle()
+            }
+        ) {
+            com.example.ui.screens.PersonFolderScreen(
+                result = result,
+                currentPlayingItem = null,
+                isPlaying = false,
+                onPlayTrack = { _, _, _ -> },
                 onShufflePlay = {},
                 onToggleFavorite = {},
                 onShare = {},

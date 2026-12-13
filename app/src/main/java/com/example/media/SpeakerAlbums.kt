@@ -512,16 +512,29 @@ data class SpeakerAlbumView(
     /** نوع الألبوم الفعلي (مصرَّح أو مستنتج للألبوم القديم). */
     val mediaType: MediaType = MediaType.AUDIO
 ) {
-    val tracks: List<MediaItemData> get() = assignments.map { it.track }
-    val confirmedCount: Int
-        get() = assignments.count { it.reason == AlbumAssignReason.CONFIRMED }
-    val audioCount: Int
-        get() = assignments.count { it.track.mediaType == MediaType.AUDIO }
-    val videoCount: Int
-        get() = assignments.count { it.track.mediaType == MediaType.VIDEO }
-    val coverTrack: MediaItemData?
-        get() = tracks.firstOrNull { it.artworkUri.isNotBlank() }
+    // الجولة 18 (حزمة B): قائمة المقاطع وإحصاءات
+    // البطاقة مخزّنة كسولاً مرة واحدة لكل ألبوم — كانت
+    // tracks تُبنى من جديد (آلاف المراجع) عند كل وصول،
+    // والعدّادات تمسح الإسنادات عند كل إعادة تركيب.
+    val tracks: List<MediaItemData> by lazy {
+        assignments.map { it.track }
+    }
+    val confirmedCount: Int by lazy {
+        assignments.count { it.reason == AlbumAssignReason.CONFIRMED }
+    }
+    val audioCount: Int by lazy {
+        assignments.count { it.track.mediaType == MediaType.AUDIO }
+    }
+    val videoCount: Int by lazy {
+        assignments.count { it.track.mediaType == MediaType.VIDEO }
+    }
+    val totalDurationMs: Long by lazy {
+        assignments.sumOf { it.track.durationMs }
+    }
+    val coverTrack: MediaItemData? by lazy {
+        tracks.firstOrNull { it.artworkUri.isNotBlank() }
             ?: tracks.firstOrNull()
+    }
 }
 
 /** أرقام قياس قبل/بعد (§8): تغطية وعدد غير المصنّف. */

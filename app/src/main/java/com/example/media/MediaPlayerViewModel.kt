@@ -2227,12 +2227,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * تشغيل مقطع من مجلد شخص بطابور المجلد نفسه (صوتاً
      * وفيديو مختلطين بترتيب المجلد)؛ الفيديو يفتح مشغّله.
      */
-    fun playPersonFolderTrack(track: MediaItemData, folderTracks: List<MediaItemData>) {
+    fun playPersonFolderTrack(
+        track: MediaItemData,
+        folderTracks: List<MediaItemData>,
+        // الجولة 18 (حزمة B): موضع الظهور المنقور —
+        // نسخة مكررة متطابقة في مجلد الشخص كانت تقفز
+        // لأول ظهور لأن الموضع لا يعبر من الصف (باقي
+        // الجولة 15؛ resolvePlayIndex يتحقق من معرّفه).
+        startIndex: Int? = null
+    ) {
         if (folderTracks.isEmpty()) return
         if (track.mediaType == MediaType.VIDEO) {
             _selectedVideo.value = track
         }
-        playback.play(item = track, newQueue = folderTracks, playlistId = null)
+        playback.play(
+            item = track, newQueue = folderTracks,
+            playlistId = null, startIndex = startIndex
+        )
     }
 
     /** خلط مجلد شخص كاملاً — كخلط ألبوم الشخص تماماً. */
