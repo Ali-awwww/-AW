@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -76,6 +77,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,18 +85,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.media.LocalLyrics
 import com.example.media.MediaPlayerViewModel
 import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.PlaybackManager
 import com.example.media.RepeatState
 import com.example.media.SleepTimerMode
+import com.example.media.loadLocalLyrics
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.LyricsSheet
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.QueueSheetDialog
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * هدف بحث سلايدر الصوت، أو null إن لا بحث: مدة غير موجبة
@@ -306,6 +313,29 @@ fun FullScreenAudioPlayer(
     var showQueueDialog by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
 
+    // الجولة 22 (حزمة B): كلمات محلية فقط (.lrc
+    // مجاور أو مضمّنة في الوسوم) — تُحمَّل خلفياً
+    // عند تبدّل المقطع، والزر مخفي إن لا كلمات
+    // فلا وعد كاذب ولا تنزيل من الإنترنت.
+    val context = LocalContext.current
+    var showLyricsSheet by remember { mutableStateOf(false) }
+    var lyricsResult by remember {
+        mutableStateOf<Pair<String, LocalLyrics?>?>(null)
+    }
+    val lyricsKey = currentItem?.let { "${it.id}|${it.mediaUri}" }
+    LaunchedEffect(lyricsKey) {
+        val item = currentItem ?: return@LaunchedEffect
+        val key = lyricsKey ?: return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            loadLocalLyrics(context, item)
+        }
+        lyricsResult = key to loaded
+    }
+    val currentLyrics = lyricsResult
+        ?.takeIf { it.first == lyricsKey }?.second
+    val lyricsLoading = lyricsKey != null &&
+        lyricsResult?.first != lyricsKey
+
     var isDraggingSlider by remember { mutableStateOf(false) }
     var dragValue by remember { mutableFloatStateOf(0f) }
 
@@ -335,6 +365,15 @@ fun FullScreenAudioPlayer(
         QueueSheetDialog(
             viewModel = viewModel,
             onDismiss = { showQueueDialog = false }
+        )
+    }
+
+    if (showLyricsSheet) {
+        LyricsSheet(
+            trackTitle = currentItem?.title ?: "",
+            lyrics = currentLyrics,
+            isLoading = lyricsLoading,
+            onDismiss = { showLyricsSheet = false }
         )
     }
 
@@ -620,6 +659,32 @@ fun FullScreenAudioPlayer(
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier
                                     .testTag("full_player_buffering")
+                            )
+                        }
+                    }
+
+                    // الجولة 22 (حزمة B): زر الكلمات
+                    // يظهر فقط إن وُجدت كلمات محلية
+                    // فعلاً لهذا المقطع — بجانب المفضلة
+                    // لا في صف ±10 الممتلئ أصلاً.
+                    if (currentLyrics != null) {
+                        FilledTonalIconButton(
+                            onClick = { showLyricsSheet = true },
+                            colors = IconButtonDefaults
+                                .filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme
+                                        .colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme
+                                        .colorScheme.onSecondaryContainer
+                                ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("open_lyrics_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lyrics,
+                                contentDescription = "الكلمات",
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
