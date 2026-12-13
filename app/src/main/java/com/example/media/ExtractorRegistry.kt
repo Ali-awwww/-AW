@@ -42,7 +42,8 @@ enum class ExtractorSite {
     DROPBOX,
     BLUESKY,
     MASTODON,
-    PEERTUBE
+    PEERTUBE,
+    RUTUBE
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -73,6 +74,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Bluesky" -> ExtractorSite.BLUESKY
     "Mastodon" -> ExtractorSite.MASTODON
     "PeerTube" -> ExtractorSite.PEERTUBE
+    "Rutube" -> ExtractorSite.RUTUBE
     else -> null
 }
 
