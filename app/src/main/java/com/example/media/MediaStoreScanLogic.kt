@@ -410,7 +410,16 @@ fun mergeScannedTracks(
 data class ScanReconcileResult(
     val items: List<MediaItemData>,
     val removedMissing: Int,
-    val updatedCount: Int
+    val updatedCount: Int,
+    /**
+     * الجولة 19 (حزمة D): عناصر ممسوحة غاب ملفها لكنها
+     * بقيت في المكتبة لأنها محمية — موجودة في قائمة
+     * تشغيل (منها المفضلة) أو في التحميلات. إزالتها من
+     * المكتبة كانت تفقد مفضلتها ووقت إضافتها وغلافها
+     * اليدوي وتترك نسخة القائمة يتيمة بلا أصل؛ وحين
+     * يزيلها المستخدم من قائمتها يزيلها المسح التالي.
+     */
+    val protectedMissing: Int = 0
 )
 
 /**
@@ -428,15 +437,23 @@ data class ScanReconcileResult(
  * - [authoritative] false (إذن جزئي لهذا النوع، أو
  *   استعلام فاشل، أو اقتطاع عند حدّ العشرة آلاف، أو
  *   مسح فارغ مريب) = لا حذف إطلاقاً، تحديث فقط.
+ * - الجولة 19 (حزمة D): [protectedIds] — معرّفات
+ *   عناصر في قوائم التشغيل (منها المفضلة والتحميلات)
+ *   أو قائمة التحميلات المحفوظة: غياب ملفها لا يزيلها
+ *   من المكتبة (حماية تنسيق المستخدم)، وتُعَدّ في
+ *   [ScanReconcileResult.protectedMissing] لتُقال في
+ *   رسالة النتيجة بدل بقاء صامت يبدو «لم يُحذف شيء».
  */
 fun reconcileScannedLibrary(
     existing: List<MediaItemData>,
     scanned: List<MediaItemData>,
-    authoritative: Boolean
+    authoritative: Boolean,
+    protectedIds: Set<String> = emptySet()
 ): ScanReconcileResult {
     val scannedById = scanned.associateBy { it.id }
     var removed = 0
     var updated = 0
+    var protectedMissing = 0
     val items = existing.mapNotNull { old ->
         val fresh = scannedById[old.id]
         when {
@@ -460,6 +477,11 @@ fun reconcileScannedLibrary(
                 if (merged != old) updated++
                 merged
             }
+            authoritative && old.id.startsWith("mediastore_") &&
+                old.id in protectedIds -> {
+                protectedMissing++
+                old
+            }
             authoritative && old.id.startsWith("mediastore_") -> {
                 removed++
                 null
@@ -467,7 +489,7 @@ fun reconcileScannedLibrary(
             else -> old
         }
     }
-    return ScanReconcileResult(items, removed, updated)
+    return ScanReconcileResult(items, removed, updated, protectedMissing)
 }
 
 /**
@@ -591,6 +613,12 @@ sealed interface MediaStoreScanState {
         /** عناصر ممسوحة حُذفت من المكتبة لأن ملفاتها غابت. */
         val removedMissing: Int = 0,
         /**
+         * الجولة 19 (حزمة D): عناصر غاب ملفها وبقيت
+         * محمية لوجودها في قائمة/المفضلة/التحميلات —
+         * تُعلَن في النتيجة فلا يبدو بقاؤها عطل مسح.
+         */
+        val protectedMissing: Int = 0,
+        /**
          * تجاوز المسح حدّ [MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND]
          * لنوع ما فلم تُجمع بقية ملفاته في هذا المسح —
          * يُقال بصدق، ولا يُحذف مفقود عندها لأن الغائب
@@ -650,6 +678,14 @@ fun mediaStoreScanResultText(
         append(
             " — وحُذف ${state.removedMissing} " +
                 "لم يعد ملفه على الجهاز"
+        )
+    }
+    if (state.protectedMissing > 0) {
+        append(
+            " — وبقي ${state.protectedMissing} " +
+                "غاب ملفه لكنه في قائمة أو المفضلة أو " +
+                "التحميلات فلم يُحذف؛ أزِله من قائمته " +
+                "ثم أعد المسح إن أردت حذفه من المكتبة"
         )
     }
     val omitted = listOfNotNull(
