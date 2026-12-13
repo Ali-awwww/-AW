@@ -38,13 +38,21 @@ import java.util.Locale
  * الإدخال (الفرز مستقر). لا يعدّل المدخَلة أبداً.
  */
 fun sortAlbumTracks(items: List<MediaItemData>): List<MediaItemData> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
-    return items.sortedWith(
-        compareBy<MediaItemData> { if (it.discNumber > 0) it.discNumber else 1 }
-            .thenBy { it.trackNumber == 0 }
-            .thenBy { it.trackNumber }
-            .thenBy(collator) { it.title }
-    )
+    // الجولة 24 (أداء): مفتاح تجميع لكل عنوان مرة واحدة
+    // من الذاكرة المشتركة بدل مقارنة Collator كاملة
+    // عند كل مقارنة فرز — ألبوم/سلسلة بآلاف المقاطع
+    // كان يدفعها n log n مرة. الترتيب نفسه حرفياً.
+    return items
+        .map { it to cachedCollationKey(it.title) }
+        .sortedWith(
+            compareBy<Pair<MediaItemData, java.text.CollationKey>> {
+                if (it.first.discNumber > 0) it.first.discNumber else 1
+            }
+                .thenBy { it.first.trackNumber == 0 }
+                .thenBy { it.first.trackNumber }
+                .thenBy { it.second }
+        )
+        .map { it.first }
 }
 
 /**
@@ -368,12 +376,64 @@ class LibrarySearchIndex(
         items.map { librarySearchHaystack(it, fieldCache) }
     }
 
+    /**
+     * الجولة 24 (أداء بحث): فهرس كلمات معكوس — كلمة
+     * مميزة ← فهارس مقاطعها. كان كل حرف بحث يمسح
+     * نص كل مقطع كاملاً (10 آلاف × ~90 محرفاً × كل
+     * كلمة استعلام)؛ الآن تُمسح الكلمات المميزة
+     * القصيرة وحدها لتوليد مرشحين، ثم يُتحقق من
+     * المرشح بنصه الكامل فالنتيجة مطابقة حرفياً
+     * للمسح القديم مهما كان. كلمة الاستعلام بلا
+     * مسافة دائماً (librarySearchTokens) فاحتواؤها
+     * في النص يعني احتواءها في كلمة واحدة منه.
+     */
+    private val wordPostings: Map<String, IntArray> = run {
+        val map = HashMap<String, MutableList<Int>>()
+        haystacks.forEachIndexed { index, haystack ->
+            if (haystack.isEmpty()) return@forEachIndexed
+            // كلمة مكررة في المقطع نفسه مرة واحدة.
+            for (word in haystack.split(' ').toSet()) {
+                map.getOrPut(word) { mutableListOf() }.add(index)
+            }
+        }
+        map.mapValues { (_, indices) -> indices.toIntArray() }
+    }
+
     /** المقاطع المطابقة بترتيب القائمة الأصلي. */
     fun filter(tokens: List<String>): List<MediaItemData> {
         if (tokens.isEmpty()) return items
+        // كلمة فيها مسافة (مستدعٍ خارجي) لا يغطيها
+        // فهرس الكلمات — مسح كامل صادق كما قبل.
+        if (tokens.any { ' ' in it }) {
+            return items.filterIndexed { index, _ ->
+                tokens.all { it in haystacks[index] }
+            }
+        }
+        // عدّاد تطابق لكل مقطع عبر كلمات الاستعلام،
+        // وختم يمنع عدّ المقطع مرتين لكلمة واحدة
+        // (كلمتا نص مختلفتان تحويانها معاً).
+        val matchCounts = IntArray(items.size)
+        val seenStamp = IntArray(items.size)
+        var stamp = 0
+        for (token in tokens) {
+            stamp++
+            var anyCandidate = false
+            for ((word, indices) in wordPostings) {
+                if (token !in word) continue
+                anyCandidate = true
+                for (index in indices) {
+                    if (seenStamp[index] != stamp) {
+                        seenStamp[index] = stamp
+                        matchCounts[index]++
+                    }
+                }
+            }
+            if (!anyCandidate) return emptyList()
+        }
+        val needed = tokens.size
         return items.filterIndexed { index, _ ->
-            val haystack = haystacks[index]
-            tokens.all { it in haystack }
+            matchCounts[index] == needed &&
+                tokens.all { it in haystacks[index] }
         }
     }
 

@@ -209,12 +209,18 @@ fun preserveManualArtwork(
     oldItems: List<MediaItemData>,
     newItems: List<MediaItemData>
 ): List<MediaItemData> {
-    val oldManual = oldItems
-        .filter { isManualArtworkUri(it.artworkUri) }
-        .associateBy { it.id }
+    val manual = oldItems.filter { isManualArtworkUri(it.artworkUri) }
+    val oldManual = manual.associateBy { it.id }
+    // الجولة 24 (حزمة D): مطابقة احتياطية برابط
+    // الوسائط — معرّف عنصر المجلد تغيّر من hashCode
+    // إلى بصمة قوية فلا يضيع غلافه اليدوي عند أول
+    // مزامنة بعد الترقية.
+    val oldByUri = manual
+        .filter { it.mediaUri.isNotBlank() }
+        .associateBy { it.mediaUri }
     if (oldManual.isEmpty()) return newItems
     return newItems.map { newItem ->
-        val old = oldManual[newItem.id]
+        val old = oldManual[newItem.id] ?: oldByUri[newItem.mediaUri]
         if (old != null) newItem.copy(artworkUri = old.artworkUri) else newItem
     }
 }

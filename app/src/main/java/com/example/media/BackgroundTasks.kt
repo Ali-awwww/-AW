@@ -176,6 +176,15 @@ object BackgroundTasks {
             startService(app)
             lateinit var job: Job
             job = scope.launch(dispatcher) {
+                // الجولة 24 (حزمة D): سجل الاستئناف يُمحى
+                // عند النجاح أو إلغاء صريح فقط — فشل
+                // غير متوقع كان يمحوه فيضيع الاستئناف
+                // نهائياً رغم أن العملية idempotent
+                // وإعادتها عند الإقلاع التالي آمنة.
+                // حدّ صادق: مهمة تفشل دائماً تُعاد عند
+                // كل إقلاع حتى تنجح أو يلغيها المستخدم
+                // من إشعارها/شاشتها — لا عدّاد محاولات.
+                var clearRecord = false
                 try {
                     block { done, total ->
                         updateTasks { current ->
@@ -188,13 +197,19 @@ object BackgroundTasks {
                             }
                         }
                     }
+                    clearRecord = true
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    clearRecord = true
+                    throw e
                 } finally {
                     // إزالة عملنا نحن فقط — مهمة أحدث
                     // بالمعرّف نفسه لا تُمحى بخروجنا.
                     synchronized(jobs) {
                         if (jobs[id] === job) jobs.remove(id)
                     }
-                    if (pending != null) clearPending(app, pending)
+                    if (pending != null && clearRecord) {
+                        clearPending(app, pending)
+                    }
                     updateTasks { it.filterNot { task -> task.id == id } }
                     if (_tasks.value.isEmpty()) stopService(app)
                 }
@@ -253,23 +268,45 @@ object BackgroundTasks {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /**
+     * الجولة 24 (حزمة D، صيد أخطاء): قفل واحد لقراءة/
+     * تعديل/كتابة سجل الاستئناف — مهمتان تنتهيان
+     * وتبدآن معاً كانتا تتسابقان على مجموعة النصوص
+     * فيضيع سجل مهمة بدأت للتو أو يعود سجل مهمة
+     * انتهت، فيضيع استئناف أو تتكرر عملية منتهية.
+     */
+    private val pendingLock = Any()
+
     private fun recordPending(context: Context, task: PendingBackgroundTask) {
-        val prefs = prefs(context)
-        val current = prefs.getStringSet(KEY_PENDING, emptySet())
-            ?.toMutableSet() ?: mutableSetOf()
-        current.add(task.encode())
-        // commit لا apply: السجل يجب أن ينجو من موت
-        // عملية فوري بعد بدء المهمة، وإلا ضاع الاستئناف.
-        prefs.edit().putStringSet(KEY_PENDING, current).commit()
+        synchronized(pendingLock) {
+            val prefs = prefs(context)
+            val current = prefs.getStringSet(KEY_PENDING, emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            current.add(task.encode())
+            // commit لا apply: السجل يجب أن ينجو من موت
+            // عملية فوري بعد بدء المهمة، وإلا ضاع الاستئناف.
+            prefs.edit().putStringSet(KEY_PENDING, current).commit()
+        }
     }
 
     private fun clearPending(context: Context, task: PendingBackgroundTask) {
-        val prefs = prefs(context)
-        val current = prefs.getStringSet(KEY_PENDING, emptySet())
-            ?.toMutableSet() ?: return
-        if (current.remove(task.encode())) {
-            prefs.edit().putStringSet(KEY_PENDING, current).commit()
+        synchronized(pendingLock) {
+            val prefs = prefs(context)
+            val current = prefs.getStringSet(KEY_PENDING, emptySet())
+                ?.toMutableSet() ?: return
+            if (current.remove(task.encode())) {
+                prefs.edit().putStringSet(KEY_PENDING, current).commit()
+            }
         }
+    }
+
+    /**
+     * محو سجل مهمة معلقة بلا تنفيذ (الجولة 24): نوع
+     * مجهول من نسخة أحدث/أقدم أو معاملات تالفة كانت
+     * تبقى في السجل للأبد وتُفحص عند كل إقلاع.
+     */
+    fun clearPendingTask(context: Context, task: PendingBackgroundTask) {
+        clearPending(context.applicationContext, task)
     }
 
     /**
@@ -279,9 +316,11 @@ object BackgroundTasks {
      * المهمة من جديد وتمحوها عند انتهائها.
      */
     fun pendingTasks(context: Context): List<PendingBackgroundTask> =
-        prefs(context).getStringSet(KEY_PENDING, emptySet())
-            .orEmpty()
-            .mapNotNull { PendingBackgroundTask.decode(it) }
+        synchronized(pendingLock) {
+            prefs(context).getStringSet(KEY_PENDING, emptySet())
+                .orEmpty()
+                .mapNotNull { PendingBackgroundTask.decode(it) }
+        }
 }
 
 /**

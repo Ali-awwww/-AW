@@ -68,6 +68,47 @@ fun isExcludedItem(
         isExcludedFolder(relativePath, exclusions)
 
 /**
+ * الجولة 24 (أداء مسح): استبعادات محضّرة مرة واحدة
+ * لفحص آلاف الصفوف — كان كل صف يعيد مسح مجموعة
+ * الاستبعادات كلها وتطبيع مساره من جديد، فمكتبة
+ * 10 آلاف مع مئات القيود تدفع ملايين المقارنات
+ * عند كل مسح. الدلالة حرفياً دلالة [isExcludedItem].
+ */
+class PreparedExclusions(exclusions: Set<String>) {
+    private val folderPrefixes: List<String> = exclusions
+        .filter { it.startsWith("folder:") }
+        .map { normalizeExclusionPath(it.removePrefix("folder:")) }
+        .filter { it.isNotBlank() }
+    private val trackKeys: Set<String> = exclusions
+        .filter { it.startsWith("track:") }
+        .toSet()
+
+    val isEmpty: Boolean
+        get() = folderPrefixes.isEmpty() && trackKeys.isEmpty()
+
+    // مسارات المجلدات تتكرر على آلاف الصفوف — تطبيعها
+    // يُخبَّأ هنا (قياس الجولة 24: كان نصف الكلفة).
+    private val normalizedPathCache = HashMap<String, String>()
+
+    fun isExcluded(mediaUri: String, relativePath: String?): Boolean {
+        if (trackExclusionKey(mediaUri) in trackKeys) return true
+        if (folderPrefixes.isEmpty()) return false
+        val normalized = relativePath
+            ?.let { raw ->
+                normalizedPathCache.getOrPut(raw) {
+                    normalizeExclusionPath(raw)
+                }
+            }
+            ?.takeIf { it.isNotBlank() }
+            ?: return false
+        return folderPrefixes.any { excluded ->
+            normalized == excluded ||
+                normalized.startsWith("$excluded/")
+        }
+    }
+}
+
+/**
  * المسار النسبي من معرّف مستند SAF (`primary:Music/...` →
  * `Music/...`)؛ بلا نقطتين أو بلا ما بعدهما → null.
  * يُستخدَم لحارس `isExcludedDir` في مسح المجلدات.

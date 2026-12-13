@@ -141,6 +141,17 @@ fun librarySortDirectionLabel(ascending: Boolean): String =
  * سقف 20 ألف نص بأقدمية الاستعمال حتى لا تنمو
  * الذاكرة بلا حدّ في مكتبة ضخمة.
  */
+/**
+ * الجولة 24 (حزمة D): الذاكرة مشتركة الآن بين الفرز
+ * وشجرة المجلدات وتجميع الألبومات — كلها تعيد البناء
+ * عند تغيّر القائمة فتجد المفاتيح دافئة بدل توليدها
+ * من الصفر عند كل فتح عرض.
+ */
+internal fun cachedCollationKey(text: String): java.text.CollationKey =
+    CollationKeyCache.key(
+        Collator.getInstance(Locale.forLanguageTag("ar")), text
+    )
+
 private object CollationKeyCache {
     private const val MAX_ENTRIES = 20_000
     private val map = LinkedHashMap<String, java.text.CollationKey>(
@@ -164,9 +175,15 @@ private object CollationKeyCache {
     }
 }
 
-/** مسار مجلد مطبَّع للفرز: شرطات موحّدة وبلا طرفية. */
+/**
+ * مسار مجلد مطبَّع للفرز: شرطات موحّدة وبلا طرفية،
+ * والمكررة تنهار (الجولة 24: `Download//الشيخ` كان
+ * مجلداً آخر غير `Download/الشيخ` في الفرز).
+ */
 private fun normalizedFolderPath(item: MediaItemData): String =
-    item.folderPath.trim().replace('\\', '/').trim('/')
+    item.folderPath.trim().replace('\\', '/')
+        .split('/').filter { it.isNotBlank() }
+        .joinToString("/") { it.trim() }
 
 /**
  * يفرز نسخة معروضة من عناصر المكتبة حسب الخيار واتجاهه —
@@ -241,8 +258,11 @@ fun sortLibraryItems(
             }
             .map { it.first }
         LibrarySort.NEWEST -> items.sortedWith { a, b ->
-            val aUnknown = a.addedAtMs == 0L
-            val bUnknown = b.addedAtMs == 0L
+            // الجولة 24: السالب مجهول كالصفر (نسخة
+            // احتياطية/ترحيل تالف) — كان يتصدّر الفرز
+            // التصاعدي كأنه أقدم إضافة حقيقية.
+            val aUnknown = a.addedAtMs <= 0L
+            val bUnknown = b.addedAtMs <= 0L
             if (aUnknown != bUnknown) {
                 if (aUnknown) 1 else -1
             } else if (aUnknown) {

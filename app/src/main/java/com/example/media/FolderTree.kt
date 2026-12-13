@@ -1,8 +1,5 @@
 package com.example.media
 
-import java.text.Collator
-import java.util.Locale
-
 /**
  * الجولة 22 (حزمة D) — تصفح مجلد هرمي اختياري داخل
  * الاستماع (بند خطة التفوق 5): شجرة مجلدات حقيقية من
@@ -49,7 +46,8 @@ data class FolderNode(
     val directCount: Int get() = directItems.size
 
     /** مدة مقاطع المستوى وحده. */
-    val directDurationMs: Long get() = directItems.sumOf { it.durationMs }
+    val directDurationMs: Long
+        get() = directItems.sumOf { it.durationMs.coerceAtLeast(0L) }
 }
 
 /** نتيجة بناء الشجرة: الجذر + من لا مسار معروف لهم. */
@@ -78,28 +76,35 @@ data class FolderTree(
 fun folderSegmentsForItem(item: MediaItemData): List<String>? {
     val relative = item.folderPath.trim().replace('\\', '/')
     if (relative.isNotEmpty()) {
-        return relative.split('/')
+        val segments = relative.split('/')
             .map { it.trim() }
-            .filter { it.isNotEmpty() && it != "." }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+        // الجولة 24 (حزمة D): مسار مطلق تسلّل إلى
+        // folderPath (نسخة احتياطية/استيراد قديم) كان
+        // يبني شجرة storage/emulated/0 منفصلة عن
+        // مجلدات المسح النسبية للملفات نفسها.
+        return stripStorageRoot(segments)
     }
     val path = extractMediaPath(item.mediaUri)
         ?: item.mediaUri.trim().takeIf { it.startsWith("/") }
         ?: return null
     val segments = percentDecodePath(path).split('/')
         .map { it.trim() }
-        .filter { it.isNotEmpty() && it != "." }
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
     if (segments.isEmpty()) return null
     // آخر جزء اسم الملف — المجلد ما قبله.
-    val dir = segments.dropLast(1)
-    return when {
-        dir.size >= 3 && dir[0] == "storage" &&
-            dir[1] == "emulated" && dir[2].all { it.isDigit() } ->
-            dir.drop(3)
-        dir.size >= 2 && dir[0] == "storage" ->
-            // وحدة أخرى: اسمها جزء أول صريح.
-            listOf(dir[1]) + dir.drop(2)
-        else -> dir
-    }
+    return stripStorageRoot(segments.dropLast(1))
+}
+
+/** قصّ جذر التخزين من أجزاء مجلد (داخلي يُقصّ، وبطاقة تبقى باسمها). */
+private fun stripStorageRoot(dir: List<String>): List<String> = when {
+    dir.size >= 3 && dir[0] == "storage" &&
+        dir[1] == "emulated" && dir[2].all { it.isDigit() } ->
+        dir.drop(3)
+    dir.size >= 2 && dir[0] == "storage" ->
+        // وحدة أخرى: اسمها جزء أول صريح.
+        listOf(dir[1]) + dir.drop(2)
+    else -> dir
 }
 
 /** فكّ ترميز %XX في مسار `file://` (لا `+` — اسم ملف لا نموذج). */
@@ -133,22 +138,44 @@ private class FolderNodeBuilder(
     var totalCount = 0
     var totalDurationMs = 0L
 
-    fun freeze(collator: Collator): FolderNode = FolderNode(
+    fun freeze(): FolderNode = FolderNode(
         name = name,
         path = path,
+        // تزيين بالمفتاح مرة لكل عنصر قبل الفرز —
+        // بحث خريطة عند كل مقارنة كان يلتهم مكسب
+        // المفاتيح نفسها (قياس الجولة 24).
         children = childrenByName.values
-            .map { it.freeze(collator) }
-            .sortedWith { a, b -> compareNames(collator, a.name, b.name) },
-        directItems = directItems.sortedWith { a, b ->
-            compareNames(collator, a.title, b.title)
-        },
+            .map { it.freeze() }
+            .map { it to cachedCollationKey(it.name) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.name, b.second, b.first.name)
+            }
+            .map { it.first },
+        directItems = directItems
+            .map { it to cachedCollationKey(it.title) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.title, b.second, b.first.title)
+            }
+            .map { it.first },
         totalCount = totalCount,
         totalDurationMs = totalDurationMs
     )
 }
 
-private fun compareNames(collator: Collator, a: String, b: String): Int {
-    val byLocale = collator.compare(a, b)
+/**
+ * الجولة 24 (أداء): مقارنة بمفاتيح تجميع مخبّأة لبناء
+ * واحد بدل `collator.compare` الكاملة عند كل مقارنة
+ * من مقارنات الفرز (العناوين تتكرر والمقارنات
+ * n log n). كسر التعادل بنقاط الشفرة كما كان،
+ * فالترتيب حرفياً نفسه.
+ */
+private fun compareKeys(
+    keyA: java.text.CollationKey,
+    a: String,
+    keyB: java.text.CollationKey,
+    b: String
+): Int {
+    val byLocale = keyA.compareTo(keyB)
     return if (byLocale != 0) byLocale else a.compareTo(b)
 }
 
@@ -158,7 +185,6 @@ private fun compareNames(collator: Collator, a: String, b: String): Int {
  * العنصر أثناء إدراجه، فلا إعادة جمع عند العرض.
  */
 fun buildFolderTree(items: List<MediaItemData>): FolderTree {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
     val root = FolderNodeBuilder("", emptyList())
     val unknown = ArrayList<MediaItemData>()
     for (item in items) {
@@ -167,23 +193,29 @@ fun buildFolderTree(items: List<MediaItemData>): FolderTree {
             unknown.add(item)
             continue
         }
+        // الجولة 24: مدة سالبة (وسم تالف) لا تُنقص
+        // مجموع مجلدها كأنها مدة حقيقية بالسالب.
+        val duration = item.durationMs.coerceAtLeast(0L)
         var node = root
         node.totalCount++
-        node.totalDurationMs += item.durationMs
+        node.totalDurationMs += duration
         for ((depth, segment) in segments.withIndex()) {
             node = node.childrenByName.getOrPut(segment) {
                 FolderNodeBuilder(segment, segments.subList(0, depth + 1))
             }
             node.totalCount++
-            node.totalDurationMs += item.durationMs
+            node.totalDurationMs += duration
         }
         node.directItems.add(item)
     }
     return FolderTree(
-        root = root.freeze(collator),
-        unknownItems = unknown.sortedWith { a, b ->
-            compareNames(collator, a.title, b.title)
-        }
+        root = root.freeze(),
+        unknownItems = unknown
+            .map { it to cachedCollationKey(it.title) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.title, b.second, b.first.title)
+            }
+            .map { it.first }
     )
 }
 
