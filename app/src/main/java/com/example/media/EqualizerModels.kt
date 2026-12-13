@@ -102,6 +102,40 @@ fun equalizerFreqLabel(freqHz: Int): String = when {
 fun selectableEqualizerPresets(): List<EqualizerPreset> =
     DefaultEqualizerData.presets.filter { it.id != "custom" }
 
+/**
+ * الجولة 23 (حزمة D) — تطبيع منحنى المعادل بمدى
+ * الجهاز الفعلي: المنحنى كان يفترض ±10dB ثابتاً
+ * بينما المنزلقات بمدى العتاد، فجهاز ±15 يتشبّع
+ * منحنىه عند الحواف وجهاز ±6 لا يبلغها أبداً —
+ * صورة تكذب الضبط. 0 عند الأدنى و1 عند الأعلى.
+ */
+fun equalizerCurveNormalized(
+    levelDb: Int,
+    minDb: Int,
+    maxDb: Int
+): Float {
+    val range = (maxDb - minDb).coerceAtLeast(1).toFloat()
+    return ((levelDb - minDb) / range).coerceIn(0f, 1f)
+}
+
+/**
+ * الجولة 23 (حزمة D) — نقرة على مسار منزلق النطاق
+ * تضبطه عند موضع النقرة (Poweramp) بدل سحب فقط:
+ * أعلى المسار الأعلى dB وأسفله الأدنى، مقصوصاً.
+ */
+fun equalizerTapTargetDb(
+    tapYPx: Float,
+    trackHeightPx: Float,
+    minDb: Int = -10,
+    maxDb: Int = 10
+): Int {
+    if (trackHeightPx <= 0f) return 0.coerceIn(minDb, maxDb)
+    val fraction = (tapYPx / trackHeightPx).coerceIn(0f, 1f)
+    val rangeDb = (maxDb - minDb).coerceAtLeast(1).toFloat()
+    return kotlin.math.round(maxDb - fraction * rangeDb)
+        .toInt().coerceIn(minDb, maxDb)
+}
+
 data class EqualizerState(
     val isEnabled: Boolean = true,
     val currentPresetId: String = "flat",

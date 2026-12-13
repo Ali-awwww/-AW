@@ -6,6 +6,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +111,21 @@ import kotlinx.coroutines.withContext
  */
 internal fun audioSliderSeekTargetMs(dragValue: Float, durationMs: Long): Long? =
     if (durationMs > 0) (dragValue.coerceIn(0f, 1f) * durationMs).toLong() else null
+
+/**
+ * الجولة 23 (حزمة D) — الوقت المتبقي من المقطع:
+ * نقرة على المدة تبدّل بين الكلي والمتبقي (Poweramp)
+ * فلا حساب ذهني في محاضرة طويلة. موضع تجاوز المدة
+ * (بحث/بث) متبقيه صفر لا سالب.
+ */
+internal fun playbackRemainingMs(
+    durationMs: Long,
+    positionMs: Long
+): Long = (durationMs - positionMs).coerceAtLeast(0L)
+
+/** نص سرعة ظاهر على الزر نفسه إن خالفت الطبيعية. */
+internal fun playbackSpeedLabel(speed: Float): String? =
+    if (speed == 1.0f) null else "${speed}x"
 
 @Composable
 fun BottomMiniPlayer(
@@ -216,7 +232,25 @@ fun BottomMiniPlayer(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+
+                // الجولة 23 (حزمة D): ترجيع 10 ثوانٍ من
+                // المصغّر بنقرة — كان يتطلب فتح المشغّل
+                // الكامل ثم النقر ثم الطيّ (3 نقرات)
+                // لأهم زر في محاضرة طويلة.
+                IconButton(
+                    onClick = { PlaybackManager.skipBackward(10) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("mini_player_rewind10")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Replay10,
+                        contentDescription = "إرجاع 10 ثوانٍ",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
 
                 FilledIconButton(
                     onClick = { PlaybackManager.togglePlayPause() },
@@ -304,6 +338,9 @@ fun FullScreenAudioPlayer(
     val abLoop by PlaybackManager.abLoopState.collectAsState()
     val isBuffering by PlaybackManager.isBuffering.collectAsState()
     val equalizerState by viewModel.equalizerState.collectAsState()
+    val queue by PlaybackManager.queue.collectAsState()
+    val queueIndex by PlaybackManager.queueIndex.collectAsState()
+    var showRemaining by remember { mutableStateOf(false) }
     val isEqualizerActive = equalizerState.isEnabled &&
         (equalizerState.currentPresetId != "flat" || equalizerState.bassBoostStrength > 0 ||
             equalizerState.preampGainPercent > 0)
@@ -440,9 +477,23 @@ fun FullScreenAudioPlayer(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = currentItem?.category ?: "",
+                            // الجولة 23: موضع الطابور ظاهر
+                            // بلا فتح ورقته («3 من 30»).
+                            text = listOfNotNull(
+                                currentItem?.category
+                                    ?.takeIf { it.isNotBlank() },
+                                if (queue.size > 1 &&
+                                    queueIndex in queue.indices
+                                ) {
+                                    "${queueIndex + 1} من ${queue.size}"
+                                } else {
+                                    null
+                                }
+                            ).joinToString(" • "),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -499,14 +550,33 @@ fun FullScreenAudioPlayer(
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                                 ),
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("audio_speed_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Speed,
-                                    contentDescription = "سرعة التشغيل",
-                                    tint = if (speed != 1.0f) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                // الجولة 23: السرعة غير
+                                // الطبيعية مكتوبة على الزر
+                                // نفسه — معرفتها كانت تتطلب
+                                // فتح القائمة.
+                                val speedLabel =
+                                    playbackSpeedLabel(speed)
+                                if (speedLabel != null) {
+                                    Text(
+                                        text = speedLabel,
+                                        color = primaryColor,
+                                        style = MonoTextStyle.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Speed,
+                                        contentDescription = "سرعة التشغيل",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
 
                             DropdownMenu(
@@ -821,9 +891,38 @@ fun FullScreenAudioPlayer(
                         }
 
                         Text(
-                            text = MediaTimeFormatter.formatMs(durationMs),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MonoTextStyle.copy(fontSize = 12.sp)
+                            text = if (showRemaining) {
+                                "-" + MediaTimeFormatter.formatMs(
+                                    playbackRemainingMs(
+                                        durationMs, displayPos
+                                    )
+                                )
+                            } else {
+                                MediaTimeFormatter.formatMs(durationMs)
+                            },
+                            color = if (showRemaining) {
+                                primaryColor
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            },
+                            style = MonoTextStyle.copy(
+                                fontSize = 12.sp,
+                                fontWeight = if (showRemaining) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            ),
+                            modifier = Modifier
+                                .clickable {
+                                    showRemaining = !showRemaining
+                                }
+                                .padding(
+                                    horizontal = 8.dp,
+                                    vertical = 12.dp
+                                )
+                                .testTag("audio_duration_toggle")
                         )
                     }
                 }

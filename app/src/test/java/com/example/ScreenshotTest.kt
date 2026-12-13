@@ -1142,4 +1142,133 @@ class ScreenshotTest {
             WhatsAppStatusScreen(viewModel = vm, onBack = {})
         }
     }
+
+    // ---- الجولة 23 (حزمة D): مشغّل وواجهة ضد قمة
+    // الفئة — لقطات قبل/بعد بالأسماء نفسها: مصغّر
+    // بترجيع 10ث، سرعة ظاهرة ووقت متبقٍّ وموضع
+    // طابور، «التالي» بنقرة في الطابور، تأخير ترجمة
+    // ±1ث، ومنحنى معادل بمدى الجهاز.
+    @Test
+    fun miniPlayerRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val audios = seededAudios(6)
+        withSeededQueue(audios, 2) {
+            capture("mini-player-round23") {
+                Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment =
+                        androidx.compose.ui.Alignment.BottomCenter
+                ) {
+                    com.example.ui.screens.BottomMiniPlayer(
+                        viewModel = vm
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun audioPlayerRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val audios = seededAudios(30)
+        com.example.media.PlaybackManager
+            .setPlaybackSpeed(1.5f, persist = false)
+        try {
+            withSeededQueue(audios, 2) {
+                capture("audio-player-round23") {
+                    com.example.ui.screens.FullScreenAudioPlayer(
+                        viewModel = vm,
+                        onDismiss = {}
+                    )
+                }
+            }
+        } finally {
+            com.example.media.PlaybackManager
+                .setPlaybackSpeed(1.0f, persist = false)
+        }
+    }
+
+    @Test
+    fun videoPlayerRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        com.example.media.PlaybackManager
+            .setPlaybackSpeed(1.5f, persist = false)
+        try {
+            withSeededQueue(videos, 2) {
+                capture("video-player-round23") {
+                    com.example.ui.screens.VideoPlayerScreen(
+                        video = videos[2],
+                        onClose = {},
+                        viewModel = vm
+                    )
+                }
+            }
+        } finally {
+            com.example.media.PlaybackManager
+                .setPlaybackSpeed(1.0f, persist = false)
+        }
+    }
+
+    @Test
+    fun queueSheetRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val items = (1..30).map { i ->
+            round15Track("r23_q$i", "مقطع الطابور رقم $i", "سمير مصطفى")
+        }
+        withSeededQueue(items, 2) {
+            capture("queue-sheet-round23") {
+                com.example.ui.components.QueueSheetDialog(
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+    }
+
+    @Test
+    fun subtitleDialogRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        capture("subtitle-dialog-round23") {
+            com.example.ui.components.TrackAndSubtitleDialog(
+                videoId = "seed_video_1",
+                onAttachSubtitle = { _, _ -> },
+                onDismiss = {}
+            )
+        }
+    }
+
+    @Test
+    fun equalizerRound23Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        capture("equalizer-round23") {
+            com.example.ui.components.EqualizerDialog(
+                viewModel = vm,
+                onDismiss = {}
+            )
+        }
+    }
 }

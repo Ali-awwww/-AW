@@ -201,7 +201,26 @@ fun QueueSheetDialog(
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = if (isShuffle) "الترتيب المعروض هو ترتيب التشغيل الفعلي" else "إعادة الترتيب أو التشغيل الفوري",
+                        // الجولة 23: موضع الجاري من العدد
+                        // في الترويسة نفسها.
+                        text = buildString {
+                            if (queue.isNotEmpty() &&
+                                currentIndex in queue.indices
+                            ) {
+                                append(
+                                    "المقطع ${currentIndex + 1} " +
+                                        "من ${queue.size} • "
+                                )
+                            }
+                            append(
+                                if (isShuffle) {
+                                    "الترتيب المعروض هو " +
+                                        "ترتيب التشغيل الفعلي"
+                                } else {
+                                    "إعادة الترتيب أو التشغيل الفوري"
+                                }
+                            )
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -375,7 +394,21 @@ fun QueueSheetDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = item.artistOrDesc,
+                                        // الجولة 23: مدة كل
+                                        // مقطع بجانب صاحبه —
+                                        // تقدير القادم بلا فتحه.
+                                        text = listOfNotNull(
+                                            item.artistOrDesc
+                                                .takeIf {
+                                                    it.isNotBlank()
+                                                },
+                                            item.durationMs
+                                                .takeIf { it > 0 }
+                                                ?.let {
+                                                    MediaTimeFormatter
+                                                        .formatMs(it)
+                                                }
+                                        ).joinToString(" • "),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
                                         maxLines = 1,
@@ -383,6 +416,35 @@ fun QueueSheetDialog(
                                     )
                                 }
 
+                                // الجولة 23: «شغّله تالياً»
+                                // بنقرة لعنصر قادم بعيد، بدل
+                                // نقرات سهم لأعلى بعدد مواضعه.
+                                if (index > currentIndex + 1) {
+                                    IconButton(
+                                        onClick = {
+                                            PlaybackManager
+                                                .moveQueueItemToNext(
+                                                    index
+                                                )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag(
+                                                "queue_play_next_$index"
+                                            )
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored
+                                                .Filled.PlaylistPlay,
+                                            contentDescription =
+                                                "تشغيله تالياً",
+                                            tint = MaterialTheme
+                                                .colorScheme.primary,
+                                            modifier =
+                                                Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                                 if (index > 0) {
                                     IconButton(
                                         onClick = { PlaybackManager.moveQueueItem(index, index - 1) },

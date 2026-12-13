@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,7 +79,9 @@ import com.example.media.DefaultEqualizerData
 import com.example.media.EqOutputKind
 import com.example.media.EqualizerBand
 import com.example.media.MediaPlayerViewModel
+import com.example.media.equalizerCurveNormalized
 import com.example.media.equalizerDragTargetDb
+import com.example.media.equalizerTapTargetDb
 import com.example.media.equalizerFreqLabel
 import com.example.media.selectableEqualizerPresets
 import com.example.ui.theme.MonoTextStyle
@@ -225,6 +228,8 @@ fun EqualizerDialog(
                 EqualizerCurveVisualizer(
                     bands = eqState.bands,
                     isEnabled = eqState.isEnabled,
+                    minDb = eqState.minBandDb,
+                    maxDb = eqState.maxBandDb,
                     primaryColor = MaterialTheme.colorScheme.primary,
                     secondaryColor = MaterialTheme.colorScheme.secondary,
                     mutedColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -428,6 +433,8 @@ fun EqualizerDialog(
 fun EqualizerCurveVisualizer(
     bands: List<EqualizerBand>,
     isEnabled: Boolean,
+    minDb: Int = -10,
+    maxDb: Int = 10,
     primaryColor: Color,
     secondaryColor: Color,
     mutedColor: Color,
@@ -450,8 +457,12 @@ fun EqualizerCurveVisualizer(
         val stepX = width / (bands.size - 1).coerceAtLeast(1)
         val points = bands.mapIndexed { index, band ->
             val x = index * stepX
+            // الجولة 23: بمدى الجهاز الفعلي لا ±10
+            // مفترضة تكذب المنحنى على عتاد آخر.
             val normalized = if (isEnabled) {
-                ((band.levelDb.toFloat() + 10f) / 20f).coerceIn(0f, 1f)
+                equalizerCurveNormalized(
+                    band.levelDb, minDb, maxDb
+                )
             } else 0.5f
             val y = height - (normalized * height)
             Offset(x, y)
@@ -569,6 +580,21 @@ fun VerticalEqualizerFader(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    // الجولة 23: نقرة على المسار تضبط
+                    // النطاق عند موضعها، لا سحب فقط.
+                    .pointerInput(isEnabled, band.index) {
+                        if (isEnabled) {
+                            detectTapGestures { offset ->
+                                onLevelChange(
+                                    equalizerTapTargetDb(
+                                        offset.y,
+                                        totalHeightPx,
+                                        minDb, maxDb
+                                    )
+                                )
+                            }
+                        }
+                    }
                     .pointerInput(isEnabled, band.index) {
                         if (isEnabled) {
                             detectVerticalDragGestures(

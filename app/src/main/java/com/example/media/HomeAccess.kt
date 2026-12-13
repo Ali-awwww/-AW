@@ -43,7 +43,7 @@ fun shortcutTabFor(value: String?): AppTab? = when (value) {
 }
 
 /** أوامر أزرار الويدجت. */
-enum class HomeWidgetCommand { TOGGLE, NEXT, PREVIOUS }
+enum class HomeWidgetCommand { TOGGLE, NEXT, PREVIOUS, REWIND }
 
 internal const val ACTION_WIDGET_TOGGLE: String =
     "com.example.media.widget.TOGGLE"
@@ -51,6 +51,8 @@ internal const val ACTION_WIDGET_NEXT: String =
     "com.example.media.widget.NEXT"
 internal const val ACTION_WIDGET_PREVIOUS: String =
     "com.example.media.widget.PREVIOUS"
+internal const val ACTION_WIDGET_REWIND: String =
+    "com.example.media.widget.REWIND"
 
 /** فعل البث → أمر؛ فعل مجهول يُتجاهَل. */
 fun homeWidgetCommandFor(action: String?): HomeWidgetCommand? =
@@ -58,6 +60,7 @@ fun homeWidgetCommandFor(action: String?): HomeWidgetCommand? =
         ACTION_WIDGET_TOGGLE -> HomeWidgetCommand.TOGGLE
         ACTION_WIDGET_NEXT -> HomeWidgetCommand.NEXT
         ACTION_WIDGET_PREVIOUS -> HomeWidgetCommand.PREVIOUS
+        ACTION_WIDGET_REWIND -> HomeWidgetCommand.REWIND
         else -> null
     }
 
@@ -209,6 +212,10 @@ object HomeWidgetUpdater {
                 R.id.widget_previous,
                 commandIntent(context, ACTION_WIDGET_PREVIOUS, 303)
             )
+            setOnClickPendingIntent(
+                R.id.widget_rewind,
+                commandIntent(context, ACTION_WIDGET_REWIND, 304)
+            )
         }
     }
 
@@ -265,10 +272,30 @@ class HomeWidgetProvider : AppWidgetProvider() {
                     PlaybackManager.togglePlayPause()
                 }
             }
+            // الجولة 23 (حزمة D): ترجيع 10 ثوانٍ من
+            // الشاشة الرئيسية — أهم زر لمحاضرة طويلة
+            // كان يتطلب فتح التطبيق. والتالي/السابق
+            // بلا طابور حي كانا زرّين ميتين صامتين
+            // خلافاً لزر التشغيل؛ الآن يفتحان الاستماع
+            // بصدق مثله.
+            HomeWidgetCommand.REWIND ->
+                if (hasLiveHomeQueue()) {
+                    PlaybackManager.skipBackward(10)
+                } else {
+                    openListenTab(context)
+                }
             HomeWidgetCommand.NEXT ->
-                if (hasLiveHomeQueue()) PlaybackManager.next()
+                if (hasLiveHomeQueue()) {
+                    PlaybackManager.next()
+                } else {
+                    openListenTab(context)
+                }
             HomeWidgetCommand.PREVIOUS ->
-                if (hasLiveHomeQueue()) PlaybackManager.previous()
+                if (hasLiveHomeQueue()) {
+                    PlaybackManager.previous()
+                } else {
+                    openListenTab(context)
+                }
             null -> return
         }
         HomeWidgetUpdater.updateAll(context)

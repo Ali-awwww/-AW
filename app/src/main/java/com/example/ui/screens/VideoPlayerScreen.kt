@@ -24,6 +24,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -215,6 +216,7 @@ fun VideoPlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var showRemainingTime by remember { mutableStateOf(false) }
     var isLandscape by remember { mutableStateOf(false) }
     var showTracksDialog by remember { mutableStateOf(false) }
     var showQueueDialog by remember { mutableStateOf(false) }
@@ -927,9 +929,32 @@ fun VideoPlayerScreen(
                                     containerColor = overlayContainer,
                                     contentColor = primaryColor
                                 ),
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("video_speed_button")
                             ) {
-                                Icon(Icons.Default.Speed, contentDescription = "سرعة التشغيل")
+                                // الجولة 23: السرعة غير
+                                // الطبيعية على الزر نفسه
+                                // كما في الصوت.
+                                val speedLabel =
+                                    playbackSpeedLabel(speed)
+                                if (speedLabel != null) {
+                                    Text(
+                                        text = speedLabel,
+                                        color = primaryColor,
+                                        style = MonoTextStyle.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight =
+                                                FontWeight.Bold
+                                        )
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Speed,
+                                        contentDescription =
+                                            "سرعة التشغيل"
+                                    )
+                                }
                             }
 
                             DropdownMenu(
@@ -1427,9 +1452,42 @@ fun VideoPlayerScreen(
                         )
 
                         Text(
-                            text = MediaTimeFormatter.formatMs(durationMs),
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MonoTextStyle.copy(fontSize = 12.sp)
+                            // الجولة 23: نقرة المدة تبدّل
+                            // الكلي/المتبقي كما في الصوت.
+                            text = if (showRemainingTime) {
+                                "-" + MediaTimeFormatter
+                                    .formatMs(
+                                        playbackRemainingMs(
+                                            durationMs, displayPos
+                                        )
+                                    )
+                            } else {
+                                MediaTimeFormatter
+                                    .formatMs(durationMs)
+                            },
+                            color = if (showRemainingTime) {
+                                primaryColor
+                            } else {
+                                Color.White.copy(alpha = 0.85f)
+                            },
+                            style = MonoTextStyle.copy(
+                                fontSize = 12.sp,
+                                fontWeight = if (showRemainingTime) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            ),
+                            modifier = Modifier
+                                .clickable {
+                                    showRemainingTime =
+                                        !showRemainingTime
+                                }
+                                .padding(
+                                    horizontal = 8.dp,
+                                    vertical = 12.dp
+                                )
+                                .testTag("video_duration_toggle")
                         )
                     }
                 }
