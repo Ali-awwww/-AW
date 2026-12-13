@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -46,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.media.AppBackup
 import com.example.media.ArtworkFetchState
 import com.example.media.MediaPlayerViewModel
 import com.example.media.PLAYBACK_SPEED_OPTIONS
@@ -128,6 +132,7 @@ fun SettingsScreen(
                     onClick = onOpenBackgroundShield,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("background_shield_button")
                 ) {
                     Icon(
@@ -165,6 +170,7 @@ fun SettingsScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("our_apps_button")
                 ) {
                     Icon(
@@ -251,6 +257,7 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                     enabled = fetchState != ArtworkFetchState.Running,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("fetch_missing_artwork_button")
                 ) {
                     Text("جلب الأغلفة المفقودة")
@@ -286,6 +293,7 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                     onClick = { showClearConfirm = true },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("clear_artwork_cache_button")
                 ) {
                     Text("مسح ذاكرة الغلاف")
@@ -365,6 +373,7 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                     onClick = { folderPickerLauncher.launch(null) },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("exclude_folder_button")
                 ) {
                     Text("استبعاد مجلد…")
@@ -380,7 +389,9 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                         val (kind, display) = describeExclusion(entry)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f, fill = false)) {
                                 Text(
@@ -398,7 +409,9 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                                     viewModel.removeExclusion(entry)
                                     Toast.makeText(context, "تم رفع الاستبعاد", Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier.testTag("remove_exclusion_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("remove_exclusion_button")
                             ) {
                                 Text("رفع الاستبعاد")
                             }
@@ -441,7 +454,10 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
         ConfirmActionDialog(
             title = "استعادة النسخ الاحتياطي؟",
             text = "ستُستبدل مكتبتك وقوائمك وإعداداتك الحالية بما في ملف النسخ. " +
-                "إن كان الملف غير صالح لن يتغير شيء. روابط الملفات الممنوحة (SAF) " +
+                "إن كان الملف غير صالح لن يتغير شيء إطلاقاً. " +
+                "سجل حالات واتساب المحفوظة يُدمج مع سجلّك الحالي لا يُستبدل، " +
+                "ونسخ أقدم بلا بعض الإعدادات يترك قيمك الحالية لها كما هي " +
+                "ويقول الملخص ذلك. روابط الملفات الممنوحة (SAF) " +
                 "قد تحتاج إعادة منح على هذا الهاتف.",
             confirmLabel = "استعادة",
             onConfirm = {
@@ -467,17 +483,26 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "ملف واحد يحفظ إعداداتك وقوائمك ومكتبتك وعدّادات تشغيلك وأغلفتك اليدوية " +
+                    text = "ملف واحد يحفظ إعداداتك (ومنها سرعة التشغيل وإبقاء الشاشة " +
+                        "مضيئة ووضع التكرار وإعدادات الترجمة) وقوائمك ومكتبتك " +
+                        "وعدّادات تشغيلك وأغلفتك اليدوية وسجل حالات واتساب المحفوظة " +
                         "لتنقلها لهاتف آخر. ملفات الوسائط نفسها لا تُنسخ — بياناتها " +
                         "وروابطها فقط، وعلى الهاتف الجديد أعد مسح الجهاز لربطها.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(
-                    onClick = { exportLauncher.launch("aw-player-backup.json") },
+                    onClick = {
+                        exportLauncher.launch(
+                            AppBackup.backupFileName(
+                                System.currentTimeMillis()
+                            )
+                        )
+                    },
                     enabled = !busy,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("export_backup_button")
                 ) {
                     Text("تصدير نسخ احتياطي")
@@ -492,26 +517,36 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                     enabled = !busy,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("import_backup_button")
                 ) {
                     Text("استعادة نسخ احتياطي")
                 }
                 if (busy) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_busy_indicator")
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "جارٍ العمل على النسخ الاحتياطي…",
+                        text = "جارٍ العمل على النسخ الاحتياطي في الخلفية…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 resultText?.let { text ->
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("backup_result_text")
-                    )
+                    // ملخص طويل مهم: قابل للتحديد والنسخ.
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("backup_result_text")
+                        )
+                    }
                 }
             }
         }
@@ -590,7 +625,8 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                         onClick = { confirmDelete = true },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("delete_voiceprints_button")
+                            .heightIn(min = 48.dp)
+                        .testTag("delete_voiceprints_button")
                     ) {
                         Text("حذف بصمات الصوت")
                     }
@@ -685,7 +721,15 @@ private fun PlaybackSettingsSection() {
                     Spacer(modifier = Modifier.height(8.dp))
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable {
+                            PlaybackManager.setKeepScreenOn(
+                                !keepScreenOn
+                            )
+                        }
+                        .testTag("keep_screen_on_row"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {

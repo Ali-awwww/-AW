@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -85,7 +86,10 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                         }
                     },
                     enabled = !isChecking,
-                    modifier = Modifier.testTag("update_check_button")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("update_check_button")
                 ) {
                     if (isChecking) {
                         CircularProgressIndicator(
@@ -110,10 +114,11 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                         val newsLine = UpdateChecker.firstNewsLine(currentState.update.body)
                         if (newsLine.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(4.dp))
+                            // سطر أخبار التحديث يلتف كاملاً
+                            // لا يُقصّ بصمت عند سطر واحد.
                             Text(
                                 text = newsLine,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1
+                                style = MaterialTheme.typography.bodyMedium
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))

@@ -86,6 +86,27 @@ object AppBackup {
     )
 
     /**
+     * الجولة 24 (حزمة E) — سرعة التشغيل وإبقاء الشاشة
+     * مضيئة ووضع التكرار إعدادات ظاهرة في شاشة
+     * الإعدادات/المشغّل وكانت خارج النسخ، فتضيع عند
+     * تغيير الهاتف رغم وعد «الإعدادات» في الملخص.
+     * تدخل الآن بمفاتيحها حصراً وبالتحقق الصارم نفسه.
+     * الخلط وحده يبقى خارجاً عمداً: حالته مربوطة
+     * بترتيب الطابور الجاري (مصدر واحد)، وزرعه من
+     * ملف فوق طابور يعمل يكسر ذلك المصدر — يُقال
+     * في تقرير الجولة لا يُدّعى نسخه.
+     */
+    val PLAYBACK_SETTING_KEYS = listOf(
+        "playback_speed",
+        "keep_screen_on",
+        "repeat_mode"
+    )
+
+    /** كل مفاتيح ملف التشغيل المنسوخة (ترجمة + تشغيل). */
+    val PLAYBACK_PREFS_KEYS =
+        SUBTITLE_SETTING_KEYS + PLAYBACK_SETTING_KEYS
+
+    /**
      * الجولة 23 (حزمة E) — حالات واتساب المحفوظة
      * (جولة 22) كانت خارج النسخ الاحتياطي كلياً: علامة
      * «محفوظة» وسجل منع التكرار — وخصوصاً الصور التي
@@ -151,6 +172,13 @@ object AppBackup {
         "subtitle_text_size_scale" to 1.0f
     )
 
+    /** قيم إعدادات التشغيل الافتراضية عند غيابها (جولة 24). */
+    private val PLAYBACK_SETTING_DEFAULTS: Map<String, Any> = mapOf(
+        "playback_speed" to 1.0f,
+        "keep_screen_on" to true,
+        "repeat_mode" to RepeatState.OFF.name
+    )
+
     /**
      * تحقق قيمة إعداد ترجمة واحدة: نوع صارم كما يكتبه
      * التطبيق (تأخير Long/Int، لون معرّف معروف، حجم
@@ -173,6 +201,89 @@ object AppBackup {
         "subtitle_text_size_scale" -> (value as? Float)
             ?.takeIf { it.isFinite() }
             ?.let { resolveSubtitleTextSizeScale(it) }
+        // جولة 24: سرعة/شاشة/تكرار — نوع صارم ونطاق
+        // كقراءة الإقلاع نفسها (سرعة 0.5–2.0، تكرار
+        // اسم معروف حصراً).
+        "playback_speed" -> (value as? Float)
+            ?.takeIf { it.isFinite() }
+            ?.coerceIn(0.5f, 2.0f)
+        "keep_screen_on" -> value as? Boolean
+        "repeat_mode" -> (value as? String)?.takeIf { name ->
+            RepeatState.entries.any { it.name == name }
+        }
+        else -> null
+    }
+
+    /**
+     * الجولة 24 (حزمة E) — مفاتيح ملفي الإعدادات
+     * العامة المعروفة حصراً عند الاستعادة: كان أي
+     * مفتاح غريب في ملف نسخ معدَّل يُزرع في تفضيلات
+     * التطبيق كما هو، وقيمة بنوع خاطئ لمفتاح معروف
+     * تُسقط صامتاً ثم يمسح `clear()` قيمة الجهاز.
+     * الآن: مفتاح مجهول أو نوع خاطئ أو قيمة خارج
+     * النطاق = null يُتخطى ويُعدّ في الملخص.
+     * التصدير من جهازنا يبقى شاملاً (تفضيلاتنا
+     * موثوقة، ومفتاح مستقبلي لا يضيع من النسخ) —
+     * الصرامة عند باب الدخول: التحليل والتطبيق.
+     */
+    internal fun sanitizeKnownSetting(
+        file: String,
+        key: String,
+        value: Any?
+    ): Any? = when (file) {
+        "vibe_player_checkpoints" -> when (key) {
+            "library_sort_video", "library_sort_audio" ->
+                (value as? String)?.takeIf { name ->
+                    LibrarySort.entries.any { it.name == name }
+                }
+            "library_sort_video_ascending",
+            "library_sort_audio_ascending" -> value as? Boolean
+            "library_exclusions" -> (value as? Set<*>)
+                ?.filterIsInstance<String>()
+                ?.filter {
+                    (it.startsWith("folder:") &&
+                        it.length > "folder:".length) ||
+                        (it.startsWith("track:") &&
+                            it.length > "track:".length)
+                }
+                ?.toSet()
+            "person_overrides", "person_cover_hashes",
+            "speaker_album_state" -> (value as? Set<*>)
+                ?.filterIsInstance<String>()
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+            // نقاط استئناف القوائم: cp_<حقل>_<معرّف قائمة>
+            else -> when {
+                key.startsWith("cp_trackId_") &&
+                    key.length > "cp_trackId_".length ->
+                    (value as? String)?.takeIf {
+                        it.isNotBlank() && it.length <= 512
+                    }
+                key.startsWith("cp_trackTitle_") &&
+                    key.length > "cp_trackTitle_".length ->
+                    value as? String
+                (key.startsWith("cp_pos_") &&
+                    key.length > "cp_pos_".length) ||
+                    (key.startsWith("cp_dur_") &&
+                        key.length > "cp_dur_".length) ->
+                    when (value) {
+                        is Long -> value.takeIf { it >= 0L }
+                        is Int -> value.toLong()
+                            .takeIf { it >= 0L }
+                        else -> null
+                    }
+                else -> null
+            }
+        }
+        "aw_player_banners_prefs" -> when (key) {
+            "restriction_banner_dismissed",
+            "notification_banner_dismissed",
+            "notification_banner_last_granted",
+            "restriction_banner_last_protected",
+            "notification_permission_asked" ->
+                value as? Boolean
+            else -> null
+        }
         else -> null
     }
 
@@ -207,6 +318,12 @@ object AppBackup {
          * إعدادات الجهاز الحالية كما هي وتقول ذلك.
          */
         val hasSubtitleSettings: Boolean = false,
+        /**
+         * هل حمل الملف إعدادات تشغيل (سرعة/شاشة/تكرار،
+         * جولة 24)؟ نسخ أقدم لا يحملها: الاستعادة تترك
+         * إعدادات الجهاز الحالية كما هي وتقول ذلك.
+         */
+        val hasPlaybackSettings: Boolean = false,
         /** عدّادات التشغيل (الأكثر تشغيلاً) — جولة 20. */
         val playCounts: List<PlayCount> = emptyList(),
         /**
@@ -247,6 +364,8 @@ object AppBackup {
         val skippedEntries: Int = 0,
         /** إعدادات الترجمة (تأخير/لون/حجم) ضمن النسخ/الاستعادة. */
         val subtitleSettings: Boolean = false,
+        /** إعدادات التشغيل (سرعة/شاشة/تكرار) — جولة 24. */
+        val playbackSettings: Boolean = false,
         /** عدد عدّادات التشغيل المنسوخة/المستعادة. */
         val playCountEntries: Int = 0,
         /** هل شمل النسخ عدّادات التشغيل أصلاً (جولة 20+)؟ */
@@ -275,6 +394,17 @@ object AppBackup {
                     " ملف النسخ لا يحمل إعدادات الترجمة" +
                         " (التأخير واللون وحجم الخط) — نسخ أقدم" +
                         " منها — فبقيت إعداداتك الحالية كما هي."
+                else -> ""
+            }
+            val playbackNote = when {
+                playbackSettings ->
+                    " وإعدادات التشغيل (السرعة وإبقاء الشاشة" +
+                        " مضيئة ووضع التكرار)."
+                restored ->
+                    " ملف النسخ لا يحمل إعدادات التشغيل" +
+                        " (السرعة وإبقاء الشاشة مضيئة ووضع" +
+                        " التكرار — نسخ أقدم منها) فبقيت" +
+                        " إعداداتك الحالية كما هي."
                 else -> ""
             }
             val playCountNote = when {
@@ -322,7 +452,8 @@ object AppBackup {
             }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
                 "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
-                subtitleNote + playCountNote + externalSubtitleNote +
+                subtitleNote + playbackNote + playCountNote +
+                externalSubtitleNote +
                 eqProfileNote + whatsAppNote + whatsAppGrantNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
@@ -374,10 +505,11 @@ object AppBackup {
         val settingsObj = JSONObject()
         for ((file, values) in settings) {
             if (file == PLAYBACK_PREFS) {
-                // مفاتيح الترجمة الثلاثة حصراً وبقيم
-                // متحقق منها — سرعة/تكرار/خلط لا تُصدَّر.
+                // مفاتيح الترجمة والتشغيل المعروفة حصراً
+                // وبقيم متحقق منها — الخلط لا يُصدَّر
+                // (مربوط بترتيب الطابور الجاري).
                 val fileObj = JSONObject()
-                for (key in SUBTITLE_SETTING_KEYS) {
+                for (key in PLAYBACK_PREFS_KEYS) {
                     val clean = sanitizeSubtitleSetting(
                         key, values[key]
                     ) ?: continue
@@ -575,6 +707,56 @@ object AppBackup {
         }
     }
 
+    /**
+     * الجولة 24 (حزمة E) — رابط وسائط مستعاد مسموح:
+     * مخططاتنا فقط (محتوى/ملف/شبكة). رابط بمخطط
+     * غريب (`intent:`/`javascript:`…) في ملف معدَّل
+     * لا يدخل المكتبة أصلاً.
+     */
+    internal fun isAllowedRestoredUri(uri: String): Boolean =
+        uri.startsWith("content://") ||
+            uri.startsWith("file://") ||
+            uri.startsWith("https://") ||
+            uri.startsWith("http://")
+
+    /**
+     * تنظيف عنصر مستعاد واحد: معرّف/رابط صالحان أو
+     * null يُتخطى ويُعدّ؛ مدد/أوقات/أرقام مقصوصة
+     * لنطاقها الحقيقي؛ روابط غلاف/ترجمة/مصدر غريبة
+     * المخطط تُمسح وحدها لا تُسقط العنصر؛ عنوان
+     * فارغ يأخذ بديلاً ظاهراً بدل صف أعمى.
+     */
+    internal fun sanitizeRestoredItem(
+        item: MediaItemData
+    ): MediaItemData? {
+        if (item.id.isBlank() || item.id.length > 512 ||
+            item.mediaUri.isBlank() ||
+            item.mediaUri.length > MAX_SETTING_STRING_CHARS ||
+            !isAllowedRestoredUri(item.mediaUri)
+        ) {
+            return null
+        }
+        return item.copy(
+            title = item.title.ifBlank { "بدون عنوان" },
+            artworkUri = item.artworkUri.takeIf {
+                it.isEmpty() || isAllowedRestoredUri(it)
+            } ?: "",
+            durationMs = item.durationMs.coerceAtLeast(0L),
+            addedAtMs = item.addedAtMs.coerceIn(
+                0L, 4_102_444_800_000L
+            ),
+            trackNumber = item.trackNumber.coerceAtLeast(0),
+            discNumber = item.discNumber.coerceAtLeast(0),
+            subtitleUri = item.subtitleUri?.takeIf {
+                isAllowedRestoredUri(it)
+            },
+            sourceUrl = item.sourceUrl.takeIf {
+                it.startsWith("https://") ||
+                    it.startsWith("http://")
+            } ?: ""
+        )
+    }
+
     // --- تحليل ملف النسخ والتحقق منه ---
 
     /**
@@ -586,28 +768,77 @@ object AppBackup {
     fun parse(jsonText: String): Parsed? {
         val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
         if (root.optString("format") != FORMAT) return null
-        if (root.optInt("formatVersion", -1) != FORMAT_VERSION) return null
+        // جولة 24: إصدار الصيغة رقم صحيح حصراً — نص
+        // «1» كان يُحوَّل صامتاً بـ optInt فيمرّ ملف
+        // لم نكتبه. والحقول الأساسية الخمسة إلزامية
+        // بمصفوفاتها كما كتبها كل نسخ منذ الجولة 12:
+        // غيابها أو نوع خاطئ لها كان يُقرأ «قائمة
+        // فارغة» فتستعيد الاستعادة فراغاً فوق مكتبة
+        // المستخدم. الآن رفض كامل بلا لمس شيء.
+        val version = root.opt("formatVersion")
+        val versionOk = when (version) {
+            is Int -> version == FORMAT_VERSION
+            is Long -> version == FORMAT_VERSION.toLong()
+            else -> false
+        }
+        if (!versionOk) return null
+        for (key in listOf(
+            "audios", "videos", "downloaded",
+            "playlists", "history"
+        )) {
+            if (root.opt(key) !is JSONArray) return null
+        }
+        // حقول اختيارية (أقدم/أحدث): حاضرة بنوع خاطئ
+        // = ملف تالف يُرفض، لا «غائبة» تُقرأ فراغاً
+        // يمسح عدّادات/أغلفة/إعدادات الجهاز.
+        for (key in listOf(
+            "settings", "manualArtwork",
+            "externalSubtitles"
+        )) {
+            val value = root.opt(key)
+            if (value != null && value !is JSONObject) {
+                return null
+            }
+        }
+        if (root.has("playCounts") &&
+            root.opt("playCounts") !is JSONArray
+        ) {
+            return null
+        }
         var skipped = 0
 
-        fun items(key: String): List<MediaItemData>? {
-            val arr = root.optJSONArray(key) ?: return emptyList()
+        // معرّف واحد لا يعيش في الصوت والفيديو معاً:
+        // دمج الواجهة بـ distinctBy كان يُسقط أحدهما
+        // صامتاً. المنزّلة مستثناة (تكرارها للمكتبة
+        // مقصود ويُدمج عند العرض).
+        val libraryIds = HashSet<String>()
+        fun items(
+            key: String,
+            expectedType: MediaType?
+        ): List<MediaItemData>? {
+            val arr = root.optJSONArray(key) ?: return null
             if (arr.length() > MAX_ITEMS_PER_LIST) return null
             val (parsed, bad) = parseMediaItemJsonArray(arr.toString())
             skipped += bad
             val seen = HashSet<String>()
-            return parsed.filter { item ->
-                val ok = item.id.isNotBlank() && item.mediaUri.isNotBlank() &&
-                    seen.add(item.id)
+            return parsed.mapNotNull { item ->
+                val clean = sanitizeRestoredItem(item)
+                val ok = clean != null &&
+                    (expectedType == null ||
+                        clean.mediaType == expectedType) &&
+                    seen.add(clean.id) &&
+                    (expectedType == null ||
+                        libraryIds.add(clean.id))
                 if (!ok) skipped++
-                ok
+                if (ok) clean else null
             }
         }
 
-        val audios = items("audios") ?: return null
-        val videos = items("videos") ?: return null
-        val downloaded = items("downloaded") ?: return null
+        val audios = items("audios", MediaType.AUDIO) ?: return null
+        val videos = items("videos", MediaType.VIDEO) ?: return null
+        val downloaded = items("downloaded", null) ?: return null
 
-        val playlistsArr = root.optJSONArray("playlists") ?: JSONArray()
+        val playlistsArr = root.optJSONArray("playlists") ?: return null
         if (playlistsArr.length() > MAX_PLAYLISTS) return null
         // جولة 23: مجموع عناصر القوائم كان بلا سقف —
         // ألف قائمة × عناصر ضخمة تُرفض كاملة بدل
@@ -624,36 +855,122 @@ object AppBackup {
         skipped += badPlaylists
         val seenPlaylists = HashSet<String>()
         val playlists = parsedPlaylists.filter { playlist ->
-            val ok = playlist.id.isNotBlank() && seenPlaylists.add(playlist.id)
+            val ok = playlist.id.isNotBlank() &&
+                playlist.id.length <= 512 &&
+                seenPlaylists.add(playlist.id)
             if (!ok) skipped++
             ok
         }.map { playlist ->
             val seenItems = HashSet<String>()
+            val cleanItems = playlist.items.mapNotNull { item ->
+                val clean = sanitizeRestoredItem(item)
+                val ok = clean != null && seenItems.add(clean.id)
+                if (!ok) skipped++
+                if (ok) clean else null
+            }
+            // نقطة استئناف تشير لمقطع غير موجود في
+            // القائمة أو بموضع خارج مدته نقطة ميتة
+            // تُسقط وتُعدّ، لا تُستعاد لتفشل عند
+            // أول محاولة استئناف.
+            val checkpoint = playlist.checkpoint?.let { cp ->
+                val track = cleanItems.firstOrNull {
+                    it.id == cp.trackId
+                }
+                val valid = track != null &&
+                    cp.positionMs >= 0L &&
+                    (cp.durationMs <= 0L ||
+                        cp.positionMs <= cp.durationMs)
+                if (!valid) skipped++
+                if (valid) {
+                    cp.copy(
+                        playlistId = playlist.id,
+                        positionMs = cp.positionMs,
+                        durationMs = if (cp.durationMs > 0L) {
+                            cp.durationMs
+                        } else {
+                            track.durationMs
+                        },
+                        updatedAt = cp.updatedAt.coerceAtLeast(0L)
+                    )
+                } else {
+                    null
+                }
+            }
             playlist.copy(
-                items = playlist.items.filter { item ->
-                    val ok = item.id.isNotBlank() && item.mediaUri.isNotBlank() &&
-                        seenItems.add(item.id)
-                    if (!ok) skipped++
-                    ok
+                name = playlist.name.ifBlank { "قائمة بلا اسم" },
+                items = cleanItems,
+                checkpoint = checkpoint,
+                sourceTreeUri = playlist.sourceTreeUri?.takeIf {
+                    isSafUri(it)
                 }
             )
         }
 
-        val historyArr = root.optJSONArray("history") ?: JSONArray()
+        val historyArr = root.optJSONArray("history") ?: return null
         // الجولة 21: السجل كان بلا سقف — ملف غريب ضخم
         // يُرفض كله بدل استهلاك ذاكرة بلا حد.
         if (historyArr.length() > MAX_ITEMS_PER_LIST) return null
         val (parsedHistory, badHistory) = parseHistoryJsonArray(historyArr.toString())
         skipped += badHistory
-        val history = parsedHistory.filter { entry ->
-            val ok = entry.item.id.isNotBlank() && entry.item.mediaUri.isNotBlank()
-            if (!ok) skipped++
-            ok
+        // جولة 24: التخزين يحتفظ بـ MAX_HISTORY فقط
+        // (take صامت عند الحفظ) بينما الواجهة كانت
+        // تعرض المستعاد كله حتى إعادة التشغيل ثم
+        // يختفي فائضه. القصّ هنا صريح ومعدود،
+        // والتكرار بمعرّف المقطع يبقي الأحدث (الأول).
+        val seenHistory = HashSet<String>()
+        val history = parsedHistory.mapNotNull { entry ->
+            val cleanItem = sanitizeRestoredItem(entry.item)
+            val ok = cleanItem != null &&
+                seenHistory.add(cleanItem.id)
+            if (!ok) {
+                skipped++
+                null
+            } else {
+                val duration = entry.durationMs.coerceAtLeast(0L)
+                entry.copy(
+                    item = cleanItem,
+                    lastPositionMs = entry.lastPositionMs
+                        .coerceAtLeast(0L)
+                        .let {
+                            if (duration > 0L) {
+                                it.coerceAtMost(duration)
+                            } else {
+                                it
+                            }
+                        },
+                    durationMs = duration,
+                    playedAt = entry.playedAt.coerceAtLeast(0L)
+                )
+            }
+        }.let { entries ->
+            if (entries.size > LibraryPersistence.MAX_HISTORY) {
+                skipped += entries.size -
+                    LibraryPersistence.MAX_HISTORY
+                entries.take(LibraryPersistence.MAX_HISTORY)
+            } else {
+                entries
+            }
         }
 
         val settings = mutableMapOf<String, Map<String, Any>>()
         val settingsObj = root.optJSONObject("settings")
         if (settingsObj != null) {
+            // جولة 24: ملف إعدادات حاضر بنوع خاطئ ملف
+            // تالف يُرفض كله، وملف إعدادات غريب لا
+            // نعرفه يُتخطى ويُعدّ لا يُبتلع صامتاً.
+            val knownFiles = SETTINGS_PREFS +
+                listOf(PLAYBACK_PREFS, WHATSAPP_PREFS)
+            val fileKeys = settingsObj.keys()
+            while (fileKeys.hasNext()) {
+                val file = fileKeys.next()
+                if (file !in knownFiles) {
+                    skipped++
+                } else if (
+                    settingsObj.opt(file) !is JSONObject
+                ) {
+                    return null
+                }
+            }
             for (file in SETTINGS_PREFS) {
                 val fileObj = settingsObj.optJSONObject(file) ?: continue
                 val values = mutableMapOf<String, Any>()
@@ -665,25 +982,35 @@ object AppBackup {
                         skipped++
                         continue
                     }
-                    if (isVoiceprintSettingKey(key)) continue
+                    if (isVoiceprintSettingKey(key)) {
+                        skipped++
+                        continue
+                    }
                     val encoded = fileObj.optJSONObject(key)
                     if (encoded == null) {
-                        if (file == EQ_PREFS) skipped++
+                        skipped++
                         continue
                     }
                     val decoded = decodeSetting(encoded)
-                    // الجولة 22: إعداد معادل غريب/فاسد
-                    // (مفتاح مجهول، نوع خاطئ، نمط غير
-                    // معروف) يُتخطى ويُعدّ — لا يُستعاد
-                    // بصمت ولا يدهس ضبط الجهاز.
+                    // الجولة 22/24: إعداد غريب/فاسد
+                    // (مفتاح مجهول، نوع خاطئ، قيمة خارج
+                    // النطاق) يُتخطى ويُعدّ في كل الملفات
+                    // — لا يُستعاد بصمت ولا يُزرع في
+                    // تفضيلات التطبيق. مدخلات مجموعة
+                    // فاسدة وحدها تُعدّ ويبقى صالحها.
                     val clean = if (file == EQ_PREFS) {
                         sanitizeEqSetting(key, decoded)
                     } else {
-                        decoded
+                        sanitizeKnownSetting(file, key, decoded)
                     }
                     if (clean == null) {
-                        if (file == EQ_PREFS) skipped++
+                        skipped++
                     } else {
+                        if (decoded is Set<*> &&
+                            clean is Set<*>
+                        ) {
+                            skipped += decoded.size - clean.size
+                        }
                         values[key] = clean
                     }
                 }
@@ -702,7 +1029,7 @@ object AppBackup {
                     val key = keys.next()
                     val encoded = playbackObj.optJSONObject(key)
                     val decoded = encoded?.let { decodeSetting(it) }
-                    val clean = if (key in SUBTITLE_SETTING_KEYS) {
+                    val clean = if (key in PLAYBACK_PREFS_KEYS) {
                         sanitizeSubtitleSetting(key, decoded)
                     } else {
                         null
@@ -758,20 +1085,30 @@ object AppBackup {
             if (playCountsArr.length() > MAX_PLAY_COUNTS) return null
             for (i in 0 until playCountsArr.length()) {
                 val obj = playCountsArr.optJSONObject(i)
-                val itemId = obj?.optString("itemId").orEmpty()
-                val type = obj?.optString("mediaType")
+                // جولة 24: أنواع صارمة — optLong كان
+                // يحوّل «5» نصاً و1.9 كسراً إلى عدّاد
+                // لم يكن في النسخ.
+                fun integral(field: String): Long? =
+                    when (val v = obj?.opt(field)) {
+                        is Int -> v.toLong()
+                        is Long -> v
+                        else -> null
+                    }
+                val itemId = obj?.opt("itemId") as? String
+                val type = (obj?.opt("mediaType") as? String)
                     ?.let { name ->
                         MediaType.entries.firstOrNull {
                             it.name == name
                         }
                     }
-                val count = obj?.optLong("count", 0L) ?: 0L
-                val lastPlayed = obj?.optLong(
-                    "lastPlayedAtMs", -1L
-                ) ?: -1L
-                if (obj == null || itemId.isBlank() ||
-                    type == null || count !in 1..Int.MAX_VALUE.toLong() ||
-                    lastPlayed < 0L
+                val count = integral("count")
+                val lastPlayed = integral("lastPlayedAtMs")
+                if (obj == null || itemId.isNullOrBlank() ||
+                    itemId.length > 512 ||
+                    type == null || count == null ||
+                    count !in 1..Int.MAX_VALUE.toLong() ||
+                    lastPlayed == null ||
+                    lastPlayed !in 0L..4_102_444_800_000L
                 ) {
                     skipped++
                     continue
@@ -862,8 +1199,10 @@ object AppBackup {
             settings = settings,
             manualArtwork = artwork,
             skippedEntries = skipped,
-            hasSubtitleSettings =
-                settings[PLAYBACK_PREFS]?.isNotEmpty() == true,
+            hasSubtitleSettings = settings[PLAYBACK_PREFS]
+                ?.keys?.any { it in SUBTITLE_SETTING_KEYS } == true,
+            hasPlaybackSettings = settings[PLAYBACK_PREFS]
+                ?.keys?.any { it in PLAYBACK_SETTING_KEYS } == true,
             playCounts = playCountsByKey.values.toList(),
             hasPlayCounts = hasPlayCounts,
             externalSubtitles = subtitles,
@@ -920,6 +1259,7 @@ object AppBackup {
         manualArtworkCount: Int,
         skippedEntries: Int = 0,
         subtitleSettings: Boolean = false,
+        playbackSettings: Boolean = false,
         playCountEntries: Int = 0,
         playCountsIncluded: Boolean = false,
         externalSubtitleCount: Int = 0,
@@ -941,6 +1281,7 @@ object AppBackup {
             },
             skippedEntries = skippedEntries,
             subtitleSettings = subtitleSettings,
+            playbackSettings = playbackSettings,
             playCountEntries = playCountEntries,
             playCountsIncluded = playCountsIncluded,
             externalSubtitles = externalSubtitleCount,
@@ -949,6 +1290,123 @@ object AppBackup {
             whatsAppSavedIncluded = whatsAppSavedIncluded,
             whatsAppTreeGrants = whatsAppTreeGrants
         )
+    }
+
+
+    /**
+     * الجولة 24 (حزمة E) — اسم ملف النسخ بتاريخه:
+     * اسم ثابت واحد كان يجعل كل تصدير يدهس سابقه
+     * في المجلد نفسه أو يلتبس به عند الاستعادة.
+     */
+    fun backupFileName(exportedAtMs: Long): String {
+        val format = java.text.SimpleDateFormat(
+            "yyyy-MM-dd", java.util.Locale.US
+        )
+        return "aw-player-backup-" +
+            format.format(java.util.Date(exportedAtMs)) +
+            ".json"
+    }
+
+    /**
+     * تحذير صادق بعد التصدير إن تجاوز الملف حدود
+     * الاستعادة نفسها (حجم/أعداد): كان التصدير
+     * ينجح بملخص مطمئن ثم ترفض الاستعادة الملف
+     * كله عند الحاجة إليه. فارغ = ضمن الحدود.
+     */
+    fun restoreLimitWarning(
+        jsonBytes: Long,
+        audios: Int,
+        videos: Int,
+        downloaded: Int,
+        playlists: Int,
+        playlistItems: Int,
+        manualArtwork: Int,
+        externalSubtitles: Int,
+        playCounts: Int
+    ): String {
+        val over = mutableListOf<String>()
+        if (jsonBytes > MAX_BACKUP_BYTES) {
+            over += "حجم الملف " +
+                "${jsonBytes / (1024 * 1024)} ميغابايت" +
+                " فوق حد الاستعادة " +
+                "${MAX_BACKUP_BYTES / (1024 * 1024)} ميغابايت"
+        }
+        if (audios > MAX_ITEMS_PER_LIST) over += "مقاطع الصوت"
+        if (videos > MAX_ITEMS_PER_LIST) over += "الفيديوهات"
+        if (downloaded > MAX_ITEMS_PER_LIST) {
+            over += "المنزّلة"
+        }
+        if (playlists > MAX_PLAYLISTS) over += "قوائم التشغيل"
+        if (playlistItems > MAX_TOTAL_PLAYLIST_ITEMS) {
+            over += "عناصر قوائم التشغيل"
+        }
+        if (manualArtwork > MAX_MANUAL_ARTWORK) {
+            over += "الأغلفة اليدوية"
+        }
+        if (externalSubtitles > MAX_EXTERNAL_SUBTITLES) {
+            over += "الترجمات الخارجية"
+        }
+        if (playCounts > MAX_PLAY_COUNTS) {
+            over += "عدّادات التشغيل"
+        }
+        if (over.isEmpty()) return ""
+        return " تنبيه مهم: هذا الملف يتجاوز حدود" +
+            " الاستعادة (${over.joinToString("، ")})" +
+            " — الاستعادة سترفضه كله كما هو. قلّل" +
+            " الأغلفة اليدوية/الترجمات المحفوظة أو" +
+            " حجم المكتبة ثم صدّر مجدداً."
+    }
+
+    /**
+     * قوائم بعد الاستعادة كما بعد إقلاع جديد: أسماء
+     * القائمتين المدمجتين مصححة، وعناصر «التحميلات»
+     * مدمجة مع قائمة المنزّلة المستعادة (كانت
+     * تنقص حتى إعادة التشغيل)، والمدمجتان موجودتان
+     * دائماً ولو غابتا من النسخ.
+     */
+    fun ensureBuiltinPlaylistsForRestore(
+        playlists: List<Playlist>,
+        downloaded: List<MediaItemData>
+    ): List<Playlist> {
+        val result = playlists.map { playlist ->
+            when (playlist.id) {
+                "fav_playlist" -> playlist.copy(
+                    name = builtinPlaylistName(playlist.id)
+                )
+                "downloads_playlist" -> playlist.copy(
+                    name = builtinPlaylistName(playlist.id),
+                    items = (downloaded + playlist.items)
+                        .distinctBy { it.id }
+                )
+                else -> playlist
+            }
+        }.toMutableList()
+        if (result.none { it.id == "fav_playlist" }) {
+            result.add(
+                0,
+                Playlist(
+                    id = "fav_playlist",
+                    name = builtinPlaylistName("fav_playlist"),
+                    description =
+                        "المقاطع الصوتية والفيديوهات المفضلة لديك",
+                    items = emptyList()
+                )
+            )
+        }
+        if (result.none { it.id == "downloads_playlist" }) {
+            result.add(
+                Playlist(
+                    id = "downloads_playlist",
+                    name = builtinPlaylistName(
+                        "downloads_playlist"
+                    ),
+                    description =
+                        "الملفات المحمّلة مباشرة على الجهاز",
+                    items = downloaded
+                )
+            )
+        }
+        return result
     }
 
     /**
@@ -1050,10 +1508,12 @@ object AppBackup {
         val playback = context.getSharedPreferences(
             PLAYBACK_PREFS, Context.MODE_PRIVATE
         ).all
-        collected[PLAYBACK_PREFS] = SUBTITLE_SETTING_KEYS.associateWith { key ->
-            sanitizeSubtitleSetting(key, playback[key])
-                ?: SUBTITLE_SETTING_DEFAULTS.getValue(key)
-        }
+        collected[PLAYBACK_PREFS] =
+            PLAYBACK_PREFS_KEYS.associateWith { key ->
+                sanitizeSubtitleSetting(key, playback[key])
+                    ?: SUBTITLE_SETTING_DEFAULTS[key]
+                    ?: PLAYBACK_SETTING_DEFAULTS.getValue(key)
+            }
         // جولة 23: مفاتيح حالات واتساب المحفوظة دائماً
         // صراحة (ولو فارغة) فالنسخ الجديد يحملها
         // ويُميَّز عن القديم؛ روابط المجلدات الممنوحة
@@ -1074,8 +1534,8 @@ object AppBackup {
     /**
      * يطبّق إعدادات النسخ: استبدال كامل لكل ملف إعدادات
      * موجود فيه، إلا ملف التشغيل فدمج مفاتيح الترجمة
-     * المتحقق منها فقط — سرعة/تكرار/خلط الجهاز لا
-     * تُمسح، ونسخ قديم بلا مفاتيح ترجمة لا يلمسها.
+     * والتشغيل المتحقق منها فقط — خلط الجهاز لا
+     * يُمسح، ونسخ قديم بلا مفاتيحها لا يلمسها.
      */
     fun applySettings(context: Context, settings: Map<String, Map<String, Any>>) {
         for ((file, values) in settings) {
@@ -1084,7 +1544,7 @@ object AppBackup {
                     file, Context.MODE_PRIVATE
                 ).edit()
                 var changed = false
-                for (key in SUBTITLE_SETTING_KEYS) {
+                for (key in PLAYBACK_PREFS_KEYS) {
                     val clean = sanitizeSubtitleSetting(
                         key, values[key]
                     ) ?: continue
@@ -1092,6 +1552,7 @@ object AppBackup {
                         is Long -> editor.putLong(key, clean)
                         is Float -> editor.putFloat(key, clean)
                         is String -> editor.putString(key, clean)
+                        is Boolean -> editor.putBoolean(key, clean)
                     }
                     changed = true
                 }
@@ -1127,13 +1588,14 @@ object AppBackup {
                 .edit().clear()
             for ((key, value) in values) {
                 if (isVoiceprintSettingKey(key)) continue
-                // دفاع ثانٍ: ملف المعادل بمفاتيحه المعروفة
+                // دفاع ثانٍ: كل ملف بمفاتيحه المعروفة
                 // المتحقق منها حصراً حتى لو جاءت الخريطة
-                // من غير تحليل النسخ.
+                // من غير تحليل النسخ (جولة 24).
                 val clean = if (file == EQ_PREFS) {
                     sanitizeEqSetting(key, value) ?: continue
                 } else {
-                    value
+                    sanitizeKnownSetting(file, key, value)
+                        ?: continue
                 }
                 when (clean) {
                     is String -> editor.putString(key, clean)

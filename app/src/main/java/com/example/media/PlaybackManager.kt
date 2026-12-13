@@ -1723,12 +1723,14 @@ object PlaybackManager {
     }
 
     /**
-     * الجولة 19 (حزمة C): بعد استعادة نسخ احتياطي
-     * كتب إعدادات الترجمة في التفضيلات، تُعاد قراءتها
+     * الجولة 19 (حزمة C) + 24 (حزمة E): بعد استعادة
+     * نسخ احتياطي كتب إعدادات الترجمة والتشغيل
+     * (سرعة/شاشة/تكرار) في التفضيلات، تُعاد قراءتها
      * إلى الحالة الجارية فوراً (كالمعادل) — بلا هذا
      * تبقى القيم القديمة في الذاكرة وتدهس المستعادة
      * عند أول ضبط لاحق. مفتاح غائب (نسخ قديم جزئي)
-     * يبقي قيمته الجارية كما هي.
+     * يبقي قيمته الجارية كما هي: قيمته في التفضيلات
+     * هي الحالية أصلاً فإعادة ضبطها لا تغيّر شيئاً.
      */
     fun reloadSubtitleSettingsFromPrefs(context: Context) {
         val prefs = context.getSharedPreferences(
@@ -1748,25 +1750,45 @@ object PlaybackManager {
         val color = AppBackup.sanitizeSubtitleSetting(
             "subtitle_color_id", all["subtitle_color_id"]
         ) as? String
+        val speed = AppBackup.sanitizeSubtitleSetting(
+            "playback_speed", all["playback_speed"]
+        ) as? Float
+        val keepScreenOn = AppBackup.sanitizeSubtitleSetting(
+            "keep_screen_on", all["keep_screen_on"]
+        ) as? Boolean
+        val repeat = (AppBackup.sanitizeSubtitleSetting(
+            "repeat_mode", all["repeat_mode"]
+        ) as? String)?.let { name ->
+            RepeatState.entries.firstOrNull { it.name == name }
+        }
         size?.let { setSubtitleTextSizeScale(it) }
         delay?.let { setSubtitleDelayMs(it) }
         color?.let { setSubtitleColorId(it) }
+        speed?.let { setPlaybackSpeed(it) }
+        keepScreenOn?.let { setKeepScreenOn(it) }
+        repeat?.let { setRepeatMode(it) }
     }
 
-    /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */
-    fun cycleRepeatMode() {
-        val nextMode = when (_repeatMode.value) {
-            RepeatState.OFF -> RepeatState.ALL
-            RepeatState.ALL -> RepeatState.ONE
-            RepeatState.ONE -> RepeatState.OFF
-        }
-        _repeatMode.value = nextMode
-        exoPlayer?.repeatMode = when (nextMode) {
+    /** وضع تكرار محدد (استعادة نسخ) — يُحفَظ ويُطبَّق فوراً. */
+    fun setRepeatMode(mode: RepeatState) {
+        _repeatMode.value = mode
+        exoPlayer?.repeatMode = when (mode) {
             RepeatState.OFF -> Player.REPEAT_MODE_OFF
             RepeatState.ALL -> Player.REPEAT_MODE_ALL
             RepeatState.ONE -> Player.REPEAT_MODE_ONE
         }
         persistPlaybackSettings(PlaybackSetting.REPEAT)
+    }
+
+    /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */
+    fun cycleRepeatMode() {
+        setRepeatMode(
+            when (_repeatMode.value) {
+                RepeatState.OFF -> RepeatState.ALL
+                RepeatState.ALL -> RepeatState.ONE
+                RepeatState.ONE -> RepeatState.OFF
+            }
+        )
     }
 
     /**

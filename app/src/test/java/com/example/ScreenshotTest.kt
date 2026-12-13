@@ -156,6 +156,31 @@ class ScreenshotTest {
         capture("settings") { SettingsScreen(viewModel = vm) }
     }
 
+    // الجولة 24 (حزمة E): قسم النسخ الاحتياطي أسفل
+    // الإعدادات — لقطة بعد تمريرين للتحقق من أزراره
+    // ووصفه وأهداف لمسه.
+    @Test
+    fun settingsBackupSection() {
+        val vm = viewModel()
+        capture(
+            "settings-backup",
+            interact = {
+                // تمريرة واحدة: قسم النسخ في منتصف الشاشة،
+                // تمريرتان تتجاوزانه لإعدادات التشغيل.
+                val node = composeRule.onAllNodes(
+                    androidx.compose.ui.test.hasScrollAction()
+                )[0]
+                node.performTouchInput {
+                    swipeUp(
+                        startY = height * 0.85f,
+                        endY = height * 0.35f,
+                        durationMillis = 400
+                    )
+                }
+            }
+        ) { SettingsScreen(viewModel = vm) }
+    }
+
     // ---- الجولة 3: لقطات مبذورة (بيانات حقيقية الشكل) ----
     // بلا بذر كانت اللقطات فارغة فلا يظهر حجب الزر العائم
     // ولا طبقات الترويسة فوق أول مقطع. البذر بانعكاس على

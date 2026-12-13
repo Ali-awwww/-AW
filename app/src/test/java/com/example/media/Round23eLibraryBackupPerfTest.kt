@@ -103,6 +103,8 @@ class Round23eLibraryBackupPerfTest {
     fun `invalid whatsapp keys and foreign keys are skipped and counted`() {
         val json = """
             {"format":"aw-player-backup","formatVersion":1,
+             "audios":[],"videos":[],"downloaded":[],
+             "playlists":[],"history":[],
              "settings":{"whatsapp_status_prefs":{
                "saved_keys":{"t":"ss","v":[
                  "ok.jpg|10|1765600000000",
@@ -176,23 +178,30 @@ class Round23eLibraryBackupPerfTest {
     fun `setting values with wrong json type are rejected not zeroed`() {
         val json = """
             {"format":"aw-player-backup","formatVersion":1,
+             "audios":[],"videos":[],"downloaded":[],
+             "playlists":[],"history":[],
              "settings":{"vibe_player_checkpoints":{
-               "good_int":{"t":"i","v":7},
-               "bad_int":{"t":"i","v":"7"},
-               "bad_bool":{"t":"b","v":1},
-               "bad_string":{"t":"s","v":42},
-               "bad_set":{"t":"ss","v":["ok",5]},
-               "good_set":{"t":"ss","v":["a","b"]}
+               "cp_pos_pl1":{"t":"l","v":7},
+               "cp_pos_pl2":{"t":"l","v":"7"},
+               "library_sort_audio_ascending":{"t":"b","v":1},
+               "library_sort_audio":{"t":"s","v":42},
+               "person_overrides":{"t":"ss","v":["ok",5]},
+               "library_exclusions":{"t":"ss","v":["folder:Music/x"]}
              }}}
         """.trimIndent()
         val parsed = AppBackup.parse(json)!!
         val values = parsed.settings["vibe_player_checkpoints"]!!
-        assertEquals(7, values["good_int"])
-        assertEquals(setOf("a", "b"), values["good_set"])
-        assertFalse(values.containsKey("bad_int"))
-        assertFalse(values.containsKey("bad_bool"))
-        assertFalse(values.containsKey("bad_string"))
-        assertFalse(values.containsKey("bad_set"))
+        assertEquals(7L, values["cp_pos_pl1"])
+        assertEquals(
+            setOf("folder:Music/x"),
+            values["library_exclusions"]
+        )
+        assertFalse(values.containsKey("cp_pos_pl2"))
+        assertFalse(
+            values.containsKey("library_sort_audio_ascending")
+        )
+        assertFalse(values.containsKey("library_sort_audio"))
+        assertFalse(values.containsKey("person_overrides"))
     }
 
     @Test
