@@ -23,8 +23,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -299,6 +302,30 @@ internal fun abLoopCheckDelayMs(
     return (remainingMs / safeSpeed).toLong().coerceIn(25L, 250L)
 }
 
+/**
+ * الجولة 17 (حزمة B، تدقيق P3 بند 50) — درز نقي:
+ * هل انتقال المشغّل هذا بدءُ تشغيل يُعَدّ في
+ * «الأكثر تشغيلاً»؟ نعم عند تقدّم تلقائي (AUTO)
+ * أو تكرار (REPEAT) أو قفز لمقطع آخر (SEEK:
+ * التالي/السابق/نقرة صف/طابور) — وبشرط نية
+ * التشغيل (`playWhenReady`)، فقفز أثناء الإيقاف
+ * المؤقت لا يُعَدّ. PLAYLIST_CHANGED (إعادة بناء
+ * الطابور: خلط/تعديل) لا يُعَدّ هنا — بدء `play()`
+ * الصريح بطابور جديد يُبثّ من `play()` نفسه،
+ * فلا عدّ مزدوج ولا عدّ لإعادة بناء.
+ */
+internal fun shouldCountPlayStart(
+    transitionReason: Int,
+    playWhenReady: Boolean
+): Boolean = playWhenReady && (
+    transitionReason ==
+        Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+        transitionReason ==
+        Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+        transitionReason ==
+        Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+    )
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -315,6 +342,18 @@ object PlaybackManager {
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    /**
+     * الجولة 17 (بند 50) — بدء تشغيل مقطع (انظر
+     * [shouldCountPlayStart] وبدء `play()` الصريح):
+     * يجمعه ViewModel فيزيد عدّاد «الأكثر تشغيلاً»
+     * المحفوظ. إيقاف/استئناف المقطع نفسه لا يبثّ —
+     * الاستئناف ليس تشغيلاً جديداً.
+     */
+    private val _playStarted =
+        MutableSharedFlow<MediaItemData>(extraBufferCapacity = 64)
+    val playStarted: SharedFlow<MediaItemData> =
+        _playStarted.asSharedFlow()
 
     // الجولة 13 (تدقيق P1): حالة التخزين المؤقت لم تكن
     // معروضة في أي مشغّل — بث بطيء يبدو زراً ميتاً.
@@ -577,6 +616,15 @@ object PlaybackManager {
                         if (idx >= 0) {
                             _queueIndex.value = idx
                             _currentMediaItem.value = q[idx]
+                            // الجولة 17 (بند 50): بدء تشغيل
+                            // يُعَدّ — تقدّم/تكرار/قفز بنية
+                            // تشغيل فقط.
+                            if (shouldCountPlayStart(
+                                    reason, playWhenReady
+                                )
+                            ) {
+                                _playStarted.tryEmit(q[idx])
+                            }
                         }
                         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                             clearABLoop()
@@ -834,6 +882,11 @@ object PlaybackManager {
         player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
         player.play()
+        // الجولة 17 (بند 50): بدء صريح بطابور جديد —
+        // انتقاله PLAYLIST_CHANGED لا يُعَدّ في المستمع،
+        // فالبثّ هنا وحده. مسار القفز داخل الطابور
+        // نفسه أعلاه يمرّ بانتقال SEEK فيُعَدّ هناك.
+        _playStarted.tryEmit(item)
     }
 
     /**

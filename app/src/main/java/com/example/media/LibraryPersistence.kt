@@ -217,8 +217,11 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
  * - الترحيل لمرة واحدة [migrateFromJsonIfNeeded]: عند أول وصول إلى
  *   Room، تُنسخ سلاسل JSON الست الخام تحت مفاتيح `<key>.bak_v1`
  *   أولاً (قبل أي كتابة Room)، ثم تُحلَّل بالمحللات المتحملة وتُدرج،
- *   ثم يُرفع علم `room_migrated_v1`. مفاتيح JSON القديمة تبقى على
- *   القرص بعدها دون مساس — نسخة طوارئ؛ لا تُحذف في v1.0.7.
+ *   ثم يُرفع علم `room_migrated_v1`. الجولة 17 (تدقيق P3 بند 54):
+ *   بعد تأكيد الترحيل بقراءة راجعة تطابق الأعداد، تُحذف مفاتيح
+ *   JSON القديمة ونسخها `.bak_v1` — كانت تبقى للأبد حجماً
+ *   وخصوصية. عند أي شك (قراءة راجعة لا تطابق، أو Room لا
+ *   يُقرأ) تبقى النسخ كما هي ولا يُحذف شيء.
  * - الواجهة متزامنة كما كانت، عبر `runBlocking(Dispatchers.IO)`
  *   داخل كل دالة: المكتبة صغيرة (مئات الصفوف)، والتحميلات عند
  *   البدء/بعد المسح. TODO: الانتقال إلى suspend/Flow في إصدار لاحق.
@@ -232,6 +235,16 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
  * 0 عند الحدّ أو دونه — فالجلوس «عند السقف» وحده لا يُشعِل
  * الملاحظة؛ القصّ الفعلي وحده يفعل.
  */
+/**
+ * الجولة 17 (بند 54) — هل تحمل سلسلة JSON القديمة
+ * عناصر فعلاً؟ فارغ/غياب/`[]` = لا. ما عداها يُعامل
+ * كبيانات لا تُحذف عند أي شك في الترحيل.
+ */
+internal fun legacyRawHasEntries(raw: String?): Boolean {
+    val trimmed = raw?.trim().orEmpty()
+    return trimmed.isNotEmpty() && trimmed != "[]"
+}
+
 internal fun countDownloadsTrimmed(
     incomingSize: Int,
     maxDownloads: Int = LibraryPersistence.MAX_DOWNLOADS
@@ -280,27 +293,84 @@ class LibraryPersistence(
     @Volatile
     private var migrationAttempted = false
 
+    /** مفاتيح JSON الستة القديمة قبل Room. */
+    private val legacyJsonKeys = listOf(
+        KEY_HISTORY, KEY_DOWNLOADED_ITEMS, KEY_VIDEOS,
+        KEY_AUDIOS, KEY_PLAYLISTS, KEY_DOWNLOAD_TASKS
+    )
+
+    /**
+     * الجولة 17 (تدقيق P3 بند 54) — حذف JSON القديم
+     * ونسخه `.bak_v1` بعد ترحيل مؤكد، بحذر لا يفقد
+     * بيانات: لا حذف إلا وRoom مقروء فعلاً الآن
+     * (استعلامات الجداول الستة تنجح). علم الترحيل
+     * وحده لا يكفي إن كان Room تالفاً — النسخ تبقى
+     * عندها نسخة الطوارئ الوحيدة. يُستدعى مرة في
+     * العملية من [migrateFromJsonIfNeeded].
+     */
+    private fun cleanupLegacyJsonAfterConfirmedMigration() {
+        val hasLegacy = legacyJsonKeys.any { key ->
+            prefs.contains(key) || prefs.contains("$key.bak_v1")
+        }
+        if (!hasLegacy) return
+        val roomRowCount = runCatching {
+            db.historyDao().getAll().size +
+                db.mediaItemDao().getByList(LIST_DOWNLOADED).size +
+                db.mediaItemDao().getByList(LIST_VIDEOS).size +
+                db.mediaItemDao().getByList(LIST_AUDIOS).size +
+                db.playlistDao().getAll().size +
+                db.downloadTaskDao().getAll().size
+        }.getOrNull() ?: return
+        // حارس إضافي: Room فارغ تماماً وبقايا JSON
+        // تحمل عناصر — قد يكون ملف القاعدة حُذف
+        // وبقيت التفضيلات، فالبقايا عندها النسخة
+        // الوحيدة ولا تُحذف. (مكتبة أفرغها المستخدم
+        // فعلاً تبقي بقاياها — ثمن أمان مقصود.)
+        val legacyHasEntries = legacyJsonKeys.any { key ->
+            legacyRawHasEntries(prefs.getString(key, null)) ||
+                legacyRawHasEntries(
+                    prefs.getString("$key.bak_v1", null)
+                )
+        }
+        if (roomRowCount == 0 && legacyHasEntries) return
+        val edit = prefs.edit()
+        legacyJsonKeys.forEach { key ->
+            edit.remove(key)
+            edit.remove("$key.bak_v1")
+        }
+        edit.commit()
+    }
+
     /**
      * ترحيل لمرة واحدة من JSON إلى Room. آمن لإعادة التشغيل: الجداول
-     * تُمسح قبل الإدراج، فإعادة التشغيل بعد فشل جزئي لا تكرر صفوفاً؛
-     * ومفاتيح JSON الخام لا تُمسّ أبداً، فإعادة كتابة `.bak_v1` تعيد
-     * القيم نفسها. تُستدعى من داخل `runBlocking(Dispatchers.IO)`
+     * تُمسح قبل الإدراج، فإعادة التشغيل بعد فشل جزئي لا تكرر صفوفاً.
+     * الجولة 17 (بند 54): بعد الإدراج قراءة راجعة تقارن أعداد
+     * الصفوف بالمُحلَّل (بمفاتيحه الفريدة — التكرار بالمعرّف
+     * ينهار بـ REPLACE كما كان)؛ التطابق وحده يحذف JSON
+     * القديم و`.bak_v1` مع رفع العلم في commit واحد، وعدم
+     * التطابق يرفع العلم (Room صار المرجع، فلا إعادة ترحيل
+     * تمسح تعديلات لاحقة) ويُبقي النسخ للاسترداد اليدوي.
+     * تُستدعى من داخل `runBlocking(Dispatchers.IO)`
      * فقط — لا تستدعِها من الخيط الرئيسي.
      */
     @Synchronized
     fun migrateFromJsonIfNeeded() {
         if (migrationAttempted) return
         migrationAttempted = true
-        if (prefs.getBoolean(KEY_MIGRATED, false)) return
+        if (prefs.getBoolean(KEY_MIGRATED, false)) {
+            // ترحيل قديم مؤكد بالعلم منذ نسخة سابقة:
+            // تنظيف البقايا إن كان Room مقروءاً الآن.
+            cleanupLegacyJsonAfterConfirmedMigration()
+            return
+        }
 
-        val rawByKey = mapOf(
-            KEY_HISTORY to prefs.getString(KEY_HISTORY, null),
-            KEY_DOWNLOADED_ITEMS to prefs.getString(KEY_DOWNLOADED_ITEMS, null),
-            KEY_VIDEOS to prefs.getString(KEY_VIDEOS, null),
-            KEY_AUDIOS to prefs.getString(KEY_AUDIOS, null),
-            KEY_PLAYLISTS to prefs.getString(KEY_PLAYLISTS, null),
-            KEY_DOWNLOAD_TASKS to prefs.getString(KEY_DOWNLOAD_TASKS, null)
-        )
+        // الخام أولاً، و`.bak_v1` سقوطاً إن غاب الخام
+        // (حذف يدوي/فساد جزئي) — النسخة الاحتياطية
+        // لا تُهمل وهي تحمل البيانات وحدها.
+        val rawByKey = legacyJsonKeys.associateWith { key ->
+            prefs.getString(key, null)
+                ?: prefs.getString("$key.bak_v1", null)
+        }
         if (rawByKey.values.all { it == null }) {
             prefs.edit().putBoolean(KEY_MIGRATED, true).commit()
             return
@@ -334,8 +404,47 @@ class LibraryPersistence(
         db.playlistDao().replaceAll(playlists.map { it.toEntity() })
         db.downloadTaskDao().replaceAll(downloads.map { it.toEntity() })
 
-        // 3. العلم — إعادة التشغيل بعدها لا تفعل شيئاً.
-        prefs.edit().putBoolean(KEY_MIGRATED, true).commit()
+        // 3. تأكيد بقراءة راجعة: الأعداد بالمفاتيح
+        // الفريدة (تكرار المعرّف ينهار بـ REPLACE).
+        // خام غير فارغ حُلِّل إلى صفر عناصر (JSON
+        // علوي تالف) ليس تأكيداً — نسخته تبقى.
+        val rawLostInParse =
+            (legacyRawHasEntries(rawByKey[KEY_HISTORY]) &&
+                history.isEmpty()) ||
+                (legacyRawHasEntries(rawByKey[KEY_DOWNLOADED_ITEMS]) &&
+                    downloaded.isEmpty()) ||
+                (legacyRawHasEntries(rawByKey[KEY_VIDEOS]) &&
+                    videos.isEmpty()) ||
+                (legacyRawHasEntries(rawByKey[KEY_AUDIOS]) &&
+                    audios.isEmpty()) ||
+                (legacyRawHasEntries(rawByKey[KEY_PLAYLISTS]) &&
+                    playlists.isEmpty()) ||
+                (legacyRawHasEntries(rawByKey[KEY_DOWNLOAD_TASKS]) &&
+                    downloads.isEmpty())
+        val confirmed = !rawLostInParse && runCatching {
+            db.historyDao().getAll().size == history.size &&
+                db.mediaItemDao().getByList(LIST_DOWNLOADED).size ==
+                downloaded.distinctBy { it.id }.size &&
+                db.mediaItemDao().getByList(LIST_VIDEOS).size ==
+                videos.distinctBy { it.id }.size &&
+                db.mediaItemDao().getByList(LIST_AUDIOS).size ==
+                audios.distinctBy { it.id }.size &&
+                db.playlistDao().getAll().size ==
+                playlists.distinctBy { it.id }.size &&
+                db.downloadTaskDao().getAll().size ==
+                downloads.distinctBy { it.id }.size
+        }.getOrDefault(false)
+
+        // 4. العلم — ومع التأكيد حذف القديم في commit
+        // واحد؛ بلا تأكيد تبقى النسخ ولا تُمسّ.
+        val edit = prefs.edit().putBoolean(KEY_MIGRATED, true)
+        if (confirmed) {
+            legacyJsonKeys.forEach { key ->
+                edit.remove(key)
+                edit.remove("$key.bak_v1")
+            }
+        }
+        edit.commit()
     }
 
     private fun ensureMigrated() = migrateFromJsonIfNeeded()
@@ -347,7 +456,9 @@ class LibraryPersistence(
         val audios: List<MediaItemData>,
         val history: List<PlaybackHistoryEntry>,
         val downloads: List<DownloadItem>,
-        val playlists: List<Playlist>
+        val playlists: List<Playlist>,
+        // الجولة 17: عدّادات التشغيل بمفتاح playCountKey.
+        val playCounts: Map<String, PlayCount> = emptyMap()
     )
 
     /**
@@ -386,13 +497,27 @@ class LibraryPersistence(
                 val playlists = async {
                     db.playlistDao().getAll().map { it.toPlaylist() }
                 }
+                val playCounts = async {
+                    db.playCountDao().getAll().associate { row ->
+                        val type = runCatching {
+                            MediaType.valueOf(row.mediaType)
+                        }.getOrDefault(MediaType.AUDIO)
+                        playCountKey(type, row.itemId) to PlayCount(
+                            itemId = row.itemId,
+                            mediaType = type,
+                            count = row.count,
+                            lastPlayedAtMs = row.lastPlayedAtMs
+                        )
+                    }
+                }
                 StartupSnapshot(
                     downloaded = downloaded.await(),
                     videos = videos.await(),
                     audios = audios.await(),
                     history = history.await(),
                     downloads = downloads.await(),
-                    playlists = playlists.await()
+                    playlists = playlists.await(),
+                    playCounts = playCounts.await()
                 )
             }
         }
@@ -473,6 +598,48 @@ class LibraryPersistence(
     fun clearVoiceprints() = runBlocking(Dispatchers.IO) {
         ensureMigrated()
         db.voiceprintDao().deleteAll()
+    }
+
+    /**
+     * الجولة 17 (بند 50) — عدّادات التشغيل كلها
+     * بمفتاح [playCountKey]، لقائمة «الأكثر تشغيلاً».
+     */
+    fun loadPlayCounts(): Map<String, PlayCount> =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.playCountDao().getAll().associate { row ->
+                val type = runCatching {
+                    MediaType.valueOf(row.mediaType)
+                }.getOrDefault(MediaType.AUDIO)
+                playCountKey(type, row.itemId) to PlayCount(
+                    itemId = row.itemId,
+                    mediaType = type,
+                    count = row.count,
+                    lastPlayedAtMs = row.lastPlayedAtMs
+                )
+            }
+        }
+
+    /**
+     * زيادة عدّاد مقطع بدأ تشغيله الآن — يعيد العدّاد
+     * الجديد. العدّ يبدأ من هذه الجولة؛ لا تاريخ سابق.
+     */
+    fun incrementPlayCount(
+        item: MediaItemData,
+        nowMs: Long = System.currentTimeMillis()
+    ): PlayCount = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        val row = db.playCountDao().increment(
+            mediaType = item.mediaType.name,
+            itemId = item.id,
+            nowMs = nowMs
+        )
+        PlayCount(
+            itemId = row.itemId,
+            mediaType = item.mediaType,
+            count = row.count,
+            lastPlayedAtMs = row.lastPlayedAtMs
+        )
     }
 
     private fun loadMediaList(list: String): List<MediaItemData> = runBlocking(Dispatchers.IO) {

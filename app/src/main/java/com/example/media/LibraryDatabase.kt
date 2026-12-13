@@ -231,6 +231,57 @@ interface VoiceprintDao {
     fun countEmbedded(): Int
 }
 
+/**
+ * الجولة 17 (حزمة B، تدقيق P3 بند 50) — عدّاد تشغيل
+ * مقطع واحد لقائمة «الأكثر تشغيلاً» الذكية. العدّ
+ * يبدأ من أول تشغيل بعد هذه الجولة؛ لا تاريخ سابق
+ * يُدَّعى ولا يُستنتج من سجل المتابعة (سقفه 30 ويمسحه
+ * المستخدم). المفتاح مركّب (النوع، المعرّف) كـ
+ * `media_items` — المعرّف وحده قد يتكرر بين صوت
+ * وفيديو. صف مقطع حُذف من المكتبة يبقى عدّاده:
+ * إن عاد بالمعرّف نفسه عاد عدّاده، والقائمة الذكية
+ * لا تعرض إلا عناصر المكتبة الحالية فلا شبح يظهر.
+ */
+@Entity(tableName = "play_counts", primaryKeys = ["mediaType", "itemId"])
+data class PlayCountEntity(
+    val mediaType: String,
+    val itemId: String,
+    val count: Int,
+    val lastPlayedAtMs: Long
+)
+
+@Dao
+interface PlayCountDao {
+    @Query("SELECT * FROM play_counts ORDER BY rowid ASC")
+    fun getAll(): List<PlayCountEntity>
+
+    @Query(
+        "SELECT * FROM play_counts " +
+            "WHERE mediaType = :mediaType AND itemId = :itemId"
+    )
+    fun get(mediaType: String, itemId: String): PlayCountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insert(entity: PlayCountEntity)
+
+    /** زيادة ذرّية بمعاملة: قراءة الصف ثم كتابته +1. */
+    @Transaction
+    fun increment(
+        mediaType: String,
+        itemId: String,
+        nowMs: Long
+    ): PlayCountEntity {
+        val next = PlayCountEntity(
+            mediaType = mediaType,
+            itemId = itemId,
+            count = (get(mediaType, itemId)?.count ?: 0) + 1,
+            lastPlayedAtMs = nowMs
+        )
+        insert(next)
+        return next
+    }
+}
+
 // الجولة 16 (حزمة C، تدقيق 55): كل استعلام قائمة
 // بـ ORDER BY rowid ASC — ترتيب الإدراج مصرَّح لا ضمني،
 // فلا ينكسر صامتاً مع REPLACE أو خطة استعلام مختلفة.
@@ -504,20 +555,24 @@ val MIGRATION_8_9: Migration = object : Migration(8, 9) {
 }
 
 /**
- * الجولة 17 — ترحيل v9→v10: عمود `mediaLabel` في
- * `download_tasks` فقط (هوية الوسيط المختار من وسائط
- * متعددة تنجو من موت العملية فيستأنف نفس الوسيط)؛
- * بقية الجداول بلا مساس. لا
+ * الجولة 17 — ترحيل v9→v10 موحّد (حزمتا A وB): عمود
+ * `mediaLabel` في `download_tasks` (هوية الوسيط المختار
+ * من وسائط متعددة) وجدول `play_counts` جديد (عدّاد
+ * تشغيل «الأكثر تشغيلاً» يبدأ من الصفر بصدق)؛ بقية
+ * الجداول بلا مساس فلا فقدان. لا
  * `fallbackToDestructiveMigration` أبداً.
  */
 val MIGRATION_9_10: Migration = object : Migration(9, 10) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE download_tasks ADD COLUMN mediaLabel TEXT NOT NULL DEFAULT ''")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `play_counts` (`mediaType` TEXT NOT NULL, `itemId` TEXT NOT NULL, `count` INTEGER NOT NULL, `lastPlayedAtMs` INTEGER NOT NULL, PRIMARY KEY(`mediaType`, `itemId`))"
+        )
     }
 }
 
 @Database(
-    entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class],
+    entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class, PlayCountEntity::class],
     version = 10,
     exportSchema = true
 )
@@ -527,4 +582,5 @@ abstract class AWLibraryDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun voiceprintDao(): VoiceprintDao
+    abstract fun playCountDao(): PlayCountDao
 }

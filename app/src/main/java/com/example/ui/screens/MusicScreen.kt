@@ -526,6 +526,34 @@ fun MusicScreen(
                     embedded = true,
                     modifier = Modifier.weight(1f)
                 )
+            } else if (musicView == MusicLibraryView.ALBUMS) {
+                // الجولة 17 (22): الألبومات قائمة كسولة
+                // خاصة بها خارج قائمة الاستماع — كانت
+                // عنصراً واحداً فيها تُركَّب مقاطع
+                // الموسّع كلها دفعة واحدة.
+                MusicLibraryViewSwitch(
+                    currentView = musicView,
+                    onViewSelected = { musicView = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                AlbumsScreen(
+                    albums = albums,
+                    currentPlayingItem = currentPlayingItem,
+                    isPlaying = isPlaying,
+                    onPlayTrack = playGroupedTrack,
+                    onToggleFavorite = toggleGroupedFavorite,
+                    onPlayNext = playGroupedNext,
+                    onAddToQueue = addGroupedToQueue,
+                    onAddToPlaylist = addGroupedToPlaylist,
+                    onShare = shareGrouped,
+                    onPickManualArtwork = pickGroupedCover,
+                    onRemoveManualArtwork = removeGroupedCover,
+                    onExcludeTrack = excludeGroupedTrack,
+                    onExcludeFolder = excludeGroupedFolder,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp)
+                )
             } else if (musicView == MusicLibraryView.PERSON_FOLDER) {
                 // الجولة 16 (22): مجلد الشخص قائمة كسولة
                 // خاصة به خارج قائمة الاستماع — كان عنصراً
@@ -862,23 +890,7 @@ fun MusicScreen(
                         }
                     }
                     MusicLibraryView.ALBUMS -> {
-                        item {
-                            AlbumsScreen(
-                                albums = albums,
-                                currentPlayingItem = currentPlayingItem,
-                                isPlaying = isPlaying,
-                                onPlayTrack = playGroupedTrack,
-                                onToggleFavorite = toggleGroupedFavorite,
-                                onPlayNext = playGroupedNext,
-                                onAddToQueue = addGroupedToQueue,
-                                onAddToPlaylist = addGroupedToPlaylist,
-                                onShare = shareGrouped,
-                                onPickManualArtwork = pickGroupedCover,
-                                onRemoveManualArtwork = removeGroupedCover,
-                                onExcludeTrack = excludeGroupedTrack,
-                                onExcludeFolder = excludeGroupedFolder
-                            )
-                        }
+                        // يُعرَض خارج هذه القائمة أعلاه.
                     }
                     MusicLibraryView.PLAYLISTS -> {
                         // يُعرَض خارج هذه القائمة أعلاه.

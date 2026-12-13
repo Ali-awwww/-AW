@@ -873,6 +873,35 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val playbackHistory: StateFlow<List<PlaybackHistoryEntry>> = _playbackHistory.asStateFlow()
 
     /**
+     * الجولة 17 (حزمة B، تدقيق P3 بند 50) — عدّادات
+     * التشغيل بمفتاح [playCountKey] لقائمة «الأكثر
+     * تشغيلاً». العدّ يبدأ من أول تشغيل بعد هذه
+     * الجولة (جدول `play_counts`)؛ ما قبلها غير معروف
+     * ولا يُدَّعى. إحصاء محلي: لا يدخل النسخ
+     * الاحتياطي (كبصمات الصوت).
+     */
+    private val _playCounts =
+        MutableStateFlow<Map<String, PlayCount>>(emptyMap())
+    val playCounts: StateFlow<Map<String, PlayCount>> =
+        _playCounts.asStateFlow()
+
+    /**
+     * القائمتان الذكيتان («الأكثر تشغيلاً»/«المضافة
+     * حديثاً») مشتقتان من المكتبة كلها والعدّادات —
+     * افتراضيتان لا تُحفَظان في جدول القوائم.
+     */
+    val smartPlaylists: StateFlow<List<Playlist>> = combine(
+        _allAudios, _allVideos, _playCounts
+    ) { audios, videos, counts ->
+        buildSmartPlaylists(audios + videos, counts)
+    }.flowOn(Dispatchers.Default).catch {
+        emit(buildSmartPlaylists(emptyList(), emptyMap()))
+    }.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000),
+        buildSmartPlaylists(emptyList(), emptyMap())
+    )
+
+    /**
      * v1.0.17 (253/254) — حالة تمريرة «جلب الأغلفة المفقودة»
      * وعدد ملفات «مسح ذاكرة الغلاف»: يقرأهما قسم «ذاكرة الغلاف»
      * في الإعدادات لعرض النتيجة. `artworkCacheClearedCount`
@@ -1623,6 +1652,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         loadPersistedLibrary()
         rebindActiveDownloads()
         observePlaybackForCheckpointsAndHistory()
+        observePlayStartsForCounts()
         syncAllFolderPlaylistsInBackground()
         // v1.0.21 (الشريحة 4): مستمع الشبكة لملاحظة الانتظار —
         // يحدِّث حالة الاتصال حياً فتظهر الملاحظة وتختفي مع
@@ -1651,6 +1681,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allVideos.value = mergedVideos
         _allAudios.value = mergedAudios
         _playbackHistory.value = snapshot.history
+        _playCounts.value = snapshot.playCounts
         _activeDownloads.value = snapshot.downloads
         // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
         // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
@@ -1837,6 +1868,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
             }.collect {}
+        }
+    }
+
+    /**
+     * الجولة 17 (بند 50): كل بدء تشغيل يزيد عدّاد
+     * مقطعه المحفوظ ويحدّث الحالة — الكتابة على IO،
+     * والفشل لا يعطّل التشغيل (إحصاء لا مكتبة).
+     */
+    private fun observePlayStartsForCounts() {
+        viewModelScope.launch {
+            playback.playStarted.collect { item ->
+                val updated = withContext(Dispatchers.IO) {
+                    runCatching {
+                        storage.incrementPlayCount(item)
+                    }.getOrNull()
+                } ?: return@collect
+                _playCounts.value = _playCounts.value +
+                    (playCountKey(item.mediaType, item.id) to updated)
+            }
         }
     }
 
@@ -2813,6 +2863,50 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // موضع الصف المنقور: نسخة مكررة تُشغَّل من
             // ظهورها لا من أول ظهور (جولة 15 بند 26).
             startIndex = itemIndex
+        )
+    }
+
+    /**
+     * الجولة 17 (بند 50) — تشغيل قائمة ذكية افتراضية:
+     * طابورها مقاطعها بترتيبها، وبلا `playlistId`
+     * فلا نقطة استئناف تُحفَظ لقائمة مشتقة يتغير
+     * محتواها. المقطع المطلوب بموضعه في القائمة.
+     */
+    fun playSmartPlaylistItem(
+        playlist: Playlist,
+        item: MediaItemData,
+        itemIndex: Int? = null
+    ) {
+        if (playlist.items.isEmpty()) return
+        if (item.mediaType == MediaType.VIDEO) {
+            _selectedVideo.value = item
+        }
+        playback.play(
+            item = item,
+            newQueue = playlist.items,
+            playlistId = null,
+            startPositionMs = 0L,
+            startIndex = itemIndex
+        )
+    }
+
+    fun playSmartPlaylistFromStart(playlist: Playlist) {
+        val first = playlist.items.firstOrNull() ?: return
+        playSmartPlaylistItem(playlist, first, 0)
+    }
+
+    fun shufflePlaySmartPlaylist(playlist: Playlist) {
+        if (playlist.items.isEmpty()) return
+        val shuffled = playlist.items.shuffled()
+        val first = shuffled.first()
+        if (first.mediaType == MediaType.VIDEO) {
+            _selectedVideo.value = first
+        }
+        playback.playShuffledQueue(
+            item = first,
+            shuffledQueue = shuffled,
+            originalOrder = playlist.items,
+            playlistId = null
         )
     }
 

@@ -8,6 +8,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,11 +16,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * الجولة 17 حزمة A — ترحيل Room v9→v10 على قاعدة
- * حقيقية: عمود `mediaLabel` في `download_tasks` فقط
- * (هوية الوسيط المختار من وسائط متعددة تنجو من موت
- * العملية فيستأنف نفس الوسيط لا الأول)، وبقية الجداول
- * بلا مساس فمكتبة مستخدم قائم تنتقل دون فقدان.
+ * الجولة 17 (حزمة B) — ترحيل Room v9→v10 على قاعدة
+ * حقيقية: جدول `play_counts` جديد (عدّاد «الأكثر
+ * تشغيلاً») وعمود `mediaLabel` في `download_tasks`
+ * (هوية الوسيط المختار) وبقية الجداول بلا مساس
+ * فمكتبة مستخدم قائم تنتقل دون فقدان، وعدّاداته
+ * تبدأ من الصفر بصدق — لا تاريخ تشغيل سابق يُخترع.
  *
  * ملف v9 يدوي بـ SQL الخام من `app/schemas/.../9.json`
  * (جمل CREATE الخمس + هاش الهوية v9) على نمط اختبارات
@@ -60,6 +62,57 @@ class LibraryMigrationV10RobolectricTest {
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             // لا ترقية هنا قصداً — Room هو من يرحّل عند الفتح.
+        }
+    }
+
+    @Test
+    fun `v9 library survives and play counts start from zero`() {
+        val helper = V9OpenHelper(app)
+        val wdb = helper.writableDatabase
+        wdb.execSQL(
+            "INSERT INTO media_items (id, title, artistOrDesc, artist, addedAtMs, album, trackNumber, discNumber, mediaUri, artworkUri, durationMs, mediaType, category, isFavorite, isLocal, subtitleUri, list, sourceChannel, folderPath, sourceUrl) " +
+                "VALUES ('a1', 'محاضرة الصبر', 'سمير مصطفى', 'سمير مصطفى', 999, 'شرح التوحيد', 1, 0, 'content://a/1', '', 60000, 'AUDIO', 'General', 1, 1, NULL, 'audios', '', '', '')"
+        )
+        wdb.close()
+        helper.close()
+
+        val db = Room.databaseBuilder(app, AWLibraryDatabase::class.java, DB_NAME)
+            .addMigrations(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10
+            )
+            .build()
+        val storage = LibraryPersistence(app, db)
+        try {
+            // لا فقدان، والعدّادات فارغة — لا تاريخ مخترع.
+            val audios = storage.loadAudios()
+            assertEquals(listOf("a1"), audios.map { it.id })
+            assertTrue(storage.loadPlayCounts().isEmpty())
+
+            // الزيادة تُحفَظ وتعود من Room نفسه،
+            // وآخر تشغيل يتحدث مع كل زيادة.
+            val first = storage.incrementPlayCount(audios.single(), 1_000L)
+            assertEquals(1, first.count)
+            assertEquals(1_000L, first.lastPlayedAtMs)
+            val second = storage.incrementPlayCount(audios.single(), 2_000L)
+            assertEquals(2, second.count)
+            assertEquals(2_000L, second.lastPlayedAtMs)
+            val loaded = storage.loadPlayCounts()
+            assertEquals(1, loaded.size)
+            assertEquals(
+                2,
+                loaded[playCountKey(MediaType.AUDIO, "a1")]?.count
+            )
+            // لقطة الإقلاع تحمل العدّادات معها.
+            assertEquals(
+                2,
+                storage.loadStartupSnapshot().playCounts[
+                    playCountKey(MediaType.AUDIO, "a1")
+                ]?.count
+            )
+        } finally {
+            db.close()
         }
     }
 

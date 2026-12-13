@@ -549,4 +549,101 @@ class ScreenshotTest {
             )
         }
     }
+
+    // الجولة 17 (حزمة B): ألبوم موسّع بمقاطع كثيرة —
+    // قبل: كلها مركّبة دفعة واحدة داخل عنصر المضيف؛
+    // بعد: قائمة كسولة داخلية بمفاتيح ثابتة.
+    @Test
+    fun albumsExpandedScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        seed(
+            vm, "_allAudios",
+            (1..60).map { i ->
+                round15Track(
+                    "r17_a$i", "شرح التوحيد — الدرس $i",
+                    "سمير مصطفى", "شرح التوحيد", i
+                )
+            } + (1..3).map { i ->
+                round15Track(
+                    "r17_b$i", "درس الصبر $i",
+                    "صالح الفوزان", "دروس الصبر", i
+                )
+            }
+        )
+        capture(
+            "albums-expanded",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasTestTag("music_view_albums")
+                ).performClick()
+                val deadline = System.currentTimeMillis() + 30_000
+                while (System.currentTimeMillis() < deadline &&
+                    composeRule.onAllNodes(
+                        androidx.compose.ui.test
+                            .hasText("لا توجد ألبومات بعد")
+                    ).fetchSemanticsNodes().isNotEmpty()
+                ) {
+                    Thread.sleep(500)
+                    composeRule.mainClock.advanceTimeBy(500)
+                }
+                composeRule.waitForIdle()
+                composeRule.onAllNodes(
+                    androidx.compose.ui.test.hasText("شرح التوحيد")
+                )[0].performClick()
+                composeRule.waitForIdle()
+            }
+        ) { MusicScreen(viewModel = vm) }
+    }
+
+    // الجولة 17 (حزمة B): قوائم التشغيل — بعد: قائمتا
+    // «الأكثر تشغيلاً» و«المضافة حديثاً» الذكيتان فوقها.
+    @Test
+    fun playlistsSmartScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val now = System.currentTimeMillis()
+        seed(
+            vm, "_allAudios",
+            (1..8).map { i ->
+                round15Track(
+                    "r17_s$i", "محاضرة الصبر — الجزء $i",
+                    "سمير مصطفى"
+                ).copy(addedAtMs = now - i * 86_400_000L)
+            }
+        )
+        seed(
+            vm, "_playlists",
+            listOf(
+                com.example.media.Playlist(
+                    id = "r17_playlist",
+                    name = "دروس الصبر",
+                    description = "قائمة مخصصة",
+                    items = (1..4).map { i ->
+                        round15Track(
+                            "r17_s$i", "محاضرة الصبر — الجزء $i",
+                            "سمير مصطفى"
+                        )
+                    }
+                )
+            )
+        )
+        capture(
+            "playlists-smart",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasTestTag("music_view_playlists")
+                ).performClick()
+                composeRule.waitForIdle()
+            }
+        ) { MusicScreen(viewModel = vm) }
+    }
 }
