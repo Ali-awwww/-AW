@@ -2,14 +2,42 @@ package com.example.media
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-class AudioEqualizerManager(private val context: Context) {
+/**
+ * معادل الصوت بملف منفصل لكل مخرج (الجولة 22،
+ * بند خطة التفوق 2 على طريقة Musicolet): سماعة
+ * الجهاز/سماعات سلكية/USB/بلوتوث — و«عام» واحد
+ * لما لا يُميَّز بثقة. تبديل المخرج يطبّق ملفه
+ * فوراً على مؤثرات الجلسة نفسها فلا ينقطع التشغيل.
+ *
+ * الترحيل: ضبط ما قبل الجولة 22 (مفاتيح `eq_*`)
+ * يصبح ملف المخرج الحالي وقت أول تشغيل، بلا فقدان
+ * وبلا دهس ملفات موجودة. المفاتيح القديمة تبقى
+ * مرآة لآخر ملف مطبّق (رجوع لإصدار أقدم يقرأ ضبطاً
+ * حقيقياً، ونسخ احتياطي قديم يُرحَّل عند استعادته).
+ */
+class AudioEqualizerManager(
+    private val context: Context,
+    /**
+     * كاشف المخرج الحالي — يُحقن في الاختبارات
+     * لتبديل المخرج بلا عتاد؛ الافتراضي كشف النظام.
+     */
+    private val outputKindProvider: () -> EqOutputKind =
+        { detectOutputKind(context) }
+) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences("vibe_player_eq", Context.MODE_PRIVATE)
 
@@ -21,32 +49,193 @@ class AudioEqualizerManager(private val context: Context) {
     private val _equalizerState = MutableStateFlow(loadInitialState())
     val equalizerState: StateFlow<EqualizerState> = _equalizerState.asStateFlow()
 
-    private fun loadInitialState(): EqualizerState {
-        // الجولة 15 (حزمة B، تدقيق P2 بند 29): جديد لم
-        // يطلب شيئاً لا يُفعَّل له معادل ولا باس 20% —
-        // الصوت كما هو حتى يضبطه بنفسه. الافتراضي
-        // يتغير فقط؛ أي ضبط محفوظ صراحة (eq_enabled/
-        // eq_bass_boost موجودان) يبقى كما اختاره.
-        val isEnabled = prefs.getBoolean("eq_enabled", false)
-        val presetId = prefs.getString("eq_preset", "flat") ?: "flat"
-        val bassBoost = prefs.getInt("eq_bass_boost", 0)
-        val preampGain = prefs.getInt("eq_preamp_gain", 0)
-
-        val bands = DefaultEqualizerData.defaultFrequencies.mapIndexed { index, freq ->
-            val savedLevel = prefs.getInt("eq_band_$index", 0)
-            EqualizerBand(index = index, centerFreqHz = freq, levelDb = savedLevel)
+    /**
+     * تبديل مخرج أثناء حياة المدير (وصل/فصل سماعة
+     * أو بلوتوث) يبدّل الملف فوراً ولو كان التشغيل
+     * جارياً في الخلفية والواجهة مسحوبة.
+     */
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(
+            addedDevices: Array<out AudioDeviceInfo>
+        ) {
+            refreshOutputKind()
         }
 
+        override fun onAudioDevicesRemoved(
+            removedDevices: Array<out AudioDeviceInfo>
+        ) {
+            refreshOutputKind()
+        }
+    }
+
+    init {
+        try {
+            val audioManager = context.getSystemService(
+                AudioManager::class.java
+            )
+            audioManager?.registerAudioDeviceCallback(
+                deviceCallback,
+                Handler(Looper.getMainLooper())
+            )
+        } catch (_: Exception) {
+            // نظام لا يجيب: يبقى الكشف عند ربط الجلسة
+            // وفتح المعادل، بلا انهيار.
+        }
+    }
+
+    private fun loadInitialState(): EqualizerState {
+        val kind = outputKindProvider()
+        migrateLegacyProfileIfNeeded(kind)
+        return loadProfile(kind)
+    }
+
+    /**
+     * أول تشغيل بعد الجولة 22 (أو استعادة نسخ قديم
+     * بلا ملفات مخارج): الضبط القديم الواحد يصبح
+     * ملف المخرج الحالي كما هو تماماً. وجود أي ملف
+     * مخرج يمنع الترحيل فلا يُدهس ضبط محفوظ أبداً.
+     */
+    private fun migrateLegacyProfileIfNeeded(kind: EqOutputKind) {
+        if (prefs.all.keys.any { isEqProfileSettingKey(it) }) return
+        // الجولة 15 (تدقيق P2 بند 29): جديد لم يطلب
+        // شيئاً لا يُفعَّل له معادل ولا باس — الصوت
+        // كما هو حتى يضبطه بنفسه. أي ضبط محفوظ
+        // صراحة يبقى كما اختاره.
+        val editor = prefs.edit()
+        editor.putBoolean(
+            eqProfileKey(kind, "enabled"),
+            prefs.getBoolean("eq_enabled", false)
+        )
+        editor.putString(
+            eqProfileKey(kind, "preset"),
+            prefs.getString("eq_preset", "flat") ?: "flat"
+        )
+        editor.putInt(
+            eqProfileKey(kind, "bass"),
+            prefs.getInt("eq_bass_boost", 0).coerceIn(0, 100)
+        )
+        editor.putInt(
+            eqProfileKey(kind, "preamp"),
+            prefs.getInt("eq_preamp_gain", 0).coerceIn(0, 100)
+        )
+        for (index in 0 until EQ_MAX_BANDS) {
+            if (prefs.contains("eq_band_$index")) {
+                editor.putInt(
+                    eqProfileBandKey(kind, index),
+                    prefs.getInt("eq_band_$index", 0).coerceIn(
+                        -EQ_BAND_LEVEL_LIMIT_DB,
+                        EQ_BAND_LEVEL_LIMIT_DB
+                    )
+                )
+            }
+        }
+        editor.putBoolean(EQ_PROFILES_MIGRATED_KEY, true)
+        editor.apply()
+    }
+
+    /**
+     * ملف مخرج محفوظ، أو الافتراضي الصادق لمخرج لم
+     * يُضبط قط: معادل مطفأ وصوت كما هو (لا يرث ضبط
+     * مخرج آخر بصمت).
+     */
+    private fun loadProfile(kind: EqOutputKind): EqualizerState {
+        val bands = DefaultEqualizerData.defaultFrequencies
+            .mapIndexed { index, freq ->
+                EqualizerBand(
+                    index = index,
+                    centerFreqHz = freq,
+                    levelDb = prefs.getInt(
+                        eqProfileBandKey(kind, index), 0
+                    )
+                )
+            }
         return EqualizerState(
-            isEnabled = isEnabled,
-            currentPresetId = presetId,
+            isEnabled = prefs.getBoolean(
+                eqProfileKey(kind, "enabled"), false
+            ),
+            currentPresetId = prefs.getString(
+                eqProfileKey(kind, "preset"), "flat"
+            ) ?: "flat",
             bands = bands,
-            bassBoostStrength = bassBoost,
-            preampGainPercent = preampGain
+            bassBoostStrength = prefs.getInt(
+                eqProfileKey(kind, "bass"), 0
+            ).coerceIn(0, 100),
+            preampGainPercent = prefs.getInt(
+                eqProfileKey(kind, "preamp"), 0
+            ).coerceIn(0, 100),
+            outputKind = kind
         )
     }
 
+    /**
+     * إعادة كشف المخرج الحالي؛ إن تغيّر بُدّل الملف
+     * وطُبّق على العتاد فوراً. نطاقات العتاد وتردداتها
+     * ومداها تبقى كما هي — المستويات وحدها من الملف
+     * الجديد بمواضعها.
+     */
+    fun refreshOutputKind() {
+        val kind = outputKindProvider()
+        val current = _equalizerState.value
+        if (kind == current.outputKind) return
+        val profile = loadProfile(kind)
+        val bands = current.bands.map { band ->
+            band.copy(
+                levelDb = prefs.getInt(
+                    eqProfileBandKey(kind, band.index),
+                    profile.bands.getOrNull(band.index)
+                        ?.levelDb ?: 0
+                ).coerceIn(current.minBandDb, current.maxBandDb)
+            )
+        }
+        _equalizerState.value = profile.copy(
+            bands = bands,
+            minBandDb = current.minBandDb,
+            maxBandDb = current.maxBandDb
+        )
+        applyCurrentStateToHardware()
+    }
+
+    /**
+     * حفظ الضبط الحالي في ملف مخرجه، ومرآته في
+     * المفاتيح القديمة دفعة واحدة.
+     */
+    private fun persistCurrentProfile() {
+        val state = _equalizerState.value
+        val kind = state.outputKind
+        val editor = prefs.edit()
+        editor.putBoolean(
+            eqProfileKey(kind, "enabled"), state.isEnabled
+        )
+        editor.putString(
+            eqProfileKey(kind, "preset"), state.currentPresetId
+        )
+        editor.putInt(
+            eqProfileKey(kind, "bass"), state.bassBoostStrength
+        )
+        editor.putInt(
+            eqProfileKey(kind, "preamp"), state.preampGainPercent
+        )
+        state.bands.forEach { band ->
+            editor.putInt(
+                eqProfileBandKey(kind, band.index), band.levelDb
+            )
+        }
+        editor.putBoolean(EQ_PROFILES_MIGRATED_KEY, true)
+        // مرآة قديمة: آخر ملف مطبّق يقرأه إصدار أقدم.
+        editor.putBoolean("eq_enabled", state.isEnabled)
+        editor.putString("eq_preset", state.currentPresetId)
+        editor.putInt("eq_bass_boost", state.bassBoostStrength)
+        editor.putInt("eq_preamp_gain", state.preampGainPercent)
+        state.bands.forEach { band ->
+            editor.putInt("eq_band_${band.index}", band.levelDb)
+        }
+        editor.apply()
+    }
+
     fun attachToSession(audioSessionId: Int) {
+        // المخرج قد يكون تبدّل والمدير حي بلا جلسة —
+        // يُكشف قبل التطبيق فلا يُطبَّق ملف مخرج سابق.
+        refreshOutputKind()
         if (audioSessionId <= 0 || audioSessionId == currentSessionId) return
         currentSessionId = audioSessionId
 
@@ -83,9 +272,9 @@ class AudioEqualizerManager(private val context: Context) {
     /**
      * الجولة 14: لا افتراض خمسة نطاقات ±10dB — يُقرأ
      * عدد نطاقات الجهاز ومداه وتردد كل نطاق من العتاد،
-     * وتُبنى حالة النطاقات عليه مع حفظ مستويات المستخدم
-     * المحفوظة بمواضعها. جهاز بنطاقات أقل لا يرمي بعد
-     * اليوم فيُلغي الباس والمضخم معه.
+     * وتُبنى حالة النطاقات عليه مع حفظ مستويات ملف
+     * المخرج الحالي بمواضعها. جهاز بنطاقات أقل لا
+     * يرمي بعد اليوم فيُلغي الباس والمضخم معه.
      */
     private fun adoptHardwareBands() {
         val eq = androidEqualizer ?: return
@@ -103,7 +292,10 @@ class AudioEqualizerManager(private val context: Context) {
                     DefaultEqualizerData.defaultFrequencies
                         .getOrElse(index) { 1000 }
                 }
-                val saved = prefs.getInt("eq_band_$index", Int.MIN_VALUE)
+                val saved = prefs.getInt(
+                    eqProfileBandKey(current.outputKind, index),
+                    Int.MIN_VALUE
+                )
                 val level = if (saved != Int.MIN_VALUE) {
                     saved
                 } else {
@@ -171,15 +363,34 @@ class AudioEqualizerManager(private val context: Context) {
      * الجولة 12 — إعادة قراءة ضبط المعادل من التفضيلات
      * وتطبيقه فوراً (استعادة نسخ احتياطي كتبت التفضيلات
      * من خارج المدير، فلا ينتظر إعادة تشغيل العملية).
+     * نسخ قديم بلا ملفات مخارج يُرحَّل ضبطه لملف
+     * المخرج الحالي؛ نسخ جديد تعود ملفاته كلها.
      */
     fun reloadFromPrefs() {
-        _equalizerState.value = loadInitialState()
+        val kind = outputKindProvider()
+        migrateLegacyProfileIfNeeded(kind)
+        val current = _equalizerState.value
+        val profile = loadProfile(kind)
+        val bands = current.bands.map { band ->
+            band.copy(
+                levelDb = prefs.getInt(
+                    eqProfileBandKey(kind, band.index),
+                    profile.bands.getOrNull(band.index)
+                        ?.levelDb ?: 0
+                ).coerceIn(current.minBandDb, current.maxBandDb)
+            )
+        }
+        _equalizerState.value = profile.copy(
+            bands = bands,
+            minBandDb = current.minBandDb,
+            maxBandDb = current.maxBandDb
+        )
         applyCurrentStateToHardware()
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
         _equalizerState.value = _equalizerState.value.copy(isEnabled = enabled)
-        prefs.edit().putBoolean("eq_enabled", enabled).apply()
+        persistCurrentProfile()
         applyCurrentStateToHardware()
     }
 
@@ -195,16 +406,14 @@ class AudioEqualizerManager(private val context: Context) {
             state.minBandDb, state.maxBandDb
         )
         val newBands = state.bands.mapIndexed { index, band ->
-            val level = levels.getOrElse(index) { 0 }
-            prefs.edit().putInt("eq_band_$index", level).apply()
-            band.copy(levelDb = level)
+            band.copy(levelDb = levels.getOrElse(index) { 0 })
         }
 
         _equalizerState.value = _equalizerState.value.copy(
             currentPresetId = presetId,
             bands = newBands
         )
-        prefs.edit().putString("eq_preset", presetId).apply()
+        persistCurrentProfile()
         applyCurrentStateToHardware()
     }
 
@@ -213,7 +422,6 @@ class AudioEqualizerManager(private val context: Context) {
         val clampedLevel = levelDb.coerceIn(state.minBandDb, state.maxBandDb)
         val newBands = _equalizerState.value.bands.map { band ->
             if (band.index == bandIndex) {
-                prefs.edit().putInt("eq_band_$bandIndex", clampedLevel).apply()
                 band.copy(levelDb = clampedLevel)
             } else band
         }
@@ -222,7 +430,7 @@ class AudioEqualizerManager(private val context: Context) {
             currentPresetId = "custom",
             bands = newBands
         )
-        prefs.edit().putString("eq_preset", "custom").apply()
+        persistCurrentProfile()
 
         try {
             androidEqualizer?.setBandLevel(bandIndex.toShort(), (clampedLevel * 100).toShort())
@@ -233,7 +441,7 @@ class AudioEqualizerManager(private val context: Context) {
     fun setBassBoost(percentage: Int) {
         val clamped = percentage.coerceIn(0, 100)
         _equalizerState.value = _equalizerState.value.copy(bassBoostStrength = clamped)
-        prefs.edit().putInt("eq_bass_boost", clamped).apply()
+        persistCurrentProfile()
 
         try {
             androidBassBoost?.setStrength((clamped * 10).toShort())
@@ -244,7 +452,7 @@ class AudioEqualizerManager(private val context: Context) {
     fun setPreampGain(percentage: Int) {
         val clamped = percentage.coerceIn(0, 100)
         _equalizerState.value = _equalizerState.value.copy(preampGainPercent = clamped)
-        prefs.edit().putInt("eq_preamp_gain", clamped).apply()
+        persistCurrentProfile()
 
         try {
             androidLoudnessEnhancer?.enabled = _equalizerState.value.isEnabled && clamped > 0
@@ -271,7 +479,50 @@ class AudioEqualizerManager(private val context: Context) {
     }
 
     fun release() {
+        try {
+            context.getSystemService(AudioManager::class.java)
+                ?.unregisterAudioDeviceCallback(deviceCallback)
+        } catch (_: Exception) { }
         releaseEffects()
         currentSessionId = 0
+    }
+
+    companion object {
+        /**
+         * كشف مخرج الصوت الحالي من النظام: API 31+
+         * يخبر بالموجَّه إليه لاستعمال الوسائط فعلاً،
+         * وقبلها حكم محافظ من المتصل (انظر
+         * [resolveConnectedEqOutputKind]). أي فشل =
+         * «عام» — لا تخمين.
+         */
+        fun detectOutputKind(context: Context): EqOutputKind {
+            return try {
+                val audioManager = context.getSystemService(
+                    AudioManager::class.java
+                ) ?: return EqOutputKind.GENERIC
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val attributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(
+                            AudioAttributes.CONTENT_TYPE_MUSIC
+                        )
+                        .build()
+                    resolveRoutedEqOutputKind(
+                        audioManager
+                            .getAudioDevicesForAttributes(attributes)
+                            .map { it.type }
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    resolveConnectedEqOutputKind(
+                        audioManager.getDevices(
+                            AudioManager.GET_DEVICES_OUTPUTS
+                        ).map { it.type }
+                    )
+                }
+            } catch (_: Exception) {
+                EqOutputKind.GENERIC
+            }
+        }
     }
 }

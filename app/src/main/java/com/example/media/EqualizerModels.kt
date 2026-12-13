@@ -110,5 +110,11 @@ data class EqualizerState(
     val preampGainPercent: Int = 0, // 0 to 100% (up to +15dB via LoudnessEnhancer)
     /** مدى نطاق الجهاز الفعلي بالديسيبل (يُقرأ من العتاد). */
     val minBandDb: Int = -10,
-    val maxBandDb: Int = 10
+    val maxBandDb: Int = 10,
+    /**
+     * الجولة 22: مخرج الصوت الحالي الذي يخصّه هذا
+     * الضبط وحده (ملف لكل مخرج). الافتراضي «عام»
+     * حتى يُكشف المخرج فعلاً — لا ادعاء بلا كشف.
+     */
+    val outputKind: EqOutputKind = EqOutputKind.GENERIC
 )

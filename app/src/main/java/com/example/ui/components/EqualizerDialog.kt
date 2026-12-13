@@ -27,9 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -70,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.DefaultEqualizerData
+import com.example.media.EqOutputKind
 import com.example.media.EqualizerBand
 import com.example.media.MediaPlayerViewModel
 import com.example.media.equalizerDragTargetDb
@@ -85,6 +91,10 @@ fun EqualizerDialog(
 ) {
     val eqState by viewModel.equalizerState.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // الجولة 22: المخرج قد يكون تبدّل قبل الفتح —
+    // يُكشف الآن فيُعرض ملفه هو لا ملف مخرج سابق.
+    LaunchedEffect(Unit) { viewModel.refreshEqualizerOutput() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -142,6 +152,65 @@ fun EqualizerDialog(
                     ),
                     modifier = Modifier.testTag("equalizer_master_switch")
                 )
+            }
+
+            // الجولة 22: ملف لكل مخرج — يُقال بصدق أي
+            // مخرج يُضبط الآن، و«عام» تعني تعذّر التمييز
+            // بثقة لا مخرجاً مخمّناً.
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("equalizer_output_profile")
+            ) {
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 12.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = when (eqState.outputKind) {
+                            EqOutputKind.SPEAKER ->
+                                Icons.Default.Speaker
+                            EqOutputKind.WIRED ->
+                                Icons.Default.Headphones
+                            EqOutputKind.USB -> Icons.Default.Usb
+                            EqOutputKind.BLUETOOTH ->
+                                Icons.Default.Bluetooth
+                            EqOutputKind.GENERIC ->
+                                Icons.Default.GraphicEq
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "المخرج الحالي: " +
+                                eqState.outputKind.labelArabic,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (
+                                eqState.outputKind ==
+                                EqOutputKind.GENERIC
+                            ) {
+                                "تعذّر تمييز المخرج بثقة، فيُستخدم " +
+                                    "ملف عام واحد لهذا الضبط."
+                            } else {
+                                "هذا الضبط يُحفظ لهذا المخرج وحده، " +
+                                    "ويُطبَّق تلقائياً عند التبديل إليه."
+                            },
+                            color = MaterialTheme
+                                .colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             }
 
             // Smooth Frequency Spectrum Curve Card

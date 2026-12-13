@@ -4004,13 +4004,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val manualArtwork = AppBackup.collectManualArtwork(context)
                 val externalSubtitles =
                     AppBackup.collectExternalSubtitles(context)
+                val collectedSettings =
+                    AppBackup.collectSettings(context)
                 val json = AppBackup.buildJson(
                     audios = snapshot.audios,
                     videos = snapshot.videos,
                     downloaded = snapshot.downloaded,
                     playlists = snapshot.playlists,
                     history = snapshot.history,
-                    settings = AppBackup.collectSettings(context),
+                    settings = collectedSettings,
                     manualArtwork = manualArtwork,
                     appVersion = com.example.BuildConfig.VERSION_NAME,
                     exportedAtMs = System.currentTimeMillis(),
@@ -4031,7 +4033,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     subtitleSettings = true,
                     playCountEntries = snapshot.playCounts.size,
                     playCountsIncluded = true,
-                    externalSubtitleCount = externalSubtitles.size
+                    externalSubtitleCount = externalSubtitles.size,
+                    // صدق الملخص من المجموع فعلاً لا افتراض.
+                    eqOutputProfiles = hasEqOutputProfileSettings(
+                        collectedSettings[AppBackup.EQ_PREFS]
+                            ?: emptyMap()
+                    )
                 )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
@@ -4151,7 +4158,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     subtitleSettings = parsed.hasSubtitleSettings,
                     playCountEntries = parsed.playCounts.size,
                     playCountsIncluded = parsed.hasPlayCounts,
-                    externalSubtitleCount = writtenSubtitles.size
+                    externalSubtitleCount = writtenSubtitles.size,
+                    eqOutputProfiles = parsed.hasEqOutputProfiles
                 )
                 withContext(Dispatchers.Main) {
                     // حالة الواجهة كما بعد إقلاع جديد تماماً.
@@ -5205,6 +5213,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // Equalizer controls
     val equalizerState: StateFlow<EqualizerState> by lazy {
         playback.equalizerManager?.equalizerState ?: MutableStateFlow(EqualizerState())
+    }
+
+    /** كشف مخرج الصوت الحالي عند فتح المعادل (جولة 22). */
+    fun refreshEqualizerOutput() {
+        playback.equalizerManager?.refreshOutputKind()
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {

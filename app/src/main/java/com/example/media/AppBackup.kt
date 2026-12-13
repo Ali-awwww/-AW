@@ -47,9 +47,12 @@ object AppBackup {
      * لافتات الإشعارات/الحماية. لا كوكيز ولا روابط موقّعة
      * ولا حالة تحديث — تلك لا تُنسخ أبداً.
      */
+    /** ملف تفضيلات المعادل وملفات مخارجه (جولة 22). */
+    const val EQ_PREFS = "vibe_player_eq"
+
     val SETTINGS_PREFS = listOf(
         "vibe_player_checkpoints",
-        "vibe_player_eq",
+        EQ_PREFS,
         "aw_player_banners_prefs"
     )
 
@@ -146,7 +149,14 @@ object AppBackup {
          */
         val hasPlayCounts: Boolean = false,
         /** اسم ملف ترجمة خارجية محفوظة (sub_*) ← بايتاته — جولة 21. */
-        val externalSubtitles: Map<String, ByteArray> = emptyMap()
+        val externalSubtitles: Map<String, ByteArray> = emptyMap(),
+        /**
+         * هل حمل الملف ملفات معادل لكل مخرج (جولة 22)؟
+         * نسخ أقدم يحمل ضبطاً واحداً قديماً: الاستعادة
+         * ترحّله لملف المخرج الحالي وتقول ذلك، لا
+         * تدّعي ملفات مخارج غير موجودة.
+         */
+        val hasEqOutputProfiles: Boolean = false
     )
 
     /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
@@ -167,7 +177,9 @@ object AppBackup {
         /** هل شمل النسخ عدّادات التشغيل أصلاً (جولة 20+)؟ */
         val playCountsIncluded: Boolean = false,
         /** ترجمات خارجية محفوظة ضمن النسخ/الاستعادة — جولة 21. */
-        val externalSubtitles: Int = 0
+        val externalSubtitles: Int = 0,
+        /** ملفات معادل لكل مخرج صوت ضمن النسخ/الاستعادة — جولة 22. */
+        val eqOutputProfiles: Boolean = false
     ) {
         fun summaryArabic(restored: Boolean): String {
             val verb = if (restored) "استُعيد" else "نُسخ"
@@ -194,9 +206,20 @@ object AppBackup {
             } else {
                 ""
             }
+            val eqProfileNote = when {
+                eqOutputProfiles ->
+                    " وملفات معادل الصوت لكل مخرج" +
+                        " (سماعة/سلكي/USB/بلوتوث)."
+                restored ->
+                    " ملف النسخ لا يحمل ملفات معادل لكل مخرج" +
+                        " (نسخ أقدم منها) — ضُبط معادله الواحد" +
+                        " على مخرجك الحالي كما هو."
+                else -> ""
+            }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
                 "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
-                subtitleNote + playCountNote + externalSubtitleNote
+                subtitleNote + playCountNote + externalSubtitleNote +
+                eqProfileNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
                     "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
@@ -267,7 +290,15 @@ object AppBackup {
             val fileObj = JSONObject()
             for ((key, value) in values) {
                 if (isVoiceprintSettingKey(key)) continue
-                encodeSetting(value)?.let { fileObj.put(key, it) }
+                // الجولة 22: مفاتيح المعادل معروفة حصراً
+                // وبقيم متحقق منها — ملفات المخارج تدخل
+                // النسخ، وأي مفتاح غريب في الملف لا يخرج.
+                val clean = if (file == EQ_PREFS) {
+                    sanitizeEqSetting(key, value) ?: continue
+                } else {
+                    value
+                }
+                encodeSetting(clean)?.let { fileObj.put(key, it) }
             }
             settingsObj.put(file, fileObj)
         }
@@ -467,8 +498,26 @@ object AppBackup {
                         continue
                     }
                     if (isVoiceprintSettingKey(key)) continue
-                    val encoded = fileObj.optJSONObject(key) ?: continue
-                    decodeSetting(encoded)?.let { values[key] = it }
+                    val encoded = fileObj.optJSONObject(key)
+                    if (encoded == null) {
+                        if (file == EQ_PREFS) skipped++
+                        continue
+                    }
+                    val decoded = decodeSetting(encoded)
+                    // الجولة 22: إعداد معادل غريب/فاسد
+                    // (مفتاح مجهول، نوع خاطئ، نمط غير
+                    // معروف) يُتخطى ويُعدّ — لا يُستعاد
+                    // بصمت ولا يدهس ضبط الجهاز.
+                    val clean = if (file == EQ_PREFS) {
+                        sanitizeEqSetting(key, decoded)
+                    } else {
+                        decoded
+                    }
+                    if (clean == null) {
+                        if (file == EQ_PREFS) skipped++
+                    } else {
+                        values[key] = clean
+                    }
                 }
                 settings[file] = values
             }
@@ -621,7 +670,10 @@ object AppBackup {
                 settings[PLAYBACK_PREFS]?.isNotEmpty() == true,
             playCounts = playCountsByKey.values.toList(),
             hasPlayCounts = hasPlayCounts,
-            externalSubtitles = subtitles
+            externalSubtitles = subtitles,
+            hasEqOutputProfiles = hasEqOutputProfileSettings(
+                settings[EQ_PREFS] ?: emptyMap()
+            )
         )
     }
 
@@ -665,7 +717,8 @@ object AppBackup {
         subtitleSettings: Boolean = false,
         playCountEntries: Int = 0,
         playCountsIncluded: Boolean = false,
-        externalSubtitleCount: Int = 0
+        externalSubtitleCount: Int = 0,
+        eqOutputProfiles: Boolean = false
     ): Report {
         val allItems = audios + videos + downloaded +
             playlists.flatMap { it.items }
@@ -682,7 +735,8 @@ object AppBackup {
             subtitleSettings = subtitleSettings,
             playCountEntries = playCountEntries,
             playCountsIncluded = playCountsIncluded,
-            externalSubtitles = externalSubtitleCount
+            externalSubtitles = externalSubtitleCount,
+            eqOutputProfiles = eqOutputProfiles
         )
     }
 
@@ -824,15 +878,23 @@ object AppBackup {
                 .edit().clear()
             for ((key, value) in values) {
                 if (isVoiceprintSettingKey(key)) continue
-                when (value) {
-                    is String -> editor.putString(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is Boolean -> editor.putBoolean(key, value)
+                // دفاع ثانٍ: ملف المعادل بمفاتيحه المعروفة
+                // المتحقق منها حصراً حتى لو جاءت الخريطة
+                // من غير تحليل النسخ.
+                val clean = if (file == EQ_PREFS) {
+                    sanitizeEqSetting(key, value) ?: continue
+                } else {
+                    value
+                }
+                when (clean) {
+                    is String -> editor.putString(key, clean)
+                    is Int -> editor.putInt(key, clean)
+                    is Long -> editor.putLong(key, clean)
+                    is Float -> editor.putFloat(key, clean)
+                    is Boolean -> editor.putBoolean(key, clean)
                     is Set<*> -> editor.putStringSet(
                         key,
-                        value.filterIsInstance<String>().toSet()
+                        clean.filterIsInstance<String>().toSet()
                     )
                 }
             }
