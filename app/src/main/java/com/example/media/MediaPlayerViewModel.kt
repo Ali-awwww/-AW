@@ -744,7 +744,11 @@ data class PendingMeteredDownload(
     val needsAudioSplit: Boolean = false,
     // الجولة 14 (تدقيق P1): هدف ارتفاع درجة HLS من
     // جودة المستخدم — يُمرَّر عند التأكيد كغيره.
-    val hlsTargetHeight: Int = 0
+    val hlsTargetHeight: Int = 0,
+    // الجولة 17: هوية الوسيط المختار من وسائط متعددة —
+    // تُمرَّر عند التأكيد فلا يبدأ تنزيل مؤكَّد بلا هوية
+    // فيستأنف الأول بدل المختار.
+    val mediaLabel: String = ""
 )
 
 /**
@@ -1381,7 +1385,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         needsAudioSplit: Boolean = false,
         // الجولة 14 (تدقيق P1): هدف ارتفاع HLS (0 = سقف
         // افتراضي عند العامل، لا الأعلى دائماً).
-        hlsTargetHeight: Int = 0
+        hlsTargetHeight: Int = 0,
+        // الجولة 17: هوية الوسيط المختار من وسائط متعددة
+        // (تسميته؛ "" لوسيط وحيد) — تُحفَظ في العنصر.
+        mediaLabel: String = ""
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -1405,11 +1412,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 sourceChannel = sourceChannel,
                 thumbnailUrl = thumbnailUrl,
                 needsAudioSplit = needsAudioSplit,
-                hlsTargetHeight = hlsTargetHeight
+                hlsTargetHeight = hlsTargetHeight,
+                mediaLabel = mediaLabel
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl, needsAudioSplit = needsAudioSplit, hlsTargetHeight = hlsTargetHeight)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl, needsAudioSplit = needsAudioSplit, hlsTargetHeight = hlsTargetHeight, mediaLabel = mediaLabel)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -1417,7 +1425,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl, needsAudioSplit = pending.needsAudioSplit, hlsTargetHeight = pending.hlsTargetHeight)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl, needsAudioSplit = pending.needsAudioSplit, hlsTargetHeight = pending.hlsTargetHeight, mediaLabel = pending.mediaLabel)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -1543,7 +1551,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 ?: request.sourceChannel,
             thumbnailUrl = inspection?.thumbnailUrl.orEmpty(),
             needsAudioSplit = option.needsAudioSplit,
-            hlsTargetHeight = hlsTargetHeightForQuality(option.quality)
+            hlsTargetHeight = hlsTargetHeightForQuality(option.quality),
+            mediaLabel = option.mediaLabel
         )
         setTab(AppTab.DOWNLOADER)
     }
@@ -5378,7 +5387,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // في مكتبة الصوت.
         needsAudioSplit: Boolean = false,
         // الجولة 14 (تدقيق P1): هدف ارتفاع درجة HLS.
-        hlsTargetHeight: Int = 0
+        hlsTargetHeight: Int = 0,
+        // الجولة 17: هوية الوسيط المختار من وسائط متعددة.
+        mediaLabel: String = ""
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -5471,7 +5482,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // فحص مطابق للرابط (مسارات مباشرة قديمة).
             thumbnailUrl = thumbnailUrl.ifBlank {
                 inspection?.thumbnailUrl.orEmpty()
-            }
+            },
+            mediaLabel = mediaLabel
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
@@ -5685,22 +5697,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 item.expiresAtMs, System.currentTimeMillis()
             )
         ) {
-            if (item.mediaType == MediaType.VIDEO &&
-                item.audioUrl.isNotBlank()
-            ) {
-                registerFacebookAudioMux(item.id, item.audioUrl)
-            }
-            registerFacebookAudioSplitIfNeeded(item, item.url)
-            if (item.mediaType == MediaType.AUDIO &&
-                isAudioSplitSourceUrl(item.url)
-            ) {
-                registerFacebookAudioSplit(
-                    item.id, audioSplitTargetName(item.fileName)
-                )
-            }
-            enqueueDownloadWorker(
-                item.id, item.url, item.fileName, item.mediaType
-            )
+            enqueueStoredDownload(item)
             return
         }
         // v1.0.23 (580): بلا أصل مخزَّن، أو رابط غير محلول
@@ -5780,6 +5777,54 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
 
     /**
+     * إدراج العامل على الرابط المخزَّن نفسه مع إعادة تسجيل
+     * الدمج/الفصل من العنصر: للرابط غير المنتهي (استئناف
+     * مباشر بلا إعادة استخراج) وللرجوع عند فشل استخراج
+     * عابر ورابط غير منتهٍ بيقين (الجولة 17).
+     */
+    private fun enqueueStoredDownload(item: DownloadItem) {
+        if (item.mediaType == MediaType.VIDEO &&
+            item.audioUrl.isNotBlank()
+        ) {
+            registerFacebookAudioMux(item.id, item.audioUrl)
+        }
+        registerFacebookAudioSplitIfNeeded(item, item.url)
+        if (item.mediaType == MediaType.AUDIO &&
+            isAudioSplitSourceUrl(item.url)
+        ) {
+            registerFacebookAudioSplit(
+                item.id, audioSplitTargetName(item.fileName)
+            )
+        }
+        enqueueDownloadWorker(
+            item.id, item.url, item.fileName, item.mediaType
+        )
+    }
+
+    /**
+     * الجولة 17 — فشل إعادة استخراج عابر (شبكة/رفض مؤقت/
+     * تغيّر صفحة) ورابط مخزَّن غير منتهٍ بيقين: يُجرَّب
+     * الرابط المخزَّن مباشرة بدل قتل الاستئناف؛ العامل
+     * يفشل بصدق إن كان ميتاً. فشل دلالي (محذوف/خاص/لا
+     * فيديو) أو انتهاء معروف مضى → لا رجوع، الرسالة
+     * الصادقة كما كانت.
+     */
+    private fun resumeStoredUrlAfterTransientFailure(
+        item: DownloadItem,
+        transient: Boolean
+    ): Boolean {
+        if (!transient) return false
+        if (signedUrlKnownExpired(
+                item.expiresAtMs, System.currentTimeMillis()
+            )
+        ) {
+            return false
+        }
+        enqueueStoredDownload(item)
+        return true
+    }
+
+    /**
      * تطبيق إعادة استخراج منصة عامة على الاستئناف: خيار
      * جديد يُنزَّل من الصفر (حذف `.part` وتنبيه واحد)؛
      * فشل → FAILED برسالة المنصة الصادقة و`.part` يبقى.
@@ -5792,6 +5837,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         resumeExtractJobs.remove(item.id)
         when (outcome) {
             is PlatformMediaOutcome.Resolved -> {
+                // الجولة 17: الاستئناف للوسيط نفسه الذي بدأ
+                // التنزيل (هويته المحفوظة) لا الأول من وسائط
+                // متعددة؛ غيابه من النتيجة رفض صادق باسمه
+                // و`.part` يبقى — لا بديل صامت أبداً.
+                val identityOptions = optionsForResumeIdentity(
+                    outcome.options, item.mediaLabel
+                )
+                if (identityOptions == null) {
+                    updateDownloadItem(item.id) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = resumeIdentityMissingMessage(
+                                item.mediaLabel
+                            )
+                        )
+                    }
+                    persistDownloads()
+                    return
+                }
                 // الجولة 9: الملف نفسه بحجم مطابق يُستأنَف من
                 // الجزئي — لا حذف ولا بدء من الصفر لمجرد
                 // تغيّر الرابط الموقّع.
@@ -5799,7 +5863,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // صوتي لا يستأنف خيار فيديو مصنَّفاً صوتاً،
                 // وعنصر فيديو لا يستأنف صوتاً فقط.
                 when (val choice = resumeChoiceForMediaType(
-                    outcome.options, item.mediaType,
+                    identityOptions, item.mediaType,
                     item.totalBytes, item.bytesDownloaded
                 )) {
                     null -> {
@@ -5877,13 +5941,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             is PlatformMediaOutcome.Failed -> {
-                updateDownloadItem(item.id) {
-                    it.copy(
-                        status = DownloadStatus.FAILED,
-                        errorMessage = platformFailureMessage(platform, outcome.kind)
-                    )
+                // الجولة 17: فشل عابر ورابط غير منتهٍ بيقين
+                // → تجربة الرابط المخزَّن (نفس الوسيط
+                // بيقين، فهو رابط بدئه) بدل قتل الاستئناف.
+                val transient = outcome.kind ==
+                    PlatformFailureKind.NETWORK_FAILURE ||
+                    outcome.kind == PlatformFailureKind.PLATFORM_BLOCKED ||
+                    outcome.kind ==
+                    PlatformFailureKind.PAGE_STRUCTURE_CHANGED
+                if (!resumeStoredUrlAfterTransientFailure(item, transient)) {
+                    updateDownloadItem(item.id) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = platformFailureMessage(platform, outcome.kind)
+                        )
+                    }
+                    persistDownloads()
                 }
-                persistDownloads()
             }
         }
     }
@@ -5954,13 +6028,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             is FacebookPageOutcome.Failed -> {
-                updateDownloadItem(item.id) {
-                    it.copy(
-                        status = DownloadStatus.FAILED,
-                        errorMessage = mapResumeFailure(outcome.kind)
-                    )
+                // الجولة 17: الرجوع العابر نفسه للمنصات
+                // العامة — رابط fbcdn غير منتهٍ بيقين يُجرَّب
+                // مباشرة عند فشل شبكة/رفض مؤقت/تغيّر صفحة.
+                val transient = outcome.kind ==
+                    FacebookFailureKind.NETWORK_FAILURE ||
+                    outcome.kind == FacebookFailureKind.FACEBOOK_BLOCKED ||
+                    outcome.kind ==
+                    FacebookFailureKind.PAGE_STRUCTURE_CHANGED
+                if (!resumeStoredUrlAfterTransientFailure(item, transient)) {
+                    updateDownloadItem(item.id) {
+                        it.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = mapResumeFailure(outcome.kind)
+                        )
+                    }
+                    persistDownloads()
                 }
-                persistDownloads()
             }
         }
     }

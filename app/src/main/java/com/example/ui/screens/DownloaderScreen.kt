@@ -717,7 +717,11 @@ fun DownloaderScreen(
                                                 thumbnailUrl = info.thumbnailUrl,
                                                 // درجة HLS بجودة
                                                 // المستخدم لا الأعلى.
-                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality)
+                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality),
+                                                // الجولة 17: هوية
+                                                // الوسيط المختار
+                                                // لاستئناف نفسه.
+                                                mediaLabel = chosen.label.orEmpty()
                                             )
                                         } else if (directKinds?.video == true) {
                                             viewModel.requestDownload(context, info.url, MediaType.VIDEO, info.suggestedFileName, originUrl = info.originUrl, sourceChannel = info.sourceChannel, thumbnailUrl = info.thumbnailUrl)
@@ -754,7 +758,11 @@ fun DownloaderScreen(
                                                 // مصدر فيديو يُفصَل
                                                 // صوته إلى .m4a.
                                                 needsAudioSplit = chosen.needsAudioSplit,
-                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality)
+                                                hlsTargetHeight = com.example.media.hlsTargetHeightForQuality(chosen.quality),
+                                                // الجولة 17: هوية
+                                                // الوسيط المختار
+                                                // لاستئناف نفسه.
+                                                mediaLabel = chosen.label.orEmpty()
                                             )
                                         } else if (directKinds?.audio == true) {
                                             viewModel.requestDownload(

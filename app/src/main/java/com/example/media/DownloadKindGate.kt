@@ -127,7 +127,14 @@ sealed interface DownloadKindChoice {
         val needsAudioMux: Boolean = false,
         val expiresAtMs: Long = 0L,
         /** جودة الخيار المختار — هدف درجة HLS عند العامل. */
-        val quality: FacebookVideoQuality? = null
+        val quality: FacebookVideoQuality? = null,
+        /**
+         * الجولة 17 — هوية الوسيط المختار من وسائط متعددة
+         * (تسميته «فيديو 2»/اسم مقطع Archive)؛ تُحفَظ في
+         * عنصر التنزيل فيعود الاستئناف لنفس الوسيط لا
+         * الأول. null لوسيط وحيد بلا تسمية.
+         */
+        val label: String? = null
     ) : DownloadKindChoice
 
     data class Unavailable(val reason: String) : DownloadKindChoice
@@ -175,19 +182,45 @@ private fun ResolvedMediaOption.toChoice(
     audioUrl = audioUrl,
     needsAudioMux = needsAudioMux,
     expiresAtMs = expiresAtMs,
-    quality = quality
+    quality = quality,
+    label = label
 )
+
+/**
+ * حصر الخيارات بوسيط واحد من وسائط متعددة مميزة بتسمية
+ * (فيديوهات تغريدة/ألبوم Telegram/كاروسيل/مقاطع Archive):
+ * المختار إن وُجد، وإلا أول وسيط — لا خلط درجات وسيطين
+ * في اختيار واحد. تسمية واحدة أو لا تسميات → كما هي.
+ */
+private fun scopedToOneMedia(
+    options: List<ResolvedMediaOption>,
+    selected: ResolvedMediaOption?
+): List<ResolvedMediaOption> {
+    val scopedLabel = selected?.label?.takeIf { label ->
+        options.any { it.label == label }
+    } ?: options.firstOrNull { !it.label.isNullOrBlank() }?.label
+    return if (scopedLabel != null &&
+        options.any { it.label != null && it.label != scopedLabel }
+    ) {
+        options.filter { it.label == scopedLabel }
+    } else {
+        options
+    }
+}
 
 /**
  * خيار زر «تحميل فيديو»: المختار إن كان فيديو فعلاً، وإلا
  * الافتراضي من خيارات الفيديو وحدها. خيارات صوت فقط
  * (SoundCloud/Bandcamp/ملف صوتي) أو صورة → غياب صادق،
- * لا تنزيل صوت مصنَّفاً فيديو أبداً.
+ * لا تنزيل صوت مصنَّفاً فيديو أبداً. الجولة 17: الحصر
+ * بوسيط واحد كزر الصوت — افتراضي بلا اختيار من أول
+ * وسيط لا أعلى درجة في وسيط آخر.
  */
 fun videoDownloadChoice(
     options: List<ResolvedMediaOption>,
     selected: ResolvedMediaOption? = null
 ): DownloadKindChoice {
+    val options = scopedToOneMedia(options, selected)
     val video = options.filter {
         it.quality != FacebookVideoQuality.AUDIO_ONLY &&
             !isImageMediaUrl(it.url)
@@ -216,16 +249,7 @@ fun audioDownloadChoice(
     // الجولة 16: أعمال مميزة بتسمية (فيديوهات متعددة/
     // ألبوم) — زر الصوت من العمل المختار، وإلا الأول،
     // لا أول صوت في القائمة من عمل آخر.
-    val scopedLabel = selected?.label?.takeIf { label ->
-        options.any { it.label == label }
-    } ?: options.firstOrNull { !it.label.isNullOrBlank() }?.label
-    val options = if (scopedLabel != null &&
-        options.any { it.label != null && it.label != scopedLabel }
-    ) {
-        options.filter { it.label == scopedLabel }
-    } else {
-        options
-    }
+    val options = scopedToOneMedia(options, selected)
     options.firstOrNull {
         it.quality == FacebookVideoQuality.AUDIO_ONLY
     }?.let { return it.toChoice() }
@@ -234,7 +258,8 @@ fun audioDownloadChoice(
             url = option.audioUrl!!,
             // حجم خيار الفيديو ليس حجم صوته — غير معروف بصدق.
             sizeBytes = -1L,
-            expiresAtMs = option.expiresAtMs
+            expiresAtMs = option.expiresAtMs,
+            label = option.label
         )
     }
     val splittable = options.filter {
@@ -385,6 +410,30 @@ fun resumeCandidateOptions(
 }
 
 /**
+ * الجولة 17 — خيارات إعادة الاستخراج للوسيط نفسه الذي
+ * بدأ التنزيل منه: هوية محفوظة (تسمية «فيديو 2»/اسم
+ * مقطع) تُطابَق حرفياً فلا يعود الاستئناف للأول صامتاً؛
+ * غيابها من النتيجة الجديدة (حُذف الوسيط أو تغيّر ترتيب
+ * الألبوم) → null رفضٌ صادق عند المستدعي، لا بديل آخر.
+ * بلا هوية محفوظة (وسيط وحيد أو عنصر قبل الجولة 17)
+ * الخيارات كما هي.
+ */
+fun optionsForResumeIdentity(
+    options: List<ResolvedMediaOption>,
+    mediaLabel: String
+): List<ResolvedMediaOption>? {
+    val identity = mediaLabel.trim()
+    if (identity.isEmpty()) return options
+    val matched = options.filter { it.label?.trim() == identity }
+    return matched.ifEmpty { null }
+}
+
+/** رسالة صادقة: الوسيط الذي بدأ التنزيل لم يعد في الرابط. */
+fun resumeIdentityMissingMessage(mediaLabel: String): String =
+    "لم يعد «${mediaLabel.trim()}» موجوداً في هذا الرابط — " +
+        "لن يُستأنَف التنزيل بوسيط آخر. احذف التنزيل أو أعد فحص الرابط لاختيار وسيط من جديد."
+
+/**
  * قرار استئناف واعٍ بنوع العنصر: الملف نفسه بحجم مطابق
  * يُستأنَف من الجزئي، وإلا اختيار الزر نفسه لنوعه ويبدأ
  * من الصفر بتنبيه (كما في [genericResumeChoice] لكن بلا
@@ -422,7 +471,8 @@ fun resumeChoiceForMediaType(
                     sizeBytes = choice.sizeBytes,
                     audioUrl = choice.audioUrl,
                     needsAudioMux = choice.needsAudioMux,
-                    expiresAtMs = choice.expiresAtMs
+                    expiresAtMs = choice.expiresAtMs,
+                    label = choice.label
                 )
         is DownloadKindChoice.Unavailable -> return null
     }

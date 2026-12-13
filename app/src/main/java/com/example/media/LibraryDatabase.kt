@@ -152,7 +152,12 @@ data class DownloadTaskEntity(
     // المنصة؛ كان يضيع عند موت العملية إلا عبر تفضيل
     // جانبي. "" إن لم يُعرَف.
     @ColumnInfo(defaultValue = "''")
-    val thumbnailUrl: String = ""
+    val thumbnailUrl: String = "",
+    // الجولة 17 — عمود أخير: هوية الوسيط المختار من
+    // وسائط متعددة (تسميته) لاستئناف نفس الوسيط؛ ""
+    // لوسيط وحيد وللصفوف القديمة.
+    @ColumnInfo(defaultValue = "''")
+    val mediaLabel: String = ""
 )
 
 /**
@@ -498,9 +503,22 @@ val MIGRATION_8_9: Migration = object : Migration(8, 9) {
     }
 }
 
+/**
+ * الجولة 17 — ترحيل v9→v10: عمود `mediaLabel` في
+ * `download_tasks` فقط (هوية الوسيط المختار من وسائط
+ * متعددة تنجو من موت العملية فيستأنف نفس الوسيط)؛
+ * بقية الجداول بلا مساس. لا
+ * `fallbackToDestructiveMigration` أبداً.
+ */
+val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN mediaLabel TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

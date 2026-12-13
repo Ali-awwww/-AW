@@ -299,7 +299,7 @@ fun platformDownloadTitle(author: String?, title: String?): String? {
  * بـ«لم أجد فيديو» رغم سلامة الرابط والأصل المحفوظ.
  */
 fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome =
-    when (platform) {
+    withFilledExpiry(when (platform) {
         "Instagram" -> instagramOutcomeToPlatform(extractInstagramMedia(url))
         "TikTok" -> tikTokOutcomeToPlatform(extractTikTokVideo(url))
         "YouTube" -> extractYouTubeVideo(url)
@@ -323,7 +323,28 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Google Drive" -> extractGoogleDriveMedia(url)
         "Dropbox" -> extractDropboxMedia(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
-    }
+    })
+
+/**
+ * الجولة 17 — ملء `expiresAtMs` مركزياً لأي خيار لم يملأه
+ * مستخرجه: انتهاء الرابط الموقَّع يُقرأ من الرابط نفسه
+ * ([extractMediaUrlExpiryMs]) فيصل إلى عنصر التنزيل
+ * ويُقارَن عند الاستئناف لكل منصة، لا فيسبوك وإنستغرام
+ * وتيك توك وحدها. قيمة المستخرج الصريحة لا تُستبدَل.
+ */
+internal fun withFilledExpiry(
+    outcome: PlatformMediaOutcome
+): PlatformMediaOutcome {
+    if (outcome !is PlatformMediaOutcome.Resolved) return outcome
+    if (outcome.options.all { it.expiresAtMs > 0L }) return outcome
+    return outcome.copy(
+        options = outcome.options.map { option ->
+            if (option.expiresAtMs > 0L) option else option.copy(
+                expiresAtMs = extractMediaUrlExpiryMs(option.url) ?: 0L
+            )
+        }
+    )
+}
 
 /** تحويل نتيجة إنستغرام إلى نتيجة المنصات العامة (درز نقي للاستئناف). */
 fun instagramOutcomeToPlatform(

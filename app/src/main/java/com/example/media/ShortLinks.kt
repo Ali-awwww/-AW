@@ -145,17 +145,78 @@ fun preferDesktopFacebookHost(url: String): String {
 }
 
 /**
- * انتهاء صلاحية رابط وسائط موقَّع من معامل `oe` (epoch
- * سداسي عشري، كما في روابط fbcdn): يعيد مللي ثانية منذ
+ * انتهاء صلاحية رابط وسائط موقَّع: يعيد مللي ثانية منذ
  * الحقبة، أو null عند الغياب/العيب — لا يرمي أبداً.
- * يُخزَّن مع العنصر عند التنزيل ليُعاد الاستخراج قبل
- * الاستئناف عند انتهائه (خطة §8 خطوة 6).
+ * يُخزَّن مع العنصر عند التنزيل ليُقارَن قبل الاستئناف
+ * (غير المنتهي يُستأنَف مباشرة، والمنتهي يُعاد استخراجه).
+ *
+ * الصيغ المثبتة: `oe` سداسي عشري (fbcdn وCDN ميتا)،
+ * و`expire`/`expires`/`exp` epoch عشري بالثواني أو
+ * المللي (googlevideo وDailymotion وLinkedIn)، وسياسة
+ * CloudFront الموقَّعة (`Policy` base64 تحمل
+ * `AWS:EpochTime` — SoundCloud). قيمة خارج نطاق معقول
+ * (2020–2100) تُرفَض: معامل بنفس الاسم لمعنى آخر لا
+ * يصنع انتهاءً كاذباً يفرض إعادة استخراج أبدية أو
+ * استئنافاً مباشراً برابط ميت.
  */
 fun extractMediaUrlExpiryMs(url: String): Long? {
-    val hex = rawQueryParam(url, "oe") ?: return null
-    val seconds = hex.toLongOrNull(16) ?: return null
-    if (seconds <= 0L) return null
-    return seconds * 1000L
+    rawQueryParam(url, "oe")?.let { hex ->
+        hex.toLongOrNull(16)?.let { seconds ->
+            plausibleExpiryMs(seconds * 1000L)?.let { return it }
+        }
+    }
+    for (name in listOf("expire", "expires", "Expires", "exp")) {
+        val raw = rawQueryParam(url, name) ?: continue
+        val value = raw.toLongOrNull() ?: continue
+        // ثوانٍ epoch (~1.7e9) أو مللي (~1.7e12) — التمييز
+        // بالمقدار، والنطاق المعقول يحسم الباقي.
+        val ms = if (value > 100_000_000_000L) value else value * 1000L
+        plausibleExpiryMs(ms)?.let { return it }
+    }
+    rawQueryParam(url, "Policy")?.let { policy ->
+        cloudFrontPolicyExpiryMs(policy)?.let { return it }
+    }
+    return null
+}
+
+/** انتهاء معقول زمنياً (2020–2100) أو null — لا انتهاء مخترَع. */
+private fun plausibleExpiryMs(ms: Long): Long? =
+    ms.takeIf { it in 1_577_836_800_000L..4_102_444_800_000L }
+
+/**
+ * انتهاء سياسة CloudFront الموقَّعة: `Policy` base64
+ * (بأبجدية CloudFront الخاصة `-`/`_`/`~` بدل `+`/`/`/`=`)
+ * تحمل JSON فيه `"AWS:EpochTime":<ثوانٍ>`. فكّ يدوي بلا
+ * Android (الدالة نقية للاختبار)؛ أي عيب → null.
+ */
+private fun cloudFrontPolicyExpiryMs(policy: String): Long? {
+    val standard = policy.replace('-', '+').replace('_', '=')
+        .replace('~', '/')
+    val decoded = decodeBase64ToString(standard) ?: return null
+    val seconds = Regex(""""AWS:EpochTime"\s*:\s*(\d+)""")
+        .find(decoded)?.groupValues?.getOrNull(1)
+        ?.toLongOrNull() ?: return null
+    return plausibleExpiryMs(seconds * 1000L)
+}
+
+/** فكّ base64 قياسي إلى نص؛ null عند أي عيب — لا يرمي. */
+private fun decodeBase64ToString(encoded: String): String? {
+    val alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    val clean = encoded.trim().trimEnd('=')
+    if (clean.isEmpty() || clean.any { it !in alphabet }) return null
+    val bytes = mutableListOf<Byte>()
+    var buffer = 0
+    var bits = 0
+    for (char in clean) {
+        buffer = (buffer shl 6) or alphabet.indexOf(char)
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            bytes += ((buffer shr bits) and 0xFF).toByte()
+        }
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
 }
 
 /**
@@ -172,6 +233,18 @@ fun signedUrlStillValid(
     nowMs: Long,
     safetyMarginMs: Long = 120_000L
 ): Boolean = expiresAtMs > 0L && expiresAtMs - nowMs > safetyMarginMs
+
+/**
+ * الجولة 17 — هل الرابط المخزَّن منتهٍ بيقين (انتهاء معروف
+ * مضى)؟ المجهول (0) ليس منتهياً بيقين: روابط X وTelegram
+ * وPinterest وArchive غير موقَّعة بانتهاء معلن، ففشل إعادة
+ * استخراج عابر (شبكة/رفض مؤقت/تغيّر صفحة) لا يقتل
+ * استئنافاً رابطه المخزَّن قد يكون سليماً — يُجرَّب مباشرة
+ * والعامل يفشل بصدق إن كان ميتاً فعلاً. المنتهي بيقين
+ * وحده يُمنع من المحاولة المباشرة (يفشل حتماً بـ4xx).
+ */
+fun signedUrlKnownExpired(expiresAtMs: Long, nowMs: Long): Boolean =
+    expiresAtMs > 0L && expiresAtMs <= nowMs
 
 /**
  * أول رابط http(s) في نص (نص مشاركة `ACTION_SEND`)؛ null

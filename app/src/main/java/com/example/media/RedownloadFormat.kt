@@ -76,7 +76,13 @@ data class RedownloadFormatOption(
     /** جودة الصيغة — هدف درجة HLS عند العامل. */
     val quality: FacebookVideoQuality? = null,
     /** امتداد ملف النسخة الجديدة بصدق حسب محتواها الفعلي. */
-    val fileExtension: String
+    val fileExtension: String,
+    /**
+     * الجولة 17 — هوية الوسيط من وسائط متعددة (تسميته؛
+     * "" لوسيط وحيد) تُحفَظ في النسخة الجديدة فيستأنف
+     * نفس الوسيط لا الأول.
+     */
+    val mediaLabel: String = ""
 )
 
 /**
@@ -109,7 +115,12 @@ fun redownloadFormatOptions(
                 continue
             }
             options += RedownloadFormatOption(
-                label = "فيديو — ${facebookQualityLabel(option.quality)}",
+                // الجولة 17: اسم الوسيط في الوصف عند التعدد
+                // فلا تتشابه صيغ وسيطين في الحوار.
+                label = listOfNotNull(
+                    option.label?.takeIf { it.isNotBlank() },
+                    "فيديو — ${facebookQualityLabel(option.quality)}"
+                ).joinToString(" — "),
                 mediaType = MediaType.VIDEO,
                 url = option.url,
                 sizeBytes = option.sizeBytes,
@@ -117,7 +128,8 @@ fun redownloadFormatOptions(
                 needsAudioMux = option.needsAudioMux,
                 expiresAtMs = option.expiresAtMs,
                 quality = option.quality,
-                fileExtension = "mp4"
+                fileExtension = "mp4",
+                mediaLabel = option.label.orEmpty()
             )
         }
         val audio = audioDownloadChoice(inspection.resolvedOptions)
@@ -130,7 +142,8 @@ fun redownloadFormatOptions(
                 needsAudioSplit = audio.needsAudioSplit,
                 expiresAtMs = audio.expiresAtMs,
                 quality = audio.quality,
-                fileExtension = "m4a"
+                fileExtension = "m4a",
+                mediaLabel = audio.label.orEmpty()
             )
         }
         return options
