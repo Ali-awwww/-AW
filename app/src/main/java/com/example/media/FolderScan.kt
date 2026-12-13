@@ -133,6 +133,57 @@ fun collectFolderMediaDocs(
  * واحداً ويتشاركان الغلاف. SHA-256 مقصوصاً كما
  * معرّف حالة واتساب الحتمي.
  */
+/**
+ * الجولة 24 (حزمة D) — مقارنة عناوين طبيعية لترتيب
+ * قائمة مجلد: مقاطع الأرقام تُقارن بقيمتها لا
+ * بمحارفها، فـ«الدرس 2» قبل «الدرس 10» (كان الفرز
+ * الخام يقدّم 10 على 2 في كل سلسلة مرقّمة).
+ * الأرقام العربية المشرقية تُقرأ بقيمتها أيضاً.
+ * غير الأرقام مقارنة بلا حساسية حالة، وكسر التعادل
+ * الأخير بالمقارنة الخام فالترتيب حتمي.
+ */
+fun naturalTitleCompare(a: String, b: String): Int {
+    fun digitValue(ch: Char): Int? = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in '٠'..'٩' -> ch - '٠'
+        in '۰'..'۹' -> ch - '۰'
+        else -> null
+    }
+    var i = 0
+    var j = 0
+    while (i < a.length && j < b.length) {
+        val da = digitValue(a[i])
+        val db = digitValue(b[j])
+        if (da != null && db != null) {
+            var endA = i
+            while (endA < a.length && digitValue(a[endA]) != null) endA++
+            var endB = j
+            while (endB < b.length && digitValue(b[endB]) != null) endB++
+            val numA = a.substring(i, endA)
+                .map { digitValue(it)!! }.joinToString("")
+                .trimStart('0')
+            val numB = b.substring(j, endB)
+                .map { digitValue(it)!! }.joinToString("")
+                .trimStart('0')
+            if (numA.length != numB.length) {
+                return numA.length.compareTo(numB.length)
+            }
+            val byNumber = numA.compareTo(numB)
+            if (byNumber != 0) return byNumber
+            i = endA
+            j = endB
+        } else {
+            val byChar = a[i].lowercaseChar()
+                .compareTo(b[j].lowercaseChar())
+            if (byChar != 0) return byChar
+            i++
+            j++
+        }
+    }
+    val byRemaining = (a.length - i).compareTo(b.length - j)
+    return if (byRemaining != 0) byRemaining else a.compareTo(b)
+}
+
 fun stableIdFromKey(prefix: String, key: String): String {
     val digest = java.security.MessageDigest.getInstance("SHA-256")
         .digest(key.toByteArray(Charsets.UTF_8))

@@ -501,6 +501,17 @@ fun whatsAppCopySizeAcceptable(copiedBytes: Long, knownSizeBytes: Long): Boolean
  * الحفظ» ويُفتح باب ضغطة ثالثة. المفتاح يبقى ما
  * دامت دفعة واحدة على الأقل تمسكه.
  */
+/** تصنيف فشل نسخ حالة: علاج كل نوع مختلف فيُفرَّق. */
+enum class WhatsAppCopyFailure {
+    NONE,
+    /** المصدر لم يعد موجوداً (انتهت الحالة). */
+    GONE,
+    /** إذن مجلد الحالات لم يعد قائماً. */
+    GRANT,
+    /** فشل عابر يستحق إعادة. */
+    OTHER
+}
+
 class WhatsAppSavingKeys {
     private val counts = mutableMapOf<String, Int>()
 

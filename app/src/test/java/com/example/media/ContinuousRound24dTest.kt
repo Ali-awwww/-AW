@@ -98,6 +98,19 @@ class ContinuousRound24dTest {
         assertTrue(stableIdFromKey("tree", "k").startsWith("tree_"))
     }
 
+    @Test
+    fun `natural title compare orders numbered series by value`() {
+        val titles = listOf(
+            "الدرس 10", "الدرس 2", "الدرس ١", "الدرس 20", "الدرس 3"
+        )
+        assertEquals(
+            listOf("الدرس ١", "الدرس 2", "الدرس 3", "الدرس 10", "الدرس 20"),
+            titles.sortedWith { a, b -> naturalTitleCompare(a, b) }
+        )
+        assertTrue(naturalTitleCompare("a2b", "a10b") < 0)
+        assertEquals(0, naturalTitleCompare("نفس", "نفس"))
+    }
+
     // ---- البحث ----
 
     @Test
