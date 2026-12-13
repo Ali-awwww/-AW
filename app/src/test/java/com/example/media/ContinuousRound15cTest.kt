@@ -249,15 +249,25 @@ class ContinuousRound15cTest {
         val items = listOf(
             item("1", artist = "سمير مصطفى", channel = "قناة يوتيوب"),
             item("2", artist = "سمير مصطفى", channel = "صفحة فيسبوك"),
+            item("3", title = "AUD-3", channel = "صفحة فيسبوك"),
+            // فيديو بالقناة والغلاف نفسيهما: مجلد فيديو
+            // منفصل لا يندمج بالصوت (الجولة 19، عيب علي).
             item(
-                "3", title = "VID-3", channel = "صفحة فيسبوك",
+                "4", title = "VID-4", channel = "صفحة فيسبوك",
                 mediaType = MediaType.VIDEO
             )
         )
         val hashes = items.associate { personTrackKey(it) to coverHash }
         val result = groupPersonFolders(items, coverHashes = hashes)
-        assertEquals(1, result.groups.size)
-        assertEquals(3, result.groups.single().tracks.size)
+        assertEquals(2, result.groups.size)
+        val audioGroup = result.groups.single {
+            it.mediaType == MediaType.AUDIO
+        }
+        assertEquals(3, audioGroup.tracks.size)
+        val videoGroup = result.groups.single {
+            it.mediaType == MediaType.VIDEO
+        }
+        assertEquals(listOf("4"), videoGroup.tracks.map { it.id })
     }
 
     @Test
@@ -282,12 +292,22 @@ class ContinuousRound15cTest {
         val items = listOf(
             item("1", artist = "سمير مصطفى"),
             item("2", artist = "سمير مصطفا"),
-            item("3", title = "VID-3", mediaType = MediaType.VIDEO)
+            item("3", title = "AUD-3"),
+            // فيديو بالغلاف نفسه: منفصل عن مجلد الصوت
+            // (الجولة 19، عيب علي).
+            item("4", title = "VID-4", mediaType = MediaType.VIDEO)
         )
         val hashes = items.associate { personTrackKey(it) to coverHash }
         val result = groupPersonFolders(items, coverHashes = hashes)
-        assertEquals(1, result.groups.size)
-        assertEquals(3, result.groups.single().tracks.size)
+        assertEquals(2, result.groups.size)
+        val audioGroup = result.groups.single {
+            it.mediaType == MediaType.AUDIO
+        }
+        assertEquals(3, audioGroup.tracks.size)
+        val videoGroup = result.groups.single {
+            it.mediaType == MediaType.VIDEO
+        }
+        assertEquals(listOf("4"), videoGroup.tracks.map { it.id })
     }
 
     // ---- 39: قصّ مسافات أسماء القوائم ----
