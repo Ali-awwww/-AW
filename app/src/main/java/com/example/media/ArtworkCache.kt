@@ -29,6 +29,60 @@ fun artworkDir(context: Context): File =
     File(context.cacheDir, "artwork").apply { mkdirs() }
 
 /**
+ * الجولة 21 (حزمة C، باقي P0-9) — الغلاف اليدوي اختيار
+ * مستخدم لا ذاكرة مؤقتة: كان يعيش في `cacheDir` فيضيع
+ * حين يطهّر النظام الذاكرة تحت ضغط التخزين أو يمسحها
+ * المستخدم، قبل أي نسخ احتياطي. الآن في تخزين دائم
+ * (`filesDir/manual_artwork/`) ويدخل النسخ الاحتياطي
+ * ونسخ أندرويد التلقائي بقواعده. حدّ صادق: حذف بيانات
+ * التطبيق أو إلغاء تثبيته بلا نسخ احتياطي يفقده ككل
+ * بيانات التطبيق.
+ */
+fun manualArtworkDir(context: Context): File =
+    File(context.filesDir, "manual_artwork").apply { mkdirs() }
+
+/** مجلد نوع الغلاف: اليدوي دائم، والتلقائي ذاكرة مؤقتة. */
+fun artworkDirForKind(context: Context, kind: ArtworkKind): File =
+    if (kind == ArtworkKind.MANUAL) manualArtworkDir(context)
+    else artworkDir(context)
+
+/**
+ * ترحيل أغلفة يدوية قديمة من `cacheDir/artwork/` إلى
+ * التخزين الدائم: نسخ لا نقل — الرابط المحفوظ القديم
+ * يبقى يعمل حتى تعيد المصالحة توجيهه، والنسخة الدائمة
+ * موجودة إن طُهّرت الذاكرة قبلها. موجود أصلاً لا يُدهس
+ * (الأحدث مكتوب في الدائم مباشرة). يعيد عدد المنسوخ.
+ * على IO فقط.
+ */
+fun migrateLegacyManualArtwork(context: Context): Int {
+    return try {
+        val legacy = artworkDir(context)
+        val durable = manualArtworkDir(context)
+        val files = legacy.listFiles()?.filter {
+            it.isFile && isManualArtworkUri("file:///${it.name}")
+        } ?: return 0
+        var copied = 0
+        for (file in files) {
+            val target = File(durable, file.name)
+            if (target.isFile) continue
+            val ok = runCatching {
+                val tmp = File(durable, "${file.name}.tmp")
+                file.copyTo(tmp, overwrite = true)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.isFile && target.length() == file.length()
+            }.getOrDefault(false)
+            if (ok) copied++
+        }
+        copied
+    } catch (_: Exception) {
+        0
+    }
+}
+
+/**
  * يكتب بايتات صورة (مضمّنة غالباً PNG/WebP/BMP) كـ JPEG في
  * الذاكرة: يُفكّ الترميز بـ `inJustDecodeBounds` +
  * `inSampleSize` فلا يُفكّ أبداً بالحجم الكامل (لا OOM من
@@ -87,7 +141,18 @@ fun writeArtworkBitmap(
 /** يحذف ملف غلاف عنصر (النوعان كل على حدة) — بأفضل جهد، بلا استثناء. */
 fun deleteArtworkFile(context: Context, kind: ArtworkKind, itemId: String) {
     try {
-        File(artworkDir(context), artworkCacheFileName(kind, itemId)).delete()
+        File(
+            artworkDirForKind(context, kind),
+            artworkCacheFileName(kind, itemId)
+        ).delete()
+        if (kind == ArtworkKind.MANUAL) {
+            // نسخة قديمة في الذاكرة المؤقتة قبل الترحيل
+            // تُحذف معها، فلا تعود عند ترحيل لاحق.
+            File(
+                artworkDir(context),
+                artworkCacheFileName(kind, itemId)
+            ).delete()
+        }
     } catch (_: Exception) {
     }
 }
@@ -104,13 +169,17 @@ fun deleteArtworkFile(context: Context, kind: ArtworkKind, itemId: String) {
  */
 fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
     try {
-        val dir = artworkDir(context)
+        // الترحيل قبل الكنس: يدوي قديم حيّ يصل الدائم
+        // أولاً، واليتيم يُكنس من المجلدين معاً.
+        migrateLegacyManualArtwork(context)
         val liveSanitized = liveItemIds.map { sanitizeArtworkId(it) }.toSet()
-        val files = dir.listFiles() ?: return
-        for (file in files) {
-            val id = artworkCacheFileId(file.name) ?: continue
-            if (id !in liveSanitized) {
-                runCatching { file.delete() }
+        for (dir in listOf(artworkDir(context), manualArtworkDir(context))) {
+            val files = dir.listFiles() ?: continue
+            for (file in files) {
+                val id = artworkCacheFileId(file.name) ?: continue
+                if (id !in liveSanitized) {
+                    runCatching { file.delete() }
+                }
             }
         }
     } catch (_: Exception) {
@@ -189,8 +258,21 @@ fun readCappedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
  */
 fun artworkFileUriIfExists(context: Context, kind: ArtworkKind, itemId: String): String? {
     return try {
-        val file = File(artworkDir(context), artworkCacheFileName(kind, itemId))
-        if (file.isFile) Uri.fromFile(file).toString() else null
+        val name = artworkCacheFileName(kind, itemId)
+        val file = File(artworkDirForKind(context, kind), name)
+        if (file.isFile) return Uri.fromFile(file).toString()
+        if (kind == ArtworkKind.MANUAL) {
+            // قديم في الذاكرة المؤقتة: يُرحَّل الآن ويُعاد
+            // رابط الدائم، فلا يبقى اختيار المستخدم رهن
+            // تطهير النظام.
+            val legacy = File(artworkDir(context), name)
+            if (legacy.isFile) {
+                migrateLegacyManualArtwork(context)
+                if (file.isFile) return Uri.fromFile(file).toString()
+                return Uri.fromFile(legacy).toString()
+            }
+        }
+        null
     } catch (_: Exception) {
         null
     }
@@ -215,7 +297,7 @@ private fun writeBitmapToCache(
     bitmap: Bitmap,
     maxDimensionPx: Int
 ): String? {
-    val dir = artworkDir(context)
+    val dir = artworkDirForKind(context, kind)
     val finalFile = File(dir, artworkCacheFileName(kind, itemId))
     val tempFile = File(dir, "${finalFile.name}.tmp")
     var scaled: Bitmap? = null
@@ -247,7 +329,9 @@ private fun writeBitmapToCache(
             runCatching { finalFile.delete() }
             if (!tempFile.renameTo(finalFile)) return null
         }
-        evictArtworkIfNeeded(context)
+        if (kind != ArtworkKind.MANUAL) {
+            evictArtworkIfNeeded(context)
+        }
         return Uri.fromFile(finalFile).toString()
     } catch (_: OutOfMemoryError) {
         // v1.0.17 (O2): كـ `writeArtworkBytes` أعلاه.
@@ -360,11 +444,21 @@ fun cacheAudioArtwork(
  */
 fun clearArtworkCacheFiles(context: Context): Int {
     return try {
+        // الجولة 21: اليدوي ليس ذاكرة مؤقتة — «مسح ذاكرة
+        // الغلاف» كان يحذف اختيار المستخدم وروابطه.
+        // يُمسح التلقائي القابل للإخلاء حصراً، واليدوي
+        // (الدائم والقديم في الذاكرة) يبقى حتى يزيله
+        // المستخدم من عنصره.
+        migrateLegacyManualArtwork(context)
         val dir = artworkDir(context)
         val files = dir.listFiles() ?: return 0
         var deleted = 0
         for (file in files) {
-            if (file.isFile && runCatching { file.delete() }.getOrDefault(false)) deleted++
+            if (file.isFile && isEvictableArtworkFile(file.name) &&
+                runCatching { file.delete() }.getOrDefault(false)
+            ) {
+                deleted++
+            }
         }
         deleted
     } catch (_: Exception) {

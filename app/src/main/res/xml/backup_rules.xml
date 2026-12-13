@@ -22,4 +22,7 @@
     <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
     <include domain="database" path="aw_library.db"/>
     <include domain="database" path="aw_library.db-wal"/>
+    <!-- الجولة 21: أغلفة يدوية وترجمات خارجية في تخزين دائم -->
+    <include domain="file" path="manual_artwork/"/>
+    <include domain="file" path="subtitles/"/>
 </full-backup-content>

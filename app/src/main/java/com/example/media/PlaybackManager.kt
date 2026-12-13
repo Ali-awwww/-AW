@@ -1392,7 +1392,22 @@ object PlaybackManager {
         if (idx in 0 until player.mediaItemCount) {
             player.replaceMediaItem(idx, mediaItem)
         } else {
-            player.setMediaItem(mediaItem, currentPos)
+            // الجولة 21: مؤشر خارج عناصر المشغّل كان
+            // يستبدل طابور المشغّل كله بعنصر واحد بينما
+            // طابور الواجهة باقٍ — تزامن كامل بدل مسح.
+            val queueItems = _queue.value.map {
+                if (it.id == updatedItem.id) mediaItem
+                else toMedia3Item(it)
+            }
+            if (queueItems.isEmpty()) {
+                player.setMediaItem(mediaItem, currentPos)
+            } else {
+                player.setMediaItems(
+                    queueItems,
+                    idx.coerceIn(0, queueItems.lastIndex),
+                    currentPos
+                )
+            }
         }
         player.seekTo(currentPos)
         player.prepare()
@@ -1421,11 +1436,15 @@ object PlaybackManager {
 
         val subUriStr = item.subtitleUri
         if (!subUriStr.isNullOrBlank()) {
-            val mime = when {
-                subUriStr.contains(".vtt", ignoreCase = true) ||
-                    subtitleLabel?.endsWith(".vtt", ignoreCase = true) == true -> MimeTypes.TEXT_VTT
-                subUriStr.contains(".ass", ignoreCase = true) ||
-                    subUriStr.contains(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
+            // الجولة 21: النوع من امتداد الملف نفسه لا
+            // «يحتوي» في المسار (مجلد اسمه x.vtt كان
+            // يقلب SRT إلى VTT)، والاسم المعروض احتياط
+            // لرابط بلا امتداد — ومنه .ass الذي كان غائباً.
+            val format = externalSubtitleFormatOfName(subUriStr)
+                ?: externalSubtitleFormatOfName(subtitleLabel)
+            val mime = when (format) {
+                ExternalSubtitleFormat.VTT -> MimeTypes.TEXT_VTT
+                ExternalSubtitleFormat.ASS -> MimeTypes.TEXT_SSA
                 else -> MimeTypes.APPLICATION_SUBRIP
             }
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUriStr))

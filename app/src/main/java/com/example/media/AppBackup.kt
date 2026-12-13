@@ -36,6 +36,8 @@ object AppBackup {
     private const val MAX_ITEMS_PER_LIST = 20_000
     private const val MAX_PLAYLISTS = 1_000
     private const val MAX_MANUAL_ARTWORK = 2_000
+    private const val MAX_EXTERNAL_SUBTITLES = 2_000
+    private const val MAX_SETTING_KEYS_PER_FILE = 10_000
     private const val MAX_PLAY_COUNTS = 50_000
     private const val MAX_ARTWORK_BYTES = 5 * 1024 * 1024
 
@@ -142,7 +144,9 @@ object AppBackup {
          * الجولة 20 لا يحملها: الاستعادة تترك عدّادات
          * الجهاز الحالية كما هي وتقول ذلك، لا تصفّرها.
          */
-        val hasPlayCounts: Boolean = false
+        val hasPlayCounts: Boolean = false,
+        /** اسم ملف ترجمة خارجية محفوظة (sub_*) ← بايتاته — جولة 21. */
+        val externalSubtitles: Map<String, ByteArray> = emptyMap()
     )
 
     /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
@@ -161,7 +165,9 @@ object AppBackup {
         /** عدد عدّادات التشغيل المنسوخة/المستعادة. */
         val playCountEntries: Int = 0,
         /** هل شمل النسخ عدّادات التشغيل أصلاً (جولة 20+)؟ */
-        val playCountsIncluded: Boolean = false
+        val playCountsIncluded: Boolean = false,
+        /** ترجمات خارجية محفوظة ضمن النسخ/الاستعادة — جولة 21. */
+        val externalSubtitles: Int = 0
     ) {
         fun summaryArabic(restored: Boolean): String {
             val verb = if (restored) "استُعيد" else "نُسخ"
@@ -183,9 +189,14 @@ object AppBackup {
                         " الحالية كما هي."
                 else -> ""
             }
+            val externalSubtitleNote = if (externalSubtitles > 0) {
+                " و$externalSubtitles ترجمة خارجية محفوظة."
+            } else {
+                ""
+            }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
                 "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
-                subtitleNote + playCountNote
+                subtitleNote + playCountNote + externalSubtitleNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
                     "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
@@ -216,7 +227,11 @@ object AppBackup {
         // الجولة 20: عدّادات التشغيل كانت خارج النسخ
         // (حدّ موثق جولة 17) فتضيع «الأكثر تشغيلاً»
         // عند تغيير الهاتف.
-        playCounts: List<PlayCount> = emptyList()
+        playCounts: List<PlayCount> = emptyList(),
+        // الجولة 21: الترجمات الخارجية المحفوظة في
+        // تخزين التطبيق تدخل النسخ بايتاتها، فلا تضيع
+        // عند تغيير الهاتف كروابط SAF قبلها.
+        externalSubtitles: Map<String, ByteArray> = emptyMap()
     ): String {
         val root = JSONObject()
         root.put("format", FORMAT)
@@ -263,6 +278,19 @@ object AppBackup {
             artworkObj.put(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         root.put("manualArtwork", artworkObj)
+        val subtitlesObj = JSONObject()
+        for ((name, bytes) in externalSubtitles) {
+            if (!isExternalSubtitleFileName(name)) continue
+            if (bytes.isEmpty() ||
+                bytes.size > MAX_EXTERNAL_SUBTITLE_BYTES
+            ) {
+                continue
+            }
+            subtitlesObj.put(
+                name, Base64.encodeToString(bytes, Base64.NO_WRAP)
+            )
+        }
+        root.put("externalSubtitles", subtitlesObj)
         return root.toString()
     }
 
@@ -333,7 +361,10 @@ object AppBackup {
         is String -> JSONObject().put("t", "s").put("v", value)
         is Int -> JSONObject().put("t", "i").put("v", value)
         is Long -> JSONObject().put("t", "l").put("v", value)
-        is Float -> JSONObject().put("t", "f").put("v", value.toDouble())
+        // قيمة غير منتهية في التفضيلات كانت تُسقط تصدير
+        // النسخ كله (org.json يرفض NaN) — تُتخطى وحدها.
+        is Float -> value.takeIf { it.isFinite() }
+            ?.let { JSONObject().put("t", "f").put("v", it.toDouble()) }
         is Boolean -> JSONObject().put("t", "b").put("v", value)
         is Set<*> -> JSONObject().put("t", "ss").put(
             "v",
@@ -346,7 +377,7 @@ object AppBackup {
         "s" -> obj.optString("v")
         "i" -> obj.optInt("v")
         "l" -> obj.optLong("v")
-        "f" -> obj.optDouble("v").toFloat()
+        "f" -> obj.optDouble("v").toFloat().takeIf { it.isFinite() }
         "b" -> obj.optBoolean("v")
         "ss" -> {
             val arr = obj.optJSONArray("v") ?: JSONArray()
@@ -410,6 +441,9 @@ object AppBackup {
         }
 
         val historyArr = root.optJSONArray("history") ?: JSONArray()
+        // الجولة 21: السجل كان بلا سقف — ملف غريب ضخم
+        // يُرفض كله بدل استهلاك ذاكرة بلا حد.
+        if (historyArr.length() > MAX_ITEMS_PER_LIST) return null
         val (parsedHistory, badHistory) = parseHistoryJsonArray(historyArr.toString())
         skipped += badHistory
         val history = parsedHistory.filter { entry ->
@@ -425,8 +459,13 @@ object AppBackup {
                 val fileObj = settingsObj.optJSONObject(file) ?: continue
                 val values = mutableMapOf<String, Any>()
                 val keys = fileObj.keys()
+                var keyCount = 0
                 while (keys.hasNext()) {
                     val key = keys.next()
+                    if (++keyCount > MAX_SETTING_KEYS_PER_FILE) {
+                        skipped++
+                        continue
+                    }
                     if (isVoiceprintSettingKey(key)) continue
                     val encoded = fileObj.optJSONObject(key) ?: continue
                     decodeSetting(encoded)?.let { values[key] = it }
@@ -532,6 +571,43 @@ object AppBackup {
             }
         }
 
+        // ترجمات خارجية (جولة 21): اسم آمن وحجم مقيد
+        // ومحتوى يطابق امتداده فعلاً — غيره يُتخطى ويُعدّ.
+        val subtitles = mutableMapOf<String, ByteArray>()
+        val subtitlesObj = root.optJSONObject("externalSubtitles")
+        if (subtitlesObj != null) {
+            if (subtitlesObj.length() > MAX_EXTERNAL_SUBTITLES) {
+                return null
+            }
+            val names = subtitlesObj.keys()
+            while (names.hasNext()) {
+                val name = names.next()
+                if (!isExternalSubtitleFileName(name)) {
+                    skipped++
+                    continue
+                }
+                val bytes = runCatching {
+                    Base64.decode(
+                        subtitlesObj.optString(name), Base64.DEFAULT
+                    )
+                }.getOrNull()
+                val sniffed = bytes?.let {
+                    sniffExternalSubtitleFormat(
+                        it.copyOf(minOf(it.size, SUBTITLE_SNIFF_HEAD_BYTES))
+                    )
+                }
+                if (bytes == null || bytes.isEmpty() ||
+                    bytes.size > MAX_EXTERNAL_SUBTITLE_BYTES ||
+                    sniffed == null ||
+                    sniffed != externalSubtitleFormatOfName(name)
+                ) {
+                    skipped++
+                    continue
+                }
+                subtitles[name] = bytes
+            }
+        }
+
         return Parsed(
             audios = audios,
             videos = videos,
@@ -544,7 +620,8 @@ object AppBackup {
             hasSubtitleSettings =
                 settings[PLAYBACK_PREFS]?.isNotEmpty() == true,
             playCounts = playCountsByKey.values.toList(),
-            hasPlayCounts = hasPlayCounts
+            hasPlayCounts = hasPlayCounts,
+            externalSubtitles = subtitles
         )
     }
 
@@ -587,7 +664,8 @@ object AppBackup {
         skippedEntries: Int = 0,
         subtitleSettings: Boolean = false,
         playCountEntries: Int = 0,
-        playCountsIncluded: Boolean = false
+        playCountsIncluded: Boolean = false,
+        externalSubtitleCount: Int = 0
     ): Report {
         val allItems = audios + videos + downloaded +
             playlists.flatMap { it.items }
@@ -603,7 +681,8 @@ object AppBackup {
             skippedEntries = skippedEntries,
             subtitleSettings = subtitleSettings,
             playCountEntries = playCountEntries,
-            playCountsIncluded = playCountsIncluded
+            playCountsIncluded = playCountsIncluded,
+            externalSubtitles = externalSubtitleCount
         )
     }
 
@@ -623,6 +702,69 @@ object AppBackup {
     fun rewriteItemArtwork(item: MediaItemData, artworkDirPath: String): MediaItemData {
         val rewritten = rewriteArtworkUri(item.artworkUri, artworkDirPath)
         return if (rewritten == item.artworkUri) item else item.copy(artworkUri = rewritten)
+    }
+
+    /** نتيجة إعادة توجيه عنصر عند الاستعادة وما أُسقط بصدق. */
+    data class ItemRewrite(
+        val item: MediaItemData,
+        val droppedManualArtwork: Boolean = false,
+        val droppedSubtitle: Boolean = false
+    )
+
+    /**
+     * الجولة 21 — إعادة توجيه روابط عنصر مستعاد بصدق:
+     * غلاف يدوي/ترجمة محفوظة لا يُعاد توجيه رابطهما إلى
+     * ملف غير موجود على هذا الجهاز (نسخ قديم بلا
+     * بايتاتهما، أو فشلت كتابتهما) بل يُمسح الرابط
+     * ويُعدّ الإسقاط في الملخص، بدل رابط ميت صامت.
+     * الغلاف التلقائي يُعاد توجيهه كالسابق (يُعاد
+     * توليده/جلبه)، وروابط SAF تبقى وتُعدّ في التقرير.
+     */
+    fun rewriteItemForRestore(
+        item: MediaItemData,
+        artworkCacheDirPath: String,
+        manualArtworkDirPath: String,
+        subtitleDirPath: String,
+        availableManualArtwork: Set<String>,
+        availableSubtitles: Set<String>
+    ): ItemRewrite {
+        var droppedManual = false
+        var droppedSubtitle = false
+        var artworkUri = item.artworkUri
+        if (isManualArtworkUri(artworkUri)) {
+            val name = artworkUri.substringAfterLast('/')
+            val target = File(manualArtworkDirPath, name)
+            if (name in availableManualArtwork || target.isFile) {
+                artworkUri = Uri.fromFile(target).toString()
+            } else {
+                artworkUri = ""
+                droppedManual = true
+            }
+        } else if (isArtworkCacheFileUri(artworkUri)) {
+            artworkUri = rewriteArtworkUri(artworkUri, artworkCacheDirPath)
+        }
+        var subtitleUri = item.subtitleUri
+        val subName = subtitleUri?.substringAfterLast('/')
+        if (subtitleUri != null &&
+            subtitleUri.startsWith("file://") &&
+            subName != null && isExternalSubtitleFileName(subName)
+        ) {
+            val target = File(subtitleDirPath, subName)
+            if (subName in availableSubtitles || target.isFile) {
+                subtitleUri = Uri.fromFile(target).toString()
+            } else {
+                subtitleUri = null
+                droppedSubtitle = true
+            }
+        }
+        return ItemRewrite(
+            item = item.copy(
+                artworkUri = artworkUri,
+                subtitleUri = subtitleUri
+            ),
+            droppedManualArtwork = droppedManual,
+            droppedSubtitle = droppedSubtitle
+        )
     }
 
     // --- قراءة/كتابة على الجهاز ---
@@ -698,12 +840,36 @@ object AppBackup {
         }
     }
 
-    /** ملفات الأغلفة اليدوية الحالية (manual_*.jpg) وبايتاتها. */
+    /**
+     * ملفات الأغلفة اليدوية الحالية وبايتاتها من التخزين
+     * الدائم (جولة 21) بعد ترحيل القديم من الذاكرة
+     * المؤقتة؛ وإن تعذّر الترحيل تُجمع النسخة القديمة
+     * أيضاً فلا يضيع غلاف من النسخ.
+     */
     fun collectManualArtwork(context: Context): Map<String, ByteArray> {
-        val dir = artworkDir(context)
+        migrateLegacyManualArtwork(context)
+        val collected = mutableMapOf<String, ByteArray>()
+        for (dir in listOf(artworkDir(context), manualArtworkDir(context))) {
+            val files = dir.listFiles()?.filter {
+                it.isFile && isManualArtworkFileName(it.name) &&
+                    it.length() in 1..MAX_ARTWORK_BYTES.toLong()
+            } ?: continue
+            for (file in files) {
+                runCatching { file.readBytes() }.getOrNull()
+                    ?.let { collected[file.name] = it }
+            }
+        }
+        return collected
+    }
+
+    /** ملفات الترجمات الخارجية المحفوظة وبايتاتها — جولة 21. */
+    fun collectExternalSubtitles(
+        context: Context
+    ): Map<String, ByteArray> {
+        val dir = externalSubtitleDir(context)
         val files = dir.listFiles()?.filter {
-            it.isFile && isManualArtworkFileName(it.name) &&
-                it.length() in 1..MAX_ARTWORK_BYTES.toLong()
+            it.isFile && isExternalSubtitleFileName(it.name) &&
+                it.length() in 1..MAX_EXTERNAL_SUBTITLE_BYTES
         } ?: return emptyMap()
         return files.mapNotNull { file ->
             runCatching { file.name to file.readBytes() }.getOrNull()
@@ -715,7 +881,9 @@ object AppBackup {
      * (مؤقت + إعادة تسمية) ويعيد عدد المكتوب فعلاً.
      */
     fun writeManualArtwork(context: Context, artwork: Map<String, ByteArray>): Int {
-        val dir = artworkDir(context)
+        // الجولة 21: المستعاد يهبط في التخزين الدائم لا
+        // الذاكرة المؤقتة، فيصمد بعد الاستعادة.
+        val dir = manualArtworkDir(context)
         var written = 0
         for ((name, bytes) in artwork) {
             if (!isManualArtworkFileName(name)) continue
@@ -731,6 +899,37 @@ object AppBackup {
                 true
             }.getOrDefault(false)
             if (ok) written++ else runCatching { tmp.delete() }
+        }
+        return written
+    }
+
+    /**
+     * يكتب الترجمات الخارجية المستعادة إلى تخزينها
+     * الدائم ويعيد أسماء المكتوب فعلاً — إعادة التوجيه
+     * تعتمد عليها فلا تشير لملف غائب.
+     */
+    fun writeExternalSubtitles(
+        context: Context,
+        subtitles: Map<String, ByteArray>
+    ): Set<String> {
+        val dir = externalSubtitleDir(context)
+        val written = mutableSetOf<String>()
+        for ((name, bytes) in subtitles) {
+            if (!isExternalSubtitleFileName(name)) continue
+            val target = File(dir, name)
+            if (target.canonicalFile.parentFile != dir.canonicalFile) {
+                continue
+            }
+            val tmp = File(dir, "$name.restore-tmp")
+            val ok = runCatching {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }.getOrDefault(false)
+            if (ok) written += name else runCatching { tmp.delete() }
         }
         return written
     }

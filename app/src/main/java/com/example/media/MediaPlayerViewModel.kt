@@ -100,7 +100,13 @@ internal fun clearHistoryEntries(
 internal fun clearArtworkUpdates(items: List<MediaItemData>): Map<String, String> {
     val updates = mutableMapOf<String, String>()
     for (item in items) {
-        if (isArtworkCacheFileUri(item.artworkUri)) updates[item.id] = ""
+        // الجولة 21: اليدوي تخزين دائم لا ذاكرة مؤقتة —
+        // مسح الذاكرة لا يمسّ ملفه ولا رابطه.
+        if (isArtworkCacheFileUri(item.artworkUri) &&
+            !isManualArtworkUri(item.artworkUri)
+        ) {
+            updates[item.id] = ""
+        }
     }
     return updates
 }
@@ -178,9 +184,29 @@ internal fun reimportedItem(
  * fallbackPainter`)، والجلب يعدّ المفقود مرشحاً أصلاً —
  * فهذا الدرز يصلح الحالة المخزّنة الكاذبة.
  */
-internal fun danglingArtworkUpdates(items: List<MediaItemData>): Map<String, String> {
+internal fun danglingArtworkUpdates(
+    items: List<MediaItemData>,
+    manualArtworkDirPath: String? = null
+): Map<String, String> {
     val updates = mutableMapOf<String, String>()
     for (item in items) {
+        // الجولة 21: رابط يدوي قديم في الذاكرة المؤقتة
+        // ونسخته الدائمة موجودة (رُحّلت) → يُعاد توجيهه
+        // للدائم بدل مسحه إن طُهّرت الذاكرة، وبدل بقائه
+        // رهنها إن لم تُطهَّر بعد.
+        if (isManualArtworkUri(item.artworkUri) &&
+            manualArtworkDirPath != null
+        ) {
+            val name = item.artworkUri.substringAfterLast('/')
+            val durable = java.io.File(manualArtworkDirPath, name)
+            if (durable.isFile) {
+                val durableUri = Uri.fromFile(durable).toString()
+                if (durableUri != item.artworkUri) {
+                    updates[item.id] = durableUri
+                }
+                continue
+            }
+        }
         if (artworkCacheFileMissing(item.artworkUri)) updates[item.id] = ""
     }
     return updates
@@ -1719,6 +1745,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // مستمع «نهاية المقطع» يعيش في PlaybackService (مع المؤقّت) لا هنا،
         // حتى يعمل مؤقّت نهاية المقطع أيضاً بعد سحب الواجهة (البند 80).
         loadPersistedLibrary()
+        // الجولة 21 (باقي P0-9): أغلفة يدوية قديمة في
+        // الذاكرة المؤقتة تُرحَّل للدائم عند الإقلاع
+        // وتُعاد روابطها إليه، فلا تنتظر مسحاً قد لا
+        // يأتي قبل تطهير النظام للذاكرة.
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            migrateLegacyManualArtwork(app)
+            val updates = danglingArtworkUpdates(
+                _allAudios.value + _allVideos.value +
+                    _playlists.value.flatMap { it.items } +
+                    _playbackHistory.value.map { it.item } +
+                    storage.loadDownloadedMedia(),
+                manualArtworkDir(app).absolutePath
+            ).filterValues { it.isNotBlank() }
+            if (updates.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    applyArtworkUpdates(updates)
+                }
+            }
+        }
         rebindActiveDownloads()
         observePlaybackForCheckpointsAndHistory()
         observePlayStartsForCounts()
@@ -3803,6 +3849,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val snapshot = storage.loadStartupSnapshot()
                 val manualArtwork = AppBackup.collectManualArtwork(context)
+                val externalSubtitles =
+                    AppBackup.collectExternalSubtitles(context)
                 val json = AppBackup.buildJson(
                     audios = snapshot.audios,
                     videos = snapshot.videos,
@@ -3813,7 +3861,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     manualArtwork = manualArtwork,
                     appVersion = com.example.BuildConfig.VERSION_NAME,
                     exportedAtMs = System.currentTimeMillis(),
-                    playCounts = snapshot.playCounts.values.toList()
+                    playCounts = snapshot.playCounts.values.toList(),
+                    externalSubtitles = externalSubtitles
                 )
                 val output = context.contentResolver.openOutputStream(uri, "wt")
                     ?: throw IllegalStateException("no output stream")
@@ -3828,7 +3877,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // دائماً (بافتراضياتها إن لم تُضبط).
                     subtitleSettings = true,
                     playCountEntries = snapshot.playCounts.size,
-                    playCountsIncluded = true
+                    playCountsIncluded = true,
+                    externalSubtitleCount = externalSubtitles.size
                 )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
@@ -3874,13 +3924,37 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     return@launch
                 }
-                // الأغلفة أولاً، ثم إعادة توجيه الروابط إليها.
+                // الأغلفة والترجمات أولاً، ثم إعادة توجيه
+                // الروابط إليها بصدق (جولة 21): رابط يدوي/
+                // ترجمة بلا ملف على هذا الجهاز يُمسح ويُعدّ
+                // بدل رابط ميت.
                 val writtenArtwork = AppBackup.writeManualArtwork(
                     context, parsed.manualArtwork
                 )
-                val dirPath = artworkDir(context).absolutePath
+                val writtenSubtitles = AppBackup.writeExternalSubtitles(
+                    context, parsed.externalSubtitles
+                )
+                val cacheDirPath = artworkDir(context).absolutePath
+                val manualDirPath = manualArtworkDir(context).absolutePath
+                val subtitleDirPath =
+                    externalSubtitleDir(context).absolutePath
+                var droppedManual = 0
+                var droppedSubtitles = 0
                 fun rewrite(items: List<MediaItemData>) =
-                    items.map { AppBackup.rewriteItemArtwork(it, dirPath) }
+                    items.map { item ->
+                        val result = AppBackup.rewriteItemForRestore(
+                            item = item,
+                            artworkCacheDirPath = cacheDirPath,
+                            manualArtworkDirPath = manualDirPath,
+                            subtitleDirPath = subtitleDirPath,
+                            availableManualArtwork =
+                                parsed.manualArtwork.keys,
+                            availableSubtitles = writtenSubtitles
+                        )
+                        if (result.droppedManualArtwork) droppedManual++
+                        if (result.droppedSubtitle) droppedSubtitles++
+                        result.item
+                    }
                 val audios = rewrite(parsed.audios)
                 val videos = rewrite(parsed.videos)
                 val downloaded = rewrite(parsed.downloaded)
@@ -3888,7 +3962,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playlist.copy(items = rewrite(playlist.items))
                 }
                 val history = parsed.history.map { entry ->
-                    entry.copy(item = AppBackup.rewriteItemArtwork(entry.item, dirPath))
+                    entry.copy(item = rewrite(listOf(entry.item)).first())
                 }
                 // كتابة دائمة متزامنة (لا حفظ مؤجل يضيع).
                 storage.saveAudios(audios)
@@ -3912,7 +3986,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     skippedEntries = parsed.skippedEntries,
                     subtitleSettings = parsed.hasSubtitleSettings,
                     playCountEntries = parsed.playCounts.size,
-                    playCountsIncluded = parsed.hasPlayCounts
+                    playCountsIncluded = parsed.hasPlayCounts,
+                    externalSubtitleCount = writtenSubtitles.size
                 )
                 withContext(Dispatchers.Main) {
                     // حالة الواجهة كما بعد إقلاع جديد تماماً.
@@ -3986,10 +4061,35 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // تدخل الحالة الجارية فوراً كالمعادل،
                     // فلا تدهسها قيم الذاكرة القديمة.
                     playback.reloadSubtitleSettingsFromPrefs(context)
-                    val artworkNote = if (writtenArtwork < parsed.manualArtwork.size) {
-                        " تعذّرت كتابة ${parsed.manualArtwork.size - writtenArtwork} غلاف يدوي."
-                    } else {
-                        ""
+                    val artworkNote = buildString {
+                        if (writtenArtwork < parsed.manualArtwork.size) {
+                            append(
+                                " تعذّرت كتابة " +
+                                    "${parsed.manualArtwork.size - writtenArtwork}" +
+                                    " غلاف يدوي."
+                            )
+                        }
+                        if (writtenSubtitles.size <
+                            parsed.externalSubtitles.size
+                        ) {
+                            append(
+                                " تعذّرت كتابة " +
+                                    "${parsed.externalSubtitles.size - writtenSubtitles.size}" +
+                                    " ترجمة خارجية."
+                            )
+                        }
+                        if (droppedManual > 0) {
+                            append(
+                                " $droppedManual غلاف يدوي بلا ملف" +
+                                    " في النسخ فأُزيل رابطه."
+                            )
+                        }
+                        if (droppedSubtitles > 0) {
+                            append(
+                                " $droppedSubtitles ترجمة خارجية بلا" +
+                                    " ملف في النسخ فأُزيل رابطها."
+                            )
+                        }
                     }
                     _backupResultText.value =
                         report.summaryArabic(restored = true) + artworkNote
@@ -4487,7 +4587,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     _allAudios.value + _allVideos.value +
                         _playlists.value.flatMap { it.items } +
                         _playbackHistory.value.map { it.item } +
-                        storage.loadDownloadedMedia()
+                        storage.loadDownloadedMedia(),
+                    manualArtworkDir(
+                        getApplication<Application>()
+                    ).absolutePath
                 )
                 withContext(Dispatchers.Main) {
                     // v1.0.19 (528): ختم وقت أول ظهور — لحظة
