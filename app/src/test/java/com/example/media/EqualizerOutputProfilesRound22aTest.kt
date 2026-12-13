@@ -339,6 +339,8 @@ class EqualizerOutputProfilesRound22aTest {
         // فالفحص هنا على تحليل ملف غريب/معدّل.
         val json = """
             {"format":"aw-player-backup","formatVersion":1,
+             "audios":[],"videos":[],"downloaded":[],
+             "playlists":[],"history":[],
              "settings":{"vibe_player_eq":{
                "eq_enabled":{"t":"b","v":true},
                "eqp_bluetooth_band_0":{"t":"i","v":5},

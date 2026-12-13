@@ -156,6 +156,18 @@ class ScreenshotTest {
         capture("settings") { SettingsScreen(viewModel = vm) }
     }
 
+    // الجولة 24 (حزمة E): قسم النسخ الاحتياطي أسفل
+    // الإعدادات — لقطة بعد تمريرين للتحقق من أزراره
+    // ووصفه وأهداف لمسه.
+    @Test
+    fun settingsBackupSection() {
+        val vm = viewModel()
+        capture(
+            "settings-backup",
+            interact = { swipeListUp() }
+        ) { SettingsScreen(viewModel = vm) }
+    }
+
     // ---- الجولة 3: لقطات مبذورة (بيانات حقيقية الشكل) ----
     // بلا بذر كانت اللقطات فارغة فلا يظهر حجب الزر العائم
     // ولا طبقات الترويسة فوق أول مقطع. البذر بانعكاس على

@@ -4635,6 +4635,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
         ) {
             try {
+                // جولة 24: حفظ صوت/فيديو معلّق (غير متزامن
+                // مجمّع) يُفرَّغ أولاً — النسخ من قاعدة
+                // البيانات وحدها كان يفوّت آخر تعديل لم
+                // يُكتب بعد فيضيع من النسخ صامتاً.
+                storage.flushPendingSaves()
                 val snapshot = storage.loadStartupSnapshot()
                 val manualArtwork = AppBackup.collectManualArtwork(context)
                 val externalSubtitles =
@@ -4666,6 +4671,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // collectSettings يحمل مفاتيح الترجمة
                     // دائماً (بافتراضياتها إن لم تُضبط).
                     subtitleSettings = true,
+                    playbackSettings = true,
                     playCountEntries = snapshot.playCounts.size,
                     playCountsIncluded = true,
                     externalSubtitleCount = externalSubtitles.size,
@@ -4687,10 +4693,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
                         .orEmpty().size
                 )
+                // جولة 24: ملف فوق حدود الاستعادة يُقال
+                // الآن لا عند محاولة الاستعادة بعد أشهر.
+                val limitWarning = AppBackup.restoreLimitWarning(
+                    jsonBytes = json.toByteArray(Charsets.UTF_8)
+                        .size.toLong(),
+                    audios = snapshot.audios.size,
+                    videos = snapshot.videos.size,
+                    downloaded = snapshot.downloaded.size,
+                    playlists = snapshot.playlists.size,
+                    playlistItems = snapshot.playlists
+                        .sumOf { it.items.size },
+                    manualArtwork = manualArtwork.size,
+                    externalSubtitles = externalSubtitles.size,
+                    playCounts = snapshot.playCounts.size
+                )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
                         " ملفات الوسائط نفسها لا تُنسخ — بياناتها وروابطها فقط،" +
-                        " وعلى هاتف جديد أعد مسح الجهاز لربطها."
+                        " وعلى هاتف جديد أعد مسح الجهاز لربطها." +
+                        limitWarning
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
@@ -4733,7 +4755,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     ?: throw IllegalStateException("no input stream")
                 val bytes = input.use {
                     readCappedBytes(it, AppBackup.MAX_BACKUP_BYTES)
-                } ?: throw IllegalArgumentException("backup too large")
+                }
+                if (bytes == null) {
+                    withContext(Dispatchers.Main) {
+                        _backupResultText.value =
+                            "تعذّرت قراءة ملف النسخ الاحتياطي أو تجاوز " +
+                                "حجمه حد الاستعادة " +
+                                "(${AppBackup.MAX_BACKUP_BYTES / (1024 * 1024)} " +
+                                "ميغابايت) — لم يتغير شيء في مكتبتك."
+                    }
+                    return@launchLongTask
+                }
                 val parsed = AppBackup.parse(bytes.toString(Charsets.UTF_8))
                 if (parsed == null) {
                     withContext(Dispatchers.Main) {
@@ -4803,6 +4835,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     manualArtworkCount = writtenArtwork,
                     skippedEntries = parsed.skippedEntries,
                     subtitleSettings = parsed.hasSubtitleSettings,
+                    playbackSettings = parsed.hasPlaybackSettings,
                     playCountEntries = parsed.playCounts.size,
                     playCountsIncluded = parsed.hasPlayCounts,
                     externalSubtitleCount = writtenSubtitles.size,
@@ -4829,7 +4862,28 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 playCountKey(it.mediaType, it.itemId)
                             }
                     }
-                    _playlists.value = ensureBuiltinPlaylists(playlists, downloaded)
+                    // جولة 24: كما بعد إقلاع جديد — أسماء
+                    // المدمجتين مصححة، «التحميلات» مدمجة
+                    // بالمنزّلة، ونقطة الاستئناف الأحدث
+                    // من التفضيلات (cp_*) إن وُجدت لمقطع
+                    // ما زال في القائمة.
+                    _playlists.value =
+                        AppBackup.ensureBuiltinPlaylistsForRestore(
+                            playlists, downloaded
+                        ).map { playlist ->
+                            val saved = loadSavedCheckpoint(
+                                playlist.id
+                            )?.takeIf { cp ->
+                                playlist.items.any {
+                                    it.id == cp.trackId
+                                } && cp.positionMs >= 0L
+                            }
+                            if (saved != null) {
+                                playlist.copy(checkpoint = saved)
+                            } else {
+                                playlist
+                            }
+                        }
                     _videoSort.value = LibrarySort.fromName(
                         prefs.getString(KEY_VIDEO_SORT, null)
                     )
@@ -4933,36 +4987,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 withContext(Dispatchers.Main) { _backupBusy.value = false }
             }
         }
-    }
-
-    /** يضمن قائمتي «المفضلة» و«التحميلات» بعد استعادة بلا بهما. */
-    private fun ensureBuiltinPlaylists(
-        playlists: List<Playlist>,
-        downloaded: List<MediaItemData>
-    ): List<Playlist> {
-        val result = playlists.toMutableList()
-        if (result.none { it.id == "fav_playlist" }) {
-            result.add(
-                0,
-                Playlist(
-                    id = "fav_playlist",
-                    name = builtinPlaylistName("fav_playlist"),
-                    description = "المقاطع الصوتية والفيديوهات المفضلة لديك",
-                    items = emptyList()
-                )
-            )
-        }
-        if (result.none { it.id == "downloads_playlist" }) {
-            result.add(
-                Playlist(
-                    id = "downloads_playlist",
-                    name = builtinPlaylistName("downloads_playlist"),
-                    description = "الملفات المحمّلة مباشرة على الجهاز",
-                    items = downloaded
-                )
-            )
-        }
-        return result
     }
 
     fun importLocalMedia(

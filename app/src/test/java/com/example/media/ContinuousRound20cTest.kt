@@ -89,6 +89,8 @@ class ContinuousRound20cTest {
     fun `invalid play count rows are skipped and duplicates keep max`() {
         val json = """
             {"format":"aw-player-backup","formatVersion":1,
+             "audios":[],"videos":[],"downloaded":[],
+             "playlists":[],"history":[],
              "playCounts":[
                {"itemId":"a1","mediaType":"AUDIO","count":2,"lastPlayedAtMs":10},
                {"itemId":"a1","mediaType":"AUDIO","count":9,"lastPlayedAtMs":20},

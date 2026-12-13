@@ -182,6 +182,8 @@ class ContinuousRound19cTest {
         // نوع فاسد (نص بدل رقم) يُرفض ولا يدهس الجهاز.
         val badType = """
             {"format":"aw-player-backup","formatVersion":1,
+             "audios":[],"videos":[],"downloaded":[],
+             "playlists":[],"history":[],
              "settings":{"vibe_player_playback":{
                "subtitle_delay_ms":{"t":"s","v":"fast"}
              }}}
