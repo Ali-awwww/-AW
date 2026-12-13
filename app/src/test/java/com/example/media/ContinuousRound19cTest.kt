@@ -56,7 +56,8 @@ class ContinuousRound19cTest {
                     "subtitle_delay_ms" to 1_500L,
                     "subtitle_color_id" to "yellow",
                     "subtitle_text_size_scale" to 1.5f,
-                    // بقية ملف التشغيل لا تُصدَّر أبداً.
+                    // جولة 24: سرعة/تكرار/شاشة تُصدَّر،
+                    // الخلط وحده لا (مربوط بالطابور).
                     "playback_speed" to 1.5f,
                     "repeat_mode" to "ALL",
                     "shuffle" to true,
@@ -64,9 +65,10 @@ class ContinuousRound19cTest {
                 )
             )
         )
-        assertFalse(json.contains("playback_speed"))
-        assertFalse(json.contains("repeat_mode"))
-        assertFalse(json.contains("keep_screen_on"))
+        assertTrue(json.contains("playback_speed"))
+        assertTrue(json.contains("repeat_mode"))
+        assertTrue(json.contains("keep_screen_on"))
+        assertFalse(json.contains("\"shuffle\""))
         val parsed = AppBackup.parse(json)
         assertNotNull(parsed)
         parsed!!
@@ -75,7 +77,10 @@ class ContinuousRound19cTest {
         assertEquals(1_500L, values["subtitle_delay_ms"])
         assertEquals("yellow", values["subtitle_color_id"])
         assertEquals(1.5f, values["subtitle_text_size_scale"])
-        assertEquals(3, values.size)
+        assertEquals(1.5f, values["playback_speed"])
+        assertEquals("ALL", values["repeat_mode"])
+        assertEquals(false, values["keep_screen_on"])
+        assertEquals(6, values.size)
         assertEquals(0, parsed.skippedEntries)
     }
 
@@ -137,8 +142,8 @@ class ContinuousRound19cTest {
                     "subtitle_delay_ms" to 2_000L,
                     "subtitle_color_id" to "green",
                     "subtitle_text_size_scale" to 2.0f,
-                    // مفتاح غريب في ملف التشغيل: لا يُكتب.
-                    "playback_speed" to 9.9f
+                    // الخلط لا يُستعاد من ملف أبداً.
+                    "shuffle" to false
                 )
             )
         )
@@ -148,7 +153,8 @@ class ContinuousRound19cTest {
         assertEquals(
             2.0f, prefs.getFloat("subtitle_text_size_scale", 0f)
         )
-        // سرعة/تكرار/خلط الجهاز كما كانت — دمج لا مسح.
+        // سرعة/تكرار/خلط الجهاز كما كانت — دمج لا مسح،
+        // والخلط في الخريطة لا يُكتب.
         assertEquals(0.75f, prefs.getFloat("playback_speed", 0f))
         assertEquals("ONE", prefs.getString("repeat_mode", null))
         assertTrue(prefs.getBoolean("shuffle", false))
@@ -175,8 +181,9 @@ class ContinuousRound19cTest {
         assertEquals(10_000L, values["subtitle_delay_ms"])
         assertEquals(2.0f, values["subtitle_text_size_scale"])
         assertFalse(values.containsKey("subtitle_color_id"))
-        assertFalse(values.containsKey("playback_speed"))
-        assertEquals(2, parsed.skippedEntries)
+        // جولة 24: السرعة إعداد منسوخ صالح.
+        assertEquals(1.5f, values["playback_speed"])
+        assertEquals(1, parsed.skippedEntries)
         assertTrue(parsed.hasSubtitleSettings)
 
         // نوع فاسد (نص بدل رقم) يُرفض ولا يدهس الجهاز.
@@ -201,8 +208,13 @@ class ContinuousRound19cTest {
         assertEquals(0L, values["subtitle_delay_ms"])
         assertEquals("default", values["subtitle_color_id"])
         assertEquals(1.0f, values["subtitle_text_size_scale"])
-        // بقية ملف التشغيل لا تُجمع أصلاً.
-        assertEquals(3, values.size)
+        // جولة 24: إعدادات التشغيل بافتراضياتها أيضاً،
+        // والخلط وحده لا يُجمع.
+        assertEquals(1.0f, values["playback_speed"])
+        assertEquals(true, values["keep_screen_on"])
+        assertEquals("OFF", values["repeat_mode"])
+        assertFalse(values.containsKey("shuffle"))
+        assertEquals(6, values.size)
 
         // قيمة فاسدة النوع في التفضيلات: افتراضي صادق
         // بدل انهيار أو تصدير فاسد.

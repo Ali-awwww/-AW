@@ -164,7 +164,20 @@ class ScreenshotTest {
         val vm = viewModel()
         capture(
             "settings-backup",
-            interact = { swipeListUp() }
+            interact = {
+                // تمريرة واحدة: قسم النسخ في منتصف الشاشة،
+                // تمريرتان تتجاوزانه لإعدادات التشغيل.
+                val node = composeRule.onAllNodes(
+                    androidx.compose.ui.test.hasScrollAction()
+                )[0]
+                node.performTouchInput {
+                    swipeUp(
+                        startY = height * 0.85f,
+                        endY = height * 0.35f,
+                        durationMillis = 400
+                    )
+                }
+            }
         ) { SettingsScreen(viewModel = vm) }
     }
 
