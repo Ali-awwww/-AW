@@ -55,6 +55,33 @@ const val VOICE_CHANNEL_BONUS = 0.035f
 /** أمثلة ملف ألبوم قصوى (بذور + مؤكدة) لحساب الدرجة. */
 const val MAX_ALBUM_EXEMPLARS = 50
 
+/**
+ * سقوف المكتبات الكبيرة (الجولة 18د — إصلاح عيب مؤكد):
+ * التجميع الدقيق بمتوسط الربط يبني مصفوفة تشابه n×n
+ * ويحسب كل الأزواج، فمكتبة 10 آلاف بصمة تعني 400MB
+ * مصفوفة و~50 مليون جيب تمام — تجميد/نفاد ذاكرة.
+ * حتى [EXACT_CLUSTER_LIMIT] بصمة يبقى المسار الدقيق
+ * كما هو حرفياً (مصفوفة ≤ ~2MB و≤ ~245 ألف زوج)،
+ * وفوقها تجميع تدريجي بمراكز عناقيد: مقارنات كل مقطع
+ * ≤ [MAX_INCREMENTAL_CLUSTERS] مركزاً في مرورين، فالزمن
+ * خطي في n والذاكرة O(n + مراكز×أبعاد) بلا مصفوفة.
+ * سقف المراكز 128 أكثر من 12 ضعف سقف الألبومات
+ * العشرة، فلا يقيّد ألبوماً حقيقياً في مكتبة شخصية؛
+ * ما يقيّده هو عناقيد الضجيج/الشواذ فقط.
+ */
+const val EXACT_CLUSTER_LIMIT = 700
+const val MAX_INCREMENTAL_CLUSTERS = 128
+
+/**
+ * عيّنة معايرة قصوى بالمقاطع: فوقها تُعيَّن العتبة من
+ * عيّنة ممثلة بهذا الحجم بدل المرور على كل أزواج
+ * المكتبة، فأزواج المعايرة ≤ ~51 ألفاً مهما كبرت
+ * المكتبة. 320 مقطعاً يعطي مئات الأزواج لكل طرف
+ * (سقف الدرجات 400) وهو أضعاف حد العشرين الأدنى
+ * للمعايرة، فلا تتأثر جودة العتبة عملياً.
+ */
+const val CALIBRATION_SAMPLE_ITEMS = 320
+
 /** بصمة مقطع جاهزة: متجه مُطبَّع L2، أو فشل بسبب صادق. */
 data class TrackVoiceprint(
     val trackKey: String,
@@ -237,8 +264,12 @@ fun calibrateVoiceThresholds(
 /**
  * درجات أزواج المعايرة من إشارات النص: [nameKeyOf] و
  * [channelKeyOf] مفاتيح موحَّدة ("" = غير معروف).
- * الأزواج تُعيَّن بسقف لكل طرف حتى لا تنفجر مكتبة
- * آلاف تربيعياً — عيّنة منتظمة بخطوة ثابتة حتمية.
+ * حتى [CALIBRATION_SAMPLE_ITEMS] بصمة المسار الأصلي
+ * كما هو (عيّنة أزواج بخطوة ثابتة حتمية بسقف لكل
+ * طرف). فوقها لا مرور على كل أزواج المكتبة أصلاً —
+ * ذاك المرور نفسه تربيعي ولو رُفضت معظم الأزواج —
+ * بل عيّنة مقاطع ممثلة بسقف [CALIBRATION_SAMPLE_ITEMS]
+ * (انظر [calibrationPairScoresSampled]) وأزواجها فقط.
  */
 fun calibrationPairScores(
     voiceprints: List<TrackVoiceprint>,
@@ -247,7 +278,27 @@ fun calibrationPairScores(
     maxPairsPerSide: Int = 400,
     typeOfKey: (String) -> MediaType? = { null }
 ): Pair<List<Float>, List<Float>> {
+    if (maxPairsPerSide <= 0) return emptyList<Float>() to emptyList()
     val usable = voiceprints.filter { it.embedding != null }
+    return if (usable.size <= CALIBRATION_SAMPLE_ITEMS) {
+        calibrationPairScoresExact(
+            usable, nameKeyOf, channelKeyOf, maxPairsPerSide, typeOfKey
+        )
+    } else {
+        calibrationPairScoresSampled(
+            usable, nameKeyOf, channelKeyOf, maxPairsPerSide, typeOfKey
+        )
+    }
+}
+
+/** مسار المعايرة الأصلي للمكتبات الصغيرة — بلا تغيير. */
+private fun calibrationPairScoresExact(
+    usable: List<TrackVoiceprint>,
+    nameKeyOf: (String) -> String,
+    channelKeyOf: (String) -> String,
+    maxPairsPerSide: Int,
+    typeOfKey: (String) -> MediaType?
+): Pair<List<Float>, List<Float>> {
     val same = mutableListOf<Float>()
     val different = mutableListOf<Float>()
     // خطوة تعيين حتمية: كل زوج برقمه التسلسلي، يُؤخذ
@@ -291,24 +342,153 @@ fun calibrationPairScores(
     return same to different
 }
 
+/**
+ * مفتاح انتشار حتمي لمؤشر: ترتيب شبه عشوائي ثابت بين
+ * التشغيلات (بلا Random) يبعثر المقاطع المتجاورة في
+ * المكتبة — وهي غالباً لشخص واحد متتالية — فلا تنحاز
+ * عيّنة أو بذرة عنقود لأول المكتبة.
+ */
+private fun spreadKey(index: Int): Long =
+    ((index + 1).toLong() * -7046029254386353131L) ushr 33
+
+/**
+ * معايرة مكتبة كبيرة من عيّنة مقاطع ممثلة بسقف
+ * [CALIBRATION_SAMPLE_ITEMS]: تُجمَع المقاطع باسمها
+ * النصي (بلا اسم لا زوج معايرة ممكن أصلاً فيُستبعَد)
+ * ويُؤخذ بالتناوب من كل اسم، فلا يطغى متحدث غالب على
+ * العيّنة ولا يختفي متحدث أقلية منها — أزواج «مختلف»
+ * تبقى وفيرة ولو كان 99% من المكتبة لشخص واحد،
+ * والمئويات توزن المتحدثين لا حجم مكتباتهم. داخل كل
+ * اسم انتشار حتمي لا أول المقاطع (قد تكون جلسة واحدة
+ * متشابهة). أزواج العيّنة ≤ ~51 ألفاً مهما كبرت
+ * المكتبة، ودرجات كل طرف تُخفَّض بانتظام إلى السقف
+ * عبر كامل القائمة لا أولها. كلفة خطية وحيدة: مفتاح
+ * اسم كل بصمة مرة واحدة للتجميع الطبقي.
+ */
+private fun calibrationPairScoresSampled(
+    usable: List<TrackVoiceprint>,
+    nameKeyOf: (String) -> String,
+    channelKeyOf: (String) -> String,
+    maxPairsPerSide: Int,
+    typeOfKey: (String) -> MediaType?
+): Pair<List<Float>, List<Float>> {
+    val byName = LinkedHashMap<String, MutableList<Int>>()
+    for ((index, print) in usable.withIndex()) {
+        val name = nameKeyOf(print.trackKey)
+        if (name.isNotBlank()) {
+            byName.getOrPut(name) { mutableListOf() }.add(index)
+        }
+    }
+    if (byName.isEmpty()) return emptyList<Float>() to emptyList()
+
+    // الأسماء الأكبر أولاً (حتمي: الحجم ثم الاسم)،
+    // وداخل كل اسم ترتيب انتشار حتمي.
+    val groups = byName.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, MutableList<Int>>> {
+                it.value.size
+            }.thenBy { it.key }
+        )
+        .map { (name, indices) ->
+            name to indices.sortedBy { spreadKey(it) }
+        }
+    val sampleIndices = mutableListOf<Int>()
+    val sampleNames = mutableListOf<String>()
+    val pointers = IntArray(groups.size)
+    while (sampleIndices.size < CALIBRATION_SAMPLE_ITEMS) {
+        var progressed = false
+        for (g in groups.indices) {
+            if (sampleIndices.size >= CALIBRATION_SAMPLE_ITEMS) break
+            val (name, indices) = groups[g]
+            if (pointers[g] < indices.size) {
+                sampleIndices.add(indices[pointers[g]++])
+                sampleNames.add(name)
+                progressed = true
+            }
+        }
+        if (!progressed) break
+    }
+
+    val sample = sampleIndices.map { usable[it] }
+    val channels = sample.map { channelKeyOf(it.trackKey) }
+    val types = sample.map { typeOfKey(it.trackKey) }
+    val sameAll = mutableListOf<Float>()
+    val differentAll = mutableListOf<Float>()
+    for (i in sample.indices) {
+        for (j in i + 1 until sample.size) {
+            val typeA = types[i]
+            val typeB = types[j]
+            if (typeA != null && typeB != null && typeA != typeB) continue
+            val isSame = sampleNames[i] == sampleNames[j] &&
+                channels[i].isNotBlank() && channels[i] == channels[j]
+            val isDifferent = sampleNames[i] != sampleNames[j]
+            when {
+                isSame -> sameAll.add(
+                    cosineSimilarity(
+                        sample[i].embedding!!, sample[j].embedding!!
+                    )
+                )
+                isDifferent -> differentAll.add(
+                    cosineSimilarity(
+                        sample[i].embedding!!, sample[j].embedding!!
+                    )
+                )
+            }
+        }
+    }
+    // تخفيض منتظم عبر كامل القائمة حتى السقف، لا أول
+    // الدرجات — أولها قد يكون لمتحدث واحد.
+    fun capEvenly(scores: List<Float>): List<Float> =
+        if (scores.size <= maxPairsPerSide) {
+            scores
+        } else {
+            List(maxPairsPerSide) { k ->
+                scores[(k.toLong() * scores.size / maxPairsPerSide).toInt()]
+            }
+        }
+    return capEvenly(sameAll) to capEvenly(differentAll)
+}
+
 // ---------------------------------------------------------------------
 // تجميع البدء البارد (متوسط الربط الهرمي)
 // ---------------------------------------------------------------------
 
 /**
- * تجميع هرمي بمتوسط الربط (average-linkage) لبصمات
- * المكتبة: يُدمج أقرب عنقودين ما دام متوسط تشابه
- * أزواجهما ≥ [linkageThreshold]. التحديث بصيغة
- * Lance-Williams الدقيقة لمتوسط الربط، وأقرب شريك لكل
- * عنقود يُحفَظ ويُحدَّث عند الدمج — O(n²) لا O(n³)،
- * فمكتبة ألف مقطع لا تجمّد الواجهة (يعمل أصلاً على
- * خيط خلفي). يعيد عناقيد بمفاتيح مقاطع، الأكبر أولاً.
+ * تجميع بصمات المكتبة لاقتراح ألبومات البدء البارد.
+ * حتى [EXACT_CLUSTER_LIMIT] بصمة: تجميع هرمي دقيق
+ * بمتوسط الربط كما كان حرفياً. فوقها: تجميع تدريجي
+ * بمراكز عناقيد بسقف [MAX_INCREMENTAL_CLUSTERS] مركزاً
+ * (انظر [clusterVoiceprintsIncremental]) — لا مصفوفة
+ * n×n ولا كل الأزواج، فالزمن خطي والذاكرة محدودة
+ * مهما كبرت المكتبة. يعيد عناقيد بمفاتيح مقاطع،
+ * الأكبر أولاً، وكل بصمة صالحة في عنقود واحد بالضبط
+ * (الشواذ عناقيد مفردة كما في المسار الدقيق).
  */
 fun clusterVoiceprints(
     voiceprints: List<TrackVoiceprint>,
     linkageThreshold: Float = VOICE_CLUSTER_LINKAGE
 ): List<List<String>> {
     val usable = voiceprints.filter { it.embedding != null }
+    return if (usable.size <= EXACT_CLUSTER_LIMIT) {
+        clusterVoiceprintsExact(usable, linkageThreshold)
+    } else {
+        clusterVoiceprintsIncremental(usable, linkageThreshold)
+    }
+}
+
+/**
+ * تجميع هرمي بمتوسط الربط (average-linkage): يُدمج
+ * أقرب عنقودين ما دام متوسط تشابه أزواجهما ≥
+ * [linkageThreshold]. التحديث بصيغة Lance-Williams
+ * الدقيقة لمتوسط الربط، وأقرب شريك لكل عنقود يُحفَظ
+ * ويُحدَّث عند الدمج. مصفوفته n×n مقيدة بسقف
+ * [EXACT_CLUSTER_LIMIT] عند الاستدعاء — لا تُستدعى
+ * لمكتبة كبيرة أبداً.
+ */
+private fun clusterVoiceprintsExact(
+    usable: List<TrackVoiceprint>,
+    linkageThreshold: Float
+): List<List<String>> {
     val n = usable.size
     if (n == 0) return emptyList()
     if (n == 1) return listOf(listOf(usable[0].trackKey))
@@ -396,6 +576,192 @@ fun clusterVoiceprints(
         .filter { alive[it] }
         .map { cluster -> members[cluster].map { usable[it].trackKey } }
         .sortedByDescending { it.size }
+}
+
+/** عنقود تدريجي: أعضاء ومجموع متجهات ومركز مُطبَّع. */
+private class IncrementalCluster(seedIndex: Int, seed: FloatArray) {
+    var members: MutableList<Int> = mutableListOf(seedIndex)
+    var sum: FloatArray = seed.copyOf()
+    val centroid: FloatArray = seed.copyOf()
+
+    // إعادة إسناد: أعضاء/مجموع المرور الثاني بينما
+    // المركز مجمَّد للمقارنة حتى لا ينحرف أثناء المرور.
+    var nextMembers: MutableList<Int> = mutableListOf()
+    var nextSum: FloatArray = FloatArray(seed.size)
+
+    fun add(index: Int, normalized: FloatArray) {
+        members.add(index)
+        for (i in sum.indices) sum[i] += normalized[i]
+        refreshCentroid()
+    }
+
+    fun refreshCentroid() {
+        var norm = 0.0
+        for (v in sum) norm += v.toDouble() * v
+        val scale = if (norm > 0.0) (1.0 / sqrt(norm)).toFloat() else 0f
+        for (i in centroid.indices) centroid[i] = sum[i] * scale
+    }
+}
+
+/** ضرب نقطي لمتجهين مُطبَّعين = جيب تمام؛ أبعاد مختلفة = 0. */
+private fun dotNormalized(a: FloatArray, b: FloatArray): Float {
+    if (a.size != b.size) return 0f
+    var dot = 0f
+    for (i in a.indices) dot += a[i] * b[i]
+    return dot
+}
+
+/**
+ * دمج العناقيد التي تقارب مراكزها ≥ العتبة، الأقرب
+ * أولاً: بذرتان لشخص واحد (مقطع شاذ بدأ عنقوداً ثم
+ * نما) تلتقيان هنا بدل بقائهما ألبومين. عدد العناقيد
+ * ≤ [MAX_INCREMENTAL_CLUSTERS] فأزواج المراكز ≤ ~8
+ * آلاف لكل دمج — محدود مهما كبرت المكتبة.
+ */
+private fun mergeCloseClusters(
+    clusters: MutableList<IncrementalCluster>,
+    linkageThreshold: Float
+) {
+    while (clusters.size > 1) {
+        var bestI = -1
+        var bestJ = -1
+        var bestValue = Float.NEGATIVE_INFINITY
+        for (i in clusters.indices) {
+            for (j in i + 1 until clusters.size) {
+                val value = dotNormalized(
+                    clusters[i].centroid, clusters[j].centroid
+                )
+                if (value > bestValue) {
+                    bestValue = value
+                    bestI = i
+                    bestJ = j
+                }
+            }
+        }
+        if (bestI < 0 || bestValue < linkageThreshold) break
+        val into = clusters[bestI]
+        val from = clusters.removeAt(bestJ)
+        into.members.addAll(from.members)
+        if (into.sum.size == from.sum.size) {
+            for (i in into.sum.indices) into.sum[i] += from.sum[i]
+        }
+        into.refreshCentroid()
+    }
+}
+
+/**
+ * تجميع مكتبة كبيرة تدريجياً بمراكز العناقيد — بديل
+ * محدود الكلفة عن مصفوفة n×n وكل الأزواج:
+ *
+ * 1. مرور قائد (leader) بترتيب انتشار حتمي يبعثر
+ *    كتل الشخص الواحد المتجاورة، فتُبذَر العناقيد من
+ *    كل المكتبة لا أولها: كل مقطع يقارَن بمراكز
+ *    العناقيد الحية فقط (≤ [MAX_INCREMENTAL_CLUSTERS]
+ *    مقارنة) وينضم لأقربها إن بلغ العتبة، وإلا بذرة
+ *    عنقود جديد. عند امتلاء سقف المراكز يُخلَى أصغر
+ *    عنقود إن كان مفرداً/زوجاً (ضجيج لم ينمُ) لأعضاء
+ *    «خارج» ينتظرون مرور الإسناد، فلا تحجب الشواذ
+ *    بذرة متحدث حقيقي؛ وإن كانت كل العناقيد ≥3 فالمقطع
+ *    غير المطابق «خارج» — عناقيد راسخة لا تُهدَم.
+ * 2. دمج مراكز متقاربة ([mergeCloseClusters]).
+ * 3. مرور إعادة إسناد لكل المقاطع (ومنها «الخارج»)
+ *    لأقرب مركز مجمَّد بلغ العتبة: يصلح إسناداً مبكراً
+ *    قبل نضج المركز ويستعيد مقاطع أُخلي عنقودها أو
+ *    وصلت قبل بذرة شخصها. ما لم يبلغ العتبة يبقى
+ *    مفرداً «غير مصنّف» — لا إسناد قسري، كالمسار
+ *    الدقيق.
+ * 4. دمج أخير بعد انحراف المراكز بإعادة الإسناد.
+ *
+ * الكلفة: ≤ 2×[MAX_INCREMENTAL_CLUSTERS] ضرباً نقطياً
+ * لكل مقطع + دمج مراكز محدود — خطية في حجم المكتبة،
+ * والذاكرة مراكز بسقفها لا مصفوفة. التقريب المعلن:
+ * ربط بالمركز بدل متوسط ربط كل الأزواج؛ تشابه مقطع
+ * بمركز شخصه أعلى عادة من متوسط أزواجه فالعتبة نفسها
+ * ألين قليلاً هنا، ويعوّضه إسناد الأقرب فقط ودمج
+ * المراكز المتقاربة. المكتبات الصغيرة لا تمر هنا
+ * أصلاً فتبقى نتائجها الدقيقة كما هي.
+ */
+private fun clusterVoiceprintsIncremental(
+    usable: List<TrackVoiceprint>,
+    linkageThreshold: Float
+): List<List<String>> {
+    val clusters = mutableListOf<IncrementalCluster>()
+
+    fun bestCluster(normalized: FloatArray): Pair<Int, Float> {
+        var best = -1
+        var bestValue = Float.NEGATIVE_INFINITY
+        for ((index, cluster) in clusters.withIndex()) {
+            val value = dotNormalized(normalized, cluster.centroid)
+            if (value > bestValue) {
+                bestValue = value
+                best = index
+            }
+        }
+        return best to bestValue
+    }
+
+    // المرور الأول: قائد بترتيب انتشار حتمي.
+    val order = usable.indices.sortedBy { spreadKey(it) }
+    for (index in order) {
+        val normalized = l2Normalize(usable[index].embedding!!)
+        val (best, bestValue) = bestCluster(normalized)
+        when {
+            best >= 0 && bestValue >= linkageThreshold ->
+                clusters[best].add(index, normalized)
+            clusters.size < MAX_INCREMENTAL_CLUSTERS ->
+                clusters.add(IncrementalCluster(index, normalized))
+            else -> {
+                val smallest = clusters.minByOrNull { it.members.size }
+                if (smallest != null && smallest.members.size <= 2) {
+                    // أعضاء المُخلى لا يضيعون: مرور إعادة
+                    // الإسناد يمر على كل المقاطع فيستعيدهم
+                    // إن قربوا من مركز راسخ.
+                    clusters.remove(smallest)
+                    clusters.add(IncrementalCluster(index, normalized))
+                }
+                // وإلا يبقى المقطع لمرور إعادة الإسناد:
+                // قد يقرب من مركز ينضج لاحقاً.
+            }
+        }
+    }
+
+    mergeCloseClusters(clusters, linkageThreshold)
+
+    // المرور الثاني: إعادة إسناد لأقرب مركز مجمَّد،
+    // لكل المقاطع ومنها من أُخلي عنقوده أو لم يطابق.
+    for (cluster in clusters) {
+        cluster.nextMembers = mutableListOf()
+        cluster.nextSum = FloatArray(cluster.sum.size)
+    }
+    val unassigned = mutableListOf<Int>()
+    for (index in usable.indices) {
+        val normalized = l2Normalize(usable[index].embedding!!)
+        val (best, bestValue) = bestCluster(normalized)
+        if (best >= 0 && bestValue >= linkageThreshold &&
+            normalized.size == clusters[best].nextSum.size
+        ) {
+            val cluster = clusters[best]
+            cluster.nextMembers.add(index)
+            for (i in cluster.nextSum.indices) {
+                cluster.nextSum[i] += normalized[i]
+            }
+        } else {
+            unassigned.add(index)
+        }
+    }
+    clusters.removeAll { it.nextMembers.isEmpty() }
+    for (cluster in clusters) {
+        cluster.members = cluster.nextMembers
+        cluster.sum = cluster.nextSum
+        cluster.refreshCentroid()
+    }
+
+    mergeCloseClusters(clusters, linkageThreshold)
+
+    val result = clusters.map { cluster ->
+        cluster.members.map { usable[it].trackKey }
+    } + unassigned.map { listOf(usable[it].trackKey) }
+    return result.sortedByDescending { it.size }
 }
 
 /**
