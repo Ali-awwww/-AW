@@ -95,6 +95,14 @@ import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
 
+/**
+ * هدف بحث سلايدر الصوت، أو null إن لا بحث: مدة غير موجبة
+ * (مجهولة/بث) لا يجوز أن تتحول إلى seekTo(0) فيعيد المقطع
+ * من البداية — عيب كونان، الجولة 19.
+ */
+internal fun audioSliderSeekTargetMs(dragValue: Float, durationMs: Long): Long? =
+    if (durationMs > 0) (dragValue.coerceIn(0f, 1f) * durationMs).toLong() else null
+
 @Composable
 fun BottomMiniPlayer(
     viewModel: MediaPlayerViewModel,
@@ -632,13 +640,14 @@ fun FullScreenAudioPlayer(
 
                     Slider(
                         value = sliderProgress,
+                        enabled = durationMs > 0,
                         onValueChange = {
                             isDraggingSlider = true
                             dragValue = it
                         },
                         onValueChangeFinished = {
-                            val targetMs = (dragValue * durationMs).toLong()
-                            PlaybackManager.seekTo(targetMs)
+                            audioSliderSeekTargetMs(dragValue, durationMs)
+                                ?.let { PlaybackManager.seekTo(it) }
                             isDraggingSlider = false
                         },
                         colors = SliderDefaults.colors(
