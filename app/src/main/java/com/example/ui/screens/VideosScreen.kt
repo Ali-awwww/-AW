@@ -130,6 +130,7 @@ fun VideosScreen(
     val searchQuery by viewModel.videoSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedVideoCategory.collectAsState()
     val videoSort by viewModel.videoSort.collectAsState()
+    val videoSortAscending by viewModel.videoSortAscending.collectAsState()
     val personFolders by viewModel.personFoldersVideo.collectAsState()
     val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
     val speakerAlbums by viewModel.speakerAlbumsVideo.collectAsState()
@@ -317,6 +318,110 @@ fun VideosScreen(
 
             headerNotice?.invoke()
 
+            if (showPersonFolder) {
+                // الجولة 16 (22): مجلد الشخص قائمة كسولة
+                // خاصة به خارج شبكة الفيديوهات — كان عنصراً
+                // واحداً فيها تُركَّب مقاطعه كلها دفعة واحدة.
+                VideosViewChips(
+                    showPersonFolder = showPersonFolder,
+                    onSelect = { showPersonFolder = it },
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 6.dp
+                    )
+                )
+                LaunchedEffect(Unit) {
+                    viewModel.ensureCoverHashes()
+                    viewModel.ensureVoiceprintsLoaded()
+                }
+                PersonFolderScreen(
+                    mediaType = MediaType.VIDEO,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
+                    result = personFolders,
+                currentPlayingItem = currentPlayingItem,
+                isPlaying = isPlaying,
+                onPlayTrack = { track, tracks ->
+                    viewModel.playPersonFolderTrack(track, tracks)
+                },
+                onShufflePlay = { tracks ->
+                    viewModel.shufflePersonFolder(tracks)
+                },
+                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                onShare = { shareMediaItem(context, it) },
+                onAcceptSuggestion = { suggestion ->
+                    viewModel.acceptPersonMergeSuggestion(suggestion)
+                    Toast.makeText(
+                        context,
+                        "تم الدمج في \u00ab${suggestion.intoName}\u00bb",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onRejectSuggestion = { suggestion ->
+                    viewModel.rejectPersonMergeSuggestion(suggestion)
+                },
+                canUndoDecision = canUndoPersonDecision,
+                onUndoDecision = { viewModel.undoPersonDecision() },
+                onMergeGroup = { group, intoName ->
+                    viewModel.mergePersonFolderGroup(group, intoName)
+                    Toast.makeText(
+                        context,
+                        "تم دمج المجلد في \u00ab$intoName\u00bb",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onMoveTrackToPerson = { track, intoName ->
+                    viewModel.moveTrackToPerson(track, intoName)
+                    Toast.makeText(
+                        context,
+                        "تم نقل المقطع إلى \u00ab$intoName\u00bb",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                speakerAlbums = speakerAlbums,
+                scanState = voiceprintScanState,
+                engineAvailable = voiceprintEngineAvailable,
+                onStartScan = { viewModel.startVoiceprintScan() },
+                onStopScan = { viewModel.stopVoiceprintScan() },
+                onAcceptAlbumSuggestion = { assignment ->
+                    viewModel.acceptSpeakerAlbumSuggestion(
+                        assignment
+                    )
+                },
+                onRejectAlbumSuggestion = { assignment ->
+                    viewModel.rejectSpeakerAlbumSuggestion(
+                        assignment
+                    )
+                },
+                onRenameAlbum = { albumId, name ->
+                    viewModel.renameSpeakerAlbum(albumId, name)
+                },
+                onCreateAlbum = { name, type ->
+                    viewModel.createSpeakerAlbum(name, type)
+                },
+                onMergeAlbums = { fromId, intoId ->
+                    viewModel.mergeSpeakerAlbums(fromId, intoId)
+                },
+                onDeleteAlbum = { albumId ->
+                    viewModel.deleteSpeakerAlbum(albumId)
+                },
+                onMoveTrackToAlbum = { track, toId, fromId ->
+                    viewModel.moveTrackToSpeakerAlbum(
+                        track, toId, fromId
+                    )
+                    Toast.makeText(
+                        context,
+                        "تم النقل — سيتعلّم التطبيق منه",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onRemoveTrackFromAlbum = { track, albumId ->
+                    viewModel.removeTrackFromSpeakerAlbum(
+                        track, albumId
+                    )
+                }
+            )
+            } else {
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Adaptive(minSize = 280.dp),
@@ -332,56 +437,10 @@ fun VideosScreen(
                         // مجلد الشخص: رقاقة واضحة بجانب قائمة
                         // الفيديوهات — المحاضرات المنزّلة فيديو
                         // تُجمع هنا بالاسم والقناة والصورة.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                false to "الفيديوهات",
-                                true to "مجلد الشخص"
-                            ).forEach { (personFolder, label) ->
-                                val isSelected = showPersonFolder == personFolder
-                                FilterChip(
-                                    selected = isSelected,
-                                    onClick = { showPersonFolder = personFolder },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (isSelected) {
-                                                FontWeight.Bold
-                                            } else {
-                                                FontWeight.Medium
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag(
-                                            if (personFolder) {
-                                                "videos_view_person_folder"
-                                            } else {
-                                                "videos_view_list"
-                                            }
-                                        )
-                                )
-                            }
-                        }
+                        VideosViewChips(
+                            showPersonFolder = showPersonFolder,
+                            onSelect = { showPersonFolder = it }
+                        )
                         // توحيد الهدف: أدوات القائمة (بحث/فرز/
                         // فئات/متابعة) لعرض الفيديوهات وحده —
                         // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
@@ -442,8 +501,13 @@ fun VideosScreen(
                                     LibrarySort.DEFAULT,
                                     LibrarySort.TITLE,
                                     LibrarySort.DURATION,
-                                    LibrarySort.NEWEST
-                                )
+                                    LibrarySort.NEWEST,
+                                    LibrarySort.FOLDER
+                                ),
+                                ascending = videoSortAscending,
+                                onDirectionSelected = {
+                                    viewModel.setVideoSortAscending(it)
+                                }
                             )
                         }
                         }
@@ -466,8 +530,13 @@ fun VideosScreen(
                                     LibrarySort.DEFAULT,
                                     LibrarySort.TITLE,
                                     LibrarySort.DURATION,
-                                    LibrarySort.NEWEST
-                                )
+                                    LibrarySort.NEWEST,
+                                    LibrarySort.FOLDER
+                                ),
+                                ascending = videoSortAscending,
+                                onDirectionSelected = {
+                                    viewModel.setVideoSortAscending(it)
+                                }
                             )
                             CategoryFilterRow(
                                 categories = categories,
@@ -493,99 +562,6 @@ fun VideosScreen(
                     }
                 }
 
-                if (showPersonFolder) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        LaunchedEffect(Unit) {
-                            viewModel.ensureCoverHashes()
-                            viewModel.ensureVoiceprintsLoaded()
-                        }
-                        PersonFolderScreen(
-                            mediaType = MediaType.VIDEO,
-                            result = personFolders,
-                            currentPlayingItem = currentPlayingItem,
-                            isPlaying = isPlaying,
-                            onPlayTrack = { track, tracks ->
-                                viewModel.playPersonFolderTrack(track, tracks)
-                            },
-                            onShufflePlay = { tracks ->
-                                viewModel.shufflePersonFolder(tracks)
-                            },
-                            onToggleFavorite = { viewModel.toggleFavorite(it) },
-                            onShare = { shareMediaItem(context, it) },
-                            onAcceptSuggestion = { suggestion ->
-                                viewModel.acceptPersonMergeSuggestion(suggestion)
-                                Toast.makeText(
-                                    context,
-                                    "تم الدمج في \u00ab${suggestion.intoName}\u00bb",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onRejectSuggestion = { suggestion ->
-                                viewModel.rejectPersonMergeSuggestion(suggestion)
-                            },
-                            canUndoDecision = canUndoPersonDecision,
-                            onUndoDecision = { viewModel.undoPersonDecision() },
-                            onMergeGroup = { group, intoName ->
-                                viewModel.mergePersonFolderGroup(group, intoName)
-                                Toast.makeText(
-                                    context,
-                                    "تم دمج المجلد في \u00ab$intoName\u00bb",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onMoveTrackToPerson = { track, intoName ->
-                                viewModel.moveTrackToPerson(track, intoName)
-                                Toast.makeText(
-                                    context,
-                                    "تم نقل المقطع إلى \u00ab$intoName\u00bb",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            speakerAlbums = speakerAlbums,
-                            scanState = voiceprintScanState,
-                            engineAvailable = voiceprintEngineAvailable,
-                            onStartScan = { viewModel.startVoiceprintScan() },
-                            onStopScan = { viewModel.stopVoiceprintScan() },
-                            onAcceptAlbumSuggestion = { assignment ->
-                                viewModel.acceptSpeakerAlbumSuggestion(
-                                    assignment
-                                )
-                            },
-                            onRejectAlbumSuggestion = { assignment ->
-                                viewModel.rejectSpeakerAlbumSuggestion(
-                                    assignment
-                                )
-                            },
-                            onRenameAlbum = { albumId, name ->
-                                viewModel.renameSpeakerAlbum(albumId, name)
-                            },
-                            onCreateAlbum = { name, type ->
-                                viewModel.createSpeakerAlbum(name, type)
-                            },
-                            onMergeAlbums = { fromId, intoId ->
-                                viewModel.mergeSpeakerAlbums(fromId, intoId)
-                            },
-                            onDeleteAlbum = { albumId ->
-                                viewModel.deleteSpeakerAlbum(albumId)
-                            },
-                            onMoveTrackToAlbum = { track, toId, fromId ->
-                                viewModel.moveTrackToSpeakerAlbum(
-                                    track, toId, fromId
-                                )
-                                Toast.makeText(
-                                    context,
-                                    "تم النقل — سيتعلّم التطبيق منه",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            onRemoveTrackFromAlbum = { track, albumId ->
-                                viewModel.removeTrackFromSpeakerAlbum(
-                                    track, albumId
-                                )
-                            }
-                        )
-                    }
-                }
 
                 if (!showPersonFolder && videos.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -679,6 +655,7 @@ fun VideosScreen(
                     )
                 }
             }
+            }
         }
 
         ExtendedFloatingActionButton(
@@ -695,6 +672,65 @@ fun VideosScreen(
                 .padding(end = 16.dp, bottom = 16.dp)
                 .testTag("import_local_video_button")
         )
+    }
+}
+
+/** رقاقتا عرض الفيديو: القائمة أو مجلد الشخص. */
+@Composable
+private fun VideosViewChips(
+    showPersonFolder: Boolean,
+    onSelect: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        listOf(
+            false to "الفيديوهات",
+            true to "مجلد الشخص"
+        ).forEach { (personFolder, label) ->
+            val isSelected = showPersonFolder == personFolder
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelect(personFolder) },
+                label = {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Medium
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = isSelected,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(
+                        if (personFolder) {
+                            "videos_view_person_folder"
+                        } else {
+                            "videos_view_list"
+                        }
+                    )
+            )
+        }
     }
 }
 

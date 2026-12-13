@@ -435,4 +435,118 @@ class ScreenshotTest {
             indexFlow.value = oldIndex
         }
     }
+
+    // الجولة 16 (حزمة B): مجلد شخص موسّع بمقاطع كثيرة —
+    // قبل: كلها مركّبة دفعة واحدة؛ بعد: قائمة كسولة.
+    @Test
+    fun personFolderExpandedScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val tracks = (1..60).map { i ->
+            round15Track("r16_p$i", "محاضرة رقم $i", "سمير مصطفى")
+        }
+        val result = com.example.media.PersonFolderResult(
+            groups = listOf(
+                com.example.media.PersonFolderGroup(
+                    key = "samir",
+                    name = "سمير مصطفى",
+                    channelName = "سمير مصطفى",
+                    tracks = tracks,
+                    signals = setOf(
+                        com.example.media.PersonSignal.NAME,
+                        com.example.media.PersonSignal.CHANNEL
+                    ),
+                    confidence =
+                        com.example.media.PersonFolderConfidence.HIGH,
+                    nameSource =
+                        com.example.media.ArtistNameSource.METADATA
+                )
+            ),
+            suggestions = emptyList()
+        )
+        capture(
+            "person-folder-expanded",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasTestTag("person_folder_card_سمير مصطفى")
+                ).performClick()
+                composeRule.waitForIdle()
+            }
+        ) {
+            com.example.ui.screens.PersonFolderScreen(
+                result = result,
+                currentPlayingItem = null,
+                isPlaying = false,
+                onPlayTrack = { _, _ -> },
+                onShufflePlay = {},
+                onToggleFavorite = {},
+                onShare = {},
+                onAcceptSuggestion = {},
+                onMergeGroup = { _, _ -> },
+                onMoveTrackToPerson = { _, _ -> }
+            )
+        }
+    }
+
+    // الجولة 16 (حزمة B): قائمة الفرز مفتوحة — بعد:
+    // ألبوم/مجلد واتجاهان.
+    @Test
+    fun sortMenuOpenScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        capture(
+            "sort-menu-open",
+            interact = {
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasTestTag("library_sort_button")
+                ).performClick()
+                composeRule.waitForIdle()
+            }
+        ) {
+            Box(
+                Modifier.fillMaxSize(),
+                contentAlignment =
+                    androidx.compose.ui.Alignment.TopCenter
+            ) {
+                com.example.ui.components.LibrarySortMenu(
+                    currentSort = com.example.media.LibrarySort.TITLE,
+                    onSortSelected = {}
+                )
+            }
+        }
+    }
+
+    // الجولة 16 (حزمة B): نتيجة مسح بلغت حدّ 10,000 —
+    // بعد: إعلان صادق بالنوع والعدد الباقي.
+    @Test
+    fun scanTruncatedScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        seed(
+            vm, "_mediaStoreScanState",
+            com.example.media.MediaStoreScanState.Done(
+                addedAudios = 0,
+                addedVideos = 0,
+                scannedTotal = 10003,
+                alreadyPresent = 10003,
+                rawScannedTotal = 12503,
+                scanTruncated = true,
+                audioOmittedByLimit = 2500
+            )
+        )
+        capture("scan-truncated") {
+            com.example.ui.components.MediaStoreScanSection(
+                viewModel = vm
+            )
+        }
+    }
 }

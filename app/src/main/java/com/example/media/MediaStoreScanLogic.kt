@@ -592,10 +592,19 @@ sealed interface MediaStoreScanState {
         val removedMissing: Int = 0,
         /**
          * تجاوز المسح حدّ [MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND]
-         * لنوع ما فلم تدخل بقية ملفاته — يُقال بصدق، ولا
-         * يُحذف مفقود عندها لأن الغائب قد يكون وراء الحد.
+         * لنوع ما فلم تُجمع بقية ملفاته في هذا المسح —
+         * يُقال بصدق، ولا يُحذف مفقود عندها لأن الغائب
+         * قد يكون وراء الحد.
          */
-        val scanTruncated: Boolean = false
+        val scanTruncated: Boolean = false,
+        /**
+         * الجولة 16 (تدقيق 15): كم ملف صوت/فيديو بقي
+         * خارج جمع هذا المسح لبلوغ الحدّ (المقروء أصلاً
+         * ناقص الحدّ) — الإعلان بالنوع والعدد، لا تنبيه
+         * عام. 0 = لم يُقتطع النوع.
+         */
+        val audioOmittedByLimit: Int = 0,
+        val videoOmittedByLimit: Int = 0
     ) : MediaStoreScanState
 
     /** رفض المستخدم إذن الوسائط — لا يمكن المسح بدونه. */
@@ -603,4 +612,68 @@ sealed interface MediaStoreScanState {
 
     /** فشل المسح بخطأ (رسالة تقنية مختصرة للتشخيص، لا تُعرض حرفياً كلها). */
     data class Failed(val reason: String) : MediaStoreScanState
+}
+
+/**
+ * الجولة 16 (تدقيق 15) — نص نتيجة المسح كما يعرضه
+ * المستخدم، نقي قابل للاختبار. بلوغ حدّ
+ * [MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND] يُعلَن بالنوع
+ * والعدد الباقي وسبب البقاء (الجمع بأول الحدّ بترتيب
+ * العنوان، فالباقي آخره أبجدياً) — لا صمت ولا تنبيه
+ * عام. و«كل ما في الجهاز موجود» لا تُقال عند الاقتطاع:
+ * ما وراء الحدّ لم يُفحص أصلاً فلا ادّعاء عنه. الباقي
+ * «خارج جمع هذا المسح» لا «محذوف من مكتبتك»: ما دخل
+ * مكتبته من قبل يبقى فيها، والاستيراد اليدوي بديله.
+ */
+fun mediaStoreScanResultText(
+    state: MediaStoreScanState.Done
+): String = buildString {
+    val added = state.addedAudios + state.addedVideos
+    if (added > 0) {
+        append(
+            "أُضيف $added جديداً " +
+                "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
+                "من أصل ${state.rawScannedTotal} ملفاً ممسوحاً"
+        )
+    } else if (state.scanTruncated) {
+        append(
+            "لا جديد فيما جُمع " +
+                "(${state.rawScannedTotal} ملفاً على الجهاز)"
+        )
+    } else {
+        append(
+            "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
+                "(${state.rawScannedTotal} ملفاً ممسوحاً)"
+        )
+    }
+    if (state.removedMissing > 0) {
+        append(
+            " — وحُذف ${state.removedMissing} " +
+                "لم يعد ملفه على الجهاز"
+        )
+    }
+    val omitted = listOfNotNull(
+        state.audioOmittedByLimit.takeIf { it > 0 }
+            ?.let { "$it صوت" },
+        state.videoOmittedByLimit.takeIf { it > 0 }
+            ?.let { "$it فيديو" }
+    )
+    if (omitted.isNotEmpty()) {
+        append(
+            " — تنبيه: بلغ المسح حدّه " +
+                "(10,000 لكل نوع، بأولها بترتيب العنوان) " +
+                "فبقي ${omitted.joinToString(" و")} " +
+                "خارج جمع هذا المسح ولم يُفحص؛ " +
+                "ما كان في مكتبتك من قبل يبقى، " +
+                "والباقي يُستورَد يدوياً إن احتجته"
+        )
+    } else if (state.scanTruncated) {
+        // علم اقتطاع بلا أعداد (حالة قديمة/مبذورة) —
+        // يُعلَن أيضاً، بلا عدد مخترَع.
+        append(
+            " — تنبيه: مكتبتك أكبر من حدّ " +
+                "المسح (10,000 لكل نوع) فبقية " +
+                "الملفات لم تُجمع في هذا المسح"
+        )
+    }
 }

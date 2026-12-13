@@ -789,6 +789,17 @@ private const val KEY_VIDEO_SORT = "library_sort_video"
 private const val KEY_AUDIO_SORT = "library_sort_audio"
 
 /**
+ * الجولة 16 (49) — مفتاحا اتجاه الفرز (تصاعدي؟) لكل
+ * شاشة. غياب المفتاح (مستخدم قبل الجولة 16) يعني
+ * الاتجاه الطبيعي لخياره المحفوظ — سلوكه القديم حرفياً،
+ * لا قلب صامت لمدّته/أحدثه.
+ */
+private const val KEY_VIDEO_SORT_ASCENDING =
+    "library_sort_video_ascending"
+private const val KEY_AUDIO_SORT_ASCENDING =
+    "library_sort_audio_ascending"
+
+/**
  * v1.0.21 (الشريحة 5.3) — مفتاح عدد عناصر السقف المحذوفة
  * في SharedPreferences التنزيلات: تُستعاد منه ملاحظة السقف
  * عند البدء (إن كانت القائمة ما زالت عند الحدّ)، ويُمسح
@@ -919,6 +930,28 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         LibrarySort.fromName(prefs.getString(KEY_AUDIO_SORT, null))
     )
     val audioSort: StateFlow<LibrarySort> = _audioSort.asStateFlow()
+
+    // الجولة 16 (49): اتجاه الفرز لكل شاشة — محفوظ،
+    // وغيابه يعني الطبيعي للخيار المحفوظ (انظر المفتاحين).
+    private val _videoSortAscending = MutableStateFlow(
+        if (prefs.contains(KEY_VIDEO_SORT_ASCENDING)) {
+            prefs.getBoolean(KEY_VIDEO_SORT_ASCENDING, true)
+        } else {
+            librarySortNaturalAscending(_videoSort.value)
+        }
+    )
+    val videoSortAscending: StateFlow<Boolean> =
+        _videoSortAscending.asStateFlow()
+
+    private val _audioSortAscending = MutableStateFlow(
+        if (prefs.contains(KEY_AUDIO_SORT_ASCENDING)) {
+            prefs.getBoolean(KEY_AUDIO_SORT_ASCENDING, true)
+        } else {
+            librarySortNaturalAscending(_audioSort.value)
+        }
+    )
+    val audioSortAscending: StateFlow<Boolean> =
+        _audioSortAscending.asStateFlow()
 
     // v1.0.18 (527): قائمة الاستبعاد — محفوظة (انظر
     // KEY_LIBRARY_EXCLUSIONS)، تُقرأ عند البناء وتبقى عبر
@@ -1933,8 +1966,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allVideos,
         _videoSearchQuery,
         _selectedVideoCategory,
-        _videoSort
-    ) { videos, query, selectedCategory, sort ->
+        _videoSort,
+        _videoSortAscending
+    ) { videos, query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, videos)
         // الجولة 15 (تدقيق 36): بحث بتوحيد عربي يشمل
         // الألبوم/الفنان/القناة/المجلد لا العنوان والوصف
@@ -1946,7 +1980,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         // v1.0.18 (528): الفرز على النسخة المعروضة بعد
         // البحث والفئة — لا على القائمة المخزّنة.
-        sortLibraryItems(filtered, sort)
+        // الجولة 16 (49): باتجاهه المحفوظ.
+        sortLibraryItems(filtered, sort, ascending)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
 
@@ -1954,8 +1989,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allAudios,
         _audioSearchQuery,
         _selectedAudioCategory,
-        _audioSort
-    ) { audios, query, selectedCategory, sort ->
+        _audioSort,
+        _audioSortAscending
+    ) { audios, query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, audios)
         val searchTokens = librarySearchTokens(query)
         val filtered = audios.filter { audio ->
@@ -1963,7 +1999,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             matchesCategory && matchesLibrarySearch(audio, searchTokens)
         }
         // v1.0.18 (528): كما في الفيديوهات — عرضي فقط.
-        sortLibraryItems(filtered, sort)
+        sortLibraryItems(filtered, sort, ascending)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allAudios.value)
 
@@ -1988,15 +2024,45 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     // v1.0.18 (528): ضبط فرز شاشة وحفظه فوراً — يُقرأ عند
-    // البناء فيبقى بعد إعادة التشغيل.
+    // البناء فيبقى بعد إعادة التشغيل. الجولة 16 (49):
+    // اختيار خيار جديد يعود لاتجاهه الطبيعي ويُحفَظ معه،
+    // فلا يرث قلباً كان لخيار آخر؛ وقلب الاتجاه وحده
+    // عبر set*SortAscending.
     fun setVideoSort(sort: LibrarySort) {
         _videoSort.value = sort
-        prefs.edit().putString(KEY_VIDEO_SORT, sort.name).apply()
+        _videoSortAscending.value = librarySortNaturalAscending(sort)
+        prefs.edit()
+            .putString(KEY_VIDEO_SORT, sort.name)
+            .putBoolean(
+                KEY_VIDEO_SORT_ASCENDING, _videoSortAscending.value
+            )
+            .apply()
     }
 
     fun setAudioSort(sort: LibrarySort) {
         _audioSort.value = sort
-        prefs.edit().putString(KEY_AUDIO_SORT, sort.name).apply()
+        _audioSortAscending.value = librarySortNaturalAscending(sort)
+        prefs.edit()
+            .putString(KEY_AUDIO_SORT, sort.name)
+            .putBoolean(
+                KEY_AUDIO_SORT_ASCENDING, _audioSortAscending.value
+            )
+            .apply()
+    }
+
+    /** الجولة 16 (49): قلب اتجاه فرز شاشة وحفظه فوراً. */
+    fun setVideoSortAscending(ascending: Boolean) {
+        _videoSortAscending.value = ascending
+        prefs.edit()
+            .putBoolean(KEY_VIDEO_SORT_ASCENDING, ascending)
+            .apply()
+    }
+
+    fun setAudioSortAscending(ascending: Boolean) {
+        _audioSortAscending.value = ascending
+        prefs.edit()
+            .putBoolean(KEY_AUDIO_SORT_ASCENDING, ascending)
+            .apply()
     }
 
     // v1.0.18 (527): قائمة الاستبعاد — كلها هنا في مكان واحد.
@@ -3451,6 +3517,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     _audioSort.value = LibrarySort.fromName(
                         prefs.getString(KEY_AUDIO_SORT, null)
                     )
+                    // الجولة 16 (49): اتجاه الفرز يُستعاد
+                    // مع خياره (غيابه = الطبيعي).
+                    _videoSortAscending.value =
+                        if (prefs.contains(KEY_VIDEO_SORT_ASCENDING)) {
+                            prefs.getBoolean(
+                                KEY_VIDEO_SORT_ASCENDING, true
+                            )
+                        } else {
+                            librarySortNaturalAscending(_videoSort.value)
+                        }
+                    _audioSortAscending.value =
+                        if (prefs.contains(KEY_AUDIO_SORT_ASCENDING)) {
+                            prefs.getBoolean(
+                                KEY_AUDIO_SORT_ASCENDING, true
+                            )
+                        } else {
+                            librarySortNaturalAscending(_audioSort.value)
+                        }
                     _exclusions.value =
                         prefs.getStringSet(KEY_LIBRARY_EXCLUSIONS, null)?.toSet()
                             ?: emptySet()
@@ -4065,7 +4149,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         removedMissing = audioReconcile.removedMissing +
                             videoReconcile.removedMissing,
                         scanTruncated = outcome.audioTruncated ||
-                            outcome.videoTruncated
+                            outcome.videoTruncated,
+                        audioOmittedByLimit =
+                            outcome.audioOmittedByLimit,
+                        videoOmittedByLimit =
+                            outcome.videoOmittedByLimit
                     )
                 }
             } catch (e: Exception) {

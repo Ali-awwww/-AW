@@ -65,7 +65,10 @@ data class MediaStoreScanOutcome(
     val videoQueryOk: Boolean = true,
     /** تجاوز نوعٌ حدّ العشرة آلاف فاقتُطع جمعه. */
     val audioTruncated: Boolean = false,
-    val videoTruncated: Boolean = false
+    val videoTruncated: Boolean = false,
+    /** الجولة 16 (15): كم بقي خارج الجمع لبلوغ الحدّ، لكل نوع. */
+    val audioOmittedByLimit: Int = 0,
+    val videoOmittedByLimit: Int = 0
 )
 
 /**
@@ -285,7 +288,13 @@ fun scanMediaStore(
         audioQueryOk = audioQueryOk,
         videoQueryOk = videoQueryOk,
         audioTruncated = audioTotalRead > MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND,
-        videoTruncated = videoTotalRead > MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND
+        videoTruncated = videoTotalRead > MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND,
+        audioOmittedByLimit =
+            (audioTotalRead - MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND)
+                .coerceAtLeast(0),
+        videoOmittedByLimit =
+            (videoTotalRead - MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND)
+                .coerceAtLeast(0)
     )
 }
 
