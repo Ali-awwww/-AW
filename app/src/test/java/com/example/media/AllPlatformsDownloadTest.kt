@@ -295,7 +295,8 @@ class AllPlatformsDownloadTest {
         assertTrue(outcome.options[0].url.contains("abc.mp4"))
         val tooBig = telegramEmbedOutcome("<div>Media is too big</div>")
         assertEquals(
-            PlatformFailureKind.PLATFORM_BLOCKED,
+            // الجولة 16: أكبر من التضمين — لا رفض مؤقتاً.
+            PlatformFailureKind.MEDIA_TOO_BIG,
             (tooBig as PlatformMediaOutcome.Failed).kind
         )
     }

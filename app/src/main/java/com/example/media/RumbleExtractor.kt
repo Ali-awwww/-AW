@@ -34,17 +34,16 @@ fun isRumbleVideoUrl(url: String): Boolean {
 }
 
 private fun rumbleQualityForHeight(height: Int): FacebookVideoQuality =
-    when {
-        height >= 1000 -> FacebookVideoQuality.P1080
-        height >= 700 -> FacebookVideoQuality.P720
-        height >= 460 -> FacebookVideoQuality.P480
-        height > 0 -> FacebookVideoQuality.P360
-        else -> FacebookVideoQuality.SD
-    }
+    qualityForMeasuredHeight(height)
 
-private val RUMBLE_MP4 = Regex(
-    """"(\d{3,4})":\s*\{\s*"url":"([^"]+)",\s*"meta":\s*\{\s*"bitrate":\d+,\s*"size":(\d+)"""
+// خريطة mp4 بالارتفاع: ترتيب الحقول داخل الكائن قد
+// يتغير (تدقيق P2: regex صارم الترتيب) — نلتقط كائن
+// الدرجة ثم url/size داخله بأي ترتيب.
+private val RUMBLE_MP4_ENTRY = Regex(
+    """"(\d{3,4})":\s*\{([^{}]*\{[^{}]*\}[^{}]*|[^{}]*)}"""
 )
+private val RUMBLE_ENTRY_URL = Regex(""""url"\s*:\s*"([^"]+)"""")
+private val RUMBLE_ENTRY_SIZE = Regex(""""size"\s*:\s*(\d+)""")
 
 /**
  * تحليل صفحة تضمين Rumble (درز نقي): خيارات mp4 مرتبة
@@ -53,20 +52,32 @@ private val RUMBLE_MP4 = Regex(
  */
 fun parseRumbleEmbedPage(html: String): PlatformMediaOutcome {
     data class Candidate(val option: ResolvedMediaOption, val height: Int)
-    val candidates = RUMBLE_MP4.findAll(html).map { match ->
+    val candidates = RUMBLE_MP4_ENTRY.findAll(html).mapNotNull { match ->
         val height = match.groupValues[1].toIntOrNull() ?: 0
+        val body = match.groupValues[2]
+        val entryUrl = RUMBLE_ENTRY_URL.find(body)?.groupValues?.getOrNull(1)
+            ?.takeIf { it.contains(".mp4") } ?: return@mapNotNull null
         Candidate(
             option = ResolvedMediaOption(
                 quality = rumbleQualityForHeight(height),
-                url = match.groupValues[2].replace("\\/", "/"),
-                sizeBytes = match.groupValues[3].toLongOrNull() ?: -1L
+                url = entryUrl.replace("\\/", "/"),
+                sizeBytes = RUMBLE_ENTRY_SIZE.find(body)
+                    ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
             ),
             height = height
         )
     }.toList()
     if (candidates.isEmpty()) {
+        // بث مباشر بلا mp4 بعد: رسالة البث لا «لم أجد».
+        val live = html.contains("\"is_live\":true") ||
+            html.contains("\"is_live\" : true") ||
+            html.contains("rumble-live", ignoreCase = true)
         return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.NO_VIDEO_FOUND
+            if (live) {
+                PlatformFailureKind.LIVE_STREAM
+            } else {
+                PlatformFailureKind.NO_VIDEO_FOUND
+            }
         )
     }
     val options = candidates

@@ -146,8 +146,9 @@ fun parseGoogleDriveProbe(
         )
     }
     if (!isVideo && !isAudio) {
+        // PDF/ZIP وغيرهما: ليس وسائط — لا «محذوفاً» كذباً.
         return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.NO_VIDEO_FOUND
+            PlatformFailureKind.NOT_MEDIA_FILE
         )
     }
     val fileName = driveFileNameFromDisposition(contentDisposition)

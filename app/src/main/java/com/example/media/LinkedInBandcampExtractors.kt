@@ -44,13 +44,8 @@ private fun metaContent9(html: String, key: String): String? {
     return null
 }
 
-private fun qualityForHeight9(height: Int): FacebookVideoQuality = when {
-    height >= 1000 -> FacebookVideoQuality.P1080
-    height >= 700 -> FacebookVideoQuality.P720
-    height >= 460 -> FacebookVideoQuality.P480
-    height > 0 -> FacebookVideoQuality.P360
-    else -> FacebookVideoQuality.SD
-}
+private fun qualityForHeight9(height: Int): FacebookVideoQuality =
+    qualityForMeasuredHeight(height)
 
 /**
  * الجولة 15 (تدقيق P2) — معرّف نشاط منشور LinkedIn من
@@ -190,8 +185,25 @@ fun isBandcampTrackUrl(url: String): Boolean {
     return segments.size >= 2 && segments[0] == "track"
 }
 
-/** تحليل صفحة مقطع Bandcamp (درز نقي): data-tralbum. */
-fun parseBandcampPage(html: String): PlatformMediaOutcome {
+/** slug مقطع Bandcamp من رابطه `/track/<slug>`؛ null لغيره. */
+fun bandcampTrackSlugFromUrl(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (segments.size >= 2 && segments[0] == "track") return segments[1]
+    return null
+}
+
+/**
+ * تحليل صفحة مقطع Bandcamp (درز نقي): data-tralbum.
+ * الجولة 16: المقطع يُثبَّت بـ`title_link` المطابق
+ * لslug الرابط (تحقق حي 2026-12-13: `/track/sweden`) —
+ * أول trackinfo قد يكون لمقطع آخر في صفحة ألبوم/مقترحات
+ * فلا يُنزَّل صامتاً. بلا slug أو بلا title_link يبقى
+ * الأول كما كان (حدّ موثق).
+ */
+fun parseBandcampPage(
+    html: String,
+    expectedSlug: String? = null
+): PlatformMediaOutcome {
     val raw = Regex("""data-tralbum="([^"]+)"""").find(html)
         ?.groupValues?.get(1)
         ?: return PlatformMediaOutcome.Failed(
@@ -205,7 +217,32 @@ fun parseBandcampPage(html: String): PlatformMediaOutcome {
         )
     }
     val tracks = root.optJSONArray("trackinfo")
-    val track = tracks?.optJSONObject(0)
+    val track = if (tracks != null && expectedSlug != null) {
+        var matched: org.json.JSONObject? = null
+        var anyTitleLink = false
+        for (i in 0 until tracks.length()) {
+            val candidate = tracks.optJSONObject(i) ?: continue
+            val link = candidate.optString("title_link")
+            if (link.isNotBlank()) {
+                anyTitleLink = true
+                if (link.trimEnd('/').substringAfterLast('/') ==
+                    expectedSlug
+                ) {
+                    matched = candidate
+                    break
+                }
+            }
+        }
+        // روابط موجودة ولا واحد يطابق المطلوب: لا تخمين.
+        if (matched == null && anyTitleLink) {
+            return PlatformMediaOutcome.Failed(
+                PlatformFailureKind.NO_VIDEO_FOUND
+            )
+        }
+        matched ?: tracks.optJSONObject(0)
+    } else {
+        tracks?.optJSONObject(0)
+    }
     val mp3 = track?.optJSONObject("file")?.optString("mp3-128")
         ?.takeIf { it.isNotBlank() }
         ?: return PlatformMediaOutcome.Failed(
@@ -253,7 +290,11 @@ fun extractBandcampAudio(url: String): PlatformMediaOutcome {
             fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
                 PlatformFailureKind.PLATFORM_BLOCKED
             )
-            else -> when (val outcome = parseBandcampPage(fetch.text)) {
+            else -> when (
+                val outcome = parseBandcampPage(
+                    fetch.text, bandcampTrackSlugFromUrl(url)
+                )
+            ) {
                 is PlatformMediaOutcome.Failed -> outcome
                 is PlatformMediaOutcome.Resolved -> {
                     // حجم فعلي بفحص Range (206 مثبت حياً

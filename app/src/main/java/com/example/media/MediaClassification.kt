@@ -564,7 +564,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         // الصادقة من المستخرج بدل رفض «ليس فيديو واحداً».
         "YouTube" -> extractYouTubeVideoId(url) != null ||
             isYouTubeClipUrl(url)
-        "Telegram" -> segments.size >= 2 && segments[1].all { it.isDigit() }
+        "Telegram" -> telegramPostRef(url) != null ||
+            isTelegramPrivatePostUrl(url)
         // الجولة 13 (تدقيق P1): `redd.it/<id>` معرّف منشور
         // لا فيديو — ليس قانونياً فيُحلّ توجيهه أولاً إلى
         // رابط المنشور، ولا يُبنى منه رابط DASH ميت.
@@ -575,7 +576,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "SoundCloud" -> segments.size >= 2
         "Pinterest" -> segments.firstOrNull() == "pin" && segments.size >= 2 ||
             isHostOrSubdomain(extractUrlHost(url), "pin.it")
-        "Snapchat" -> segments.isNotEmpty()
+        "Snapchat" -> isSnapchatVideoUrl(url)
         "Threads" -> segments.size >= 3 && segments[1] == "post"
         "Archive.org" -> extractArchiveOrgIdentifier(url) != null
         "Streamable" -> extractStreamableId(url) != null

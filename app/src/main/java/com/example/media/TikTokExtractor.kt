@@ -171,12 +171,17 @@ fun extractTikTokVideoOptions(
         TIKTOK_PLAY_ADDR_REGEX.findAll(html).toList(),
         markers, videoId, precedingWindow = 40_000
     ).firstOrNull()?.groupValues?.getOrNull(1)
+    // الجولة 16: الدرجة من أبعاد og:video المقاسة أو
+    // UNKNOWN — لا HD مدّعاة لplayAddr ولا SD لdownloadAddr.
+    val ogWidth = extractOgMeta(html, "video:width")?.toIntOrNull() ?: 0
+    val ogHeight = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
+    val measuredQuality = qualityForMeasuredHeight(minOf(ogWidth, ogHeight))
     if (playAddr != null) {
         val url = unescapeFacebookJsonString(playAddr)
         if (url.isNotBlank()) {
             return listOf(
                 ResolvedMediaOption(
-                    FacebookVideoQuality.HD, url,
+                    measuredQuality, url,
                     expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
                 )
             )
@@ -191,7 +196,7 @@ fun extractTikTokVideoOptions(
         if (url.isNotBlank()) {
             return listOf(
                 ResolvedMediaOption(
-                    FacebookVideoQuality.SD, url,
+                    measuredQuality, url,
                     expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
                 )
             )

@@ -210,8 +210,22 @@ fun videoDownloadChoice(
  * → غياب صادق.
  */
 fun audioDownloadChoice(
-    options: List<ResolvedMediaOption>
+    options: List<ResolvedMediaOption>,
+    selected: ResolvedMediaOption? = null
 ): DownloadKindChoice {
+    // الجولة 16: أعمال مميزة بتسمية (فيديوهات متعددة/
+    // ألبوم) — زر الصوت من العمل المختار، وإلا الأول،
+    // لا أول صوت في القائمة من عمل آخر.
+    val scopedLabel = selected?.label?.takeIf { label ->
+        options.any { it.label == label }
+    } ?: options.firstOrNull { !it.label.isNullOrBlank() }?.label
+    val options = if (scopedLabel != null &&
+        options.any { it.label != null && it.label != scopedLabel }
+    ) {
+        options.filter { it.label == scopedLabel }
+    } else {
+        options
+    }
     options.firstOrNull {
         it.quality == FacebookVideoQuality.AUDIO_ONLY
     }?.let { return it.toChoice() }
@@ -401,7 +415,8 @@ fun resumeChoiceForMediaType(
                     quality = if (mediaType == MediaType.AUDIO) {
                         FacebookVideoQuality.AUDIO_ONLY
                     } else {
-                        FacebookVideoQuality.SD
+                        // جودة غير مقاسة — لا SD مدّعاة.
+                        FacebookVideoQuality.UNKNOWN
                     },
                     url = choice.url,
                     sizeBytes = choice.sizeBytes,

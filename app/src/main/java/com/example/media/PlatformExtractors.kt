@@ -41,7 +41,18 @@ enum class PlatformFailureKind {
      * ويطلب تأكيداً صريحاً — لا نتجاوزه نيابة عن المستخدم
      * (الجولة 15، تدقيق P2: كان `confirm=t` يتجاوزه صامتاً).
      */
-    VIRUS_SCAN_CONFIRMATION
+    VIRUS_SCAN_CONFIRMATION,
+    /**
+     * ملف أكبر مما يعرضه تضمين المنصة العام (Telegram
+     * «Media is too big») — إعادة المحاولة لا تنفع،
+     * والحل فتحه في تطبيق المنصة (الجولة 16).
+     */
+    MEDIA_TOO_BIG,
+    /**
+     * الرابط ملف/صورة ليس فيديو ولا صوتاً (PDF في Drive،
+     * صورة Imgur) — لا «قد يكون محذوفاً» كذباً (الجولة 16).
+     */
+    NOT_MEDIA_FILE
 }
 
 /** رسالة الفشل العربية الدقيقة باسم المنصة. */
@@ -67,6 +78,10 @@ fun platformFailureMessage(platformName: String, kind: PlatformFailureKind): Str
             "هذا رابط مقطع قصير (Clip) من فيديو على $platformName — الصق رابط الفيديو الأصلي نفسه لتنزيله"
         PlatformFailureKind.GEO_BLOCKED ->
             "هذا الفيديو محجوب جغرافياً في بلدك على $platformName — لا يمكن تنزيله من هنا"
+        PlatformFailureKind.MEDIA_TOO_BIG ->
+            "هذا الملف أكبر مما يعرضه $platformName في صفحته العامة، فلا يمكن تنزيله من هنا — افتح الرابط في تطبيق $platformName نفسه لتنزيله"
+        PlatformFailureKind.NOT_MEDIA_FILE ->
+            "هذا الرابط على $platformName ليس ملف فيديو أو صوت — الصق رابط فيديو أو مقطع صوتي"
         PlatformFailureKind.VIRUS_SCAN_CONFIRMATION ->
             "هذا الملف كبير ولا يستطيع Google Drive فحصه من الفيروسات، ويطلب تأكيداً صريحاً قبل التنزيل — التطبيق لا يتجاوز هذا التحذير نيابة عنك. افتح الرابط في متصفح التطبيق واقرأ تحذير Google ثم نزّله بنفسك إن وثقت بمصدره"
     }
@@ -130,6 +145,23 @@ internal fun pinMatchesToOwner(
     if (owned.isNotEmpty()) return owned
     return matches.filter { ownerOf(it) == null }
 }
+
+/**
+ * الجولة 16 — درجة من ارتفاع/بعد أقصر مقاس فعلاً:
+ * مجهول (≤0) = UNKNOWN «الملف الأصلي» لا SD مدّعاة،
+ * وأقل من 340 = SD مقاسة لا P360 مدّعاة. كانت نسخ
+ * مكررة في كل مستخرج تدّعي SD عند الجهل وP360 لأي
+ * ارتفاع صغير.
+ */
+internal fun qualityForMeasuredHeight(height: Int): FacebookVideoQuality =
+    when {
+        height >= 1000 -> FacebookVideoQuality.P1080
+        height >= 700 -> FacebookVideoQuality.P720
+        height >= 460 -> FacebookVideoQuality.P480
+        height >= 340 -> FacebookVideoQuality.P360
+        height > 0 -> FacebookVideoQuality.SD
+        else -> FacebookVideoQuality.UNKNOWN
+    }
 
 /**
  * نتيجة استخراج منصة عامة: خيارات مع العنوان واسم

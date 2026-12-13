@@ -27,13 +27,8 @@ fun extractOgMeta(html: String, property: String): String? {
     return value?.let { unescapeHtmlEntities(it) }
 }
 
-private fun qualityForMinDimension(minDim: Int): FacebookVideoQuality = when {
-    minDim >= 1000 -> FacebookVideoQuality.P1080
-    minDim >= 700 -> FacebookVideoQuality.P720
-    minDim >= 460 -> FacebookVideoQuality.P480
-    minDim >= 340 -> FacebookVideoQuality.P360
-    else -> FacebookVideoQuality.SD
-}
+private fun qualityForMinDimension(minDim: Int): FacebookVideoQuality =
+    qualityForMeasuredHeight(minDim)
 
 /** أبعاد من رابط فيديو إكس `.../480x848/...`؛ null عند الغياب. */
 fun twitterVariantMinDimension(url: String): Int? {
@@ -89,49 +84,56 @@ fun twitterSyndicationOutcome(jsonText: String): PlatformMediaOutcome {
     val author = user?.optString("name")?.takeIf { it.isNotBlank() }
         ?: user?.optString("screen_name")?.takeIf { it.isNotBlank() }
     val mediaDetails = root.optJSONArray("mediaDetails")
-    val optionsByQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+    // الجولة 14: تغريدة بعدة فيديوهات كانت تُدمَج خياراتها
+    // في خريطة جودة واحدة. الجولة 16: كل فيديو خياراته
+    // المميزة بتسمية «فيديو N» (كما ألبوم Archive) فلا
+    // يُحجَب الثاني صامتاً ولا يُدمَج بغيره؛ فيديو واحد
+    // بلا تسمية كما كان. الغلاف غلاف الأول.
+    val perVideo = mutableListOf<List<ResolvedMediaOption>>()
     var thumbnail: String? = null
     if (mediaDetails != null) {
-        // الجولة 14 (تدقيق P2): تغريدة بعدة فيديوهات كانت
-        // تُدمَج خياراتها في خريطة جودة واحدة فقد ينزّل
-        // المستخدم فيديو آخر من التغريدة وهو يظنه الأول.
-        // الآن أول وسيط فيديو فقط بدرجاته وغلافه.
         for (i in 0 until mediaDetails.length()) {
             val media = mediaDetails.optJSONObject(i) ?: continue
             val variants = media.optJSONObject("video_info")?.optJSONArray("variants")
                 ?: continue
-            var foundMp4 = false
+            val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
             for (j in 0 until variants.length()) {
                 val variant = variants.optJSONObject(j) ?: continue
                 if (!variant.optString("content_type").startsWith("video/mp4")) continue
                 val variantUrl = variant.optString("url").takeIf { it.isNotBlank() }
                     ?: continue
-                foundMp4 = true
                 val quality = qualityForMinDimension(
                     twitterVariantMinDimension(variantUrl) ?: 0
                 )
-                if (quality !in optionsByQuality) {
-                    optionsByQuality[quality] = ResolvedMediaOption(quality, variantUrl)
+                if (quality !in byQuality) {
+                    byQuality[quality] = ResolvedMediaOption(quality, variantUrl)
                 }
             }
-            if (foundMp4) {
-                thumbnail = media.optString("media_url_https")
-                    .takeIf { it.isNotBlank() }
-                break
+            if (byQuality.isNotEmpty()) {
+                if (thumbnail == null) {
+                    thumbnail = media.optString("media_url_https")
+                        .takeIf { it.isNotBlank() }
+                }
+                val order = listOf(
+                    FacebookVideoQuality.SD, FacebookVideoQuality.P360,
+                    FacebookVideoQuality.P480, FacebookVideoQuality.P720,
+                    FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
+                )
+                perVideo += order.mapNotNull { byQuality[it] }
             }
         }
     }
-    if (optionsByQuality.isEmpty()) {
+    if (perVideo.isEmpty()) {
         return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }
-    val order = listOf(
-        FacebookVideoQuality.SD, FacebookVideoQuality.P360,
-        FacebookVideoQuality.P480, FacebookVideoQuality.P720,
-        FacebookVideoQuality.P1080
-    )
-    return PlatformMediaOutcome.Resolved(
-        order.mapNotNull { optionsByQuality[it] }, title, author, thumbnail
-    )
+    val options = if (perVideo.size == 1) {
+        perVideo.single()
+    } else {
+        perVideo.flatMapIndexed { index, videoOptions ->
+            videoOptions.map { it.copy(label = "فيديو ${index + 1}") }
+        }
+    }
+    return PlatformMediaOutcome.Resolved(options, title, author, thumbnail)
 }
 
 fun extractTwitterVideo(url: String): PlatformMediaOutcome {
@@ -210,7 +212,7 @@ fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMed
     val order = listOf(
         FacebookVideoQuality.SD, FacebookVideoQuality.P360,
         FacebookVideoQuality.P480, FacebookVideoQuality.P720,
-        FacebookVideoQuality.P1080
+        FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
     )
     return order.mapNotNull { byQuality[it] }
 }
@@ -285,7 +287,26 @@ fun snapchatPageOutcome(html: String): PlatformMediaOutcome {
     )
 }
 
+/**
+ * هل رابط Snapchat فيديو واحداً؟ Spotlight أو رابط
+ * مشاركة `/t/` أو `/p/` — ملف شخصي/قسم ليس فيديو
+ * (تدقيق P2: أي مسار كان قانونياً فيعطي «لم أجد»).
+ */
+fun isSnapchatVideoUrl(url: String): Boolean {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (segments.size >= 2 && segments[0] in setOf("spotlight", "t", "p")) {
+        return true
+    }
+    // /@user/spotlight/<id>
+    return segments.size >= 3 && segments[1] == "spotlight"
+}
+
 fun extractSnapchatVideo(url: String): PlatformMediaOutcome {
+    if (!isSnapchatVideoUrl(url)) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
+    }
     val fetch = fetchPlatformPage(url)
     return when (fetch) {
         is PlatformFetch.NetworkError ->

@@ -180,37 +180,53 @@ fun extractInstagramMediaOptions(
     shortcode: String? = null
 ): List<ResolvedMediaOption> {
     val markers = instagramOwnerMarkers(html, shortcode)
-    val videoUrl = pinMatchesToOwner(
-        INSTAGRAM_VIDEO_URL_REGEX.findAll(html).toList(),
-        markers, shortcode, precedingWindow = 20_000
-    ).firstOrNull()?.groupValues?.getOrNull(1)
-    if (videoUrl != null) {
-        val url = unescapeFacebookJsonString(videoUrl)
-        if (url.isNotBlank()) {
-            return listOf(
-                ResolvedMediaOption(
-                    FacebookVideoQuality.HD, url,
-                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
-                )
+    // الجولة 16: كاروسيل بعدة وسائط مثبَّتة للمنشور نفسه
+    // خيارات مميزة بتسمية لا أول وسيط صامتاً؛ بلا تثبيت
+    // (لا shortcode/علامات) الأول فقط حتى لا تدخل وسائط
+    // مقترحة. الدرجة من أبعاد og:video المقاسة أو
+    // UNKNOWN — لا HD/SD مدّعاة (حدّ الجولة 15 الصادق).
+    val pinned = !shortcode.isNullOrBlank() && markers.isNotEmpty()
+    fun pinnedUrls(regex: Regex): List<String> {
+        val matches = pinMatchesToOwner(
+            regex.findAll(html).toList(),
+            markers, shortcode, precedingWindow = 20_000
+        )
+        val urls = matches.mapNotNull {
+            it.groupValues.getOrNull(1)
+                ?.let { raw -> unescapeFacebookJsonString(raw) }
+                ?.takeIf { url -> url.isNotBlank() }
+        }.distinct()
+        return if (pinned) urls else urls.take(1)
+    }
+    val ogWidth = extractOgMeta(html, "video:width")?.toIntOrNull() ?: 0
+    val ogHeight = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
+    val videoQuality = qualityForMeasuredHeight(minOf(ogWidth, ogHeight))
+    val videoUrls = pinnedUrls(INSTAGRAM_VIDEO_URL_REGEX)
+    if (videoUrls.isNotEmpty()) {
+        return videoUrls.mapIndexed { index, url ->
+            ResolvedMediaOption(
+                videoQuality, url,
+                expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L,
+                label = if (videoUrls.size > 1) {
+                    "فيديو ${index + 1}"
+                } else {
+                    null
+                }
             )
         }
     }
-    val displayUrl = pinMatchesToOwner(
-        INSTAGRAM_DISPLAY_URL_REGEX.findAll(html).toList(),
-        markers, shortcode, precedingWindow = 20_000
-    ).firstOrNull()?.groupValues?.getOrNull(1)
-    if (displayUrl != null) {
-        val url = unescapeFacebookJsonString(displayUrl)
-        if (url.isNotBlank()) {
-            return listOf(
-                ResolvedMediaOption(
-                    FacebookVideoQuality.SD, url,
-                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
-                )
-            )
-        }
+    val displayUrls = pinnedUrls(INSTAGRAM_DISPLAY_URL_REGEX)
+    return displayUrls.mapIndexed { index, url ->
+        ResolvedMediaOption(
+            FacebookVideoQuality.UNKNOWN, url,
+            expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L,
+            label = if (displayUrls.size > 1) {
+                "صورة ${index + 1}"
+            } else {
+                null
+            }
+        )
     }
-    return emptyList()
 }
 
 /**
