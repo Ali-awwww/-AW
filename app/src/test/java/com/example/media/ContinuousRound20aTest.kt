@@ -137,9 +137,10 @@ class ContinuousRound20aTest {
     }
 
     @Test
-    fun `dual copy confirmed stays with original album`() {
-        // مؤكد مزدوج النوع: خريطة القرارات بمفتاح واحد
-        // فلا يتفرع تأكيدين؛ يبقى مع الأصل (الأغلبية).
+    fun `dual copy confirmed branches per type`() {
+        // مؤكد مزدوج النوع: كان يبقى مع الأصل بمفتاح
+        // قرار واحد (باقي الجولة 20)؛ الجولة 21 يتفرع
+        // تأكيداً مكتوباً لكل نوع إلى توأمه.
         val audioSeeds = (0 until 2).map { item("as$it") }
         val videoSeed = item("vs0", MediaType.VIDEO)
         val dualAudio = item(
@@ -158,7 +159,7 @@ class ContinuousRound20aTest {
                 )
             ),
             confirmed = mapOf(
-                personTrackKey(dualAudio) to "album_1"
+                AlbumDecisionKey(personTrackKey(dualAudio)) to "album_1"
             ),
             seeded = true
         )
@@ -166,7 +167,15 @@ class ContinuousRound20aTest {
         assertEquals(2, split.albums.size)
         assertEquals(
             "album_1",
-            split.confirmed[personTrackKey(dualAudio)]
+            split.confirmed[AlbumDecisionKey(
+                personTrackKey(dualAudio), MediaType.AUDIO
+            )]
+        )
+        assertEquals(
+            "album_1_video",
+            split.confirmed[AlbumDecisionKey(
+                personTrackKey(dualVideo), MediaType.VIDEO
+            )]
         )
         // وبذور كل ألبوم من نوعه الصريح وحده هنا.
         val videoAlbum = split.albums.single {
@@ -207,7 +216,9 @@ class ContinuousRound20aTest {
         // المؤكد الفيديو في ألبوم فيديو باسمه، لا مطروداً.
         assertEquals(
             "album_1_video",
-            split.confirmed[personTrackKey(movedVideo)]
+            split.confirmed[AlbumDecisionKey(
+                personTrackKey(movedVideo), MediaType.VIDEO
+            )]
         )
         val audioAlbum = split.albums.single {
             it.mediaType == MediaType.AUDIO

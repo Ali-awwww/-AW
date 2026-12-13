@@ -141,20 +141,53 @@ data class SpeakerAlbumDef(
 }
 
 /**
+ * مفتاح قرار ألبوم: مقطع ونوعه معاً (الجولة 21).
+ * المفتاح نفسه قد يوجد نسختين صوت وفيديو (ملف واحد في
+ * القائمتين)، فقرار بمفتاح وحده كان يجعل نقل نسخة
+ * يدهس تأكيد أختها أو يطردها من ألبوم نوعها. [mediaType]
+ * null = قرار قديم قبل كتابة النوع في المفتاح: يبقى
+ * مقروءاً ويُحترم ضمن نوع ألبومه، ويتفرع تأكيداً لكل
+ * نوع عند تقسيم ألبومه (انظر [splitMixedSpeakerAlbums]).
+ */
+data class AlbumDecisionKey(
+    val trackKey: String,
+    val mediaType: MediaType? = null
+)
+
+/**
  * حالة ألبومات الصوت المحفوظة: قرارات المستخدم فقط.
- * [confirmed] نقل/قبول بضغطة (مفتاح مقطع ← ألبوم) لا
- * يتحرك تلقائياً أبداً؛ [cannotLink] رفض اقتراح أو نقل
- * بعيداً عن ألبوم (مفتاح مقطع ← ألبوم) فلا يعود إليه
- * تلقائياً ولا يُقترح له؛ [seeded] اقتُرحت الألبومات
- * مرة فلا يعيد المسح التالي اقتراحها فوق قراراته.
+ * [confirmed] نقل/قبول بضغطة (مقطع بنوعه ← ألبوم) لا
+ * يتحرك تلقائياً أبداً — لنسختي الصوت والفيديو تأكيدان
+ * مستقلان؛ [cannotLink] رفض اقتراح أو نقل بعيداً عن
+ * ألبوم (مقطع بنوعه ← ألبوم) فلا يعود إليه تلقائياً
+ * ولا يُقترح له؛ [seeded] اقتُرحت الألبومات مرة فلا
+ * يعيد المسح التالي اقتراحها فوق قراراته.
  */
 data class SpeakerAlbumState(
     val albums: List<SpeakerAlbumDef> = emptyList(),
-    val confirmed: Map<String, String> = emptyMap(),
-    val cannotLink: Set<Pair<String, String>> = emptySet(),
+    val confirmed: Map<AlbumDecisionKey, String> = emptyMap(),
+    val cannotLink: Set<Pair<AlbumDecisionKey, String>> = emptySet(),
     val seeded: Boolean = false
 ) {
     fun album(id: String): SpeakerAlbumDef? = albums.firstOrNull { it.id == id }
+
+    /**
+     * ألبوم تأكيد مقطع بنوعه: القرار المكتوب النوع أولاً،
+     * وإلا القرار القديم بلا نوع (يتحقق المتصل أن ألبومه
+     * من نوع المقطع قبل احترامه).
+     */
+    fun confirmedAlbumId(trackKey: String, mediaType: MediaType): String? =
+        confirmed[AlbumDecisionKey(trackKey, mediaType)]
+            ?: confirmed[AlbumDecisionKey(trackKey)]
+
+    /** رفضٌ يمنع اقتراح/إسناد مقطع بنوعه إلى ألبوم؟ */
+    fun isCannotLinked(
+        trackKey: String,
+        mediaType: MediaType,
+        albumId: String
+    ): Boolean =
+        AlbumDecisionKey(trackKey, mediaType) to albumId in cannotLink ||
+            AlbumDecisionKey(trackKey) to albumId in cannotLink
 }
 
 // ---------------------------------------------------------------------
@@ -799,15 +832,25 @@ fun proposeSpeakerAlbums(
  * عنقود يخلط النوعين ولا ألبوم يجمعهما. [typeOfKey]
  * نوع المقطع بمفتاحه (null = غير معروف فيُستبعَد من
  * التجميع). سقف العشرة لكل نوع على حدة.
+ *
+ * الجولة 21: [typesOfKey] أنواع المفتاح كلها — مفتاح
+ * بنسختي صوت وفيديو يدخل تجميع النوعين معاً (بصمته
+ * واحدة لأنه ملف واحد) فلا يختفي من اقتراح ألبوم
+ * نوعه الثاني لأن خريطة نوع واحد غطّته بالأول.
  */
 fun proposeSpeakerAlbumsByType(
     voiceprints: List<TrackVoiceprint>,
-    typeOfKey: (String) -> MediaType?,
+    typeOfKey: (String) -> MediaType? = { null },
     dominantNameOf: (List<String>) -> String,
-    maxAlbumsPerType: Int = MAX_AUTO_ALBUMS
+    maxAlbumsPerType: Int = MAX_AUTO_ALBUMS,
+    typesOfKey: ((String) -> Set<MediaType>)? = null
 ): List<SpeakerAlbumDef> =
     listOf(MediaType.AUDIO, MediaType.VIDEO).flatMap { type ->
-        val ofType = voiceprints.filter { typeOfKey(it.trackKey) == type }
+        val ofType = voiceprints.filter { print ->
+            val types = typesOfKey?.invoke(print.trackKey)
+                ?: setOfNotNull(typeOfKey(print.trackKey))
+            type in types
+        }
         if (ofType.size < MIN_ALBUM_CLUSTER_SIZE) {
             emptyList()
         } else {
@@ -1010,23 +1053,43 @@ fun assignSpeakerAlbums(
             .maxByOrNull { it.value }?.key ?: ""
 
     val profiles = state.albums.mapNotNull { def ->
-        val memberKeys = (def.seedTrackKeys +
-            state.confirmed.filterValues { it == def.id }.keys)
-            .distinct()
-        val allMemberItems = memberKeys.flatMap {
+        // مؤكدات الألبوم بمفاتيح قرارها: المكتوب النوع
+        // يمثّل نسخة نوعه وحدها، والقديم بلا نوع يمثّل
+        // نسختيه حتى يتفرع عند تقسيم ألبومه (الجولة 21).
+        val confirmedKeys = state.confirmed
+            .filterValues { it == def.id }.keys
+        val seedItems = def.seedTrackKeys.flatMap {
             itemsByKey[it].orEmpty()
         }
-        val albumType = effectiveAlbumMediaType(def, allMemberItems)
+        val confirmedItems = confirmedKeys.flatMap { decision ->
+            itemsByKey[decision.trackKey].orEmpty().filter { item ->
+                decision.mediaType == null ||
+                    item.mediaType == decision.mediaType
+            }
+        }
+        // بذرة ومؤكد للمقطع نفسه لا يُحسبان مرتين في
+        // أغلبية النوع ولا في اسم/قناة الملف الغالبة.
+        val candidateItems = (seedItems + confirmedItems)
+            .distinctBy { personTrackKey(it) to it.mediaType }
+        val albumType = effectiveAlbumMediaType(def, candidateItems)
         if (mediaType != null && albumType != mediaType) {
             return@mapNotNull null
         }
-        // بذور/مؤكدات النوع الآخر (ألبوم قديم مختلط) لا
-        // تدخل ملف الألبوم ولا أمثلته.
-        val memberItems = allMemberItems.filter {
+        // بذور/مؤكدات النوع الآخر (ألبوم قديم مختلط، أو
+        // تأكيد مكتوب لنوع آخر ونسخته المزدوجة موجودة)
+        // لا تدخل ملف الألبوم ولا أمثلته.
+        val memberItems = candidateItems.filter {
             it.mediaType == albumType
         }
         val sameTypeKeys = memberItems.map { personTrackKey(it) }.toSet()
-        val exemplars = memberKeys
+        val exemplarKeys = (def.seedTrackKeys +
+            confirmedKeys
+                .filter {
+                    it.mediaType == null || it.mediaType == albumType
+                }
+                .map { it.trackKey })
+            .distinct()
+        val exemplars = exemplarKeys
             .filter { it in sameTypeKeys }
             .mapNotNull { voiceprints[it]?.embedding }
             .take(MAX_ALBUM_EXEMPLARS)
@@ -1060,12 +1123,16 @@ fun assignSpeakerAlbums(
             else -> failed++
         }
 
-        val confirmedAlbumId = state.confirmed[trackKey]
-            ?.takeIf { albumId ->
-                // تأكيد قديم عبر النوعين لا يبقى: الألبوم
-                // لنوعه فقط، والمقطع يُسند ضمن نوعه أدناه.
-                profileById[albumId]?.mediaType == item.mediaType
-            }
+        // تأكيد نسخة النوع نفسه أولاً ثم القديم بلا نوع؛
+        // تأكيد يشير لألبوم نوع آخر لا يبقى (الألبوم
+        // لنوعه فقط) والمقطع يُسند ضمن نوعه أدناه،
+        // وتأكيد أخته المكتوب النوع لا يمسّه أبداً.
+        val confirmedAlbumId = listOfNotNull(
+            state.confirmed[AlbumDecisionKey(trackKey, item.mediaType)],
+            state.confirmed[AlbumDecisionKey(trackKey)]
+        ).firstOrNull { albumId ->
+            profileById[albumId]?.mediaType == item.mediaType
+        }
         if (confirmedAlbumId != null) {
             perAlbum.getValue(confirmedAlbumId).add(
                 AlbumTrackAssignment(
@@ -1088,7 +1155,9 @@ fun assignSpeakerAlbums(
                     profile.mediaType == item.mediaType &&
                         profile.nameKey.isNotBlank() &&
                         profile.nameKey == nameKey &&
-                        (trackKey to profile.def.id) !in state.cannotLink
+                        !state.isCannotLinked(
+                            trackKey, item.mediaType, profile.def.id
+                        )
                 }
             } else {
                 emptyList()
@@ -1126,7 +1195,7 @@ fun assignSpeakerAlbums(
             .filter { profile ->
                 profile.mediaType == item.mediaType &&
                     profile.centroid != null &&
-                    (trackKey to profile.def.id) !in state.cannotLink
+                    !state.isCannotLinked(trackKey, item.mediaType, profile.def.id)
             }
             .map { profile ->
                 var score = albumVoiceScore(
@@ -1234,11 +1303,20 @@ fun assignSpeakerAlbums(
 // قرارات المستخدم: نقل يتعلّم، رفض، تسمية، دمج، حذف
 // ---------------------------------------------------------------------
 
+/** النوع الآخر (صوت ↔ فيديو) لحفظ قرار النسخة الأخت. */
+private fun MediaType.otherType(): MediaType =
+    if (this == MediaType.AUDIO) MediaType.VIDEO else MediaType.AUDIO
+
 /**
  * نقل مقطع إلى ألبوم بضغطة = مثال مؤكد جديد فيه +
  * cannot-link مع ألبومه السابق [fromAlbumId] فلا يعود
  * إليه تلقائياً ولا يُقترح له. قبول اقتراح هو النقل
  * نفسه (from = null لأنه كان غير مصنّف).
+ *
+ * الجولة 21: التأكيد والرفض بمفتاح نوع المقطع، فلا
+ * يدهس نقلُ نسخة الصوت تأكيدَ نسخة الفيديو ولا العكس.
+ * تأكيد قديم بلا نوع لألبوم آخر يُحفَظ للنسخة الأخت
+ * مكتوباً نوعها بدل حذفه مع نقل أختها.
  */
 fun moveTrackToAlbum(
     state: SpeakerAlbumState,
@@ -1255,62 +1333,132 @@ fun moveTrackToAlbum(
     ) {
         return state
     }
-    var cannot = state.cannotLink - (trackKey to toAlbumId)
+    val effectiveType = trackMediaType ?: target.mediaType
+    val decision = AlbumDecisionKey(trackKey, effectiveType)
+    val legacy = AlbumDecisionKey(trackKey)
+
+    var cannot = state.cannotLink - (decision to toAlbumId)
+    if (effectiveType != null && legacy to toAlbumId in cannot) {
+        // رفض قديم بلا نوع للهدف: نقل هذه النسخة إليه
+        // يلغي رفضها وحدها، ورفض أختها يبقى مكتوباً.
+        cannot = cannot - (legacy to toAlbumId) +
+            (AlbumDecisionKey(trackKey, effectiveType.otherType()) to
+                toAlbumId)
+    }
     if (fromAlbumId != null && fromAlbumId != toAlbumId) {
-        cannot = cannot + (trackKey to fromAlbumId)
+        cannot = cannot + (decision to fromAlbumId)
     }
-    // بذرة في ألبوم آخر تُزال منه حتى لا يبقى مثالاً
-    // لشخصين؛ وبذرته في الهدف تبقى (مثال مؤكد الآن).
+
+    var confirmed = state.confirmed
+    val legacyAlbumId = confirmed[legacy]
+    if (effectiveType != null && legacyAlbumId != null &&
+        legacyAlbumId != toAlbumId
+    ) {
+        val legacyAlbumType = state.album(legacyAlbumId)?.mediaType
+        confirmed = if (legacyAlbumType == effectiveType.otherType()) {
+            // التأكيد القديم يخص النسخة الأخت وحدها فعلياً
+            // (ألبومه من نوعها): لا يُمسّ.
+            confirmed
+        } else if (legacyAlbumType == effectiveType) {
+            confirmed - legacy
+        } else {
+            // ألبوم قديم غير مختوم: التأكيد كان للنسختين،
+            // يبقى للأخت مكتوباً نوعها بعد نقل هذه.
+            confirmed - legacy +
+                (AlbumDecisionKey(
+                    trackKey, effectiveType.otherType()
+                ) to legacyAlbumId)
+        }
+    }
+    confirmed = confirmed + (decision to toAlbumId)
+
+    // بذرة في ألبوم آخر من نوع المقطع تُزال منه حتى لا
+    // يبقى مثالاً لشخصين؛ بذرة توأم النوع الآخر تبقى
+    // لألبومه، وبذرة ألبوم غير مختوم تبقى لتتفرع عند
+    // تقسيمه (الرفض المكتوب يمنع عودة هذه النسخة إليه).
+    // وبذرته في الهدف تبقى (مثال مؤكد الآن).
     val albums = state.albums.map { def ->
-        if (def.id != toAlbumId && trackKey in def.seedTrackKeys) {
+        if (def.id != toAlbumId && trackKey in def.seedTrackKeys &&
+            (effectiveType == null || def.mediaType == effectiveType)
+        ) {
             def.copy(seedTrackKeys = def.seedTrackKeys - trackKey)
         } else {
             def
         }
-    }
-    return state.copy(
-        albums = albums,
-        confirmed = state.confirmed + (trackKey to toAlbumId),
-        cannotLink = cannot
-    )
-}
-
-/** رفض اقتراح: cannot-link فلا يتكرر الاقتراح أبداً. */
-fun rejectAlbumSuggestion(
-    state: SpeakerAlbumState,
-    trackKey: String,
-    albumId: String
-): SpeakerAlbumState {
-    if (state.album(albumId) == null || trackKey.isBlank()) return state
-    return state.copy(cannotLink = state.cannotLink + (trackKey to albumId))
-}
-
-/**
- * إخراج مقطع من ألبومه: يُزال تأكيده وبذرته ويُسجَّل
- * cannot-link — يعود «غير مصنّف» ولا يرجع تلقائياً.
- */
-fun removeTrackFromAlbum(
-    state: SpeakerAlbumState,
-    trackKey: String,
-    albumId: String
-): SpeakerAlbumState {
-    if (state.album(albumId) == null) return state
-    val albums = state.albums.map { def ->
-        if (def.id == albumId && trackKey in def.seedTrackKeys) {
-            def.copy(seedTrackKeys = def.seedTrackKeys - trackKey)
-        } else {
-            def
-        }
-    }
-    val confirmed = if (state.confirmed[trackKey] == albumId) {
-        state.confirmed - trackKey
-    } else {
-        state.confirmed
     }
     return state.copy(
         albums = albums,
         confirmed = confirmed,
-        cannotLink = state.cannotLink + (trackKey to albumId)
+        cannotLink = cannot
+    )
+}
+
+/**
+ * رفض اقتراح: cannot-link بنوع المقطع فلا يتكرر
+ * الاقتراح لهذه النسخة أبداً، ولا يحجب رفضُها اقتراح
+ * أختها لألبوم نوعها.
+ */
+fun rejectAlbumSuggestion(
+    state: SpeakerAlbumState,
+    trackKey: String,
+    albumId: String,
+    trackMediaType: MediaType? = null
+): SpeakerAlbumState {
+    val album = state.album(albumId) ?: return state
+    if (trackKey.isBlank()) return state
+    val decision = AlbumDecisionKey(
+        trackKey, trackMediaType ?: album.mediaType
+    )
+    return state.copy(cannotLink = state.cannotLink + (decision to albumId))
+}
+
+/**
+ * إخراج مقطع من ألبومه: يُزال تأكيد نسخته وبذرتها من
+ * ألبوم نوعها ويُسجَّل cannot-link بنوعها — تعود
+ * «غير مصنّف» ولا ترجع تلقائياً، وتأكيد أختها وبذرتها
+ * في ألبوم نوعها لا يُمسّان. تأكيد قديم بلا نوع في
+ * ألبوم غير مختوم يبقى للأخت مكتوباً نوعها.
+ */
+fun removeTrackFromAlbum(
+    state: SpeakerAlbumState,
+    trackKey: String,
+    albumId: String,
+    trackMediaType: MediaType? = null
+): SpeakerAlbumState {
+    val album = state.album(albumId) ?: return state
+    val effectiveType = trackMediaType ?: album.mediaType
+    val decision = AlbumDecisionKey(trackKey, effectiveType)
+    val legacy = AlbumDecisionKey(trackKey)
+    // بذرة ألبوم غير مختوم تبقى لتتفرع عند تقسيمه؛
+    // الرفض المكتوب أدناه يمنع عودة هذه النسخة إليه.
+    val albums = state.albums.map { def ->
+        if (def.id == albumId && trackKey in def.seedTrackKeys &&
+            (effectiveType == null || def.mediaType == effectiveType)
+        ) {
+            def.copy(seedTrackKeys = def.seedTrackKeys - trackKey)
+        } else {
+            def
+        }
+    }
+    var confirmed = state.confirmed
+    if (confirmed[decision] == albumId) {
+        confirmed = confirmed - decision
+    }
+    if (confirmed[legacy] == albumId) {
+        confirmed = when {
+            effectiveType == null || album.mediaType == effectiveType ->
+                confirmed - legacy
+            album.mediaType == null ->
+                confirmed - legacy + (AlbumDecisionKey(
+                    trackKey, effectiveType.otherType()
+                ) to albumId)
+            else -> confirmed
+        }
+    }
+    return state.copy(
+        albums = albums,
+        confirmed = confirmed,
+        cannotLink = state.cannotLink + (decision to albumId)
     )
 }
 
@@ -1392,10 +1540,15 @@ fun mergeSpeakerAlbums(
         if (albumId == fromAlbumId) intoAlbumId else albumId
     }
     val cannot = state.cannotLink
-        .map { (trackKey, albumId) ->
-            trackKey to if (albumId == fromAlbumId) intoAlbumId else albumId
+        .map { (decision, albumId) ->
+            decision to if (albumId == fromAlbumId) intoAlbumId else albumId
         }
-        .filter { (trackKey, albumId) -> confirmed[trackKey] != albumId }
+        .filter { (decision, albumId) ->
+            // رفض يناقض تأكيد النسخة نفسها (أو تأكيداً
+            // قديماً بلا نوع) للهدف نفسه يُسقَط.
+            confirmed[decision] != albumId &&
+                confirmed[AlbumDecisionKey(decision.trackKey)] != albumId
+        }
         .toSet()
     return state.copy(albums = albums, confirmed = confirmed, cannotLink = cannot)
 }
@@ -1411,6 +1564,21 @@ fun deleteSpeakerAlbum(
         confirmed = state.confirmed.filterValues { it != albumId },
         cannotLink = state.cannotLink.filter { it.second != albumId }.toSet()
     )
+}
+
+/**
+ * نتيجة تقسيم الألبومات المختلطة مع خريطة إعادة توجيه
+ * معرّف الألبوم الأصلي إلى ألبوم كل نوع، ليوجّه
+ * المتصل فعلاً جارياً (نقل/إخراج/رفض) إلى توأم نوع
+ * مقطعه لا إلى الأصل الذي صار نوعاً آخر.
+ */
+data class SpeakerAlbumSplitResult(
+    val state: SpeakerAlbumState,
+    val albumIdByType: Map<Pair<String, MediaType>, String> = emptyMap()
+) {
+    /** معرّف ألبوم [albumId] لنوع [mediaType] بعد التقسيم. */
+    fun albumIdFor(albumId: String, mediaType: MediaType): String =
+        albumIdByType[albumId to mediaType] ?: albumId
 }
 
 /**
@@ -1439,16 +1607,24 @@ fun deleteSpeakerAlbum(
  * الآن: بذرة مزدوجة النوع تدخل ألبومي النوعين عند
  * تقسيم ألبوم غير مختوم (لكل نسخة ألبومها)، والألبوم
  * المختوم بنوعه لا يُقسَم لمجرد ازدواج نسخ بذوره
- * (لا توأم لم يطلبه أحد)، والمؤكد/المرفوض مزدوج
- * النوع يبقى مع الأصل لأن خريطة القرارات مفتاحها
- * واحد لا يحتمل تأكيدين — النسخة الأخرى تُسند
- * بصوتها/اسمها إلى ألبوم نوعها.
+ * (لا توأم لم يطلبه أحد).
+ *
+ * الجولة 21 (باقي الجولة 20): المؤكد مزدوج النوع كان
+ * يبقى مع الأصل لأن مفتاح القرار واحد لا يحتمل
+ * تأكيدين، فتُطرد النسخة الأخرى من ألبوم نوعها أو
+ * يدهس نقلُها تأكيدَ أختها. صار مفتاح القرار مكتوب
+ * النوع ([AlbumDecisionKey]): القرار القديم بلا نوع
+ * في ألبوم منقسم يتفرع تأكيداً/رفضاً مكتوباً لكل نوع
+ * إلى توأمه بلا خلط، والمكتوب النوع يتبع توأم نوعه
+ * وحده. ونوع الألبوم المصرَّح به يحتفظ بمعرّفه عند
+ * تقسيمه ولو غلبت بذور النوع الآخر عدداً — المعرّف
+ * لا ينقلب نوعاً آخر.
  */
-fun splitMixedSpeakerAlbums(
+fun splitMixedSpeakerAlbumsWithMap(
     state: SpeakerAlbumState,
     typesOfKey: (String) -> Set<MediaType>
-): SpeakerAlbumState {
-    if (state.albums.isEmpty()) return state
+): SpeakerAlbumSplitResult {
+    if (state.albums.isEmpty()) return SpeakerAlbumSplitResult(state)
     val albums = mutableListOf<SpeakerAlbumDef>()
     // معرّف الألبوم الأصلي ← (نوع، معرّف ألبوم ذلك النوع)
     val splitIds = mutableMapOf<String, Map<MediaType, String>>()
@@ -1457,16 +1633,35 @@ fun splitMixedSpeakerAlbums(
     for (def in state.albums) {
         val confirmedKeys = state.confirmed
             .filterValues { it == def.id }.keys
-        val memberKeys = (def.seedTrackKeys + confirmedKeys).distinct()
-        val typesByKey = memberKeys.associateWith { typesOfKey(it) }
-        // نوع صريح وحيد لكل مفتاح؛ المزدوج لا يحسم وحده.
-        val unambiguous = typesByKey.values
-            .mapNotNull { it.singleOrNull() }
+        // دليل نوع كل عضو: بذرة بنوعي نسختيها في
+        // المكتبة، ومؤكد مكتوب النوع بنوع قراره وحده
+        // (نسخته الأخت ليست عضواً في هذا الألبوم)،
+        // ومؤكد قديم بنوعي نسختيه كالبذرة.
+        val unambiguous = mutableListOf<MediaType>()
+        var hasAmbiguous = false
+        fun evidence(types: Set<MediaType>) {
+            val single = types.singleOrNull()
+            if (single != null) {
+                unambiguous.add(single)
+            } else if (types.size > 1) {
+                hasAmbiguous = true
+            }
+        }
+        for (key in def.seedTrackKeys.distinct()) {
+            evidence(typesOfKey(key))
+        }
+        for (decision in confirmedKeys) {
+            val decisionType = decision.mediaType
+            if (decisionType != null) {
+                unambiguous.add(decisionType)
+            } else {
+                evidence(typesOfKey(decision.trackKey))
+            }
+        }
         val distinctUnambiguous = unambiguous.distinct()
-        val hasAmbiguous = typesByKey.values.any { it.size > 1 }
         // مختلط يستحق التقسيم: نوعان صريحان، أو ألبوم
-        // غير مختوم بذوره مزدوجة النسخ فلكل نسخة ألبوم.
-        // المختوم لا يُقسَم بازدواج النسخ وحده.
+        // غير مختوم أعضاؤه مزدوجة النسخ فلكل نسخة
+        // ألبوم. المختوم لا يُقسَم بازدواج النسخ وحده.
         val mixed = distinctUnambiguous.size >= 2 ||
             (hasAmbiguous && def.mediaType == null)
         if (!mixed) {
@@ -1484,22 +1679,16 @@ fun splitMixedSpeakerAlbums(
             )
             continue
         }
-        // الأغلبية بالنوع الصريح تحتفظ بالمعرّف الأصلي؛
-        // تعادلٌ أو ازدواج وحده فالنوع المصرَّح به إن
-        // وُجد، وإلا الصوت.
+        // المصرَّح بنوعه يحتفظ بمعرّفه لنوعه؛ وإلا
+        // الأغلبية بالنوع الصريح، وتعادلٌ أو ازدواج
+        // وحده فالصوت.
         val counts = unambiguous.groupingBy { it }.eachCount()
-        val majority = when {
-            (counts[MediaType.AUDIO] ?: 0) >
-                (counts[MediaType.VIDEO] ?: 0) -> MediaType.AUDIO
+        val majority = def.mediaType ?: when {
             (counts[MediaType.VIDEO] ?: 0) >
                 (counts[MediaType.AUDIO] ?: 0) -> MediaType.VIDEO
-            else -> def.mediaType ?: MediaType.AUDIO
+            else -> MediaType.AUDIO
         }
-        val minority = if (majority == MediaType.AUDIO) {
-            MediaType.VIDEO
-        } else {
-            MediaType.AUDIO
-        }
+        val minority = majority.otherType()
         var minorityId = "${def.id}_${minority.name.lowercase()}"
         var suffix = 2
         while (minorityId in usedIds) {
@@ -1532,28 +1721,76 @@ fun splitMixedSpeakerAlbums(
         )
     }
 
-    if (splitIds.isEmpty() && albums == state.albums) return state
-
-    fun remap(trackKey: String, albumId: String): String {
-        val byType = splitIds[albumId] ?: return albumId
-        // مزدوج النوع أو مجهوله يبقى مع الأصل — قرار
-        // واحد بمفتاح واحد لا يتفرع قرارين.
-        val type = typesOfKey(trackKey).singleOrNull()
-            ?: return albumId
-        return byType[type] ?: albumId
-    }
-    return state.copy(
-        albums = albums,
-        confirmed = state.confirmed.mapValues { (trackKey, albumId) ->
-            remap(trackKey, albumId)
-        },
-        cannotLink = state.cannotLink
-            .map { (trackKey, albumId) ->
-                trackKey to remap(trackKey, albumId)
+    if (splitIds.isEmpty()) {
+        return SpeakerAlbumSplitResult(
+            if (albums == state.albums) {
+                state
+            } else {
+                state.copy(albums = albums)
             }
-            .toSet()
+        )
+    }
+
+    // قرار في ألبوم منقسم: المكتوب النوع إلى توأم
+    // نوعه، والقديم بلا نوع يتفرع قراراً مكتوباً لكل
+    // نوع إلى توأمه — نسختا المقطع مؤكدتان كلٌّ في
+    // ألبوم نوعها، لا تأكيد واحد يطرد إحداهما.
+    fun branch(
+        decision: AlbumDecisionKey,
+        albumId: String
+    ): List<Pair<AlbumDecisionKey, String>> {
+        val byType = splitIds[albumId]
+            ?: return listOf(decision to albumId)
+        val decisionType = decision.mediaType
+        return if (decisionType != null) {
+            listOf(decision to byType.getValue(decisionType))
+        } else {
+            byType.entries.map { (type, twinId) ->
+                AlbumDecisionKey(decision.trackKey, type) to twinId
+            }
+        }
+    }
+    // المتفرع من قديم أولاً ثم المكتوب النوع يغلبه:
+    // قرار صريح لنسخة بعينها لا يدهسه تفرّع قرار قديم.
+    val confirmed = mutableMapOf<AlbumDecisionKey, String>()
+    for ((decision, albumId) in state.confirmed) {
+        if (decision.mediaType == null) {
+            for ((key, twinId) in branch(decision, albumId)) {
+                confirmed.putIfAbsent(key, twinId)
+            }
+        }
+    }
+    for ((decision, albumId) in state.confirmed) {
+        if (decision.mediaType != null) {
+            for ((key, twinId) in branch(decision, albumId)) {
+                confirmed[key] = twinId
+            }
+        }
+    }
+    val cannot = state.cannotLink
+        .flatMap { (decision, albumId) -> branch(decision, albumId) }
+        .toSet()
+    val albumIdByType = splitIds.flatMap { (albumId, byType) ->
+        byType.entries.map { (type, twinId) ->
+            (albumId to type) to twinId
+        }
+    }.toMap()
+    return SpeakerAlbumSplitResult(
+        state = state.copy(
+            albums = albums,
+            confirmed = confirmed,
+            cannotLink = cannot
+        ),
+        albumIdByType = albumIdByType
     )
 }
+
+/** تقسيم الألبومات المختلطة بلا خريطة إعادة توجيه. */
+fun splitMixedSpeakerAlbums(
+    state: SpeakerAlbumState,
+    typesOfKey: (String) -> Set<MediaType>
+): SpeakerAlbumState =
+    splitMixedSpeakerAlbumsWithMap(state, typesOfKey).state
 
 /**
  * ترحيل قرارات علي القائمة (§5): دمج يدوي ← بذرة اسم
@@ -1565,7 +1802,8 @@ fun splitMixedSpeakerAlbums(
 fun seedAlbumsFromPersonOverrides(
     state: SpeakerAlbumState,
     overrides: PersonOverrides,
-    trackTypeOf: (String) -> MediaType? = { null }
+    trackTypeOf: (String) -> MediaType? = { null },
+    typesOfKey: ((String) -> Set<MediaType>)? = null
 ): SpeakerAlbumState {
     if (state.albums.isNotEmpty()) return state
     val targetNames = (overrides.merges.values +
@@ -1586,19 +1824,38 @@ fun seedAlbumsFromPersonOverrides(
         if (id != null) idByNameAndType[key] = id
         return id
     }
+    // الجولة 21: أنواع المفتاح كلها — نقل قديم لمقطع
+    // بنسختي صوت وفيديو يتفرع تأكيداً مكتوباً لكل نوع
+    // في ألبوم نوعه، لا تأكيداً واحداً لنوع تغطيه
+    // خريطة نوع واحد.
+    fun typesOf(trackKey: String): Set<MediaType> =
+        typesOfKey?.invoke(trackKey)
+            ?: setOfNotNull(trackTypeOf(trackKey))
     for (name in targetNames) {
         val types = overrides.trackAssignments
             .filterValues { normalizePersonName(it) == normalizePersonName(name) }
-            .keys.mapNotNull { trackTypeOf(it) }.distinct()
+            .keys.flatMap { typesOf(it) }.distinct()
         if (types.isEmpty()) {
             albumIdFor(name, null)
         } else {
             types.forEach { albumIdFor(name, it) }
         }
     }
-    val confirmed = overrides.trackAssignments.mapNotNull { (trackKey, name) ->
-        albumIdFor(name, trackTypeOf(trackKey))?.let { trackKey to it }
-    }.toMap()
+    val confirmed = mutableMapOf<AlbumDecisionKey, String>()
+    for ((trackKey, name) in overrides.trackAssignments) {
+        val types = typesOf(trackKey)
+        if (types.isEmpty()) {
+            albumIdFor(name, null)?.let {
+                confirmed[AlbumDecisionKey(trackKey)] = it
+            }
+        } else {
+            for (type in types) {
+                albumIdFor(name, type)?.let {
+                    confirmed[AlbumDecisionKey(trackKey, type)] = it
+                }
+            }
+        }
+    }
     return updated.copy(confirmed = updated.confirmed + confirmed)
 }
 
@@ -1625,11 +1882,19 @@ fun encodeSpeakerAlbumState(state: SpeakerAlbumState): Set<String> {
             ).joinToString("\t")
         )
     }
-    for ((trackKey, albumId) in state.confirmed) {
-        lines.add("confirmed\t${clean(trackKey)}\t${clean(albumId)}")
+    // الجولة 21: حقل رابع نوع القرار؛ غيابه في سطر
+    // قديم = قرار بلا نوع يتفرع عند تقسيم ألبومه.
+    for ((decision, albumId) in state.confirmed) {
+        lines.add(
+            "confirmed\t${clean(decision.trackKey)}\t" +
+                "${clean(albumId)}\t${decision.mediaType?.name ?: ""}"
+        )
     }
-    for ((trackKey, albumId) in state.cannotLink) {
-        lines.add("cannot\t${clean(trackKey)}\t${clean(albumId)}")
+    for ((decision, albumId) in state.cannotLink) {
+        lines.add(
+            "cannot\t${clean(decision.trackKey)}\t" +
+                "${clean(albumId)}\t${decision.mediaType?.name ?: ""}"
+        )
     }
     return lines
 }
@@ -1638,8 +1903,15 @@ fun encodeSpeakerAlbumState(state: SpeakerAlbumState): Set<String> {
 fun decodeSpeakerAlbumState(encoded: Set<String>): SpeakerAlbumState {
     var seeded = false
     val albums = mutableListOf<SpeakerAlbumDef>()
-    val confirmed = mutableMapOf<String, String>()
-    val cannot = mutableSetOf<Pair<String, String>>()
+    val confirmed = mutableMapOf<AlbumDecisionKey, String>()
+    val cannot = mutableSetOf<Pair<AlbumDecisionKey, String>>()
+    fun decisionOf(parts: List<String>): AlbumDecisionKey =
+        AlbumDecisionKey(
+            trackKey = parts[1],
+            mediaType = parts.getOrNull(3)?.let { name ->
+                MediaType.values().firstOrNull { it.name == name }
+            }
+        )
     for (line in encoded) {
         val parts = line.split('\t')
         when (parts.firstOrNull()) {
@@ -1667,12 +1939,12 @@ fun decodeSpeakerAlbumState(encoded: Set<String>): SpeakerAlbumState {
             "confirmed" -> if (parts.size >= 3 &&
                 parts[1].isNotBlank() && parts[2].isNotBlank()
             ) {
-                confirmed[parts[1]] = parts[2]
+                confirmed[decisionOf(parts)] = parts[2]
             }
             "cannot" -> if (parts.size >= 3 &&
                 parts[1].isNotBlank() && parts[2].isNotBlank()
             ) {
-                cannot.add(parts[1] to parts[2])
+                cannot.add(decisionOf(parts) to parts[2])
             }
         }
     }

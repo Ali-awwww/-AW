@@ -132,11 +132,13 @@ class ContinuousRound19aTest {
                 )
             ),
             confirmed = mapOf(
-                personTrackKey(videoConfirmed) to "album_1"
+                AlbumDecisionKey(personTrackKey(videoConfirmed)) to
+                    "album_1"
             ),
             cannotLink = setOf(
-                personTrackKey(videoSeed) to "album_1",
-                personTrackKey(audioRejected) to "album_1"
+                AlbumDecisionKey(personTrackKey(videoSeed)) to "album_1",
+                AlbumDecisionKey(personTrackKey(audioRejected)) to
+                    "album_1"
             ),
             seeded = true
         )
@@ -164,18 +166,23 @@ class ContinuousRound19aTest {
             listOf(personTrackKey(videoSeed)),
             videoAlbum.seedTrackKeys
         )
-        // المؤكد والرفض يتبعان نوع مقطعهما.
+        // المؤكد والرفض القديم بلا نوع يتفرعان مكتوبين
+        // لكل نوع إلى توأمه (الجولة 21).
         assertEquals(
             "album_1_video",
-            split.confirmed[personTrackKey(videoConfirmed)]
+            split.confirmed[AlbumDecisionKey(
+                personTrackKey(videoConfirmed), MediaType.VIDEO
+            )]
         )
         assertTrue(
-            (personTrackKey(videoSeed) to "album_1_video") in
-                split.cannotLink
+            (AlbumDecisionKey(
+                personTrackKey(videoSeed), MediaType.VIDEO
+            ) to "album_1_video") in split.cannotLink
         )
         assertTrue(
-            (personTrackKey(audioRejected) to "album_1") in
-                split.cannotLink
+            (AlbumDecisionKey(
+                personTrackKey(audioRejected), MediaType.AUDIO
+            ) to "album_1") in split.cannotLink
         )
         assertTrue(split.seeded)
         // ثابت عند التكرار، والنوعان ينجوان من الترميز.

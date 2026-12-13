@@ -124,7 +124,9 @@ class ContinuousRound14bTest {
                     // mediaType null: ألبوم قديم قبل الفصل
                 )
             ),
-            confirmed = mapOf(personTrackKey(videoSeed) to "album_1")
+            confirmed = mapOf(
+                AlbumDecisionKey(personTrackKey(videoSeed)) to "album_1"
+            )
         )
         val prints = items.associate { personTrackKey(it) to print(it) }
         val result = assignSpeakerAlbums(items, prints, state)
@@ -180,7 +182,10 @@ class ContinuousRound14bTest {
         val ok = moveTrackToAlbum(
             state, "key1", "a1", null, trackMediaType = MediaType.AUDIO
         )
-        assertEquals("a1", ok.confirmed["key1"])
+        assertEquals(
+            "a1",
+            ok.confirmed[AlbumDecisionKey("key1", MediaType.AUDIO)]
+        )
     }
 
     @Test
@@ -214,15 +219,20 @@ class ContinuousRound14bTest {
         )
         val byKey = listOf(audio, video).associateBy { personTrackKey(it) }
         val seeded = seedAlbumsFromPersonOverrides(
-            SpeakerAlbumState(), overrides
-        ) { byKey[it]?.mediaType }
+            SpeakerAlbumState(), overrides,
+            trackTypeOf = { byKey[it]?.mediaType }
+        )
         assertEquals(2, seeded.albums.size)
         assertEquals(
             setOf(MediaType.AUDIO, MediaType.VIDEO),
             seeded.albums.map { it.mediaType }.toSet()
         )
-        val audioAlbumId = seeded.confirmed[personTrackKey(audio)]
-        val videoAlbumId = seeded.confirmed[personTrackKey(video)]
+        val audioAlbumId = seeded.confirmed[
+            AlbumDecisionKey(personTrackKey(audio), MediaType.AUDIO)
+        ]
+        val videoAlbumId = seeded.confirmed[
+            AlbumDecisionKey(personTrackKey(video), MediaType.VIDEO)
+        ]
         assertNotNull(audioAlbumId)
         assertNotNull(videoAlbumId)
         assertTrue(audioAlbumId != videoAlbumId)

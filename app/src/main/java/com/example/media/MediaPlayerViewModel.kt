@@ -1216,9 +1216,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 ?: return ""
             return if (channel.isBlank()) "" else normalizePersonName(channel)
         }
+        // الجولة 21: مفتاح بنسختين لا نوع واحد له —
+        // تصنيفه صوتاً (أول نسخة) كان يستبعد أزواج
+        // معايرة صالحة لنسخته الفيديو؛ مجهول النوع هنا
+        // فلا يُستبعد زوج بسببه.
+        val typesByKey = items.groupBy(
+            { personTrackKey(it) }, { it.mediaType }
+        )
         val (same, different) = calibrationPairScores(
             embedded, ::nameKey, ::channelKey,
-            typeOfKey = { key -> itemByKey[key]?.mediaType }
+            typeOfKey = { key ->
+                typesByKey[key]?.distinct()?.singleOrNull()
+            }
         )
         val thresholds = calibrateVoiceThresholds(same, different)
         calibrationCacheKey = cacheKey
@@ -2454,27 +2463,43 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /**
-     * الجولة 20 (حزمة A): تقسيم أي ألبوم مختلط الآن
-     * بأنواع كل مفتاح في المكتبة كاملة — مفتاح بنسختي
-     * صوت وفيديو يعيد النوعين معاً، فلا تغطي نسخةٌ
-     * أختها في خريطة نوع واحد ويُختم ألبوم صوت نقي
-     * «فيديو» (كسر الفصل الصارم). يُستدعى عند فتح
-     * القسم وبعد نقل/دمج قد يخلط ألبوماً غير مختوم،
-     * فلا يختفي المقطع المنقول «غير مصنّف» داخل
-     * الجلسة بانتظار فتح تالٍ.
-     */
-    private fun splitMixedNow(
-        state: SpeakerAlbumState
-    ): SpeakerAlbumState {
-        if (state.albums.isEmpty()) return state
+    /** أنواع كل مفتاح مقطع في المكتبة كاملة (نسختاه). */
+    private fun trackTypesByKey(): Map<String, Set<MediaType>> {
         val typesByKey = mutableMapOf<String, MutableSet<MediaType>>()
         for (item in _allAudios.value + _allVideos.value) {
             typesByKey.getOrPut(personTrackKey(item)) {
                 mutableSetOf()
             }.add(item.mediaType)
         }
-        return splitMixedSpeakerAlbums(state) { key ->
+        return typesByKey
+    }
+
+    /**
+     * الجولة 20 (حزمة A): تقسيم أي ألبوم مختلط الآن
+     * بأنواع كل مفتاح في المكتبة كاملة — مفتاح بنسختي
+     * صوت وفيديو يعيد النوعين معاً، فلا تغطي نسخةٌ
+     * أختها في خريطة نوع واحد ويُختم ألبوم صوت نقي
+     * «فيديو» (كسر الفصل الصارم). يُستدعى عند فتح
+     * القسم وقبل/بعد أفعال قد تخلط ألبوماً غير مختوم،
+     * فلا يختفي المقطع المنقول «غير مصنّف» داخل
+     * الجلسة بانتظار فتح تالٍ.
+     */
+    private fun splitMixedNow(
+        state: SpeakerAlbumState
+    ): SpeakerAlbumState = splitMixedNowWithMap(state).state
+
+    /**
+     * تقسيم الآن مع خريطة توأم كل نوع (الجولة 21):
+     * فعل جارٍ على مقطع (نقل/إخراج/رفض) يُوجَّه بعد
+     * التقسيم إلى ألبوم نوع مقطعه، فلا يقع على الأصل
+     * الذي صار توأم النوع الآخر ولا تُمسّ نسخته الأخت.
+     */
+    private fun splitMixedNowWithMap(
+        state: SpeakerAlbumState
+    ): SpeakerAlbumSplitResult {
+        if (state.albums.isEmpty()) return SpeakerAlbumSplitResult(state)
+        val typesByKey = trackTypesByKey()
+        return splitMixedSpeakerAlbumsWithMap(state) { key ->
             typesByKey[key].orEmpty()
         }
     }
@@ -2502,9 +2527,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val embedded = voiceprints.values.filter { it.embedding != null }
         if (embedded.size < MIN_ALBUM_CLUSTER_SIZE) return
         viewModelScope.launch(Dispatchers.Default) {
+            // الجولة 21: التمييز بالمفتاح والنوع معاً —
+            // نسختا ملف واحد تدخلان تجميع نوعيهما معاً
+            // وترحيل قراراته، لا نوع أول نسخة وحده.
             val items = (_allAudios.value + _allVideos.value)
-                .distinctBy { personTrackKey(it) }
+                .distinctBy { personTrackKey(it) to it.mediaType }
             val itemByKey = items.associateBy { personTrackKey(it) }
+            val typesByKey = items.groupBy(
+                { personTrackKey(it) }, { it.mediaType }
+            ).mapValues { it.value.toSet() }
             fun dominantName(memberKeys: List<String>): String {
                 val names = memberKeys.mapNotNull { itemByKey[it] }
                     .map { resolveArtistName(it).first }
@@ -2523,8 +2554,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // وفيديو (ملاحظة علي، الجولة 14).
             val proposed = proposeSpeakerAlbumsByType(
                 voiceprints = embedded,
-                typeOfKey = { key -> itemByKey[key]?.mediaType },
-                dominantNameOf = ::dominantName
+                dominantNameOf = ::dominantName,
+                typesOfKey = { key -> typesByKey[key].orEmpty() }
             )
             withContext(Dispatchers.Main) {
                 val current = _speakerAlbumState.value
@@ -2533,7 +2564,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 var updated = seedAlbumsFromPersonOverrides(
                     current, _personOverrides.value,
-                    trackTypeOf = { key -> itemByKey[key]?.mediaType }
+                    typesOfKey = { key -> typesByKey[key].orEmpty() }
                 )
                 if (updated.albums.isEmpty()) {
                     updated = updated.copy(albums = proposed)
@@ -2640,14 +2671,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         toAlbumId: String,
         fromAlbumId: String?
     ) {
-        // الجولة 20: نقل لألبوم قديم غير مختوم من نوع
-        // آخر كان يخلطه فيُطرد المقطع «غير مصنّف» حتى
-        // فتح تالٍ — التقسيم الفوري يضعه في ألبوم نوعه.
+        // الجولة 21: التقسيم قبل النقل وبعده — قبلُه
+        // ليتفرع أي تأكيد قديم مزدوج ويُوجَّه النقل
+        // لتوأم نوع المقطع (لا تُدهس نسخته الأخت ولا
+        // تُزال بذرتها)، وبعده لأي خلط يحدثه النقل
+        // نفسه في ألبوم غير مختوم.
+        val split = splitMixedNowWithMap(_speakerAlbumState.value)
         updateSpeakerAlbumState(
             splitMixedNow(
                 moveTrackToAlbum(
-                    _speakerAlbumState.value,
-                    personTrackKey(item), toAlbumId, fromAlbumId,
+                    split.state,
+                    personTrackKey(item),
+                    split.albumIdFor(toAlbumId, item.mediaType),
+                    fromAlbumId?.let {
+                        split.albumIdFor(it, item.mediaType)
+                    },
                     trackMediaType = item.mediaType
                 )
             )
@@ -2660,30 +2698,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         moveTrackToSpeakerAlbum(assignment.track, albumId, null)
     }
 
-    /** رفض اقتراح — لا يتكرر أبداً (cannot-link). */
+    /** رفض اقتراح — لا يتكرر لهذه النسخة أبداً. */
     fun rejectSpeakerAlbumSuggestion(assignment: AlbumTrackAssignment) {
         val albumId = assignment.suggestedAlbumId ?: return
+        val split = splitMixedNowWithMap(_speakerAlbumState.value)
         updateSpeakerAlbumState(
             rejectAlbumSuggestion(
-                _speakerAlbumState.value,
-                personTrackKey(assignment.track), albumId
+                split.state,
+                personTrackKey(assignment.track),
+                split.albumIdFor(albumId, assignment.track.mediaType),
+                trackMediaType = assignment.track.mediaType
             )
         )
     }
 
-    /** إخراج مقطع من ألبومه إلى «غير مصنّف». */
+    /** إخراج مقطع من ألبوم نوعه إلى «غير مصنّف». */
     fun removeTrackFromSpeakerAlbum(item: MediaItemData, albumId: String) {
+        // التقسيم أولاً: إخراج نسخة الصوت من ألبوم قديم
+        // مزدوج لا يخرج نسخة الفيديو من توأمها.
+        val split = splitMixedNowWithMap(_speakerAlbumState.value)
         updateSpeakerAlbumState(
             removeTrackFromAlbum(
-                _speakerAlbumState.value, personTrackKey(item), albumId
+                split.state, personTrackKey(item),
+                split.albumIdFor(albumId, item.mediaType),
+                trackMediaType = item.mediaType
             )
         )
     }
 
     /** تسمية ألبوم مرة واحدة أو تصحيح اسمه. */
     fun renameSpeakerAlbum(albumId: String, name: String) {
+        // التقسيم أولاً: التسمية للألبوم المعروض (توأم
+        // نوعه يحتفظ بالمعرّف) لا لتوأمه الآخر.
         updateSpeakerAlbumState(
-            renameSpeakerAlbum(_speakerAlbumState.value, albumId, name)
+            renameSpeakerAlbum(
+                splitMixedNow(_speakerAlbumState.value), albumId, name
+            )
         )
     }
 
@@ -2701,12 +2751,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** دمج ألبومين بقرار المستخدم. */
     fun mergeSpeakerAlbums(fromAlbumId: String, intoAlbumId: String) {
-        // الجولة 20: دمج ألبومين أحدهما غير مختوم من
-        // نوع آخر يخلط الهدف — يُقسَم فوراً كالنقل.
+        // الجولة 21: التقسيم قبل الدمج وبعده — قبلُه
+        // فلا يبتلع الدمج توأم النوع الآخر مع الألبوم
+        // المعروض، وبعده لأي خلط باقٍ في الهدف.
         updateSpeakerAlbumState(
             splitMixedNow(
                 mergeSpeakerAlbums(
-                    _speakerAlbumState.value, fromAlbumId, intoAlbumId
+                    splitMixedNow(_speakerAlbumState.value),
+                    fromAlbumId, intoAlbumId
                 )
             )
         )
@@ -2714,8 +2766,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** حذف ألبوم؛ مقاطعه تعود «غير مصنّف». */
     fun deleteSpeakerAlbum(albumId: String) {
+        // التقسيم أولاً: حذف الألبوم المعروض لا يحذف
+        // توأمه من النوع الآخر معه.
         updateSpeakerAlbumState(
-            deleteSpeakerAlbum(_speakerAlbumState.value, albumId)
+            deleteSpeakerAlbum(
+                splitMixedNow(_speakerAlbumState.value), albumId
+            )
         )
     }
 

@@ -293,8 +293,13 @@ class SpeakerAlbumsTest {
         val (state, seeds) = twoAlbumState()
         val seedKey = personTrackKey(seeds.first())
         val updated = moveTrackToAlbum(state, seedKey, "album_2", "album_1")
-        assertEquals("album_2", updated.confirmed[seedKey])
-        assertTrue((seedKey to "album_1") in updated.cannotLink)
+        assertEquals(
+            "album_2", updated.confirmed[AlbumDecisionKey(seedKey)]
+        )
+        assertTrue(
+            (AlbumDecisionKey(seedKey) to "album_1") in
+                updated.cannotLink
+        )
         assertTrue(seedKey !in updated.album("album_1")!!.seedTrackKeys)
     }
 
@@ -304,7 +309,9 @@ class SpeakerAlbumsTest {
         val key = personTrackKey(seeds.first())
         val removed = removeTrackFromAlbum(state, key, "album_1")
         assertTrue(key !in removed.album("album_1")!!.seedTrackKeys)
-        assertTrue((key to "album_1") in removed.cannotLink)
+        assertTrue(
+            (AlbumDecisionKey(key) to "album_1") in removed.cannotLink
+        )
 
         val merged = mergeSpeakerAlbums(state, "album_2", "album_1")
         assertEquals(1, merged.albums.size)
