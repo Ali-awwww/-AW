@@ -98,7 +98,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,7 +144,6 @@ import com.example.ui.components.TrackAndSubtitleDialog
 import com.example.ui.theme.MonoTextStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -212,7 +210,6 @@ fun VideoPlayerScreen(
     // العنوان يتبع الجاري بعد تقدّم الطابور (تدقيق P1).
     val currentItem by PlaybackManager.currentMediaItem.collectAsState()
     val displayedVideo = videoScreenItem(video, currentItem) ?: video
-    val coroutineScope = rememberCoroutineScope()
 
     var showControls by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -859,7 +856,10 @@ fun VideoPlayerScreen(
                                         }
                                     },
                                     launchIoSave = { bitmap, onSaved ->
-                                        coroutineScope.launch {
+                                        // حزمة F: حفظ اللقطة لا
+                                        // يموت بمغادرة الشاشة.
+                                        com.example.media.BackgroundTasks
+                                            .launchDetached {
                                             val ok = saveBitmapToGallery(context, bitmap)
                                             onSaved(ok)
                                         }

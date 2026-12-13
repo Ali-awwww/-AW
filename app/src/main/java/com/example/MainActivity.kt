@@ -667,9 +667,15 @@ fun MainAppContent(
         onUpdatePipParams(null, null)
     }
 
+    // حزمة F: عمليات طويلة خلفية (استيراد/مزامنة/مسح/
+    // نسخ احتياطي/تجميع) ومسح بصمة جارٍ — الرجوع ينقل
+    // التطبيق للخلفية ولا يغلقه أثناءها.
+    val backgroundTasks by com.example.media.BackgroundTasks.tasks
+        .collectAsState()
+    val voiceprintScan by viewModel.voiceprintScanState.collectAsState()
     val hasActiveBackgroundWork = isPlaying || activeDownloads.any {
         it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
-    }
+    } || backgroundTasks.isNotEmpty() || voiceprintScan.running
     BackHandler(enabled = selectedVideo == null && !isAudioPlayerExpanded && hasActiveBackgroundWork) {
         activity?.moveTaskToBack(true)
     }

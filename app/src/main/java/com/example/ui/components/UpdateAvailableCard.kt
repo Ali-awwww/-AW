@@ -22,7 +22,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -158,7 +157,6 @@ fun UpdateDownloadButton(
     testTag: String = "update_download_button"
 ) {
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val state by com.example.util.UpdateDownloader.state
         .collectAsState()
     Column(modifier = modifier) {
@@ -221,10 +219,10 @@ fun UpdateDownloadButton(
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = {
-                        scope.launch {
-                            com.example.util.UpdateDownloader
-                                .download(context, update)
-                        }
+                        // الجولة 21 (حزمة F): تنزيل خلفي
+                        // معجَّل لا يموت بمغادرة الشاشة.
+                        com.example.util.UpdateDownloader
+                            .enqueueDownload(context, update)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -236,10 +234,10 @@ fun UpdateDownloadButton(
             else -> {
                 Button(
                     onClick = {
-                        scope.launch {
-                            com.example.util.UpdateDownloader
-                                .download(context, update)
-                        }
+                        // الجولة 21 (حزمة F): تنزيل خلفي
+                        // معجَّل لا يموت بمغادرة الشاشة.
+                        com.example.util.UpdateDownloader
+                            .enqueueDownload(context, update)
                     },
                     modifier = Modifier
                         .fillMaxWidth()

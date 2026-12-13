@@ -882,6 +882,16 @@ private const val KEY_COVER_HASHES = "person_cover_hashes"
  */
 private const val KEY_SPEAKER_ALBUM_STATE = "speaker_album_state"
 
+/** أنواع العمليات الطويلة القابلة للاستئناف (حزمة F). */
+private const val PENDING_MEDIASTORE_SCAN = "mediastore_scan"
+private const val PENDING_ARTWORK_FETCH = "artwork_fetch"
+private const val PENDING_ARTWORK_CLEAR = "artwork_clear"
+private const val PENDING_BACKUP_EXPORT = "backup_export"
+private const val PENDING_BACKUP_IMPORT = "backup_import"
+private const val PENDING_IMPORT_FOLDER = "import_folder"
+private const val PENDING_IMPORT_LOCAL = "import_local"
+private const val PENDING_IMPORT_FILES = "import_files"
+
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     val playback = PlaybackManager
@@ -890,6 +900,82 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val storage = LibraryPersistence(application)
     private val workManager: WorkManager? by lazy {
         runCatching { WorkManager.getInstance(application) }.getOrNull()
+    }
+
+    /**
+     * الجولة 21 (حزمة F، قاعدة علي 2026-12-13): إطلاق
+     * عملية طويلة في الخلفية المضمونة — نطاق التطبيق +
+     * خدمة أمامية بإشعار تقدم + سجل استئناف بعد موت
+     * العملية ([BackgroundTasks])، بدل `viewModelScope`
+     * الذي يموت بإغلاق التطبيق. العمليات القصيرة
+     * التفاعلية (فحص رابط، حفظ نقطة) تبقى كما هي.
+     */
+    private fun launchLongTask(
+        id: String,
+        title: String,
+        pending: PendingBackgroundTask? = null,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher =
+            Dispatchers.IO,
+        block: suspend kotlinx.coroutines.CoroutineScope.(report: (done: Int, total: Int) -> Unit) -> Unit
+    ): Job = BackgroundTasks.launch(
+        context = getApplication<Application>(),
+        id = id,
+        title = title,
+        pending = pending,
+        dispatcher = dispatcher,
+        block = block
+    )
+
+    /**
+     * إعادة إطلاق عمليات طويلة سُجّلت ولم تنتهِ (ماتت
+     * العملية أثناءها رغم الخدمة الأمامية): كل نوع
+     * idempotent فإعادة تنفيذه من البداية آمنة بلا
+     * تكرار. يُستدعى مرة عند الإقلاع بعد تحميل المكتبة.
+     */
+    private fun resumePendingLongTasks() {
+        val app = getApplication<Application>()
+        for (task in BackgroundTasks.pendingTasks(app)) {
+            when (task.kind) {
+                PENDING_MEDIASTORE_SCAN -> runMediaStoreScan(app)
+                PENDING_ARTWORK_FETCH -> fetchMissingArtwork(app)
+                PENDING_ARTWORK_CLEAR -> clearArtworkCache(app)
+                PENDING_BACKUP_EXPORT ->
+                    task.params.firstOrNull()?.let {
+                        exportBackup(Uri.parse(it), app)
+                    }
+                PENDING_BACKUP_IMPORT ->
+                    task.params.firstOrNull()?.let {
+                        importBackup(Uri.parse(it), app)
+                    }
+                PENDING_IMPORT_FOLDER ->
+                    task.params.firstOrNull()?.let {
+                        importFolderAsPlaylist(Uri.parse(it), app)
+                    }
+                PENDING_IMPORT_LOCAL -> {
+                    val uri = task.params.getOrNull(0)
+                    val isVideo = task.params.getOrNull(1) == "video"
+                    if (uri != null) {
+                        // استئناف صامت: لا تشغيل مفاجئ عند
+                        // الإقلاع لملف استُورد في جلسة سابقة.
+                        importLocalMedia(
+                            Uri.parse(uri), app, isVideo,
+                            autoPlay = false
+                        )
+                    }
+                }
+                PENDING_IMPORT_FILES -> {
+                    val customName = task.params.firstOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                    val uris = task.params.drop(1)
+                        .map { Uri.parse(it) }
+                    if (uris.isNotEmpty()) {
+                        importMultipleFilesAsPlaylist(
+                            uris, app, customName
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private val _currentTab = MutableStateFlow(AppTab.VIDEOS)
@@ -1774,6 +1860,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         observePlaybackForCheckpointsAndHistory()
         observePlayStartsForCounts()
         syncAllFolderPlaylistsInBackground()
+        resumePendingLongTasks()
         // v1.0.21 (الشريحة 4): مستمع الشبكة لملاحظة الانتظار —
         // يحدِّث حالة الاتصال حياً فتظهر الملاحظة وتختفي مع
         // الشبكة دون إعادة تشغيل. فشل التسجيل يبقي القراءة
@@ -2401,7 +2488,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * وفشل مقطع لا يسقط الباقي.
      */
     fun ensureCoverHashes() {
-        if (coverHashJob?.isActive == true) return
+        if (coverHashJob?.isActive == true ||
+            BackgroundTasks.isRunning("cover_hashes")
+        ) return
         val items = _allAudios.value + _allVideos.value
         val known = _coverHashes.value
         val missing = items.filter {
@@ -2411,27 +2500,41 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
         }.forEach { ensureVideoThumbnail(it) }
         if (missing.isEmpty()) return
-        coverHashJob = viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: بصمات أغلفة مكتبة كبيرة عملية طويلة —
+        // خلفية بإشعار تقدم، وتُحفَظ تزايدياً كل 50 غلافاً
+        // فموت العملية لا يضيع ما حُسب (كان الحفظ في
+        // النهاية فقط).
+        coverHashJob = launchLongTask(
+            id = "cover_hashes",
+            title = "بصمات الأغلفة"
+        ) { report ->
             val app = getApplication<Application>()
             val computed = mutableMapOf<String, Long>()
-            for (item in missing) {
-                ensureActive()
-                val hash = runCatching {
-                    computeCoverHash(app, item.artworkUri)
-                }.getOrNull() ?: continue
-                if (!isGenericCoverHash(hash)) {
-                    computed[personTrackKey(item)] = hash
-                }
-            }
-            if (computed.isNotEmpty()) {
+            suspend fun flushComputed() {
+                if (computed.isEmpty()) return
+                val batch = computed.toMap()
+                computed.clear()
                 withContext(Dispatchers.Main) {
-                    _coverHashes.value = _coverHashes.value + computed
+                    _coverHashes.value = _coverHashes.value + batch
                     prefs.edit().putStringSet(
                         KEY_COVER_HASHES,
                         _coverHashes.value.map { (key, hash) -> "$key\t$hash" }.toSet()
                     ).apply()
                 }
             }
+            for ((index, item) in missing.withIndex()) {
+                ensureActive()
+                report(index, missing.size)
+                val hash = runCatching {
+                    computeCoverHash(app, item.artworkUri)
+                }.getOrNull() ?: continue
+                if (!isGenericCoverHash(hash)) {
+                    computed[personTrackKey(item)] = hash
+                    if (computed.size >= 50) flushComputed()
+                }
+            }
+            report(missing.size, missing.size)
+            flushComputed()
         }
     }
 
@@ -2577,7 +2680,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (state.seeded && state.albums.isNotEmpty()) return
         val embedded = voiceprints.values.filter { it.embedding != null }
         if (embedded.size < MIN_ALBUM_CLUSTER_SIZE) return
-        viewModelScope.launch(Dispatchers.Default) {
+        // حزمة F: تجميع مجلدات الأشخاص عملية طويلة —
+        // خلفية لا تموت بالخروج؛ نتيجتها تُحفَظ مرة
+        // واحدة فإعادة حسابها بعد موت عملية آمنة.
+        launchLongTask(
+            id = "person_grouping",
+            title = "تجميع مجلدات الأشخاص",
+            dispatcher = Dispatchers.Default
+        ) {
             // الجولة 21: التمييز بالمفتاح والنوع معاً —
             // نسختا ملف واحد تدخلان تجميع نوعيهما معاً
             // وترحيل قراراته، لا نوع أول نسخة وحده.
@@ -2834,7 +2944,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun deleteAllVoiceprints() {
         voiceprintsGeneration++
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: انتظار توقف المسح ثم مسح الجدول عملية
+        // لا يصح أن تموت في المنتصف بالخروج.
+        launchLongTask(
+            id = "voiceprint_delete",
+            title = "حذف بصمات الصوت"
+        ) {
             // إلغاء المسح الكامل والتزايدي وانتظار توقفهما
             // فعلاً قبل مسح الجدول، وإلا أكملت الحلقة حفظ
             // بقية المقاطع بعد المسح وعادت بصمات محذوفة.
@@ -2906,9 +3021,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .toSet()
         if (ids.isNotEmpty()) removeItemsFromLibraryLists(ids)
         if (context != null) {
-            viewModelScope.launch(Dispatchers.IO) {
+            BackgroundTasks.launchDetached {
                 val siblingIds = findMediaStoreItemIdsForRelativePath(context, relativePath).toSet()
-                if (siblingIds.isEmpty()) return@launch
+                if (siblingIds.isEmpty()) return@launchDetached
                 val siblingLibraryIds = (_allVideos.value + _allAudios.value)
                     .filter { mediaStoreItemIdForContentUri(it.mediaUri) in siblingIds }
                     .map { it.id }
@@ -2990,7 +3105,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val activeDl = _activeDownloads.value.any {
             it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
         }
-        return playback.hasActivePlayback() || activeDl
+        // حزمة F: العمليات الطويلة الخلفية ومسح البصمة
+        // عمل خلفي أيضاً — الرجوع ينقل التطبيق للخلفية
+        // لا يغلقه أثناءها.
+        return playback.hasActivePlayback() || activeDl ||
+            BackgroundTasks.tasks.value.isNotEmpty() ||
+            _voiceprintScanState.value.running
     }
 
     fun playAudio(audio: MediaItemData) {
@@ -3421,7 +3541,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         if (!shouldStart) return
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: توليد المصغّر بنطاق التطبيق — مغادرة
+        // الشاشة لا تلغيه، وموته مع العملية يعيد توليده
+        // كسولاً عند العرض (بلا إشعار لمصغّر واحد).
+        BackgroundTasks.launchDetached {
             try {
                 // الجولة 5: عناصر مسح المجلدات غلافها فارغ
                 // دائماً فكان المصغّر يُعاد توليده (loadThumbnail
@@ -3436,7 +3559,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     withContext(Dispatchers.Main) {
                         updateItemArtwork(item.id, cachedUri)
                     }
-                    return@launch
+                    return@launchDetached
                 }
                 // v1.0.17 (515/A2): التوليد + الكتابة تحت رخصة
                 // السيمافور (3)؛ التحديث على Main خارجها.
@@ -3598,7 +3721,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         imageUri: Uri,
         onResult: (Boolean) -> Unit
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        BackgroundTasks.launchDetached {
             val bytes = try {
                 context.contentResolver.openInputStream(imageUri)?.use { stream ->
                     readCappedBytes(stream, MAX_SIBLING_COVER_BYTES)
@@ -3611,7 +3734,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             if (uri == null) {
                 withContext(Dispatchers.Main) { onResult(false) }
-                return@launch
+                return@launchDetached
             }
             updateItemArtwork(item.id, uri)
             withContext(Dispatchers.Main) { onResult(true) }
@@ -3631,7 +3754,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         context: Context,
         onResult: (Boolean) -> Unit
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        BackgroundTasks.launchDetached {
             deleteArtworkFile(context, ArtworkKind.MANUAL, item.id)
             val reverted = if (item.mediaType == MediaType.AUDIO) {
                 artworkFileUriIfExists(context, ArtworkKind.EMBEDDED, item.id)
@@ -3749,7 +3872,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun fetchMissingArtwork(context: Context) {
         if (_artworkFetchState.value == ArtworkFetchState.Running) return
         _artworkFetchState.value = ArtworkFetchState.Running
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: جلب أغلفة مكتبة كبيرة عملية طويلة —
+        // خلفية بإشعار تقدم واستئناف بعد موت العملية.
+        launchLongTask(
+            id = "artwork_fetch",
+            title = "جلب الأغلفة المفقودة",
+            pending = PendingBackgroundTask(PENDING_ARTWORK_FETCH)
+        ) { report ->
             try {
                 val byId = mutableMapOf<String, MediaItemData>()
                 // v1.0.19 (F2): السجل والتنزيلات مشمولان —
@@ -3766,7 +3895,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val batch = candidates.take(MAX_MISSING_ARTWORK_FETCH_ITEMS)
                 val remaining = (candidates.size - batch.size).coerceAtLeast(0)
                 val updates = mutableMapOf<String, String>()
-                for (item in batch) {
+                for ((index, item) in batch.withIndex()) {
+                    report(index, batch.size)
                     val artUri = try {
                         cacheAudioArtwork(
                             context,
@@ -3816,7 +3946,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // لا تشغّل مسحاً ثانياً — يُطلَق الحارس في
         // `finally` فيُتاح المسح مجدداً بعد انتهائه.
         if (!artworkClearGuard.tryAcquire()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        launchLongTask(
+            id = "artwork_clear",
+            title = "مسح ذاكرة الأغلفة",
+            pending = PendingBackgroundTask(PENDING_ARTWORK_CLEAR)
+        ) {
             try {
                 val deleted = clearArtworkCacheFiles(context)
                 // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
@@ -3850,7 +3984,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun exportBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
         _backupBusy.value = true
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: النسخ الاحتياطي عملية طويلة خلفية
+        // بإشعار، ومنحة SAF دائمة إن أتاحها المنتقي
+        // ليُستأنف بعد موت العملية على الملف نفسه.
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        launchLongTask(
+            id = "backup_export",
+            title = "تصدير النسخ الاحتياطي",
+            pending = PendingBackgroundTask(
+                PENDING_BACKUP_EXPORT, listOf(uri.toString())
+            )
+        ) {
             try {
                 val snapshot = storage.loadStartupSnapshot()
                 val manualArtwork = AppBackup.collectManualArtwork(context)
@@ -3914,7 +4062,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun importBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
         _backupBusy.value = true
-        viewModelScope.launch(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        launchLongTask(
+            id = "backup_import",
+            title = "استعادة النسخ الاحتياطي",
+            pending = PendingBackgroundTask(
+                PENDING_BACKUP_IMPORT, listOf(uri.toString())
+            )
+        ) {
             try {
                 val input = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("no input stream")
@@ -3927,7 +4086,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _backupResultText.value =
                             "هذا الملف ليس نسخاً احتياطياً صالحاً لمشغل AW — لم يتغير شيء في مكتبتك."
                     }
-                    return@launch
+                    return@launchLongTask
                 }
                 // الأغلفة والترجمات أولاً، ثم إعادة توجيه
                 // الروابط إليها بصدق (جولة 21): رابط يدوي/
@@ -4140,7 +4299,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         return result
     }
 
-    fun importLocalMedia(uri: Uri, context: Context, isVideo: Boolean) {
+    fun importLocalMedia(
+        uri: Uri,
+        context: Context,
+        isVideo: Boolean,
+        autoPlay: Boolean = true
+    ) {
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -4166,7 +4330,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
         // البند 83: البيانات الوصفية تُقرأ خارج الخيط الرئيسي —
         // الاستخراج قد يقرأ من التخزين، فلا يصح على خيط الاستدعاء.
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: الاستيراد خلفي بإشعار واستئناف بعد موت
+        // العملية (بلا تشغيل مفاجئ عند الاستئناف).
+        launchLongTask(
+            id = "import_local_${uri.toString().hashCode()}",
+            title = "استيراد ملف",
+            pending = PendingBackgroundTask(
+                PENDING_IMPORT_LOCAL,
+                listOf(uri.toString(), if (isVideo) "video" else "audio")
+            )
+        ) {
             // v1.0.20 (L1): رابط MediaStore المحلول للملف
             // نفسه (استعلام DATA بالمسار) — ليمطابَق عنصر
             // ممسوح أصلاً برابط content://media برابط SAF
@@ -4261,7 +4434,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _allVideos.value = listOf(newItem) + _allVideos.value
                     }
                     persistVideos()
-                    playVideo(newItem)
+                    if (autoPlay) playVideo(newItem)
                 } else {
                     if (existing != null) {
                         _allAudios.value = _allAudios.value.map {
@@ -4271,7 +4444,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         _allAudios.value = listOf(newItem) + _allAudios.value
                     }
                     persistAudios()
-                    playAudio(newItem)
+                    if (autoPlay) playAudio(newItem)
                 }
             }
             // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
@@ -4427,7 +4600,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun importFolderAsPlaylist(treeUri: Uri, context: Context) {
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: مسح مجلد كبير عملية طويلة خلفية
+        // بإشعار واستئناف (إعادة الاستيراد تزامن
+        // القائمة نفسها بلا تكرار).
+        launchLongTask(
+            id = "import_folder_${treeUri.toString().hashCode()}",
+            title = "استيراد مجلد",
+            pending = PendingBackgroundTask(
+                PENDING_IMPORT_FOLDER, listOf(treeUri.toString())
+            )
+        ) {
             try {
                 context.contentResolver.takePersistableUriPermission(
                     treeUri,
@@ -4472,9 +4654,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun syncFolderPlaylist(playlistId: String) {
         val pl = _playlists.value.find { it.id == playlistId } ?: return
         val treeStr = pl.sourceTreeUri ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: مزامنة المجلد خلفية بإشعار — الخروج من
+        // التطبيق لا يوقفها، وموت العملية يعيدها عند
+        // الإقلاع (syncAllFolderPlaylistsInBackground).
+        launchLongTask(
+            id = "sync_folder_$playlistId",
+            title = "مزامنة مجلد «${pl.name}»"
+        ) {
             val (_, scanned) = scanTreeFolderItems(Uri.parse(treeStr), getApplication())
-            if (scanned.isEmpty() && pl.items.isNotEmpty()) return@launch
+            if (scanned.isEmpty() && pl.items.isNotEmpty()) return@launchLongTask
             withContext(Dispatchers.Main) {
                 // ملفات جديدة في المجلد تدخل المكتبة أيضاً.
                 mergeImportedToLibrary(scanned)
@@ -4550,7 +4738,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         _mediaStoreScanState.value = MediaStoreScanState.Scanning
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: مسح الجهاز عملية طويلة خلفية بإشعار
+        // واستئناف بعد موت العملية (يضيف الجديد فقط).
+        launchLongTask(
+            id = "mediastore_scan",
+            title = "مسح ملفات الجهاز",
+            pending = PendingBackgroundTask(PENDING_MEDIASTORE_SCAN)
+        ) {
             try {
                 val outcome = scanMediaStore(
                     context,
@@ -4744,10 +4938,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
                                                                                          
     fun importMultipleFilesAsPlaylist(uris: List<Uri>, context: Context, customName: String? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: استيراد ملفات كثيرة عملية طويلة خلفية
+        // بإشعار تقدم واستئناف بعد موت العملية.
+        launchLongTask(
+            id = "import_files_${uris.hashCode()}",
+            title = "استيراد ملفات",
+            pending = PendingBackgroundTask(
+                PENDING_IMPORT_FILES,
+                listOf(customName.orEmpty()) +
+                    uris.map { it.toString() }
+            )
+        ) { report ->
             val items = mutableListOf<MediaItemData>()
 
-            uris.forEach { uri ->
+            uris.forEachIndexed { index, uri ->
+                report(index, uris.size)
                 try {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
@@ -6071,7 +6276,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             downloadPrefs.edit()
                 .putString(downloadCoverUrlPrefKey(id), newItem.thumbnailUrl)
                 .apply()
-            viewModelScope.launch(Dispatchers.IO) {
+            BackgroundTasks.launchDetached {
                 fetchDownloadCover(id, newItem.thumbnailUrl)
             }
         }
@@ -6162,7 +6367,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             resumeDownloadChecked(item)
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        BackgroundTasks.launchDetached {
             val infos = runCatching {
                 wm.getWorkInfosForUniqueWork("dl_$id").get()
             }.getOrNull().orEmpty()
@@ -6177,7 +6382,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         resumeDownloadChecked(current)
                     }
                 }
-                return@launch
+                return@launchDetached
             }
             val pausedFlag = downloadPrefs.getBoolean(
                 "${DownloadWorker.PAUSED_FLAG_PREFIX}$id", false
@@ -6205,7 +6410,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             .map { list -> selectRebindWorkInfo(list) }
                     )
                 }
-                return@launch
+                return@launchDetached
             }
             // إيقاف جارٍ التوقف: انتظر انتهاء العمل (حتى
             // 60 ثانية؛ قفل `.part` يحمي الملف بعدها على
@@ -6261,7 +6466,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             originPlatform != "Facebook" && hasRegisteredExtractor(originPlatform)
         ) {
             resumeExtractJobs.remove(item.id)?.cancel()
-            resumeExtractJobs[item.id] = viewModelScope.launch(Dispatchers.IO) {
+            resumeExtractJobs[item.id] = launchLongTask(
+                id = "resume_extract_${item.id}",
+                title = "استئناف التحميل"
+            ) {
                 val outcome = extractGenericPlatform(originPlatform, item.originUrl)
                 ensureActive()
                 withContext(Dispatchers.Main) {
@@ -6284,7 +6492,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // الاستخراج من جديد — متماثلة بالبناء، ولا حالة جزئية
         // تُحفَظ أبداً أثناء الاستخراج.
         resumeExtractJobs.remove(item.id)?.cancel()
-        resumeExtractJobs[item.id] = viewModelScope.launch(Dispatchers.IO) {
+        resumeExtractJobs[item.id] = launchLongTask(
+                id = "resume_extract_${item.id}",
+                title = "استئناف التحميل"
+            ) {
             // v1.0.24 (خطة §8 خطوة 6): انتهاء صلاحية الرابط
             // الموقَّع (`oe`) يُعاد الاستخراج عندها دائماً
             // قبل الاستئناف — رابط منتهٍ يفشل حتماً بـ 4xx
@@ -6652,7 +6863,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val partialDir = File(
             getApplication<Application>().cacheDir, "partial_downloads"
         )
-        viewModelScope.launch(Dispatchers.IO) {
+        BackgroundTasks.launchDetached {
             val lock = DownloadPartGuard.lockFor(id)
             lock.lock()
             try {
@@ -6884,7 +7095,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             after()
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        BackgroundTasks.launchDetached {
             lock.lock()
             try {
                 DownloadPartGuard.deletePartialFiles(partialDir, id)
@@ -7126,7 +7337,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // إن وُجد عمل فالمراقب أعلاه يحكم وحده — جارياً
             // كان (يُحدَّث ويدخل المكتبة عند اكتماله) أو
             // منتهياً أثناء موت العملية (تُطبَّق نتيجته).
-            viewModelScope.launch(Dispatchers.IO) {
+            BackgroundTasks.launchDetached {
                 val infos = try {
                     wm.getWorkInfosForUniqueWork("dl_${item.id}").get()
                 } catch (_: Exception) {
@@ -7190,7 +7401,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         m4aName: String?,
         muxAudioUrl: String?
     ) {
-        viewModelScope.launch(Dispatchers.IO) {
+        // حزمة F: دمج/فصل الصوت بعد التحميل عملية طويلة
+        // خلفية بإشعار — كانت تموت بالخروج فيبقى فيديو
+        // صامتاً بلا إعلان اكتمال.
+        launchLongTask(
+            id = "download_process_$downloadId",
+            title = "معالجة التحميل"
+        ) {
             val processed: Pair<String, Long>? = when {
                 mediaType == MediaType.AUDIO && m4aName != null ->
                     runFacebookAudioSplit(downloadId, savedUri, m4aName)
@@ -7694,7 +7911,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (mediaType == MediaType.VIDEO) {
             ensureVideoThumbnail(newItem)
         } else {
-            viewModelScope.launch(Dispatchers.IO) {
+            BackgroundTasks.launchDetached {
                 // v1.0.17 (517/A4 + 255): السلسلة كاملة في
                 // `cacheAudioArtwork` (مضمّن ثم مجاور).
                 val artUri = cacheAudioArtwork(
@@ -7734,7 +7951,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     .remove(downloadCoverUrlPrefKey(downloadId)).apply()
             }
             isPlausibleCoverUrl(coverUrl.orEmpty()) -> {
-                viewModelScope.launch(Dispatchers.IO) {
+                BackgroundTasks.launchDetached {
                     val artUri = fetchDownloadCover(downloadId, coverUrl.orEmpty())
                     downloadPrefs.edit()
                         .remove(downloadCoverUrlPrefKey(downloadId)).apply()
@@ -7762,8 +7979,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         super.onCleared()
         inspectJob?.cancel()
         activeWorkJobs.values.forEach { it.cancel() }
-        // v1.0.23 (580): إلغاء مهمات إعادة الاستخراج مع ViewModel.
-        resumeExtractJobs.values.forEach { it.cancel() }
+        // حزمة F: مهمات إعادة الاستخراج خلفية الآن —
+        // موت الـViewModel لا يلغيها (الإيقاف/الحذف
+        // الصريحان وحدهما يلغياها).
         // v1.0.21 (الشريحة 4): إلغاء مستمع الشبكة مع ViewModel.
         try {
             val cm = getApplication<Application>()

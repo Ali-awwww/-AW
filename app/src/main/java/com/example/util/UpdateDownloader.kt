@@ -40,6 +40,14 @@ import java.util.concurrent.TimeUnit
  *   ZIP، وحزمة APK اسمها اسم التطبيق وإصدارها الإصدار
  *   المطلوب وتوقيعها توقيع النسخة المثبتة نفسه — وإلا
  *   رفض صادق وحذف الملف، لا مثبّت على ملف مشبوه.
+ *
+ * الجولة 21 (حزمة F، قاعدة علي 2026-12-13): كان
+ * التنزيل كوروتيناً في نطاق الشاشة فيموت بمغادرتها أو
+ * الخروج من التطبيق. الآن [enqueueDownload] يدرجه عملاً
+ * معجَّلاً بخدمة أمامية وإشعار تقدم
+ * ([UpdateDownloadWorker])، والجزئي `.part` يُستأنف
+ * بـRange بعد موت العملية، والاكتمال يُعلَن بإشعار
+ * «اضغط للتثبيت» بدل فتح المثبّت فوق تطبيق آخر.
  */
 object UpdateDownloader {
 
@@ -76,6 +84,44 @@ object UpdateDownloader {
         } else {
             null
         }
+
+    /** قرار استئناف جزئي قائم بحسب رد الخادم (درز نقي). */
+    enum class ResumeDecision {
+        /** 206: الخادم أكمل من حيث توقفنا — إلحاق بالجزئي. */
+        APPEND,
+        /** 200: الخادم تجاهل Range — بداية نظيفة من الصفر. */
+        RESTART,
+        /** غير ذلك: لا كتابة فوق الجزئي. */
+        FAIL
+    }
+
+    fun resumeDecision(partBytes: Long, responseCode: Int): ResumeDecision =
+        when {
+            partBytes <= 0L ->
+                if (responseCode in 200..299) {
+                    ResumeDecision.RESTART
+                } else {
+                    ResumeDecision.FAIL
+                }
+            responseCode == 206 -> ResumeDecision.APPEND
+            responseCode == 200 -> ResumeDecision.RESTART
+            else -> ResumeDecision.FAIL
+        }
+
+    /** ترويسة Range لجزئي قائم، أو null لبداية نظيفة. */
+    fun rangeHeader(partBytes: Long): String? =
+        if (partBytes > 0L) "bytes=$partBytes-" else null
+
+    /**
+     * إدراج تنزيل التحديث عملاً خلفياً معجَّلاً: ينجو من
+     * مغادرة الشاشة والخروج من التطبيق وإطفاء الشاشة،
+     * وبإشعار تقدم. تنزيل جارٍ لا يُكرَّر (KEEP).
+     */
+    fun enqueueDownload(context: Context, update: UpdateChecker.UpdateInfo) {
+        if (_state.value is State.Downloading) return
+        _state.value = State.Downloading(0L, -1L)
+        UpdateDownloadWorker.enqueue(context, update)
+    }
 
     /**
      * إعادة الحالة إلى الخمول — تُستدعى عند إلغاء تنزيل
@@ -130,9 +176,13 @@ object UpdateDownloader {
      * ReadyToInstall لتطلب الواجهة الإذن ثم تستدعي
      * [install]. الفشل حالة صادقة لا صمت.
      */
-    suspend fun download(context: Context, update: UpdateChecker.UpdateInfo) {
+    suspend fun download(
+        context: Context,
+        update: UpdateChecker.UpdateInfo,
+        onProgress: (suspend (doneBytes: Long, totalBytes: Long) -> Unit)? = null
+    ) {
         try {
-            downloadInternal(context, update)
+            downloadInternal(context, update, onProgress)
         } catch (e: CancellationException) {
             // إلغاء نطاق الواجهة وسط التنزيل: الحالة لا
             // تبقى Downloading عالقة — إعادة للخمول ثم
@@ -144,9 +194,13 @@ object UpdateDownloader {
 
     private suspend fun downloadInternal(
         context: Context,
-        update: UpdateChecker.UpdateInfo
+        update: UpdateChecker.UpdateInfo,
+        onProgress: (suspend (doneBytes: Long, totalBytes: Long) -> Unit)? = null
     ) {
-        if (_state.value is State.Downloading) return
+        // العامل يضبط Downloading قبل الإدراج لمنع
+        // التكرار؛ هنا لا نرفض بسببه — الرفض لتنزيل
+        // جارٍ فعلاً يحرسه enqueueDownload والعمل الفريد.
+        if (_state.value is State.ReadyToInstall) return
         if (!UpdateChecker.isTrustedApkUrl(update.apkUrl) ||
             !UpdateChecker.isSafeVersionTag(update.tag)
         ) {
@@ -166,6 +220,15 @@ object UpdateDownloader {
             _state.value = State.Failed("تعذّر تجهيز ملف التحديث — حاول مجدداً")
             return
         }
+        // تنزيل اكتمل في عملية سابقة وماتت قبل التثبيت:
+        // الملف القائم المتحقق منه جاهز فوراً بلا إعادة
+        // تنزيل — الاستئناف بعد موت العملية بصدق.
+        if (target.isFile && target.length() > 0L &&
+            verifyApk(context, target, update.version) == null
+        ) {
+            _state.value = State.ReadyToInstall(target)
+            return
+        }
         val result = withContext(Dispatchers.IO) {
             try {
                 val client = OkHttpClient.Builder()
@@ -176,11 +239,19 @@ object UpdateDownloader {
                     .followRedirects(false)
                     .followSslRedirects(false)
                     .build()
+                val tmp = File(target.parentFile, target.name + ".part")
+                // جزئي من محاولة/عملية سابقة: استئناف
+                // بـRange من حيث توقف، لا من الصفر.
+                val partBytes = if (tmp.isFile) tmp.length() else 0L
                 var url = update.apkUrl
                 var response: okhttp3.Response? = null
                 var hops = 0
                 while (true) {
-                    val resp = client.newCall(Request.Builder().url(url).build()).execute()
+                    val requestBuilder = Request.Builder().url(url)
+                    rangeHeader(partBytes)?.let {
+                        requestBuilder.header("Range", it)
+                    }
+                    val resp = client.newCall(requestBuilder.build()).execute()
                     if (resp.code in 301..308 && resp.code != 304) {
                         val location = resp.header("Location")
                         resp.close()
@@ -208,6 +279,16 @@ object UpdateDownloader {
                     "تعذّر تنزيل التحديث — حاول مجدداً"
                 )
                 finalResponse.use { resp ->
+                    val decision = resumeDecision(partBytes, resp.code)
+                    if (decision == ResumeDecision.FAIL) {
+                        // 416 وأشباهه: جزئي لا يطابق الخادم
+                        // — يُحذف ليبدأ التالي نظيفاً، والفشل
+                        // صادق الآن لا حلقة صامتة.
+                        if (resp.code == 416) tmp.delete()
+                        return@withContext State.Failed(
+                            "رفض الخادم تنزيل التحديث (${resp.code}) — حاول مجدداً"
+                        )
+                    }
                     if (!resp.isSuccessful) {
                         return@withContext State.Failed(
                             "رفض الخادم تنزيل التحديث (${resp.code}) — حاول مجدداً"
@@ -216,17 +297,36 @@ object UpdateDownloader {
                     val body = resp.body ?: return@withContext State.Failed(
                         "ردّ فارغ من خادم التحديث — حاول مجدداً"
                     )
-                    val total = body.contentLength()
+                    val append = decision == ResumeDecision.APPEND
+                    if (append) {
+                        // 206 يبدأ من غير حيث توقفنا = إلحاق
+                        // فاسد؛ التحقق من Content-Range قبل
+                        // أي كتابة (التوقيع آخر خط دفاع).
+                        val range = resp.header("Content-Range")
+                        if (range == null ||
+                            !range.startsWith("bytes $partBytes-")
+                        ) {
+                            tmp.delete()
+                            return@withContext State.Failed(
+                                "استئناف تنزيل التحديث غير سليم — حاول مجدداً"
+                            )
+                        }
+                    }
+                    val bodyBytes = body.contentLength()
+                    val total = when {
+                        bodyBytes < 0L -> -1L
+                        append -> partBytes + bodyBytes
+                        else -> bodyBytes
+                    }
                     if (total > MAX_APK_BYTES) {
                         return@withContext State.Failed(
                             "حجم ملف التحديث غير معقول — رُفض التنزيل"
                         )
                     }
-                    val tmp = File(target.parentFile, target.name + ".part")
-                    var done = 0L
+                    var done = if (append) partBytes else 0L
                     var tooBig = false
                     body.byteStream().use { input ->
-                        tmp.outputStream().use { output ->
+                        java.io.FileOutputStream(tmp, append).use { output ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val read = input.read(buffer)
@@ -238,6 +338,7 @@ object UpdateDownloader {
                                 }
                                 output.write(buffer, 0, read)
                                 _state.value = State.Downloading(done, total)
+                                onProgress?.invoke(done, total)
                             }
                         }
                     }
@@ -272,9 +373,9 @@ object UpdateDownloader {
             }
         }
         _state.value = result
-        if (result is State.ReadyToInstall && canInstall(context)) {
-            install(context, result.apkFile)
-        }
+        // لا فتح مثبّت من الخلفية فوق تطبيق آخر: الاكتمال
+        // يُعلَن بإشعار العامل وزر «تثبيت التحديث» في
+        // الواجهة (الجولة 21، حزمة F).
     }
 
     /**
