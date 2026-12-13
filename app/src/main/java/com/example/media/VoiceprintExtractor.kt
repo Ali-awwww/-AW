@@ -163,11 +163,10 @@ class VoiceprintExtractor(
             }
         }
 
-        val usedClipped = embeddings.isEmpty() &&
-            clippedEmbeddings.isNotEmpty()
-        val combined = combineWindowEmbeddings(
-            if (usedClipped) clippedEmbeddings else embeddings
+        val selection = selectWindowEmbeddings(
+            embeddings, clippedEmbeddings
         )
+        val combined = combineWindowEmbeddings(selection.embeddings)
             ?: return failure(
                 trackKey,
                 firstFailure ?: if (silentWindows > 0) {
@@ -180,7 +179,8 @@ class VoiceprintExtractor(
         // مقصوصة: جودة أخفض بصدق معروض.
         var quality = combined.second
         if (durationMs < 12_000L) quality *= 0.7f
-        if (usedClipped) quality *= 0.7f
+        if (selection.onlyClipped) quality *= 0.7f
+        if (selection.mixedClipped) quality *= 0.85f
         return TrackVoiceprint(
             trackKey = trackKey,
             embedding = combined.first,
@@ -205,20 +205,24 @@ class VoiceprintExtractor(
         if (first !is AudioWindowDecoder.Result.Success) {
             return first to null
         }
-        val firstEnergy = windowEnergy(first.samples16k)
-        if (usable(firstEnergy)) return first to firstEnergy
+        val attempts = mutableListOf<Pair<AudioWindowDecoder.Result, WindowEnergy?>>(
+            first to windowEnergy(first.samples16k)
+        )
+        if (usable(attempts[0].second!!)) return attempts[0]
         for (shift in listOf(VOICE_WINDOW_SHIFT_MS, -VOICE_WINDOW_SHIFT_MS)) {
             val shifted = shiftedVoiceWindow(window, shift, durationMs)
             if (shifted.startMs == window.startMs) continue
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)
-            if (attempt is AudioWindowDecoder.Result.Success) {
-                val attemptEnergy = windowEnergy(attempt.samples16k)
-                if (usable(attemptEnergy)) {
-                    return attempt to attemptEnergy
-                }
-            }
+            val energy = (attempt as? AudioWindowDecoder.Result.Success)
+                ?.let { windowEnergy(it.samples16k) }
+            attempts.add(attempt to energy)
+            if (energy != null && usable(energy)) return attempt to energy
         }
-        return first to firstEnergy
+        // الجولة 24: لا نظيفة — كلام مقصوص وُجد في
+        // إزاحة خير من أصلية صامتة تُرمى بها النافذة.
+        return attempts[
+            chooseSpeechWindowAttempt(attempts.map { it.second })
+        ]
     }
 
     private fun failure(trackKey: String, reason: String) = TrackVoiceprint(
@@ -229,14 +233,38 @@ class VoiceprintExtractor(
     )
 }
 
-/** بصمة مخزَّنة ← [TrackVoiceprint] للمنطق النقي. */
-fun VoiceprintEntity.toTrackVoiceprint(): TrackVoiceprint = TrackVoiceprint(
-    trackKey = trackKey,
-    embedding = embedding?.let { fp16BytesToEmbedding(it) }
-        ?.let { l2Normalize(it) },
-    quality = quality,
-    failureReason = failureReason
-)
+/**
+ * بصمة مخزَّنة ← [TrackVoiceprint] للمنطق النقي.
+ * الجولة 24: بصمة تالفة (طول خاطئ/قيم غير منتهية/
+ * صفرية) تُقرأ فشلاً صادقاً لا بصمة — درجتها NaN
+ * كانت تحجز «أفضل ألبوم» في الإسناد، وخطة المسح
+ * تعدّها منجزة فلا تُعاد أبداً. جودة غير منتهية
+ * أو خارج 0..1 تُصفَّر بصدق.
+ */
+fun VoiceprintEntity.toTrackVoiceprint(): TrackVoiceprint {
+    val decoded = embedding?.let { fp16BytesToEmbedding(it) }
+    val usable = decoded?.takeIf { vector ->
+        vector.size == VOICEPRINT_DIM &&
+            vector.all { it.isFinite() } &&
+            vector.any { it != 0f }
+    }
+    return TrackVoiceprint(
+        trackKey = trackKey,
+        embedding = usable?.let { l2Normalize(it) },
+        quality = if (quality.isFinite()) {
+            quality.coerceIn(0f, 1f)
+        } else {
+            0f
+        },
+        failureReason = failureReason ?: if (
+            embedding != null && usable == null
+        ) {
+            "بصمة صوت مخزَّنة تالفة — أعد المسح"
+        } else {
+            null
+        }
+    )
+}
 
 /** نتيجة استخراج ← صف تخزين مختوم ببصمة الملف والنموذج. */
 fun TrackVoiceprint.toEntity(

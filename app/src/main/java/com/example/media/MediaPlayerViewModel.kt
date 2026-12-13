@@ -1384,7 +1384,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     // معايرة عتبة مخزّنة مؤقتاً بمفتاح البصمات حتى لا
     // تُعاد حسابات الأزواج مع كل تغيّر مكتبة.
+    // الجولة 24: تدفقا الصوت والفيديو يحسبان على
+    // Dispatchers.Default معاً — كتابة المفتاح قبل
+    // القيمة كانت تتيح لقارئ متزامن مفتاحاً جديداً
+    // مع عتبة قديمة. القيمة أولاً ثم المفتاح،
+    // وكلاهما volatile لترتيب الرؤية بين الخيوط.
+    @Volatile
     private var calibrationCacheKeyValue: Int = Int.MIN_VALUE
+    @Volatile
     private var calibrationCache: VoiceThresholds = VoiceThresholds()
 
     /**
@@ -1485,8 +1492,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             textSame + decisionSame,
             textDifferent + decisionDifferent
         )
-        calibrationCacheKeyValue = cacheKey
         calibrationCache = thresholds
+        calibrationCacheKeyValue = cacheKey
         return thresholds
     }
 
@@ -3003,10 +3010,33 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var voiceprintScanJob: Job? = null
 
+    private var voiceprintIncrementalJob: Job? = null
+
     /** مراقبة عمل المسح الفريد: تقدم/انتهاء/فشل محرك. */
     private fun observeVoiceprintScan() {
-        if (voiceprintScanJob?.isActive == true) return
         val wm = workManager ?: return
+        // الجولة 24 (عيب مؤكد): المسح التزايدي بعد
+        // تنزيل لم يكن مراقَباً — بصمة المقطع الجديد
+        // تُحسب في الخلفية ولا تصل الواجهة، فيبقى
+        // «لم يُمسح صوته بعد» طوال الجلسة. انتهاؤه
+        // يعيد تحميل البصمات إن كانت محمّلة أصلاً.
+        if (voiceprintIncrementalJob?.isActive != true) {
+            voiceprintIncrementalJob = viewModelScope.launch {
+                var wasRunning = false
+                wm.getWorkInfosForUniqueWorkFlow(
+                    VoiceprintWorker.UNIQUE_INCREMENTAL_WORK
+                ).collect { infos ->
+                    val running = infos.any { !it.state.isFinished }
+                    if (wasRunning && !running &&
+                        _voiceprints.value != null
+                    ) {
+                        refreshVoiceprints()
+                    }
+                    wasRunning = running
+                }
+            }
+        }
+        if (voiceprintScanJob?.isActive == true) return
         voiceprintScanJob = viewModelScope.launch {
             wm.getWorkInfosForUniqueWorkFlow(VoiceprintWorker.UNIQUE_SCAN_WORK)
                 .collect { infos ->

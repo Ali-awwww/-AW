@@ -120,6 +120,69 @@ fun windowFrameTrim(
 }
 
 /**
+ * اختيار محاولة نافذة من محاولات فُكّت فعلاً
+ * (الجولة 24 — عيب مؤكد): البحث عن كلام كان يعود
+ * بالنافذة الأصلية الصامتة إن كانت الإزاحتان
+ * مقصوصتين، فيُرمى كلام وُجد فعلاً وتُحسب النافذة
+ * صامتة. الأولوية: أول نظيفة (لا صمت ولا قصّ
+ * شديد)، وإلا أول فيها كلام ولو مقصوصة، وإلا
+ * الأولى. [energies] null = فشل فكّ تلك المحاولة.
+ */
+fun chooseSpeechWindowAttempt(energies: List<WindowEnergy?>): Int {
+    val clean = energies.indexOfFirst {
+        it != null && !it.isSilent && !it.isHeavilyClipped
+    }
+    if (clean >= 0) return clean
+    val speech = energies.indexOfFirst { it != null && !it.isSilent }
+    return if (speech >= 0) speech else 0
+}
+
+/** نتيجة اختيار بصمات النوافذ للتجميع وجودتها. */
+data class WindowEmbeddingSelection(
+    val embeddings: List<FloatArray>,
+    /** كلها مقصوصة (لا نظيفة واحدة): عقوبة جودة كاملة. */
+    val onlyClipped: Boolean,
+    /** مقصوصة متفقة ضُمّت لنظيفة وحيدة: عقوبة أخف. */
+    val mixedClipped: Boolean
+)
+
+/**
+ * اختيار بصمات نوافذ للتجميع (الجولة 24): نظيفتان
+ * فأكثر تكفيان وحدهما. نظيفة وحيدة ومقصوصات
+ * متفقة معها (تشابه ≥0.35، حدّ اتفاق النوافذ
+ * نفسه في [combineWindowEmbeddings]) تُضمّ إليها
+ * فلا تبقى بصمة المقطع من نافذة واحدة بجودة
+ * ثابتة بينما كلام الشخص نفسه مقصوص في أختيها؛
+ * مقصوصة لا تتفق مع النظيفة (ضيف/نشيد) لا تُضمّ.
+ * لا نظيفة: المقصوصات وحدها كما كان.
+ */
+fun selectWindowEmbeddings(
+    clean: List<FloatArray>,
+    clipped: List<FloatArray>
+): WindowEmbeddingSelection = when {
+    clean.size >= 2 ->
+        WindowEmbeddingSelection(clean, onlyClipped = false, mixedClipped = false)
+    clean.size == 1 -> {
+        val agreeing = clipped.filter {
+            cosineSimilarity(clean[0], it) >= 0.35f
+        }
+        if (agreeing.isEmpty()) {
+            WindowEmbeddingSelection(
+                clean, onlyClipped = false, mixedClipped = false
+            )
+        } else {
+            WindowEmbeddingSelection(
+                clean + agreeing, onlyClipped = false, mixedClipped = true
+            )
+        }
+    }
+    else ->
+        WindowEmbeddingSelection(
+            clipped, onlyClipped = clipped.isNotEmpty(), mixedClipped = false
+        )
+}
+
+/**
  * هل توقف فكّ نافذة (الجولة 23): مفكّ لا يقدّم
  * مدخلاً ولا مخرجاً كان يعلّق حلقة الفك للأبد فيقف
  * المسح كله عند مقطع واحد ولا ينفع إيقاف. لا تقدم

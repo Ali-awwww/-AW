@@ -202,13 +202,13 @@ class ContinuousRound23cTest {
         val items = listOf(failed, done, fresh, changed, unknownSize)
         val existing = mapOf(
             personTrackKey(done) to
-                entity(done, "100:600000", ByteArray(384)),
+                entity(done, "100:600000", embeddingToFp16Bytes(vec(0 to 1f))),
             personTrackKey(failed) to
                 entity(failed, "100:600000", null, "تعذّر الوصول"),
             personTrackKey(changed) to
-                entity(changed, "100:600000", ByteArray(384)),
+                entity(changed, "100:600000", embeddingToFp16Bytes(vec(0 to 1f))),
             personTrackKey(unknownSize) to
-                entity(unknownSize, "-1:600000", ByteArray(384))
+                entity(unknownSize, "-1:600000", embeddingToFp16Bytes(vec(0 to 1f)))
         )
         val queried = mutableListOf<String>()
         val plan = planVoiceprintScan(

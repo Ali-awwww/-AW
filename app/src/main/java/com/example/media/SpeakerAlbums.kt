@@ -104,17 +104,38 @@ const val VOICE_CHANNEL_BONUS = 0.035f
 const val VOICE_TEXT_BONUS_CAP = 0.05f
 
 /**
- * أدنى جودة بصمة للإسناد التلقائي وللسؤال (الجولة
- * 23): الجودة اتفاق النوافذ الثلاث متبادلاً؛ دون
- * 0.25 النوافذ لأصوات مختلفة غالباً (ضيف/نشيد
- * جماعي/مقدمة باقية) ومتوسطها بصمة لا تخص أحداً.
- * لا إسناد ولا سؤال عندها — «غير مصنّف» صامت،
- * فالسؤال الخاطئ أسوأ من غيابه (أولوية علي).
- * عيّنة واحدة جودتها 0.5 والقصير 0.35 فلا يمسّهما
- * حدّ السؤال 0.30 إلا بصمة مقصوصة مخفّضة الجودة.
+ * أدنى جودة بصمة للإسناد التلقائي وللسؤال: الجودة
+ * اتفاق النوافذ الثلاث متبادلاً؛ دون 0.25 النوافذ
+ * لأصوات مختلفة غالباً (ضيف/نشيد جماعي/مقدمة
+ * باقية) ومتوسطها بصمة لا تخص أحداً. لا إسناد ولا
+ * سؤال عندها — «غير مصنّف» صامت، فالسؤال الخاطئ
+ * أسوأ من غيابه (أولوية علي).
+ *
+ * الجولة 24 (عيب مؤكد): كانت بوابة التلقائي 0.25
+ * ألين من بوابة السؤال 0.30 — مقطع جودة 0.27
+ * ودرجة عالية يُسند صامتاً بلا أن يُسأل عنه،
+ * والإسناد الصامت الخاطئ أسوأ من سؤال خاطئ.
+ * بُدّلت: التلقائي 0.30 والسؤال 0.25، فالمقطع
+ * عالي الدرجة منخفض الجودة يصير سؤالاً يؤكده
+ * المستخدم لا إسناداً صامتاً. قياس محاكاة قبل/
+ * بعد (3000 نفس الشخص + 3000 غريب، منهم جودة
+ * 0.27): أسئلة خاطئة 3 ← 3 (دقة 98.9% ← 99.4%)،
+ * إسناد تلقائي خاطئ 0 ← 0، تغطية نفس الشخص
+ * (مصنّف أو مقترح) 76.3% ← 77.2% — التلقائي
+ * وحده 67.1% ← 59.7% لأن الباقي صار سؤالاً.
  */
-const val VOICE_AUTO_MIN_QUALITY = 0.25f
-const val VOICE_SUGGEST_MIN_QUALITY = 0.30f
+const val VOICE_AUTO_MIN_QUALITY = 0.30f
+const val VOICE_SUGGEST_MIN_QUALITY = 0.25f
+
+/**
+ * أدنى جودة بصمة بذرة تدخل تجميع البدء البارد أو
+ * أمثلة ملف ألبوم (الجولة 24): بذرة نوافذها
+ * مختلفة الأصوات بصمتها متوسط لا يخص أحداً،
+ * فتُلوّث العنقود ومركز الألبوم وتجرّ أسئلة
+ * خاطئة لغيرها. المؤكدات بقرار المستخدم تدخل
+ * الملف مهما كانت جودتها — قراره فوق الجودة.
+ */
+const val VOICE_SEED_MIN_QUALITY = 0.25f
 
 /**
  * عتبة اقتراح دمج ألبومين بصوتهما (الجولة 23): تشابه
@@ -463,31 +484,11 @@ fun decisionPairScores(
             .getOrPut(albumId to type) { mutableListOf() }
             .add(embedding)
     }
-    val sameAll = mutableListOf<Float>()
-    val differentAll = mutableListOf<Float>()
     val groups = confirmedByAlbumType.entries
         .sortedWith(compareBy({ it.key.second }, { it.key.first }))
-    for ((_, embeddings) in groups) {
-        for (i in embeddings.indices) {
-            for (j in i + 1 until embeddings.size) {
-                sameAll.add(cosineSimilarity(embeddings[i], embeddings[j]))
-            }
-        }
-    }
-    for (a in groups.indices) {
-        for (b in a + 1 until groups.size) {
-            if (groups[a].key.second != groups[b].key.second) continue
-            for (embeddingA in groups[a].value) {
-                for (embeddingB in groups[b].value) {
-                    differentAll.add(
-                        cosineSimilarity(embeddingA, embeddingB)
-                    )
-                }
-            }
-        }
-    }
     // رفض مقطع لألبوم: مقابل مؤكدات الألبوم المرفوض
     // من نوع المقطع نفسه — «مختلف» بقرار المستخدم.
+    val rejectedPairs = mutableListOf<Pair<FloatArray, FloatArray>>()
     for ((decision, albumId) in state.cannotLink
         .sortedBy { it.first.trackKey }
     ) {
@@ -496,18 +497,69 @@ fun decisionPairScores(
         val albumEmbeddings =
             confirmedByAlbumType[albumId to type].orEmpty()
         for (other in albumEmbeddings) {
-            differentAll.add(cosineSimilarity(embedding, other))
+            rejectedPairs.add(embedding to other)
         }
     }
-    fun capEvenly(scores: List<Float>): List<Float> =
-        if (scores.size <= maxPairsPerSide) {
-            scores
-        } else {
-            List(maxPairsPerSide) { k ->
-                scores[(k.toLong() * scores.size / maxPairsPerSide).toInt()]
+    // الجولة 24 (عيب أداء مؤكد): كل الأزواج كانت
+    // تُحسب ثم تُخفَّض للسقف — ألف مؤكد في ألبومين
+    // يعني ~500 ألف جيب تمام عند كل تغيّر قرار.
+    // الآن خطوة حتمية على رقم الزوج التسلسلي كما
+    // في معايرة النص: لا يُحسب إلا زوج مختار،
+    // والاختيار منتشر عبر المجموعات كلها لا أولها.
+    var sameTotal = 0L
+    for ((_, embeddings) in groups) {
+        sameTotal += embeddings.size.toLong() *
+            (embeddings.size - 1) / 2
+    }
+    var differentTotal = rejectedPairs.size.toLong()
+    for (a in groups.indices) {
+        for (b in a + 1 until groups.size) {
+            if (groups[a].key.second != groups[b].key.second) continue
+            differentTotal += groups[a].value.size.toLong() *
+                groups[b].value.size
+        }
+    }
+    // اختيار منتشر: الزوج رقم k من total يُؤخذ إن
+    // عبر حدّ خانة من خانات السقف — منتشر حتى لو
+    // تجاوز المجموع السقف بقليل، لا أول السقف فقط.
+    fun selected(index: Long, total: Long): Boolean =
+        total <= maxPairsPerSide ||
+            (index + 1) * maxPairsPerSide / total >
+            index * maxPairsPerSide / total
+    val same = mutableListOf<Float>()
+    var sameIndex = 0L
+    for ((_, embeddings) in groups) {
+        for (i in embeddings.indices) {
+            for (j in i + 1 until embeddings.size) {
+                if (selected(sameIndex++, sameTotal)) {
+                    same.add(
+                        cosineSimilarity(embeddings[i], embeddings[j])
+                    )
+                }
             }
         }
-    return capEvenly(sameAll) to capEvenly(differentAll)
+    }
+    val different = mutableListOf<Float>()
+    var differentIndex = 0L
+    fun offerDifferent(a: FloatArray, b: FloatArray) {
+        if (selected(differentIndex++, differentTotal)) {
+            different.add(cosineSimilarity(a, b))
+        }
+    }
+    for (a in groups.indices) {
+        for (b in a + 1 until groups.size) {
+            if (groups[a].key.second != groups[b].key.second) continue
+            for (embeddingA in groups[a].value) {
+                for (embeddingB in groups[b].value) {
+                    offerDifferent(embeddingA, embeddingB)
+                }
+            }
+        }
+    }
+    for ((embedding, other) in rejectedPairs) {
+        offerDifferent(embedding, other)
+    }
+    return same to different
 }
 
 /**
@@ -624,25 +676,24 @@ private fun calibrationPairScoresExact(
     maxPairsPerSide: Int,
     typeOfKey: (String) -> MediaType?
 ): Pair<List<Float>, List<Float>> {
-    val same = mutableListOf<Float>()
-    val different = mutableListOf<Float>()
-    // خطوة تعيين حتمية: كل زوج برقمه التسلسلي، يُؤخذ
-    // واحد من كل `stride` — بلا عشوائية فالنتيجة ثابتة
-    // بين التشغيلات وقابلة للاختبار.
-    val totalPairs = usable.size.toLong() * (usable.size - 1) / 2
-    val stride = maxOf(1L, totalPairs / (maxPairsPerSide * 4L))
-    var pairIndex = 0L
+    // الجولة 24 (عيب معايرة مؤكد): كان يُؤخذ أول
+    // 400 زوج من كل طرف مع خروج مبكر، والمكتبة
+    // مرتّبة غالباً بكتل شخص واحد متتالية فتأتي
+    // المعايرة من أول متحدثين في المكتبة وحدهم.
+    // هنا ≤320 بصمة فكل الأزواج ≤ ~51 ألفاً:
+    // تُجمع كلها وتُخفَّض بانتظام عبر القائمة
+    // كاملة كما في مسار العيّنة للمكتبات الكبيرة.
+    val sameAll = mutableListOf<Float>()
+    val differentAll = mutableListOf<Float>()
     for (i in usable.indices) {
         val a = usable[i]
         val nameA = nameKeyOf(a.trackKey)
         val channelA = channelKeyOf(a.trackKey)
+        val typeA = typeOfKey(a.trackKey)
         for (j in i + 1 until usable.size) {
-            pairIndex++
-            if (pairIndex % stride != 0L) continue
             val b = usable[j]
             // أزواج عبر النوعين لا تعايِر: ألبومات
             // الصوت والفيديو منفصلة (الجولة 14).
-            val typeA = typeOfKey(a.trackKey)
             val typeB = typeOfKey(b.trackKey)
             if (typeA != null && typeB != null && typeA != typeB) continue
             val nameB = nameKeyOf(b.trackKey)
@@ -652,19 +703,24 @@ private fun calibrationPairScoresExact(
             val isDifferent = nameA.isNotBlank() && nameB.isNotBlank() &&
                 nameA != nameB
             when {
-                isSame && same.size < maxPairsPerSide ->
-                    same.add(cosineSimilarity(a.embedding!!, b.embedding!!))
-                isDifferent && different.size < maxPairsPerSide ->
-                    different.add(cosineSimilarity(a.embedding!!, b.embedding!!))
-            }
-            if (same.size >= maxPairsPerSide &&
-                different.size >= maxPairsPerSide
-            ) {
-                return same to different
+                isSame ->
+                    sameAll.add(cosineSimilarity(a.embedding!!, b.embedding!!))
+                isDifferent ->
+                    differentAll.add(
+                        cosineSimilarity(a.embedding!!, b.embedding!!)
+                    )
             }
         }
     }
-    return same to different
+    fun capEvenly(scores: List<Float>): List<Float> =
+        if (scores.size <= maxPairsPerSide) {
+            scores
+        } else {
+            List(maxPairsPerSide) { k ->
+                scores[(k.toLong() * scores.size / maxPairsPerSide).toInt()]
+            }
+        }
+    return capEvenly(sameAll) to capEvenly(differentAll)
 }
 
 /**
@@ -1145,6 +1201,15 @@ fun proposeSpeakerAlbumsByType(
 ): List<SpeakerAlbumDef> =
     listOf(MediaType.AUDIO, MediaType.VIDEO).flatMap { type ->
         val ofType = voiceprints.filter { print ->
+            // الجولة 24: بصمة منخفضة الجودة (نوافذ
+            // مختلفة الأصوات) لا تبذر عنقوداً ولا
+            // تُلوّث مركزه؛ تبقى «غير مصنّف» تُقترح
+            // لاحقاً إن اقتربت من ألبوم راسخ.
+            if (print.embedding == null ||
+                print.quality < VOICE_SEED_MIN_QUALITY
+            ) {
+                return@filter false
+            }
             val types = typesOfKey?.invoke(print.trackKey)
                 ?: setOfNotNull(typeOfKey(print.trackKey))
             type in types
@@ -1300,11 +1365,52 @@ private class AlbumProfile(
     val def: SpeakerAlbumDef,
     val centroid: FloatArray?,
     val exemplars: List<FloatArray>,
-    val nameKey: String,
+    /** مفاتيح أمثلة الملف بترتيب [exemplars] نفسه. */
+    val exemplarKeys: List<String>,
+    /** مجموع أمثلة الملف المطبَّعة — مركز بلا ذات. */
+    val exemplarSum: FloatArray?,
+    /**
+     * مفاتيح اسم الألبوم: اسمه المعروض واسم أعضائه
+     * الغالب معاً (الجولة 24) — تسمية علي «أبو
+     * معاذ» لألبوم مقاطعه موسومة «سمير مصطفى» كانت
+     * تلغي مكافأة الاسم وإسناد «بالاسم» عن مقاطعه
+     * كلها لأن مفتاحاً واحداً كان يُختار.
+     */
+    val nameKeys: Set<String>,
     val channelKey: String,
     /** نوع الألبوم الفعلي — لا يُسند إليه إلا مقطع من نوعه. */
     val mediaType: MediaType
-)
+) {
+    /**
+     * مركز الملف مستبعِداً أمثلة [excludedKeys]
+     * (الجولة 24): مقطع بذرة يُقاس على ألبومه بلا
+     * ذاته — بذرة غريبة في عنقود صغير (3 بذور)
+     * كانت درجتها بذاتها ≥0.45 في 67.8% من محاكاة
+     * بذرة دخيلة فتُقترح/تُسند صامتاً لألبوم لا
+     * تمتّ له، وبلا ذاتها 0%. ومركزا ألبومين
+     * يتشاركان بذرة يُقاسان لاقتراح الدمج بلا
+     * المشترك فلا يصنع التشابهَ مقطعٌ واحد.
+     * لا أمثلة باقية = null (لا دليل صوتي).
+     */
+    fun centroidExcluding(excludedKeys: Set<String>): FloatArray? {
+        val sum = exemplarSum ?: return null
+        if (excludedKeys.isEmpty()) return centroid
+        val rest = sum.copyOf()
+        var remaining = exemplars.size
+        for ((index, key) in exemplarKeys.withIndex()) {
+            if (key in excludedKeys) {
+                val exemplar = exemplars[index]
+                if (exemplar.size == rest.size) {
+                    for (i in rest.indices) rest[i] -= exemplar[i]
+                }
+                remaining--
+            }
+        }
+        if (remaining <= 0) return null
+        val normalized = l2Normalize(rest)
+        return if (normalized.any { it != 0f }) normalized else null
+    }
+}
 
 /**
  * نوع ألبوم فعلي: المصرَّح به، وإلا أغلبية أنواع
@@ -1413,9 +1519,18 @@ fun assignSpeakerAlbums(
             .map { it.trackKey }
             .distinct()
             .filter { it in sameTypeKeys }
+        // الجولة 24: بذرة منخفضة الجودة لا تدخل
+        // أمثلة الملف (بصمتها متوسط أصوات مختلفة
+        // تُلوّث المركز)؛ المؤكدة بقرار المستخدم
+        // تدخل مهما كانت جودتها.
         val seedExemplarKeys = def.seedTrackKeys
             .distinct()
             .filter { it in sameTypeKeys && it !in confirmedExemplarKeys }
+            .filter { key ->
+                val print = voiceprints[key]
+                print?.embedding == null ||
+                    print.quality >= VOICE_SEED_MIN_QUALITY
+            }
         val exemplarKeys = spreadTake(
             confirmedExemplarKeys, MAX_ALBUM_EXEMPLARS
         ) + spreadTake(
@@ -1425,18 +1540,35 @@ fun assignSpeakerAlbums(
         )
         // مطبَّعة مرة واحدة هنا: درجة كل مقطع ضرب نقطي
         // وحده، بلا إعادة حساب معايير كل مثال لكل مقطع.
-        val exemplars = exemplarKeys
-            .mapNotNull { voiceprints[it]?.embedding }
-            .map { l2Normalize(it) }
+        // المفاتيح محاذية للأمثلة الباقية فعلاً حتى
+        // يعمل استبعاد الذات بمفتاح المقطع نفسه.
+        val exemplarPairs = exemplarKeys.mapNotNull { key ->
+            voiceprints[key]?.embedding?.let { key to l2Normalize(it) }
+        }
+        val exemplars = exemplarPairs.map { it.second }
+        val exemplarSum = exemplars.firstOrNull()?.let { first ->
+            val sum = FloatArray(first.size)
+            for (exemplar in exemplars) {
+                if (exemplar.size == sum.size) {
+                    for (i in sum.indices) sum[i] += exemplar[i]
+                }
+            }
+            sum
+        }
         AlbumProfile(
             def = def,
             centroid = embeddingCentroid(exemplars),
             exemplars = exemplars,
-            nameKey = def.displayName
-                .takeIf { it.isNotBlank() }
-                ?.let { normalizePersonName(it) }
-                ?.takeIf { it.isNotBlank() }
-                ?: dominantKey(memberItems.map { nameKeyOf(it) }),
+            exemplarKeys = exemplarPairs.map { it.first },
+            exemplarSum = exemplarSum,
+            nameKeys = setOfNotNull(
+                def.displayName
+                    .takeIf { it.isNotBlank() }
+                    ?.let { normalizePersonName(it) }
+                    ?.takeIf { it.isNotBlank() },
+                dominantKey(memberItems.map { nameKeyOf(it) })
+                    .takeIf { it.isNotBlank() }
+            ),
             channelKey = dominantKey(memberItems.map { channelKeyOf(it) }),
             mediaType = albumType
         )
@@ -1488,8 +1620,7 @@ fun assignSpeakerAlbums(
             val nameMatches = if (voiceprint != null && nameKey.isNotBlank()) {
                 profiles.filter { profile ->
                     profile.mediaType == item.mediaType &&
-                        profile.nameKey.isNotBlank() &&
-                        profile.nameKey == nameKey &&
+                        nameKey in profile.nameKeys &&
                         !state.isCannotLinked(
                             trackKey, item.mediaType, profile.def.id
                         )
@@ -1545,14 +1676,29 @@ fun assignSpeakerAlbums(
             ) {
                 continue
             }
-            val centroidScore = dotNormalized(normalized, profile.centroid)
-            var score = if (profile.exemplars.isEmpty()) {
+            // الجولة 24: مقطع من أمثلة الملف نفسه
+            // (بذرة/مؤكد لم يُحسم تأكيده هنا) يُقاس
+            // بلا ذاته — ذاته في المركز وأعلى الأمثلة
+            // كانت ترفع بذرة دخيلة في عنقود صغير فوق
+            // عتبة السؤال/الإسناد صامتاً. لا مثال
+            // باقياً بعده = لا دليل صوتي من هذا الألبوم.
+            val selfIndex = profile.exemplarKeys.indexOf(trackKey)
+            val centroid = if (selfIndex >= 0) {
+                profile.centroidExcluding(setOf(trackKey))
+            } else {
+                profile.centroid
+            } ?: continue
+            val centroidScore = dotNormalized(normalized, centroid)
+            val exemplarCount = profile.exemplars.size -
+                if (selfIndex >= 0) 1 else 0
+            var score = if (exemplarCount <= 0) {
                 centroidScore
             } else {
                 var top1 = Float.NEGATIVE_INFINITY
                 var top2 = Float.NEGATIVE_INFINITY
                 var top3 = Float.NEGATIVE_INFINITY
-                for (exemplar in profile.exemplars) {
+                for ((index, exemplar) in profile.exemplars.withIndex()) {
+                    if (index == selfIndex) continue
                     val exemplarScore = dotNormalized(normalized, exemplar)
                     when {
                         exemplarScore > top1 -> {
@@ -1567,15 +1713,19 @@ fun assignSpeakerAlbums(
                         exemplarScore > top3 -> top3 = exemplarScore
                     }
                 }
-                val count = minOf(3, profile.exemplars.size)
+                val count = minOf(3, exemplarCount)
                 var topSum = top1
                 if (count >= 2) topSum += top2
                 if (count >= 3) topSum += top3
                 0.7f * centroidScore + 0.3f * (topSum / count)
             }
+            // بصمة تالفة (قيم غير منتهية) درجتها NaN
+            // كانت تحجز «الأفضل» فلا يتجاوزها ألبوم
+            // سليم بعده؛ تُتخطى بصدق.
+            if (!score.isFinite() || !centroidScore.isFinite()) continue
             var textBonus = 0f
             if (itemNameKey.isNotBlank() &&
-                itemNameKey == profile.nameKey
+                itemNameKey in profile.nameKeys
             ) {
                 textBonus += VOICE_NAME_BONUS
             }
@@ -1693,15 +1843,24 @@ fun assignSpeakerAlbums(
             if (state.isAlbumMergeRejected(first.def.id, second.def.id)) {
                 continue
             }
-            val similarity = if (first.centroid != null &&
-                second.centroid != null
+            // الجولة 24: بذرة مشتركة بين الألبومين
+            // (يدوي/قديم) تصنع تشابه مركزيهما وحدها؛
+            // يُقاسان بلا المشترك فلا سؤال دمج من
+            // مقطع واحد، وإن لم يبقَ دليل فالتشابه 0.
+            val sharedKeys = first.exemplarKeys
+                .filter { it in second.exemplarKeys }.toSet()
+            val firstCentroid = first.centroidExcluding(sharedKeys)
+            val secondCentroid = second.centroidExcluding(sharedKeys)
+            val similarity = if (firstCentroid != null &&
+                secondCentroid != null
             ) {
-                dotNormalized(first.centroid, second.centroid)
+                dotNormalized(firstCentroid, secondCentroid)
+                    .takeIf { it.isFinite() } ?: 0f
             } else {
                 0f
             }
-            val sameName = first.nameKey.isNotBlank() &&
-                first.nameKey == second.nameKey
+            val sameName = first.nameKeys
+                .any { it in second.nameKeys }
             val voiceClose =
                 similarity >= VOICE_MERGE_SUGGEST_SIMILARITY
             val nameAndVoice = sameName &&

@@ -122,10 +122,15 @@ fun planVoiceprintScan(
         if (fingerprint != stored.fileFingerprint) {
             fingerprints[trackKey] = fingerprint
             fresh.add(item)
-        } else if (stored.embedding != null &&
-            stored.embedding.isNotEmpty()
-        ) {
+        } else if (storedEmbeddingUsable(stored)) {
             baseEmbedded++
+        } else if (stored.embedding != null) {
+            // الجولة 24: بصمة مخزَّنة تالفة (طول خاطئ/
+            // قيم غير منتهية) كانت تُعدّ منجزة فلا
+            // تُعاد أبداً ويبقى المقطع بلا بصمة صالحة؛
+            // تُمسح من جديد كالجديد لا كإعادة فشل.
+            fingerprints[trackKey] = fingerprint
+            fresh.add(item)
         } else if (retryFailed) {
             fingerprints[trackKey] = fingerprint
             retries.add(item)
@@ -141,6 +146,14 @@ fun planVoiceprintScan(
         baseFailed = baseFailed,
         total = items.size
     )
+}
+
+/** بصمة مخزَّنة صالحة فعلاً: طول النموذج وقيم منتهية غير صفرية. */
+fun storedEmbeddingUsable(entity: VoiceprintEntity): Boolean {
+    val bytes = entity.embedding ?: return false
+    if (bytes.size != VOICEPRINT_DIM * 2) return false
+    val decoded = fp16BytesToEmbedding(bytes) ?: return false
+    return decoded.all { it.isFinite() } && decoded.any { it != 0f }
 }
 
 /**
