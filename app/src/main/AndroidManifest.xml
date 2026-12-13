@@ -105,6 +105,16 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!-- الجولة 21 (حزمة F، قاعدة علي 2026-12-13):
+             العمليات الطويلة (استيراد/مزامنة/مسح/نسخ
+             احتياطي/تجميع/معالجة) تعمل في الخلفية ولا
+             تتوقف بالخروج من التطبيق أو الشاشة — خدمة
+             أمامية بإشعار تقدم طوال جريانها. -->
+        <service
+            android:name=".media.BackgroundTaskService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- الجولة 9: مشاركة ملف APK التحديث مع مثبّت
              النظام من ذاكرة التطبيق فقط. -->
         <provider
