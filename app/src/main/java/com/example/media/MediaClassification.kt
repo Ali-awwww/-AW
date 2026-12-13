@@ -21,17 +21,124 @@ package com.example.media
  * `MediaClassificationTest`.
  */
 
-/** امتدادات الصوت المقبولة (كانت في `FolderScan.kt:21-38`). */
+/**
+ * امتدادات الصوت التي يشغّلها محرك Media3 الحالي فعلاً
+ * (الجولة 22 حزمة E — قياس الصيغ النادرة): مستخرجات
+ * `DefaultExtractorsFactory` في media3-extractor 1.5.1
+ * كما هي في AAR المنشور (Mp4/Matroska/Ogg/Wav/Mp3/
+ * Flac/Adts/Amr/Ac3/Ac4/Ps/Ts/Flv/Avi) بلا امتداد
+ * FFmpeg وبلا وضع عارضات امتداد. `wma`/`aiff` خرجا من
+ * هنا: لا مستخرج ASF ولا AIFF في المحرك، فبقاؤهما
+ * «مقبولين» كان وعد تشغيل كاذباً ينتهي برسالة «محذوف
+ * أو تالف». مكانهما الآن [UNSUPPORTED_AUDIO_EXTENSIONS]:
+ * يبقيان مصنَّفين صوتاً وظاهرين في المكتبة (لا اختفاء
+ * صامتاً من المسح) مع تحذير صريح قبل التنزيل ورسالة
+ * صيغة صادقة عند فشل التشغيل. وانضم مدعوم فعلي كان
+ * غائباً: `amr`/`awb` (AmrExtractor — تسجيلات صوتية
+ * قديمة)، `m4b`/`3ga` (حاوية MP4)، `oga` (Ogg)،
+ * `weba` (WebM صوتي).
+ */
 val MEDIA_AUDIO_EXTENSIONS: Set<String> = setOf(
     "mp3", "m4a", "wav", "aac", "flac", "ogg",
-    "opus", "mka", "wma", "aiff"
+    "opus", "mka", "amr", "awb", "m4b", "oga",
+    "weba", "3ga"
 )
 
-/** امتدادات الفيديو المقبولة (كانت في `FolderScan.kt:21-38`). */
+/**
+ * امتدادات الفيديو التي يشغّلها المحرك فعلاً. `avi`
+ * و`flv` مدعومتا حاوية في Media3 1.5.1 (AviExtractor/
+ * FlvExtractor في الافتراضي) — الفشل فيهما عند حدوثه
+ * ترميز داخلي قديم (DivX/Sorenson) لا حاوية، ورسالة
+ * الخطأ تفرّق بينهما الآن. وانضم `m4v` (MP4) و
+ * `ts`/`m2ts` (MPEG-TS) و`vob` (MPEG-PS).
+ */
 val MEDIA_VIDEO_EXTENSIONS: Set<String> = setOf(
     "mp4", "mkv", "mov", "webm",
-    "avi", "flv", "3gp", "mpg", "mpeg"
+    "avi", "flv", "3gp", "mpg", "mpeg",
+    "m4v", "ts", "m2ts", "vob"
 )
+
+/**
+ * صيغ صوت معروفة النوع بلا مستخرج في محرك Media3
+ * الحالي (لا FFmpeg): ASF/WMA وRealAudio وAIFF وAPE
+ * وDSD وMusepack وWavPack وTTA وCAF وMIDI (لا تبعية
+ * midi) وSpeex. تُصنَّف صوتاً وتظهر في المكتبة، لكن
+ * لا تُوعَد بالتشغيل: تحذير قبل التنزيل ورسالة صيغة
+ * عند المحاولة. ملف مموّه الاسم (MP3 بامتداد .wma)
+ * قد يعمل بشمّ المحتوى — لذلك لا منع من المحاولة.
+ */
+val UNSUPPORTED_AUDIO_EXTENSIONS: Set<String> = setOf(
+    "wma", "aiff", "aif", "ape", "dsf", "dff",
+    "mpc", "wv", "tta", "shn", "tak", "caf",
+    "mid", "midi", "ra", "ram", "spx", "ofr",
+    "dts"
+)
+
+/** صيغ فيديو معروفة النوع بلا مستخرج: ASF/WMV وRealVideo. */
+val UNSUPPORTED_VIDEO_EXTENSIONS: Set<String> = setOf(
+    "wmv", "asf", "rm", "rv"
+)
+
+/** كل امتداد صيغة معروفة غير مدعومة، صوتاً وفيديو. */
+val UNSUPPORTED_MEDIA_EXTENSIONS: Set<String> =
+    UNSUPPORTED_AUDIO_EXTENSIONS + UNSUPPORTED_VIDEO_EXTENSIONS
+
+/** أنواع MIME لصيغ غير مدعومة ← تسمية الصيغة للتحذير. */
+private val UNSUPPORTED_MIME_LABELS: Map<String, String> = mapOf(
+    "audio/x-ms-wma" to "WMA",
+    "video/x-ms-wmv" to "WMV",
+    "video/x-ms-asf" to "ASF",
+    "audio/x-ms-asf" to "ASF",
+    "audio/vnd.rn-realaudio" to "RealAudio",
+    "audio/x-pn-realaudio" to "RealAudio",
+    "video/vnd.rn-realvideo" to "RealVideo",
+    "application/vnd.rn-realmedia" to "RealMedia",
+    "audio/aiff" to "AIFF",
+    "audio/x-aiff" to "AIFF",
+    "audio/x-ape" to "APE",
+    "audio/x-dsf" to "DSF",
+    "audio/midi" to "MIDI",
+    "audio/x-midi" to "MIDI"
+)
+
+/**
+ * تسمية صيغة غير مدعومة من اسم/رابط أو نوع MIME، أو
+ * null إن لم تكن معروفة غير مدعومة. نوع MIME أولاً
+ * (رابط بلا امتداد من خادم يعلن WMA يُحذَّر منه)، ثم
+ * امتداد المسار بعد تجريد الاستعلام.
+ */
+fun unsupportedFormatLabel(
+    fileNameOrUrl: String?,
+    mimeType: String? = null
+): String? {
+    val mime = mimeType?.substringBefore(';')?.trim()?.lowercase()
+    if (mime != null) {
+        UNSUPPORTED_MIME_LABELS[mime]?.let { return it }
+    }
+    val name = fileNameOrUrl.orEmpty()
+        .substringBefore('?').substringBefore('#')
+        .substringAfterLast('/')
+    val extension = mediaExtensionOf(name)
+    return if (extension in UNSUPPORTED_MEDIA_EXTENSIONS) {
+        extension.uppercase()
+    } else {
+        null
+    }
+}
+
+/**
+ * تحذير صريح قبل تنزيل صيغة لا يعملها المشغّل، أو
+ * null لغيرها. التنزيل نفسه يبقى متاحاً (الملف قد
+ * يُشغَّل بتطبيق آخر أو يُحوَّل) — الممنوع هو الوعد
+ * الكاذب بأنه سيعمل هنا.
+ */
+fun unsupportedFormatWarning(
+    fileNameOrUrl: String?,
+    mimeType: String? = null
+): String? = unsupportedFormatLabel(fileNameOrUrl, mimeType)?.let { label ->
+    "تنبيه: صيغة $label لا يعملها مشغّل التطبيق — " +
+        "سيُنزَّل الملف لكن تشغيله يحتاج تطبيقاً آخر أو تحويله"
+}
 
 /**
  * نوع MIME لكل امتداد معروف. هذه الخريطة هي المرجع الوحيد الذي
@@ -51,8 +158,24 @@ val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
     "flac" to "audio/flac",
     "opus" to "audio/opus",
     "mka" to "audio/x-matroska",
+    // الجولة 22: مدعوم فعلي انضم، وغير مدعوم يبقى
+    // بنوعه الصحيح حتى يُسجَّل في MediaStore بصدق
+    // لا بنوع MP3/MP4 كاذب.
+    "amr" to "audio/amr",
+    "awb" to "audio/amr-wb",
+    "m4b" to "audio/x-m4b",
+    "oga" to "audio/ogg",
+    "weba" to "audio/webm",
+    "3ga" to "audio/3gpp",
     "wma" to "audio/x-ms-wma",
     "aiff" to "audio/aiff",
+    "aif" to "audio/aiff",
+    "ape" to "audio/x-ape",
+    "dsf" to "audio/x-dsf",
+    "mid" to "audio/midi",
+    "midi" to "audio/midi",
+    "ra" to "audio/vnd.rn-realaudio",
+    "ram" to "audio/x-pn-realaudio",
     // فيديو
     "mp4" to "video/mp4",
     "mkv" to "video/x-matroska",
@@ -70,7 +193,15 @@ val EXTENSION_MIME_TYPES: Map<String, String> = mapOf(
     // (seek) في MPEG-PS تقريبياً لا دقيقاً — قيد الحاوية
     // نفسها، لا قيد التطبيق.
     "mpg" to "video/mpeg",
-    "mpeg" to "video/mpeg"
+    "mpeg" to "video/mpeg",
+    "m4v" to "video/x-m4v",
+    "ts" to "video/mp2t",
+    "m2ts" to "video/mp2t",
+    "vob" to "video/x-ms-vob",
+    "wmv" to "video/x-ms-wmv",
+    "asf" to "video/x-ms-asf",
+    "rm" to "video/vnd.rn-realvideo",
+    "rv" to "video/vnd.rn-realvideo"
 )
 
 /** امتداد اسم ملف بصيغة صغيرة، أو "" إن لم يكن له امتداد. */
@@ -89,7 +220,10 @@ fun resolvedMediaExtension(url: String, isAudio: Boolean): String {
             .orEmpty()
     )
     return if (extension in MEDIA_AUDIO_EXTENSIONS ||
-        extension in MEDIA_VIDEO_EXTENSIONS
+        extension in MEDIA_VIDEO_EXTENSIONS ||
+        // صيغة غير مدعومة تُسمّى بامتدادها الصادق
+        // (wma/rm) لا m4a/mp4 كاذبة.
+        extension in UNSUPPORTED_MEDIA_EXTENSIONS
     ) {
         extension
     } else if (isAudio) {
@@ -131,7 +265,16 @@ private val MIME_EXTENSION_TYPES: Map<String, String> =
         // (ExoPlayer يدعم MPEG-PS)، فالتعليق أعلاه صار تاريخياً
         // ويبقى شاهداً على أن الإضافة كانت قراراً لا سهواً.
         "video/mpeg" to "mpg",
-        "audio/mp3" to "mp3"
+        "audio/mp3" to "mp3",
+        // الجولة 22: أنواع مشتركة بين امتدادين — التسمية
+        // من MIME تعود للامتداد الأصلي لا للمنضم لاحقاً
+        // (oga/m2ts/aif/midi/rv لا تسرق تسمية ogg/ts/
+        // aiff/mid/rm).
+        "audio/ogg" to "ogg",
+        "video/mp2t" to "ts",
+        "audio/aiff" to "aiff",
+        "audio/midi" to "mid",
+        "video/vnd.rn-realvideo" to "rm"
     )
 
 /** امتداد نوع MIME ما، أو null إن كان النوع غير معروف. */
@@ -222,8 +365,15 @@ fun mediaTypeArabicLabel(mediaType: MediaType): String =
  */
 fun classifyMediaByExtension(fileName: String): MediaType? {
     return when (mediaExtensionOf(fileName)) {
-        in MEDIA_AUDIO_EXTENSIONS -> MediaType.AUDIO
-        in MEDIA_VIDEO_EXTENSIONS -> MediaType.VIDEO
+        // غير المدعومة معروفة النوع: تُصنَّف وتظهر
+        // (wma صوتاً وrm فيديو) بدل اختفاء صامت من
+        // المسح أو تصنيف .ra فيديو افتراضياً في فحص
+        // الرابط — والتحذير/رسالة الصيغة يمنعان وعد
+        // التشغيل الكاذب.
+        in MEDIA_AUDIO_EXTENSIONS,
+        in UNSUPPORTED_AUDIO_EXTENSIONS -> MediaType.AUDIO
+        in MEDIA_VIDEO_EXTENSIONS,
+        in UNSUPPORTED_VIDEO_EXTENSIONS -> MediaType.VIDEO
         else -> null
     }
 }
@@ -276,7 +426,9 @@ fun isVideoFile(fileName: String, mimeType: String?): Boolean {
     val lowerMime = mimeType?.lowercase()
     if (lowerMime?.startsWith("video/") == true) return true
     if (lowerMime?.startsWith("audio/") == true) return false
-    return mediaExtensionOf(fileName) in MEDIA_VIDEO_EXTENSIONS
+    val extension = mediaExtensionOf(fileName)
+    return extension in MEDIA_VIDEO_EXTENSIONS ||
+        extension in UNSUPPORTED_VIDEO_EXTENSIONS
 }
 
 /**

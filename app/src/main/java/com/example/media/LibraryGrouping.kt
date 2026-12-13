@@ -463,6 +463,14 @@ private fun normalizeArabicChars(text: String): String {
             ch == 'ئ' || ch == 'ى' || ch == 'ی' -> builder.append('ي')
             ch == 'ة' -> builder.append('ه')
             ch == 'ک' -> builder.append('ك')
+            // الجولة 22: الأرقام العربية المشرقية
+            // (٠١٢٣) والفارسية (۰۱۲۳) تُطبَّع إلى
+            // الغربية — «الجزء ١» كان لا يجده بحث
+            // «الجزء 1» ولا العكس.
+            ch in '\u0660'..'\u0669' ->
+                builder.append('0' + (ch - '\u0660'))
+            ch in '\u06F0'..'\u06F9' ->
+                builder.append('0' + (ch - '\u06F0'))
             ch.isLetterOrDigit() || ch.isWhitespace() -> builder.append(ch)
             else -> builder.append(' ')
         }

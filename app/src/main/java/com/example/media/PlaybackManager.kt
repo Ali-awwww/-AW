@@ -941,6 +941,11 @@ object PlaybackManager {
                         _isBuffering.value = false
                         val q = _queue.value
                         val idx = _queueIndex.value
+                        // الجولة 22: نية التشغيل قبل الخطأ —
+                        // تخطٍّ بعد خطأ أثناء الإيقاف كان
+                        // يشغّل التالي من تلقائه بلا طلب.
+                        val wasPlayWhenReady = playWhenReady
+                        val failedItem = q.getOrNull(idx)
                         // الجولة 15 (بند 42): وجهة التخطي
                         // صريحة بالمؤشر — آخر مقطع مع تكرار
                         // الكل يلتف للبداية حتى لو لم يكن
@@ -954,14 +959,32 @@ object PlaybackManager {
                             skipTarget != null
                         ) {
                             _errorMessage.value =
-                                playbackErrorMessage(skipped = true)
+                                playbackErrorMessage(
+                                    skipped = true,
+                                    errorCode = error.errorCode,
+                                    itemTitle = failedItem?.title,
+                                    itemUri = failedItem?.mediaUri
+                                )
                             seekTo(skipTarget, 0L)
                             prepare()
-                            play()
+                            if (shouldPlayAfterErrorSkip(
+                                    wasPlayWhenReady
+                                )
+                            ) {
+                                play()
+                            } else {
+                                pause()
+                                _isPlaying.value = false
+                            }
                         } else {
                             // لا نص استثناء إنجليزي خام للمستخدم.
                             _errorMessage.value =
-                                playbackErrorMessage(skipped = false)
+                                playbackErrorMessage(
+                                    skipped = false,
+                                    errorCode = error.errorCode,
+                                    itemTitle = failedItem?.title,
+                                    itemUri = failedItem?.mediaUri
+                                )
                             _isPlaying.value = false
                         }
                     }
@@ -1867,11 +1890,92 @@ fun <T> queueAfterClearUpcoming(queue: List<T>, currentIndex: Int): List<T> {
 
 /** رسالة خطأ تشغيل عربية واحدة — لا نص استثناء خام أبداً. */
 fun playbackErrorMessage(skipped: Boolean): String =
-    if (skipped) {
-        "تعذر تشغيل مقطع — تم تخطيه"
-    } else {
-        "تعذر تشغيل المقطع — قد يكون الملف محذوفاً أو تالفاً"
+    playbackErrorMessage(skipped, null, null, null)
+
+/**
+ * الجولة 22 (حزمة E) — رسالة خطأ تشغيل صادقة بالسبب:
+ * كان كل فشل يُقال عنه «قد يكون الملف محذوفاً أو
+ * تالفاً» ولو كان WMA/RM سليماً بصيغة لا مستخرج لها،
+ * فيبحث المستخدم عن حذف لم يحدث. الآن رمز
+ * PlaybackException يفرّق: حاوية غير مدعومة (باسم
+ * الصيغة إن عُرفت من الامتداد)، ترميز غير مدعوم على
+ * الجهاز (DivX داخل AVI مثلاً — الحاوية مدعومة)،
+ * ملف غير موجود، إذن، شبكة، حاوية تالفة/مقطوعة،
+ * وحماية DRM. التخطي يسمّي المقطع وسببه باختصار.
+ */
+fun playbackErrorMessage(
+    skipped: Boolean,
+    errorCode: Int?,
+    itemTitle: String?,
+    itemUri: String?
+): String {
+    val formatLabel = unsupportedFormatLabel(itemUri)
+        ?: unsupportedFormatLabel(itemTitle)
+    val reason = when (errorCode) {
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ->
+            if (formatLabel != null) {
+                "صيغة $formatLabel غير مدعومة في مشغّل التطبيق"
+            } else {
+                "صيغة هذا الملف غير مدعومة في مشغّل التطبيق"
+            }
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            "ترميز الصوت أو الفيديو في هذا الملف غير مدعوم على هذا الجهاز"
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+            "دقة هذا الملف أو معدله أعلى مما يدعمه هذا الجهاز"
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            "الملف غير موجود — ربما حُذف أو نُقل من مكانه"
+        PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+        PlaybackException.ERROR_CODE_PERMISSION_DENIED ->
+            "لا إذن للوصول إلى هذا الملف — أعد استيراده من مكانه"
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_TIMEOUT ->
+            "انقطع الاتصال أثناء التشغيل — تحقق من الشبكة وحاول مجدداً"
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE ->
+            "رفض الخادم تشغيل هذا الرابط — ربما انتهت صلاحيته"
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+            "الملف تالف أو غير مكتمل التحميل"
+        PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DRM_UNSPECIFIED ->
+            "هذا الملف محمي بنظام حماية لا يدعمه التطبيق"
+        else -> null
     }
+    if (skipped) {
+        val title = itemTitle?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            title != null && reason != null ->
+                "تعذر تشغيل «$title» — $reason، تم تخطيه"
+            reason != null ->
+                "تعذر تشغيل مقطع — $reason، تم تخطيه"
+            title != null ->
+                "تعذر تشغيل «$title» — تم تخطيه"
+            else -> "تعذر تشغيل مقطع — تم تخطيه"
+        }
+    }
+    if (reason == null) {
+        return "تعذر تشغيل المقطع — قد يكون الملف محذوفاً أو تالفاً"
+    }
+    val advice = when (errorCode) {
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            " — حوّله إلى MP3 أو MP4 أو شغّله بتطبيق آخر"
+        else -> ""
+    }
+    return "$reason$advice"
+}
+
+/**
+ * الجولة 22 — تخطي خطأ التشغيل يحفظ نية المستخدم:
+ * كان مشغّلاً فيكمل التالي، كان موقوفاً فيبقى التالي
+ * موقوفاً عند بدايته لا ينطلق وحده.
+ */
+internal fun shouldPlayAfterErrorSkip(
+    wasPlayWhenReady: Boolean
+): Boolean = wasPlayWhenReady
 
 /**
  * الجولة 13 (تدقيق P1) — عنصر شاشة الفيديو الفعلي: الجاري
