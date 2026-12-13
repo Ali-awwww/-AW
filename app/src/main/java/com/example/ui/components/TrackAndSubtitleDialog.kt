@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import android.provider.OpenableColumns
@@ -45,6 +44,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,33 +58,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.media.MAX_EXTERNAL_SUBTITLE_BYTES
 import com.example.media.PlaybackManager
+import com.example.media.readCappedBytes
+import com.example.media.sniffExternalSubtitleFormat
+import com.example.media.writeExternalSubtitle
 import com.example.media.SUBTITLE_COLOR_OPTIONS
 import com.example.media.SUBTITLE_DELAY_MAX_MS
 import com.example.media.SUBTITLE_TEXT_SIZE_OPTIONS
 import com.example.media.formatSubtitleDelayMs
-
-/** امتدادات ملفات الترجمة التي يفهمها المشغّل فعلاً. */
-internal val SUPPORTED_SUBTITLE_EXTENSIONS =
-    setOf("srt", "vtt", "ass", "ssa")
-
-/**
- * هل الملف المختار ملف ترجمة مدعوم؟ بالاسم المعروض
- * أولاً ثم رابط الملف. بلا امتداد معروف يُرفض صراحة
- * بدل إرفاق صامت لا يعرض شيئاً (تدقيق M13).
- */
-internal fun isSupportedSubtitleFile(
-    fileName: String?,
-    uriString: String?
-): Boolean {
-    fun extensionOf(value: String?): String =
-        value?.substringBefore('?')
-            ?.substringAfterLast('.', "")
-            ?.lowercase()
-            .orEmpty()
-    return extensionOf(fileName) in SUPPORTED_SUBTITLE_EXTENSIONS ||
-        extensionOf(uriString) in SUPPORTED_SUBTITLE_EXTENSIONS
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,20 +88,14 @@ fun TrackAndSubtitleDialog(
         PlaybackManager.subtitleColorId.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val scope = rememberCoroutineScope()
     val subtitlePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    it,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
+        uri?.let { picked ->
             var fileName: String? = null
             try {
-                context.contentResolver.query(it, null, null, null, null)?.use { c ->
+                context.contentResolver.query(picked, null, null, null, null)?.use { c ->
                     if (c.moveToFirst()) {
                         val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (idx != -1) fileName = c.getString(idx)
@@ -124,26 +103,71 @@ fun TrackAndSubtitleDialog(
                 }
             } catch (_: Exception) {
             }
-            // الجولة 20 (تدقيق M13): أي ملف كان يُرفق
-            // ويُغلق الحوار بلا نجاح/فشل — ملف غير
-            // ترجمة يُرفض برسالة ويبقى الحوار مفتوحاً
-            // لاختيار الصحيح.
-            if (!isSupportedSubtitleFile(fileName, it.toString())) {
-                Toast.makeText(
-                    context,
-                    "هذا الملف ليس ترجمة مدعومة — اختر ملف " +
-                        ".srt أو .vtt أو .ass",
-                    Toast.LENGTH_LONG
-                ).show()
-                return@let
+            // الجولة 21: القبول بفحص المحتوى لا الامتداد —
+            // ملف بلا امتداد معروف ومحتواه ترجمة يُقبل،
+            // وملف باسم .srt ومحتواه غير ترجمة يُرفض.
+            // المقبول يُنسخ لتخزين التطبيق الدائم بصيغته
+            // المفحوصة، فلا يرتبط بمنحة SAF لا تنتقل
+            // لهاتف آخر، ويدخل النسخ الاحتياطي.
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    val bytes = try {
+                        context.contentResolver
+                            .openInputStream(picked)?.use { stream ->
+                                readCappedBytes(
+                                    stream,
+                                    MAX_EXTERNAL_SUBTITLE_BYTES
+                                )
+                            }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    when {
+                        bytes == null -> SubtitlePickResult.Unreadable
+                        bytes.isEmpty() ->
+                            SubtitlePickResult.NotSubtitle
+                        else -> {
+                            val format =
+                                sniffExternalSubtitleFormat(bytes)
+                            if (format == null) {
+                                SubtitlePickResult.NotSubtitle
+                            } else {
+                                val stored = writeExternalSubtitle(
+                                    context, videoId, format, bytes
+                                )
+                                if (stored == null) {
+                                    SubtitlePickResult.Unreadable
+                                } else {
+                                    SubtitlePickResult.Stored(stored)
+                                }
+                            }
+                        }
+                    }
+                }
+                when (result) {
+                    is SubtitlePickResult.Stored -> {
+                        onAttachSubtitle(result.uri, fileName)
+                        Toast.makeText(
+                            context,
+                            "حُفظت الترجمة لهذا الفيديو",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onDismiss()
+                    }
+                    SubtitlePickResult.NotSubtitle -> Toast.makeText(
+                        context,
+                        "هذا الملف ليس ترجمة مدعومة — اختر ملف " +
+                            "ترجمة .srt أو .vtt أو .ass",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    SubtitlePickResult.Unreadable -> Toast.makeText(
+                        context,
+                        "تعذّرت قراءة ملف الترجمة أو حفظه — " +
+                            "قد يكون أكبر من الحد أو غير متاح",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
-            onAttachSubtitle(it.toString(), fileName)
-            Toast.makeText(
-                context,
-                "حُفظت الترجمة لهذا الفيديو",
-                Toast.LENGTH_SHORT
-            ).show()
-            onDismiss()
         }
     }
 
@@ -207,6 +231,11 @@ fun TrackAndSubtitleDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("إضافة ملف ترجمة (.srt / .vtt / .ass)", style = MaterialTheme.typography.labelLarge)
             }
+            Text(
+                text = "يُفحص محتوى الملف نفسه، فيُقبل ولو بلا امتداد، وتُحفظ نسخته داخل التطبيق.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Text(
                 text = "مسارات الترجمة",
@@ -632,4 +661,11 @@ private fun TrackChoiceItem(
             }
         }
     }
+}
+
+/** نتيجة اختيار ملف ترجمة خارجية — نجاح مخزّن أو رفض صادق. */
+private sealed interface SubtitlePickResult {
+    data class Stored(val uri: String) : SubtitlePickResult
+    data object NotSubtitle : SubtitlePickResult
+    data object Unreadable : SubtitlePickResult
 }

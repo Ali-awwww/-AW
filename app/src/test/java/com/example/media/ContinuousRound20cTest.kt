@@ -3,7 +3,6 @@ package com.example.media
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.ui.components.isSupportedSubtitleFile
 import com.example.ui.screens.audioSliderSeekTargetMs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -160,24 +159,21 @@ class ContinuousRound20cTest {
 
     @Test
     fun `only supported subtitle files are accepted`() {
-        assertTrue(isSupportedSubtitleFile("lecture.srt", null))
-        assertTrue(isSupportedSubtitleFile("LECTURE.VTT", null))
-        assertTrue(isSupportedSubtitleFile("a.ass", null))
-        assertTrue(isSupportedSubtitleFile("a.ssa", null))
-        assertTrue(
-            isSupportedSubtitleFile(
-                null, "content://docs/sub.srt?x=1"
+        // الجولة 21: القبول بفحص المحتوى لا الامتداد —
+        // بلا امتداد معروف يُقبل إن كان ترجمة فعلاً،
+        // وبامتداد ترجمة يُرفض إن لم يكن.
+        val srt = "1\n00:00:01,000 --> 00:00:02,000\nنص"
+            .toByteArray(Charsets.UTF_8)
+        assertEquals(
+            ExternalSubtitleFormat.SRT,
+            sniffExternalSubtitleFormat(srt)
+        )
+        assertNull(
+            sniffExternalSubtitleFormat(
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
             )
         )
-        assertFalse(isSupportedSubtitleFile("photo.jpg", null))
-        assertFalse(isSupportedSubtitleFile("archive.zip", null))
-        assertFalse(isSupportedSubtitleFile("noext", null))
-        assertFalse(isSupportedSubtitleFile(null, null))
-        assertFalse(
-            isSupportedSubtitleFile(
-                null, "content://docs/document/123"
-            )
-        )
+        assertNull(sniffExternalSubtitleFormat(ByteArray(0)))
     }
 
     @Test

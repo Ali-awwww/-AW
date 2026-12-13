@@ -205,7 +205,12 @@ class ContinuousRound8Test {
             "sharedpref:app_update_check.xml",
             "sharedpref:vibe_player_checkpoints.xml",
             "database:aw_library.db",
-            "database:aw_library.db-wal"
+            "database:aw_library.db-wal",
+            // الجولة 21 (حزمة C): أغلفة يدوية وترجمات
+            // خارجية في تخزين دائم — اختيار المستخدم
+            // يرافق النسخ التلقائي، بلا كوكيز ولا جلسات.
+            "file:manual_artwork/",
+            "file:subtitles/"
         )
         for (resId in listOf(R.xml.backup_rules, R.xml.data_extraction_rules)) {
             val (includes, excludes) = rules(resId)

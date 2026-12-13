@@ -237,13 +237,13 @@ class AppBackupTest {
     }
 
     @Test
-    fun `manual artwork writes to cache and collects back`() {
+    fun `manual artwork writes to durable storage and collects back`() {
         val written = AppBackup.writeManualArtwork(
             app,
             mapOf("manual_a1.jpg" to jpegBytes, "../evil.jpg" to jpegBytes)
         )
         assertEquals(1, written)
-        val file = File(artworkDir(app), "manual_a1.jpg")
+        val file = File(manualArtworkDir(app), "manual_a1.jpg")
         assertTrue(file.isFile)
         assertTrue(jpegBytes.contentEquals(file.readBytes()))
         val collected = AppBackup.collectManualArtwork(app)
