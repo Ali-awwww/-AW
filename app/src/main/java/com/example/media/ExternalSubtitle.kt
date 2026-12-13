@@ -3,7 +3,10 @@ package com.example.media
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 
 /**
  * الجولة 21 (حزمة C) — ترجمة خارجية بلا امتداد معروف:
@@ -63,27 +66,10 @@ internal fun decodeSubtitleHead(head: ByteArray): String {
     ) {
         return String(head, 2, head.size - 2, Charsets.UTF_16BE)
     }
-    // UTF-16 بلا BOM: أصفال في المواضع الفردية (LE)
-    // أو الزوجية (BE) لغالبية البايتات الأولى.
-    val probe = minOf(head.size, 512)
-    if (probe >= 16) {
-        var oddZeros = 0
-        var evenZeros = 0
-        var pairs = 0
-        var i = 0
-        while (i + 1 < probe) {
-            if (head[i] == 0.toByte()) evenZeros++
-            if (head[i + 1] == 0.toByte()) oddZeros++
-            pairs++
-            i += 2
-        }
-        if (oddZeros > pairs * 3 / 4 && evenZeros < pairs / 4) {
-            return String(head, Charsets.UTF_16LE)
-        }
-        if (evenZeros > pairs * 3 / 4 && oddZeros < pairs / 4) {
-            return String(head, Charsets.UTF_16BE)
-        }
-    }
+    // UTF-16 بلا BOM: بايتات عليا صغيرة منتظمة
+    // (انظر utf16NoBomCharset — العربي بايته العليا
+    // 0x06 لا صفر، فكشف الأصفال وحده كان يرفضه).
+    utf16NoBomCharset(head)?.let { return String(head, it) }
     return String(head, Charset.forName("ISO-8859-1"))
 }
 
@@ -113,6 +99,114 @@ fun sniffExternalSubtitleFormat(head: ByteArray): ExternalSubtitleFormat? {
         return ExternalSubtitleFormat.SRT
     }
     return null
+}
+
+/**
+ * الجولة 24 (حزمة C) — تطبيع ترميز الترجمة إلى
+ * UTF-8 عند الحفظ: ترجمة عربية قديمة بترميز
+ * Windows-1256 (شائعة جداً) كانت تُحفظ بايتاتها كما
+ * هي، وExoPlayer يفترض UTF-8 فيعرضها مشوّهة
+ * (VLC/MX يكشفان الترميز). الآن:
+ * - UTF-8 سليم يُحفظ كما هو حرفياً (لا عبث).
+ * - BOM صريح (UTF-8/UTF-16) يُفكّ ويُعاد ترميزه.
+ * - UTF-16 بلا BOM يُكشف من أصفاله كفحص الرأس.
+ * - غير UTF-8 صالح: ترميز قديم أحادي البايت —
+ *   كثافة بايتات عالية (أغلب الحروف) تعني عربياً
+ *   Windows-1256، وكثافة ضئيلة (حروف معلّمة
+ *   متفرقة) تعني Windows-1252، فلا يتحول نص
+ *   فرنسي إلى عربي ولا العكس.
+ * حدّ صادق: نص قديم مختلط بكثافة وسطى قد يُخمَّن
+ * خطأً — لكنه كان مشوّهاً يقيناً قبل هذا.
+ */
+fun normalizeExternalSubtitleBytes(bytes: ByteArray): ByteArray {
+    if (bytes.isEmpty()) return bytes
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) {
+        val rest = bytes.copyOfRange(3, bytes.size)
+        return if (isValidUtf8(rest)) rest
+        else decodeLegacySubtitle(rest).toByteArray(Charsets.UTF_8)
+    }
+    if (bytes.size >= 2 &&
+        bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()
+    ) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            .toByteArray(Charsets.UTF_8)
+    }
+    if (bytes.size >= 2 &&
+        bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()
+    ) {
+        return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            .toByteArray(Charsets.UTF_8)
+    }
+    utf16NoBomCharset(bytes)?.let { charset ->
+        return String(bytes, charset).toByteArray(Charsets.UTF_8)
+    }
+    if (isValidUtf8(bytes)) return bytes
+    return decodeLegacySubtitle(bytes).toByteArray(Charsets.UTF_8)
+}
+
+/** UTF-8 صالح بصرامة؟ فكّ بأخطاء مرفوضة لا مستبدلة. */
+private fun isValidUtf8(bytes: ByteArray): Boolean = try {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+    true
+} catch (_: CharacterCodingException) {
+    false
+}
+
+/** كشف UTF-16 بلا BOM من أصفال الرأس المنتظمة. */
+private fun utf16NoBomCharset(bytes: ByteArray): Charset? {
+    val probe = minOf(bytes.size, 512)
+    if (probe < 16) return null
+    var oddSmall = 0
+    var evenSmall = 0
+    var pairs = 0
+    var i = 0
+    while (i + 1 < probe) {
+        // بايت عليا صغيرة: لاتيني 0x00، عربي 0x06،
+        // عبري 0x05، سيريلي 0x04 — كلها تحت 0x20،
+        // بينما بايتات UTF-8/القديم أحادي البايت
+        // فوقها إلا أسطر جديدة متفرقة.
+        if ((bytes[i].toInt() and 0xFF) <= 0x1F) evenSmall++
+        if ((bytes[i + 1].toInt() and 0xFF) <= 0x1F) oddSmall++
+        pairs++
+        i += 2
+    }
+    return when {
+        oddSmall > pairs * 3 / 4 && evenSmall < pairs / 4 ->
+            Charsets.UTF_16LE
+        evenSmall > pairs * 3 / 4 && oddSmall < pairs / 4 ->
+            Charsets.UTF_16BE
+        else -> null
+    }
+}
+
+/**
+ * ترميز قديم أحادي البايت: نسبة البايتات العالية
+ * إلى الحروف كلها. عربي 1256 أغلب حروفه عالية
+ * (النسبة فوق الخُمس حتى مع توقيتات وأسماء
+ * لاتينية)، وغربي 1252 حروفه المعلّمة متفرقة.
+ */
+private fun decodeLegacySubtitle(bytes: ByteArray): String {
+    var high = 0
+    var asciiLetters = 0
+    for (b in bytes) {
+        val v = b.toInt() and 0xFF
+        when {
+            v >= 0x80 -> high++
+            v in 0x41..0x5A || v in 0x61..0x7A -> asciiLetters++
+        }
+    }
+    val letters = high + asciiLetters
+    val arabic = letters > 0 && high * 5 >= letters
+    return String(
+        bytes,
+        Charset.forName(if (arabic) "windows-1256" else "windows-1252")
+    )
 }
 
 /** صيغة من امتداد اسم/رابط — للروابط القديمة المحفوظة. */
@@ -165,7 +259,10 @@ fun writeExternalSubtitle(
         val dir = externalSubtitleDir(context)
         val target = File(dir, externalSubtitleFileName(videoId, format))
         val tmp = File(dir, "${target.name}.tmp")
-        tmp.writeBytes(bytes)
+        // الجولة 24: تُحفظ UTF-8 دائماً — عربي
+        // Windows-1256/UTF-16 يُحوَّل هنا مرة واحدة
+        // فلا يعرضه المشغّل مشوّهاً كل تشغيل.
+        tmp.writeBytes(normalizeExternalSubtitleBytes(bytes))
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()

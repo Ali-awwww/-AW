@@ -1459,11 +1459,11 @@ object PlaybackManager {
         _currentMediaItem.value = updatedItem
 
         val idx = _queueIndex.value
-        if (idx in _queue.value.indices) {
-            val mutable = _queue.value.toMutableList()
-            mutable[idx] = updatedItem
-            _queue.value = mutable
-        }
+        // الجولة 24: كل نسخ المقطع في الطابور تأخذ
+        // الترجمة لا الجارية وحدها (انظر الدرز النقي).
+        _queue.value = queueWithSubtitleAttached(
+            _queue.value, item.id, subtitleUri
+        )
 
         val currentPos = player.currentPosition.coerceAtLeast(0L)
         val wasPlaying = player.isPlaying || player.playWhenReady
@@ -1477,7 +1477,19 @@ object PlaybackManager {
             .build()
         val mediaItem = toMedia3Item(updatedItem, fileName)
         if (idx in 0 until player.mediaItemCount) {
-            player.replaceMediaItem(idx, mediaItem)
+            // كل نسخ المقطع في عناصر المشغّل أيضاً،
+            // ببيانات كل نسخة كما هي في الطابور.
+            val synced = _queue.value.size == player.mediaItemCount
+            _queue.value.forEachIndexed { qIdx, qItem ->
+                if (qItem.id == item.id &&
+                    (synced || qIdx == idx) &&
+                    qIdx in 0 until player.mediaItemCount
+                ) {
+                    player.replaceMediaItem(
+                        qIdx, toMedia3Item(qItem, fileName)
+                    )
+                }
+            }
         } else {
             // الجولة 21: مؤشر خارج عناصر المشغّل كان
             // يستبدل طابور المشغّل كله بعنصر واحد بينما
@@ -2085,6 +2097,22 @@ fun shouldCloseVideoScreen(
 ): Boolean =
     selected != null && current != null &&
         current.mediaType == MediaType.AUDIO
+
+/**
+ * الجولة 24 (حزمة C) — إرفاق ترجمة بمقطع مكرر في
+ * الطابور: النسخة الجارية وحدها كانت تُحدَّث، فإذا
+ * وصل التشغيل لنسخة أخرى من المقطع نفسه ظهر بلا
+ * ترجمة رغم إرفاقها وحفظها في المكتبة. كل نسخ
+ * المعرّف تأخذ الترجمة (كسلوك تحديث المفضلة).
+ */
+internal fun queueWithSubtitleAttached(
+    queue: List<MediaItemData>,
+    itemId: String,
+    subtitleUri: String
+): List<MediaItemData> = queue.map { item ->
+    if (item.id == itemId) item.copy(subtitleUri = subtitleUri)
+    else item
+}
 
 /**
  * نص Toast إضافة الطابور بصدق: طابور فارغ يعني تشغيلاً
