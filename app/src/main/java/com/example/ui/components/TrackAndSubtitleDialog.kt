@@ -24,10 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,7 +53,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.PlaybackManager
+import com.example.media.SUBTITLE_COLOR_OPTIONS
+import com.example.media.SUBTITLE_DELAY_MAX_MS
 import com.example.media.SUBTITLE_TEXT_SIZE_OPTIONS
+import com.example.media.formatSubtitleDelayMs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +70,12 @@ fun TrackAndSubtitleDialog(
     val subtitleTracks by PlaybackManager.subtitleTracks.collectAsState()
     val subtitleTextSizeScale by
         PlaybackManager.subtitleTextSizeScale.collectAsState()
+    // الجولة 18 (حزمة C): تأخير/لون ترجمة محفوظان
+    // يُطبَّقان فوراً دون إغلاق الورقة، كحجم الخط.
+    val subtitleDelayMs by
+        PlaybackManager.subtitleDelayMs.collectAsState()
+    val subtitleColorId by
+        PlaybackManager.subtitleColorId.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val subtitlePicker = rememberLauncherForActivityResult(
@@ -270,6 +281,228 @@ fun TrackAndSubtitleDialog(
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            // الجولة 18 (حزمة C): تأخير الترجمة — خطوات
+            // ربع ثانية حتى ±10 ثوانٍ، محفوظ ويُطبَّق
+            // فوراً على الجملة الجارية. موجب يؤخّر ظهور
+            // الترجمة وسالب يقدّمها، والنص يقول ذلك حتى
+            // لا يخمّن المستخدم الاتجاه. عند الحدّ يتعطّل
+            // الزر بدل نقرة صامتة بلا أثر.
+            Text(
+                text = "تأخير الترجمة",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val minusEnabled =
+                    subtitleDelayMs > -SUBTITLE_DELAY_MAX_MS
+                Surface(
+                    onClick = {
+                        PlaybackManager.stepSubtitleDelay(-1)
+                    },
+                    enabled = minusEnabled,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("subtitle_delay_minus")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Remove,
+                            contentDescription =
+                                "تقديم الترجمة ربع ثانية",
+                            tint = if (minusEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                                    .copy(alpha = 0.4f)
+                            },
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = formatSubtitleDelayMs(subtitleDelayMs),
+                        color = if (subtitleDelayMs != 0L) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag(
+                            "subtitle_delay_value"
+                        )
+                    )
+                    Text(
+                        text = "+ يؤخّر ظهور الترجمة، " +
+                            "− يقدّمها (خطوة ربع ثانية)",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                val plusEnabled =
+                    subtitleDelayMs < SUBTITLE_DELAY_MAX_MS
+                Surface(
+                    onClick = {
+                        PlaybackManager.stepSubtitleDelay(1)
+                    },
+                    enabled = plusEnabled,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("subtitle_delay_plus")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription =
+                                "تأخير الترجمة ربع ثانية",
+                            tint = if (plusEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                                    .copy(alpha = 0.4f)
+                            },
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+            if (subtitleDelayMs != 0L) {
+                Surface(
+                    onClick = {
+                        PlaybackManager.setSubtitleDelayMs(0L)
+                    },
+                    color = MaterialTheme.colorScheme
+                        .primaryContainer,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("subtitle_delay_reset")
+                ) {
+                    Text(
+                        text = "تصفير التأخير",
+                        color = MaterialTheme.colorScheme
+                            .onPrimaryContainer,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(
+                            horizontal = 16.dp, vertical = 8.dp
+                        )
+                    )
+                }
+            }
+
+            // الجولة 18 (حزمة C): لون الترجمة — معاينة
+            // حرف باللون نفسه على أسود كما سيظهر على
+            // الفيديو. «افتراضي» يحترم ألوان ملف الترجمة
+            // المدمجة، وغيره يفرض لون المستخدم.
+            Text(
+                text = "لون الترجمة",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SUBTITLE_COLOR_OPTIONS.forEach { option ->
+                    val selected = subtitleColorId == option.id
+                    Surface(
+                        onClick = {
+                            PlaybackManager
+                                .setSubtitleColorId(option.id)
+                        },
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(76.dp)
+                            .testTag("subtitle_color_${option.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = 4.dp, vertical = 4.dp
+                            ),
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "أ",
+                                    color = option.argb
+                                        ?.let { Color(it) }
+                                        ?: Color.White,
+                                    fontSize = 18.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = option.label,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme
+                                        .onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                },
+                                style = MaterialTheme
+                                    .typography.labelSmall,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
                             )
                         }
                     }

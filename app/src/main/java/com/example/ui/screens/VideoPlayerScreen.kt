@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -121,6 +122,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toRect
 import androidx.media3.common.VideoSize
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.media.LONG_PRESS_TEMP_SPEED
 import com.example.media.PLAYBACK_SPEED_OPTIONS
@@ -131,8 +133,10 @@ import com.example.media.RepeatState
 import com.example.media.SleepTimerManager
 import com.example.media.SleepTimerMode
 import com.example.media.restoreSpeedAfterLongPress
+import com.example.media.subtitleColorOption
 import com.example.media.subtitleFractionalTextSize
 import com.example.media.videoScreenItem
+import com.example.ui.components.EqualizerDialog
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.QueueSheetDialog
 import com.example.ui.components.SleepTimerDialog
@@ -183,6 +187,20 @@ fun VideoPlayerScreen(
     val repeatMode by PlaybackManager.repeatMode.collectAsState()
     val subtitleTextSizeScale by
         PlaybackManager.subtitleTextSizeScale.collectAsState()
+    // الجولة 18 (حزمة C): لون ترجمة محفوظ، ومعادل
+    // صوتي بنفس مصدر مشغّل الصوت وإعداداته المحفوظة
+    // (AudioEqualizerManager عبر ViewModel نفسه) —
+    // ضبطٌ هنا هو ضبطٌ هناك حرفياً.
+    val subtitleColorId by
+        PlaybackManager.subtitleColorId.collectAsState()
+    val equalizerState =
+        viewModel?.equalizerState?.collectAsState()?.value
+    val isEqualizerActive = equalizerState?.let { eq ->
+        eq.isEnabled &&
+            (eq.currentPresetId != "flat" ||
+                eq.bassBoostStrength > 0 ||
+                eq.preampGainPercent > 0)
+    } ?: false
     val sleepTimerMode by SleepTimerManager.mode.collectAsState()
     val sleepSeconds by
         SleepTimerManager.remainingSeconds.collectAsState()
@@ -203,6 +221,7 @@ fun VideoPlayerScreen(
     var showTracksDialog by remember { mutableStateOf(false) }
     var showQueueDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showEqDialog by remember { mutableStateOf(false) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -240,6 +259,15 @@ fun VideoPlayerScreen(
         QueueSheetDialog(
             viewModel = viewModel,
             onDismiss = { showQueueDialog = false }
+        )
+    }
+
+    if (showEqDialog && viewModel != null) {
+        // ورقة المعادل نفسها كما في مشغّل الصوت، بنفس
+        // المصدر والإعدادات المحفوظة — لا نسخة فيديو.
+        EqualizerDialog(
+            viewModel = viewModel,
+            onDismiss = { showEqDialog = false }
         )
     }
 
@@ -530,6 +558,30 @@ fun VideoPlayerScreen(
                     setApplyEmbeddedFontSizes(
                         subtitleTextSizeScale == 1.0f
                     )
+                    // الجولة 18 (حزمة C): لون الترجمة
+                    // المحفوظ. «افتراضي» يعيد نمط Media3
+                    // وألوان الملف المدمجة كما كانت، وأي
+                    // لون آخر يفرض لون المستخدم بحدّ أسود
+                    // حول الحرف ويوقف أنماط الخط المدمجة
+                    // حتى لا تتغلب على اختياره.
+                    val colorArgb =
+                        subtitleColorOption(subtitleColorId).argb
+                    if (colorArgb == null) {
+                        setUserDefaultStyle()
+                        setApplyEmbeddedStyles(true)
+                    } else {
+                        setStyle(
+                            CaptionStyleCompat(
+                                colorArgb,
+                                android.graphics.Color.TRANSPARENT,
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                        setApplyEmbeddedStyles(false)
+                    }
                 }
             },
             modifier = Modifier
@@ -1104,6 +1156,43 @@ fun VideoPlayerScreen(
                                     imageVector = Icons.AutoMirrored
                                         .Filled.QueueMusic,
                                     contentDescription = "طابور التشغيل",
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        if (viewModel != null) {
+                            // الجولة 18 (حزمة C): المعادل
+                            // الصوتي في الفيديو كما في
+                            // الصوت — تلوين نشط بالحساب
+                            // نفسه، والورقة والمصدر نفسهما.
+                            FilledTonalIconButton(
+                                onClick = { showEqDialog = true },
+                                colors = IconButtonDefaults
+                                    .filledTonalIconButtonColors(
+                                        containerColor =
+                                            if (isEqualizerActive) {
+                                                MaterialTheme
+                                                    .colorScheme
+                                                    .primaryContainer
+                                            } else {
+                                                overlayContainer
+                                            },
+                                        contentColor =
+                                            if (isEqualizerActive) {
+                                                primaryColor
+                                            } else {
+                                                Color.White
+                                            }
+                                    ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("video_equalizer_button")
+                            ) {
+                                Icon(
+                                    imageVector =
+                                        Icons.Default.GraphicEq,
+                                    contentDescription = "معادل الصوت",
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
