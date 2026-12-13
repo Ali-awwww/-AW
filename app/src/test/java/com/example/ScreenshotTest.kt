@@ -905,4 +905,80 @@ class ScreenshotTest {
             )
         }
     }
+
+    // الجولة 19 (حزمة C): أهداف لمس المشغّل (رقائق
+    // A-B ومؤقت النوم) وورقة طابور تفتح على الجاري
+    // بسياق قبله — لقطات قبل/بعد بالأسماء نفسها.
+    @Test
+    fun audioPlayerRound19Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val audios = seededAudios(6)
+        withSeededQueue(audios, 2) {
+            capture("audio-player-round19") {
+                com.example.ui.screens.FullScreenAudioPlayer(
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+    }
+
+    @Test
+    fun videoPlayerRound19Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture("video-player-round19") {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun queueSheetRound19Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val items = (1..30).map { i ->
+            round15Track("r19_q$i", "مقطع الطابور رقم $i", "سمير مصطفى")
+        }
+        @Suppress("UNCHECKED_CAST")
+        fun playbackField(name: String) =
+            com.example.media.PlaybackManager::class.java
+                .getDeclaredField(name)
+                .apply { isAccessible = true }
+                .get(com.example.media.PlaybackManager)
+                as kotlinx.coroutines.flow.MutableStateFlow<Any>
+        val queueFlow = playbackField("_queue")
+        val indexFlow = playbackField("_queueIndex")
+        val oldQueue = queueFlow.value
+        val oldIndex = indexFlow.value
+        try {
+            queueFlow.value = items
+            indexFlow.value = 24
+            capture("queue-sheet-round19") {
+                com.example.ui.components.QueueSheetDialog(
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        } finally {
+            queueFlow.value = oldQueue
+            indexFlow.value = oldIndex
+        }
+    }
 }

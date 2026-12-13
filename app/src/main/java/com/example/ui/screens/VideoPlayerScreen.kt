@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1271,19 +1272,29 @@ fun VideoPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // الجولة 19: رقائق A-B أهداف لمس
+                        // 48dp (كانت ~26dp ارتفاعاً).
                         Surface(
                             onClick = { PlaybackManager.togglePointA() },
                             color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.primaryContainer else overlayContainer,
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, if (abLoop.pointAMs != null) primaryColor else Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier.testTag("video_ab_point_a")
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("video_ab_point_a")
                         ) {
-                            Text(
-                                text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
-                                color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
-                                style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
+                                    color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
+                                    style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                )
+                            }
                         }
 
                         Surface(
@@ -1291,10 +1302,14 @@ fun VideoPlayerScreen(
                             color = if (abLoop.isActive) MaterialTheme.colorScheme.secondaryContainer else overlayContainer,
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, if (abLoop.isActive) secondaryColor else Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier.testTag("video_ab_point_b")
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("video_ab_point_b")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -1318,10 +1333,14 @@ fun VideoPlayerScreen(
                                 color = MaterialTheme.colorScheme.tertiaryContainer,
                                 shape = RoundedCornerShape(50),
                                 border = BorderStroke(1.dp, tertiaryColor),
-                                modifier = Modifier.testTag("video_ab_clear")
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("video_ab_clear")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(horizontal = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "إلغاء التكرار", tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(13.dp))

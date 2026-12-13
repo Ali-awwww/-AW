@@ -343,10 +343,12 @@ class ContinuousRound15cTest {
 
     @Test
     fun `queue initial scroll index is current clamped to bounds`() {
-        assertEquals(24, queueInitialScrollIndex(30, 24))
+        // الجولة 19: سياق مقطعين قبل الجاري.
+        assertEquals(22, queueInitialScrollIndex(30, 24))
+        assertEquals(0, queueInitialScrollIndex(30, 1))
         assertEquals(0, queueInitialScrollIndex(30, 0))
         assertEquals(0, queueInitialScrollIndex(30, -1))
-        assertEquals(29, queueInitialScrollIndex(30, 99))
+        assertEquals(27, queueInitialScrollIndex(30, 99))
         assertEquals(0, queueInitialScrollIndex(0, 5))
         assertEquals(0, queueInitialScrollIndex(0, -1))
     }
