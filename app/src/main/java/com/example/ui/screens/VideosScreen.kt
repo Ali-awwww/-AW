@@ -134,6 +134,10 @@ fun VideosScreen(
     val personFolders by viewModel.personFoldersVideo.collectAsState()
     val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
     val speakerAlbums by viewModel.speakerAlbumsVideo.collectAsState()
+    // الجولة 19: توسيع مجلد الشخص من الـViewModel فيبقى
+    // عند مغادرة العرض والعودة داخل الجلسة.
+    val personExpansion by viewModel.personFolderExpansion
+        .collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -335,6 +339,12 @@ fun VideosScreen(
                 }
                 PersonFolderScreen(
                     mediaType = MediaType.VIDEO,
+                    expansion = personExpansion[MediaType.VIDEO],
+                    onExpansionChange = { expansion ->
+                        viewModel.updatePersonFolderExpansion(
+                            MediaType.VIDEO, expansion
+                        )
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 16.dp),

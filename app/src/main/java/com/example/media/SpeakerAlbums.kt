@@ -987,7 +987,12 @@ fun assignSpeakerAlbums(
     } else {
         items.filter { it.mediaType == mediaType }
     }
-    val itemByKey = items.associateBy { personTrackKey(it) }
+    // الجولة 19: المفتاح نفسه قد يوجد نسختين بنوعين
+    // (ملف واحد في قائمتي الصوت والفيديو) — عضوية
+    // الألبوم تختار نسخة نوع الألبوم لا آخر نسخة في
+    // القائمة، فلا يفقد ألبوم الصوت بذرته لأن نسخة
+    // الفيديو غطّتها في خريطة بمفتاح واحد.
+    val itemsByKey = items.groupBy { personTrackKey(it) }
 
     fun nameKeyOf(item: MediaItemData): String {
         val (rawName, _) = resolveArtistName(item)
@@ -1008,7 +1013,9 @@ fun assignSpeakerAlbums(
         val memberKeys = (def.seedTrackKeys +
             state.confirmed.filterValues { it == def.id }.keys)
             .distinct()
-        val allMemberItems = memberKeys.mapNotNull { itemByKey[it] }
+        val allMemberItems = memberKeys.flatMap {
+            itemsByKey[it].orEmpty()
+        }
         val albumType = effectiveAlbumMediaType(def, allMemberItems)
         if (mediaType != null && albumType != mediaType) {
             return@mapNotNull null
@@ -1403,6 +1410,119 @@ fun deleteSpeakerAlbum(
         albums = state.albums.filter { it.id != albumId },
         confirmed = state.confirmed.filterValues { it != albumId },
         cannotLink = state.cannotLink.filter { it.second != albumId }.toSet()
+    )
+}
+
+/**
+ * الجولة 19 (عيب علي 2026-12-13): تقسيم ألبوم قديم
+ * مختلط النوعين إلى ألبوم صوت وألبوم فيديو منفصلين
+ * بالاسم نفسه. قبلها كان الألبوم المختلط (من قبل فصل
+ * الجولة 14، أو بذور/مؤكدات عبر النوعين) يظهر في
+ * تبويب نوع أغلبيته وحده ويُطرد منه النوع الآخر إلى
+ * «غير مصنّف» بلا ألبوم لشخصه في تبويبه، واقتراح
+ * البدء البارد لا يعيد الاقتراح فوق حالة مزروعة.
+ * هنا: البذور والمؤكدات تُقسَم بنوع مقطعها
+ * ([typeOfKey]؛ مجهول النوع يبقى مع الأصل)، الأغلبية
+ * تحتفظ بمعرّف الألبوم الأصلي (فحالة توسيعه وقراراته
+ * لا تنكسر) والأقلية تأخذ معرّفاً جديداً لاحقته نوعها،
+ * وcannot-link يتبع نوع مقطعه. ألبوم بنوع معروف واحد
+ * يُختم بنوعه فلا تتقلب أغلبيته مع تغيّر المكتبة.
+ * عملية ثابتة عند التكرار (idempotent): تقسيم المقسّم
+ * لا يغيّر شيئاً. لا تُحذف قرارات المستخدم أبداً.
+ */
+fun splitMixedSpeakerAlbums(
+    state: SpeakerAlbumState,
+    typeOfKey: (String) -> MediaType?
+): SpeakerAlbumState {
+    if (state.albums.isEmpty()) return state
+    val albums = mutableListOf<SpeakerAlbumDef>()
+    // معرّف الألبوم الأصلي ← (نوع، معرّف ألبوم ذلك النوع)
+    val splitIds = mutableMapOf<String, Map<MediaType, String>>()
+    val usedIds = state.albums.map { it.id }.toMutableSet()
+
+    for (def in state.albums) {
+        val confirmedKeys = state.confirmed
+            .filterValues { it == def.id }.keys
+        val memberKeys = (def.seedTrackKeys + confirmedKeys).distinct()
+        val knownTypes = memberKeys.mapNotNull { typeOfKey(it) }
+        val distinctTypes = knownTypes.distinct()
+        if (distinctTypes.size < 2) {
+            // نوع واحد معروف: يُختم به إن لم يكن مختوماً.
+            val only = distinctTypes.singleOrNull()
+            albums.add(
+                if (def.mediaType == null && only != null) {
+                    def.copy(mediaType = only)
+                } else {
+                    def
+                }
+            )
+            continue
+        }
+        // مختلط فعلاً: الأغلبية (بذوراً ومؤكدات معروفة
+        // النوع) تحتفظ بالمعرّف الأصلي؛ تعادلٌ فالنوع
+        // المصرَّح به إن وُجد، وإلا الصوت.
+        val counts = knownTypes.groupingBy { it }.eachCount()
+        val majority = when {
+            counts.getValue(MediaType.AUDIO) >
+                counts.getValue(MediaType.VIDEO) -> MediaType.AUDIO
+            counts.getValue(MediaType.VIDEO) >
+                counts.getValue(MediaType.AUDIO) -> MediaType.VIDEO
+            else -> def.mediaType ?: MediaType.AUDIO
+        }
+        val minority = if (majority == MediaType.AUDIO) {
+            MediaType.VIDEO
+        } else {
+            MediaType.AUDIO
+        }
+        var minorityId = "${def.id}_${minority.name.lowercase()}"
+        var suffix = 2
+        while (minorityId in usedIds) {
+            minorityId = "${def.id}_${minority.name.lowercase()}_$suffix"
+            suffix++
+        }
+        usedIds.add(minorityId)
+        splitIds[def.id] = mapOf(
+            majority to def.id,
+            minority to minorityId
+        )
+        fun seedsOf(type: MediaType): List<String> =
+            def.seedTrackKeys.filter { key ->
+                val keyType = typeOfKey(key)
+                keyType == type ||
+                    (keyType == null && type == majority)
+            }
+        albums.add(
+            def.copy(
+                seedTrackKeys = seedsOf(majority),
+                mediaType = majority
+            )
+        )
+        albums.add(
+            def.copy(
+                id = minorityId,
+                seedTrackKeys = seedsOf(minority),
+                mediaType = minority
+            )
+        )
+    }
+
+    if (splitIds.isEmpty() && albums == state.albums) return state
+
+    fun remap(trackKey: String, albumId: String): String {
+        val byType = splitIds[albumId] ?: return albumId
+        val type = typeOfKey(trackKey) ?: return albumId
+        return byType[type] ?: albumId
+    }
+    return state.copy(
+        albums = albums,
+        confirmed = state.confirmed.mapValues { (trackKey, albumId) ->
+            remap(trackKey, albumId)
+        },
+        cannotLink = state.cannotLink
+            .map { (trackKey, albumId) ->
+                trackKey to remap(trackKey, albumId)
+            }
+            .toSet()
     )
 }
 

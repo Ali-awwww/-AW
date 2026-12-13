@@ -11,8 +11,11 @@ import java.util.Locale
  *
  * الفرز السابق صوتي فقط داخل تبويب
  * الموسيقى وبالاسم وحده — محاضرات منزّلة فيديو من فيسبوك
- * لا تظهر فيه أصلاً. هنا تجميع واحد للصوت والفيديو معاً
- * بثلاث إشارات مجتمعة، وبدرجة ثقة ومصدر معروضين بصدق:
+ * لا تظهر فيه أصلاً. هنا تجميع بثلاث إشارات مجتمعة،
+ * وبدرجة ثقة ومصدر معروضين بصدق. الجولة 19 (عيب علي
+ * 2026-12-13): لا مجموعة تخلط صوتاً وفيديو أبداً —
+ * التجميع نفسه يفصل النوعين ولو وصلته قائمة مختلطة،
+ * فلكل شخص مجلد صوت ومجلد فيديو منفصلان:
  *
  * 1. الاسم: [resolveArtistName] (وسم/مجلد/اسم ملف/عنوان)
  *    مع التوحيد [normalizePersonName] والمطابقة التقريبية
@@ -43,9 +46,11 @@ enum class PersonFolderConfidence { HIGH, MEDIUM, LOW, UNKNOWN }
 
 /**
  * مجلد شخص واحد: اسمه المعروض ("" لمجموعة صورة/غير
- * معروف)، مقاطعه صوتاً وفيديو، إشاراته، ثقته، واسم
- * القناة إن عُرفت. [key] مفتاح التجميع الموحَّد (لدمج
- * يدوي لاحق)؛ فارغ للمجموعات بلا اسم ولا قناة.
+ * معروف)، مقاطعه من نوع واحد فقط ([mediaType] —
+ * الجولة 19: مجلد الصوت ومجلد الفيديو للشخص نفسه
+ * منفصلان ولا يختلطان)، إشاراته، ثقته، واسم القناة
+ * إن عُرفت. [key] مفتاح التجميع الموحَّد (لدمج يدوي
+ * لاحق)؛ فارغ للمجموعات بلا اسم ولا قناة.
  */
 data class PersonFolderGroup(
     val key: String,
@@ -54,7 +59,9 @@ data class PersonFolderGroup(
     val tracks: List<MediaItemData>,
     val signals: Set<PersonSignal>,
     val confidence: PersonFolderConfidence,
-    val nameSource: ArtistNameSource
+    val nameSource: ArtistNameSource,
+    /** نوع مقاطع المجلد كلها — صوت أو فيديو، لا خلط. */
+    val mediaType: MediaType = MediaType.AUDIO
 ) {
     // الجولة 18 (حزمة B): إحصاءات البطاقة مخزّنة كسولاً
     // مرة واحدة لكل مجموعة — كانت تُمسَح قائمة آلاف
@@ -115,6 +122,33 @@ data class PersonFolderResult(
     val groups: List<PersonFolderGroup>,
     val suggestions: List<PersonMergeSuggestion>
 )
+
+/**
+ * الجولة 19 (باقي الجولة 18): حالة توسيع عرض مجلد
+ * الشخص لنوع وسائط واحد — مجموعات الفرز النصي
+ * الموسّعة بمفاتيحها، ألبومات بصمة الصوت الموسّعة
+ * بمعرّفاتها، و«غير مصنّف» موسّعاً أم لا. تعيش في
+ * الـViewModel طوال الجلسة فتبقى عند مغادرة العرض
+ * (تبديل عرض/تبويب) والعودة إليه، لا في تركيب
+ * الشاشة وحده الذي يُفكّ عند المغادرة.
+ */
+data class PersonFolderExpansion(
+    val groups: Set<String> = emptySet(),
+    val albums: Set<String> = emptySet(),
+    val unclassified: Boolean = false
+) {
+    fun toggleGroup(key: String): PersonFolderExpansion = copy(
+        groups = if (key in groups) groups - key else groups + key
+    )
+
+    fun toggleAlbum(albumId: String): PersonFolderExpansion = copy(
+        albums = if (albumId in albums) albums - albumId
+        else albums + albumId
+    )
+
+    fun toggleUnclassified(): PersonFolderExpansion =
+        copy(unclassified = !unclassified)
+}
 
 // ---------------------------------------------------------------------
 // بصمة الغلاف الإدراكية (dHash)
@@ -252,16 +286,47 @@ private fun containsTokenSequence(haystack: List<String>, needle: List<String>):
 }
 
 /**
- * يجمّع الصوت والفيديو معاً في مجلد لكل شخص بالإشارات
- * الثلاث. [coverHashes] بصمات أغلفة بمفتاح المقطع
+ * يجمّع مقاطع كل شخص في مجلد بالإشارات الثلاث.
+ * [coverHashes] بصمات أغلفة بمفتاح المقطع
  * ([personTrackKey])؛ غائب/عام = لا إشارة صورة لذلك
  * المقطع. لا يعدّل المدخَلة.
+ *
+ * الجولة 19 (عيب علي 2026-12-13 «يدمج الصوت والفيديو
+ * في ألبوم واحد»): الفصل هنا في التجميع نفسه لا عند
+ * المتصل وحده — قائمة مختلطة تُجمَع لكل نوع على حدة
+ * فلا مجموعة ولا اقتراح دمج يعبر النوعين، وطلب نوع
+ * بعينه ([mediaType]) يُصفّي له وحده فعنصر من النوع
+ * الآخر تسلّل لقائمة هذا التبويب لا يظهر في مجلداته.
  */
 fun groupPersonFolders(
     items: List<MediaItemData>,
     overrides: PersonOverrides = PersonOverrides(),
-    coverHashes: Map<String, Long> = emptyMap()
+    coverHashes: Map<String, Long> = emptyMap(),
+    mediaType: MediaType? = null
 ): PersonFolderResult {
+    val scopedItems = if (mediaType == null) {
+        items
+    } else {
+        items.filter { it.mediaType == mediaType }
+    }
+    if (mediaType == null &&
+        scopedItems.any { it.mediaType == MediaType.AUDIO } &&
+        scopedItems.any { it.mediaType == MediaType.VIDEO }
+    ) {
+        val audio = groupPersonFolders(
+            scopedItems, overrides, coverHashes, MediaType.AUDIO
+        )
+        val video = groupPersonFolders(
+            scopedItems, overrides, coverHashes, MediaType.VIDEO
+        )
+        return PersonFolderResult(
+            groups = audio.groups + video.groups,
+            suggestions = audio.suggestions + video.suggestions
+        )
+    }
+    val groupMediaType = mediaType
+        ?: scopedItems.firstOrNull()?.mediaType
+        ?: MediaType.AUDIO
     val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
 
     // ---- بذور: يدوي أولاً، ثم اسم، وإلا مقطع وحيد بانتظار إشارة.
@@ -270,7 +335,7 @@ fun groupPersonFolders(
     fun seedCluster(key: String): FolderCluster =
         bySeedKey.getOrPut(key) { FolderCluster().also { clusters.add(it) } }
 
-    for (item in items) {
+    for (item in scopedItems) {
         // الجولة 4: توحيد كل اسم مرة واحدة لكل مقطع —
         // كان الاسم الخام يُوحَّد ثلاث مرات (هدف يدوي/بذرة/
         // مفتاح) والهدف مرتين، لآلاف المقاطع.
@@ -718,7 +783,8 @@ fun groupPersonFolders(
             ),
             signals = cluster.signals.toSet(),
             confidence = confidence,
-            nameSource = cluster.nameSource
+            nameSource = cluster.nameSource,
+            mediaType = groupMediaType
         )
     }.sortedWith(
         compareBy<PersonFolderGroup> {

@@ -119,7 +119,7 @@ class Round15cUiTest {
                 albums = albums,
                 currentPlayingItem = null,
                 isPlaying = false,
-                onPlayTrack = { _, _ -> },
+                onPlayTrack = { _, _, _ -> },
                 onToggleFavorite = {},
                 onPlayNext = {},
                 onAddToQueue = {},

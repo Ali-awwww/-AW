@@ -76,6 +76,7 @@ import com.example.media.AlbumTrackAssignment
 import com.example.media.MediaItemData
 import com.example.media.MediaType
 import com.example.media.PersonFolderConfidence
+import com.example.media.PersonFolderExpansion
 import com.example.media.PersonFolderGroup
 import com.example.media.PersonFolderResult
 import com.example.media.PersonMergeSuggestion
@@ -106,6 +107,12 @@ import com.example.ui.components.MediaTimeFormatter
  * محفوظة عبر التدوير وموت العملية بمفتاح الشخص،
  * ونقرة نسخة مكررة متطابقة تمرّر موضع ظهورها المنقور
  * فلا تقفز لأول ظهور (باقي الجولة 15).
+ * الجولة 19 (عيب علي 2026-12-13 + باقي 18): ألبومات
+ * الصوت وألبومات الفيديو منفصلة بوضوح — وسم نوع على
+ * كل بطاقة ومقدمة بنوع العرض، والتجميع نفسه لا يخلط
+ * النوعين؛ وحالة التوسيع مرفوعة للـViewModel
+ * ([expansion]) فتبقى عند مغادرة العرض والعودة
+ * داخل الجلسة، لا عند التدوير وحده.
  */
 @Composable
 fun PersonFolderScreen(
@@ -145,32 +152,56 @@ fun PersonFolderScreen(
         { _, _ -> },
     /** نوع هذا العرض: ألبومات الصوت منفصلة عن الفيديو. */
     mediaType: MediaType = MediaType.AUDIO,
+    /**
+     * الجولة 19: حالة توسيع مرفوعة تعيش في الـViewModel
+     * طوال الجلسة؛ null = حالة محلية محفوظة كما قبل
+     * (اختبارات/لقطات بلا مضيف).
+     */
+    expansion: PersonFolderExpansion? = null,
+    onExpansionChange: (PersonFolderExpansion) -> Unit = {},
     /** حشوة القائمة الكسولة — المضيفة تحجز أسفلها للمشغّل المصغّر. */
     contentPadding: PaddingValues = PaddingValues(bottom = 148.dp)
 ) {
     var mergeGroup by remember { mutableStateOf<PersonFolderGroup?>(null) }
     var moveTrack by remember { mutableStateOf<MediaItemData?>(null) }
     var moveFromName by remember { mutableStateOf("") }
-    // الجولة 16 (22): حالة التوسيع بمفاتيح ثابتة في
-    // الشاشة — المقاطع الموسّعة عناصر كسولة مستقلة.
+    // الجولة 16 (22): حالة التوسيع بمفاتيح ثابتة —
+    // المقاطع الموسّعة عناصر كسولة مستقلة.
     // الجولة 18: محفوظة (rememberSaveable) بمفتاح لكل
     // نوع وسائط، فتتبع الشخص عبر التدوير وموت العملية
     // (إعادة إنشاء النشاط)، لا موضعه في القائمة.
-    val expandedSetSaver = listSaver<Set<String>, String>(
-        save = { it.toList() },
-        restore = { it.toSet() }
+    // الجولة 19 (باقي 18): المضيف يرفعها للـViewModel
+    // فتبقى أيضاً عند مغادرة العرض والعودة داخل
+    // الجلسة (فكّ التركيب كان يمسحها)؛ بلا رفع تبقى
+    // المحلية المحفوظة كما كانت.
+    val expansionSaver = listSaver<PersonFolderExpansion, String>(
+        save = { state ->
+            state.groups.map { "g:$it" } +
+                state.albums.map { "a:$it" } +
+                if (state.unclassified) listOf("u:1") else emptyList()
+        },
+        restore = { saved ->
+            PersonFolderExpansion(
+                groups = saved.filter { it.startsWith("g:") }
+                    .map { it.drop(2) }.toSet(),
+                albums = saved.filter { it.startsWith("a:") }
+                    .map { it.drop(2) }.toSet(),
+                unclassified = "u:1" in saved
+            )
+        }
     )
-    var expandedGroups: Set<String> by rememberSaveable(
-        key = "person_expanded_groups_${mediaType.name}",
-        stateSaver = expandedSetSaver
-    ) { mutableStateOf<Set<String>>(emptySet()) }
-    var expandedAlbums: Set<String> by rememberSaveable(
-        key = "person_expanded_albums_${mediaType.name}",
-        stateSaver = expandedSetSaver
-    ) { mutableStateOf<Set<String>>(emptySet()) }
-    var expandedUnclassified: Boolean by rememberSaveable(
-        key = "person_expanded_unclassified_${mediaType.name}"
-    ) { mutableStateOf(false) }
+    var localExpansion: PersonFolderExpansion by rememberSaveable(
+        key = "person_expansion_${mediaType.name}",
+        stateSaver = expansionSaver
+    ) { mutableStateOf(PersonFolderExpansion()) }
+    val currentExpansion = expansion ?: localExpansion
+    fun updateExpansion(next: PersonFolderExpansion) {
+        if (expansion != null) {
+            onExpansionChange(next)
+        } else {
+            localExpansion = next
+        }
+    }
     // حوارات الألبومات هنا لا في قسمها: القسم عناصر
     // كسولة (LazyListScope) لا مكوّناً يحمل حالة.
     var renameAlbum by remember { mutableStateOf<SpeakerAlbumView?>(null) }
@@ -198,8 +229,12 @@ fun PersonFolderScreen(
                         "مجلد الشخص — ألبومات فيديو بصوت المتحدث على جهازك، " +
                             "منفصلة عن ألبومات الصوت، و«غير مصنّف» عند الشك"
                     }
+                } else if (mediaType == MediaType.AUDIO) {
+                    "مجلد الشخص — مجلدات صوت منفصلة عن الفيديو، " +
+                        "تجمع مقاطع الشخص ذاته بالاسم والقناة والصورة"
                 } else {
-                    "مجلد الشخص — يجمع مقاطع الشخص ذاته بالاسم والقناة والصورة"
+                    "مجلد الشخص — مجلدات فيديو منفصلة عن الصوت، " +
+                        "تجمع مقاطع الشخص ذاته بالاسم والقناة والصورة"
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
@@ -223,17 +258,13 @@ fun PersonFolderScreen(
                 result = speakerAlbums,
                 currentPlayingItem = currentPlayingItem,
                 isPlaying = isPlaying,
-                expandedAlbums = expandedAlbums,
+                expandedAlbums = currentExpansion.albums,
                 onToggleAlbum = { albumId ->
-                    expandedAlbums = if (albumId in expandedAlbums) {
-                        expandedAlbums - albumId
-                    } else {
-                        expandedAlbums + albumId
-                    }
+                    updateExpansion(currentExpansion.toggleAlbum(albumId))
                 },
-                expandedUnclassified = expandedUnclassified,
+                expandedUnclassified = currentExpansion.unclassified,
                 onToggleUnclassified = {
-                    expandedUnclassified = !expandedUnclassified
+                    updateExpansion(currentExpansion.toggleUnclassified())
                 },
                 onPlayTrack = onPlayTrack,
                 onShufflePlay = onShufflePlay,
@@ -324,17 +355,15 @@ fun PersonFolderScreen(
 
             result.groups.forEach { group ->
                 val groupKey = personGroupKey(group)
-                val expanded = groupKey in expandedGroups
+                val expanded = groupKey in currentExpansion.groups
                 item(key = "person_group_$groupKey") {
                     PersonFolderCard(
                         group = group,
                         expanded = expanded,
                         onToggleExpanded = {
-                            expandedGroups = if (expanded) {
-                                expandedGroups - groupKey
-                            } else {
-                                expandedGroups + groupKey
-                            }
+                            updateExpansion(
+                                currentExpansion.toggleGroup(groupKey)
+                            )
                         },
                         currentPlayingItem = currentPlayingItem,
                         isPlaying = isPlaying,
@@ -695,6 +724,13 @@ private fun PersonFolderCard(
                     )
                     Text(
                         text = listOfNotNull(
+                            // الجولة 19: وسم نوع المجلد صريحاً —
+                            // مجلد صوت أو مجلد فيديو، لا خلط.
+                            if (group.mediaType == MediaType.AUDIO) {
+                                "مجلد صوت"
+                            } else {
+                                "مجلد فيديو"
+                            },
                             group.signalLabel,
                             confidenceLabel,
                             group.channelName.takeIf {
@@ -1511,6 +1547,13 @@ private fun SpeakerAlbumCard(
                     )
                     Text(
                         text = listOfNotNull(
+                            // الجولة 19: وسم نوع الألبوم صريحاً —
+                            // ألبوم صوت أو ألبوم فيديو، لا خلط.
+                            if (album.mediaType == MediaType.AUDIO) {
+                                "ألبوم صوت"
+                            } else {
+                                "ألبوم فيديو"
+                            },
                             "بصوت المتحدث",
                             if (unnamed) "اسم مقترح — سمِّه مرة واحدة" else null,
                             if (album.confirmedCount > 0) {

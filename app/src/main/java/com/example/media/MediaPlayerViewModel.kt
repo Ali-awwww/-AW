@@ -1027,18 +1027,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val coverHashes: StateFlow<Map<String, Long>> = _coverHashes.asStateFlow()
 
     /**
-     * مجلد الشخص: تجميع الصوت والفيديو معاً بالإشارات
-     * الثلاث، مشتق لحظة تغيّر أي مدخل — بلا قائمة مخزَّنة
-     * ثانية، ومن القوائم الكاملة لا المفلترة ببحث/فئة
-     * (الفرز السابق كان على قائمة مفلترة فيختفي أشخاص).
+     * مجلد الشخص: تجميع بالإشارات الثلاث، مشتق لحظة
+     * تغيّر أي مدخل — بلا قائمة مخزَّنة ثانية، ومن
+     * القوائم الكاملة لا المفلترة ببحث/فئة (الفرز
+     * السابق كان على قائمة مفلترة فيختفي أشخاص).
      */
     // الجولة 14 (ملاحظة علي): مجلد الشخص منفصل بالنوع
     // — مجموعات الصوت في تبويب الاستماع ومجموعات
     // الفيديو في تبويب التشغيل، لا مجموعة تخلطهما.
+    // الجولة 19: النوع يُمرَّر للتجميع نفسه فيُصفّي له،
+    // فعنصر من النوع الآخر في قائمة التبويب لا يدخل
+    // مجلداته ولو تسلّل للقائمة المحفوظة.
     val personFoldersAudio: StateFlow<PersonFolderResult> = combine(
         _allAudios, _personOverrides, _coverHashes
     ) { audios, overrides, hashes ->
-        groupPersonFolders(audios, overrides, hashes)
+        groupPersonFolders(
+            audios, overrides, hashes, mediaType = MediaType.AUDIO
+        )
     }.flowOn(Dispatchers.Default).catch {
         emit(PersonFolderResult(emptyList(), emptyList()))
     }.stateIn(
@@ -1049,13 +1054,37 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val personFoldersVideo: StateFlow<PersonFolderResult> = combine(
         _allVideos, _personOverrides, _coverHashes
     ) { videos, overrides, hashes ->
-        groupPersonFolders(videos, overrides, hashes)
+        groupPersonFolders(
+            videos, overrides, hashes, mediaType = MediaType.VIDEO
+        )
     }.flowOn(Dispatchers.Default).catch {
         emit(PersonFolderResult(emptyList(), emptyList()))
     }.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000),
         PersonFolderResult(emptyList(), emptyList())
     )
+
+    // الجولة 19 (باقي الجولة 18): حالة توسيع مجلد
+    // الشخص تعيش هنا طوال الجلسة لكل نوع على حدة،
+    // فتبقى عند مغادرة العرض (تبديل عرض/تبويب يفكّ
+    // تركيب الشاشة) والعودة إليه داخل الجلسة.
+    private val _personFolderExpansion = MutableStateFlow(
+        mapOf(
+            MediaType.AUDIO to PersonFolderExpansion(),
+            MediaType.VIDEO to PersonFolderExpansion()
+        )
+    )
+    val personFolderExpansion:
+        StateFlow<Map<MediaType, PersonFolderExpansion>> =
+        _personFolderExpansion.asStateFlow()
+
+    fun updatePersonFolderExpansion(
+        mediaType: MediaType,
+        expansion: PersonFolderExpansion
+    ) {
+        _personFolderExpansion.value =
+            _personFolderExpansion.value + (mediaType to expansion)
+    }
 
     // ---- الجولة 13 (حزمة A): مجلد الشخص ببصمة صوت المتحدث ----
 
@@ -1113,7 +1142,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (voiceprints == null) {
             null
         } else {
-            val items = (audios + videos).distinctBy { personTrackKey(it) }
+            // الجولة 19: التمييز بالمفتاح والنوع معاً —
+            // نسختا ملف واحد بنوعين لا تحجب إحداهما الأخرى.
+            val items = (audios + videos).distinctBy {
+                personTrackKey(it) to it.mediaType
+            }
             val thresholds = calibratedThresholds(items, voiceprints)
             assignSpeakerAlbums(
                 items, voiceprints, albumState, thresholds,
@@ -1130,7 +1163,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (voiceprints == null) {
             null
         } else {
-            val items = (audios + videos).distinctBy { personTrackKey(it) }
+            // الجولة 19: التمييز بالمفتاح والنوع معاً —
+            // نسختا ملف واحد بنوعين لا تحجب إحداهما الأخرى.
+            val items = (audios + videos).distinctBy {
+                personTrackKey(it) to it.mediaType
+            }
             val thresholds = calibratedThresholds(items, voiceprints)
             assignSpeakerAlbums(
                 items, voiceprints, albumState, thresholds,
@@ -2399,6 +2436,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun proposeSpeakerAlbumsIfNeeded(
         voiceprints: Map<String, TrackVoiceprint>
     ) {
+        // الجولة 19 (عيب علي): ألبوم قديم مختلط النوعين
+        // يُقسَم ألبوم صوت وألبوم فيديو قبل أي فحص —
+        // حتى لو الحالة مزروعة والألبومات قائمة، فالنوع
+        // المطرود منه يأخذ ألبومه في تبويبه. ثابت عند
+        // التكرار، ويُحفَظ إن تغيّر شيء.
+        val libraryTypeByKey = (_allAudios.value + _allVideos.value)
+            .associate { personTrackKey(it) to it.mediaType }
+        updateSpeakerAlbumState(
+            splitMixedSpeakerAlbums(_speakerAlbumState.value) { key ->
+                libraryTypeByKey[key]
+            }
+        )
         val state = _speakerAlbumState.value
         if (state.seeded && state.albums.isNotEmpty()) return
         val embedded = voiceprints.values.filter { it.embedding != null }

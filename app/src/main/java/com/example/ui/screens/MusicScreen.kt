@@ -210,6 +210,10 @@ fun MusicScreen(
     val personFolders by viewModel.personFoldersAudio.collectAsState()
     val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
     val speakerAlbums by viewModel.speakerAlbumsAudio.collectAsState()
+    // الجولة 19: توسيع مجلد الشخص من الـViewModel فيبقى
+    // عند مغادرة العرض والعودة داخل الجلسة.
+    val personExpansion by viewModel.personFolderExpansion
+        .collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -298,12 +302,24 @@ fun MusicScreen(
     // الأغاني، مكتوبة مرة واحدة هنا وتُمرَّر للعرضين؛
     // والتشغيل وحده مختلف: طابور الألبوم/الفنان بترتيب
     // المقطع، لا المكتبة كلها (`playAudioList`).
-    val playGroupedTrack: (MediaItemData, List<MediaItemData>) -> Unit = { track, queue ->
-        viewModel.playAudioList(
-            queue,
-            queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        )
-    }
+    // الجولة 19: موضع الظهور المنقور يعبر من الصف —
+    // نسخة مكررة متطابقة في الألبوم لا تقفز لأول ظهور
+    // (كان indexOfFirst يحسمها دائماً للأول).
+    val playGroupedTrack:
+        (MediaItemData, List<MediaItemData>, Int) -> Unit =
+        { track, queue, index ->
+            viewModel.playAudioList(
+                queue,
+                if (index in queue.indices &&
+                    queue[index].id == track.id
+                ) {
+                    index
+                } else {
+                    queue.indexOfFirst { it.id == track.id }
+                        .coerceAtLeast(0)
+                }
+            )
+        }
     val toggleGroupedFavorite: (MediaItemData) -> Unit = { viewModel.toggleFavorite(it) }
     val playGroupedNext: (MediaItemData) -> Unit = {
         Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(it), playNext = true), Toast.LENGTH_SHORT).show()
@@ -569,6 +585,12 @@ fun MusicScreen(
                 }
                 PersonFolderScreen(
                     mediaType = MediaType.AUDIO,
+                    expansion = personExpansion[MediaType.AUDIO],
+                    onExpansionChange = { expansion ->
+                        viewModel.updatePersonFolderExpansion(
+                            MediaType.AUDIO, expansion
+                        )
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 16.dp),

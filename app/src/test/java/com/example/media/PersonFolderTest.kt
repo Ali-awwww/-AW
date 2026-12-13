@@ -60,13 +60,26 @@ class PersonFolderTest {
                 mediaType = MediaType.VIDEO, folderPath = "Download/MediaPlayer/")
         )
         val result = groupPersonFolders(items)
-        // لا شخص مخترع من اسم منصة أو مجلد عام: الكل «غير معروف».
-        assertEquals(1, result.groups.size)
-        assertEquals("", result.groups.single().name)
-        assertEquals(8, result.groups.single().tracks.size)
+        // لا شخص مخترع من اسم منصة أو مجلد عام: الكل
+        // «غير معروف». الجولة 19 (عيب علي): «غير معروف»
+        // الصوت و«غير معروف» الفيديو مجموعتان منفصلتان
+        // لا مجموعة مختلطة واحدة كما قبل.
+        assertEquals(2, result.groups.size)
+        assertEquals(8, result.groups.sumOf { it.tracks.size })
+        for (group in result.groups) {
+            assertEquals("", group.name)
+            assertEquals(
+                PersonFolderConfidence.UNKNOWN,
+                group.confidence
+            )
+            assertEquals(
+                setOf(group.mediaType),
+                group.tracks.map { it.mediaType }.toSet()
+            )
+        }
         assertEquals(
-            PersonFolderConfidence.UNKNOWN,
-            result.groups.single().confidence
+            setOf(MediaType.AUDIO, MediaType.VIDEO),
+            result.groups.map { it.mediaType }.toSet()
         )
     }
 
@@ -143,16 +156,25 @@ class PersonFolderTest {
     @Test
     fun `known person name inside untagged title joins that person`() {
         val items = listOf(
-            item(id = "1", artist = "سمير مصطفى"),
+            item(id = "1", artist = "سمير مصطفى",
+                mediaType = MediaType.VIDEO),
             // بلا علامة ولا فاصل — الاسم داخل العنوان فقط.
             item(id = "2", title = "محاضرة الصبر سمير مصطفى كاملة",
                 mediaType = MediaType.VIDEO),
-            item(id = "3", title = "محاضرة الصبر")
+            item(id = "3", title = "محاضرة الصبر",
+                mediaType = MediaType.VIDEO),
+            // صوت الشخص نفسه: مجلد صوت منفصل لا يندمج
+            // بمجلد الفيديو (الجولة 19، عيب علي).
+            item(id = "4", artist = "سمير مصطفى")
         )
         val result = groupPersonFolders(items)
         assertEquals(groupOf(result, "1"), groupOf(result, "2"))
         assertFalse(groupOf(result, "1") === groupOf(result, "3"))
         assertEquals("", groupOf(result, "3").name)
+        assertFalse(groupOf(result, "1") === groupOf(result, "4"))
+        assertEquals("سمير مصطفى", groupOf(result, "4").name)
+        assertEquals(MediaType.VIDEO, groupOf(result, "1").mediaType)
+        assertEquals(MediaType.AUDIO, groupOf(result, "4").mediaType)
     }
 
     // ---- إشارة القناة ----
@@ -168,13 +190,23 @@ class PersonFolderTest {
                 channel = "قناة الشيخ سمير مصطفى الرسمية")
         )
         val result = groupPersonFolders(items)
-        assertEquals(1, result.groups.size)
-        val group = result.groups.single()
-        assertEquals(3, group.tracks.size)
-        assertTrue(PersonSignal.NAME in group.signals)
-        assertTrue(PersonSignal.CHANNEL in group.signals)
-        assertEquals(PersonFolderConfidence.HIGH, group.confidence)
-        assertEquals("بالاسم والقناة", group.signalLabel)
+        // الجولة 19 (عيب علي): القناة نفسها لا تدمج
+        // الصوت والفيديو في مجلد واحد — مجلد صوت باسم
+        // الشخص ومجلد فيديو بقناته، منفصلان.
+        assertEquals(2, result.groups.size)
+        val audioGroup = groupOf(result, "1")
+        assertEquals(MediaType.AUDIO, audioGroup.mediaType)
+        assertEquals(1, audioGroup.tracks.size)
+        assertTrue(PersonSignal.NAME in audioGroup.signals)
+        assertTrue(PersonSignal.CHANNEL in audioGroup.signals)
+        assertEquals(PersonFolderConfidence.HIGH, audioGroup.confidence)
+        assertEquals("بالاسم والقناة", audioGroup.signalLabel)
+        val videoGroup = groupOf(result, "2")
+        assertEquals(videoGroup, groupOf(result, "3"))
+        assertEquals(MediaType.VIDEO, videoGroup.mediaType)
+        assertEquals(2, videoGroup.tracks.size)
+        assertTrue(PersonSignal.CHANNEL in videoGroup.signals)
+        assertEquals("بالقناة", videoGroup.signalLabel)
     }
 
     @Test
@@ -264,14 +296,22 @@ class PersonFolderTest {
     fun `same cover joins unnamed track to its named person`() {
         val hash = coverDifferenceHash(grayPattern(1))
         val items = listOf(
-            item(id = "1", artist = "سمير مصطفى"),
-            item(id = "2", title = "VID-9", mediaType = MediaType.VIDEO)
+            item(id = "1", artist = "سمير مصطفى",
+                mediaType = MediaType.VIDEO),
+            item(id = "2", title = "VID-9", mediaType = MediaType.VIDEO),
+            // صوت بالغلاف نفسه: لا يندمج بمجلد الفيديو
+            // ولو تطابق الغلاف (الجولة 19، عيب علي).
+            item(id = "3", artist = "سمير مصطفى")
         )
         val hashes = items.associate { personTrackKey(it) to hash }
         val result = groupPersonFolders(items, coverHashes = hashes)
-        assertEquals(1, result.groups.size)
-        assertTrue(PersonSignal.COVER in result.groups.single().signals)
-        assertEquals("بالاسم والصورة", result.groups.single().signalLabel)
+        assertEquals(2, result.groups.size)
+        val videoGroup = groupOf(result, "1")
+        assertEquals(videoGroup, groupOf(result, "2"))
+        assertTrue(PersonSignal.COVER in videoGroup.signals)
+        assertEquals("بالاسم والصورة", videoGroup.signalLabel)
+        assertEquals(MediaType.AUDIO, groupOf(result, "3").mediaType)
+        assertFalse(videoGroup === groupOf(result, "3"))
     }
 
     @Test
@@ -341,9 +381,15 @@ class PersonFolderTest {
         val result = groupPersonFolders(items, overrides, hashes)
         // المنقول يدوياً عند سمير رغم قناته وصورته المشتركة
         // مع المقطع الثالث، والثالث لا يلتحق بهما تخميناً.
-        assertEquals(groupOf(result, "1"), groupOf(result, "2"))
-        assertFalse(groupOf(result, "1") === groupOf(result, "3"))
-        assertTrue(PersonSignal.MANUAL in groupOf(result, "1").signals)
+        // الجولة 19: مجلد فيديو سمير منفصل عن مجلد صوته
+        // ولو كان القرار اليدوي لشخص واحد.
+        assertFalse(groupOf(result, "1") === groupOf(result, "2"))
+        assertEquals("سمير مصطفى", groupOf(result, "1").name)
+        assertEquals("سمير مصطفى", groupOf(result, "2").name)
+        assertEquals(MediaType.AUDIO, groupOf(result, "1").mediaType)
+        assertEquals(MediaType.VIDEO, groupOf(result, "2").mediaType)
+        assertFalse(groupOf(result, "2") === groupOf(result, "3"))
+        assertTrue(PersonSignal.MANUAL in groupOf(result, "2").signals)
     }
 
     @Test

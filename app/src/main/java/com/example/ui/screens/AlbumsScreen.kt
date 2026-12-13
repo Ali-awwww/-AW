@@ -69,13 +69,19 @@ import com.example.ui.components.MediaArtworkThumb
  *   المقطع (`onPlayTrack`)؛ زر التشغيل في الرأس يبدأ
  *   من المقطع الأول. لا تُستعمل `playAudio` هنا أبداً
  *   (طابورها المكتبة كلها).
+ * - الجولة 19 (باقي 18): مفاتيح المقاطع بترتيب ظهور
+ *   المعرّف لا بالموضع المطلق، ونقرة نسخة مكررة
+ *   متطابقة تمرّر موضع ظهورها المنقور فلا تقفز لأول
+ *   ظهور — النمط نفسه الذي أُصلح في مجلد الشخص.
  */
 @Composable
 fun AlbumsScreen(
     albums: List<AlbumGroup>,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    // الجولة 19: الموضع الثالث موضع الظهور المنقور —
+    // نسخة مكررة متطابقة تُشغَّل من ظهورها لا الأول.
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onPlayNext: (MediaItemData) -> Unit,
     onAddToQueue: (MediaItemData) -> Unit,
@@ -163,12 +169,20 @@ fun AlbumsScreen(
                 )
             }
             if (expanded) {
+                // الجولة 19: مفتاح بترتيب ظهور المعرّف لا
+                // بالموضع المطلق — إدراج في الأعلى لا
+                // يبدّل هوية بقية الصفوف.
+                val occurrences = trackOccurrences(
+                    album.tracks.map { it.id }
+                )
                 itemsIndexed(
                     album.tracks,
                     key = { index, track ->
-                        "album_track_${cardKey}_${track.id}_$index"
-                    }
-                ) { _, track ->
+                        "album_track_${cardKey}_${track.id}" +
+                            "#${occurrences[index]}"
+                    },
+                    contentType = { _, _ -> "album_track" }
+                ) { index, track ->
                     val isCurrent = currentPlayingItem?.id == track.id
                     Box(modifier = Modifier.padding(start = 16.dp)) {
                         AudioTrackRowItem(
@@ -177,7 +191,7 @@ fun AlbumsScreen(
                             isSelected = isCurrent,
                             trackNumber = track.trackNumber,
                             onClick = {
-                                onPlayTrack(track, album.tracks)
+                                onPlayTrack(track, album.tracks, index)
                             },
                             onToggleFavorite = {
                                 onToggleFavorite(track)
@@ -228,7 +242,7 @@ private fun AlbumCardHeader(
     cardKey: String,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val firstTrack = album.tracks.firstOrNull()
@@ -300,7 +314,7 @@ private fun AlbumCardHeader(
 
             if (firstTrack != null) {
                 FilledTonalIconButton(
-                    onClick = { onPlayTrack(firstTrack, album.tracks) },
+                    onClick = { onPlayTrack(firstTrack, album.tracks, 0) },
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
