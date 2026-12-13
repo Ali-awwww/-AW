@@ -32,6 +32,9 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -66,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -89,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AlbumGroup
 import com.example.media.effectiveLibraryCategory
+import com.example.media.hasManualTags
 import com.example.media.queueAddToast
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
@@ -100,7 +106,12 @@ import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.SleepTimerMode
+import com.example.ui.components.BulkSelectionBar
+import com.example.ui.components.BulkTagEditDialog
+import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.EqualizerDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
@@ -219,6 +230,10 @@ fun MusicScreen(
     // فيبقى عند مغادرة العرض والعودة داخل الجلسة.
     val albumsExpansion by viewModel.albumsExpansion
         .collectAsState()
+    // الجولة 22 (حزمة C): عملية الوسوم الجماعية
+    // ونتيجتها بشريط تراجع.
+    val bulkTagBusy by viewModel.bulkTagBusy.collectAsState()
+    val bulkTagOutcome by viewModel.bulkTagOutcome.collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -247,6 +262,35 @@ fun MusicScreen(
     // من التطبيق (تدقيق P1).
     BackHandler(enabled = musicView != MusicLibraryView.SONGS) {
         musicView = MusicLibraryView.SONGS
+    }
+    // الجولة 22 (حزمة C): التحديد المتعدد للوسوم
+    // الجماعية — مشترك بين الأغاني والألبومات (نوع
+    // واحد صوت)، ورجوع النظام يخرج منه أولاً.
+    var bulkSelectionMode by remember { mutableStateOf(false) }
+    var bulkSelectedIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var showBulkTagEdit by remember { mutableStateOf(false) }
+    var showBulkResetConfirm by remember { mutableStateOf(false) }
+    var pendingEditAudio by remember {
+        mutableStateOf<MediaItemData?>(null)
+    }
+    var pendingResetAudio by remember {
+        mutableStateOf<MediaItemData?>(null)
+    }
+    fun exitBulkSelection() {
+        bulkSelectionMode = false
+        bulkSelectedIds = emptySet()
+    }
+    fun toggleBulkSelect(item: MediaItemData) {
+        bulkSelectedIds = if (item.id in bulkSelectedIds) {
+            bulkSelectedIds - item.id
+        } else {
+            bulkSelectedIds + item.id
+        }
+    }
+    BackHandler(enabled = bulkSelectionMode) {
+        exitBulkSelection()
     }
     // الجولة 4: تجميع الألبومات كان remember على الخيط
     // الرئيسي (231ms لمكتبة 10,000 على VM سريعة، وأبطأ
@@ -376,6 +420,88 @@ fun MusicScreen(
             onCancelTimer = { viewModel.cancelSleepTimer() },
             onAddFiveMinutes = { viewModel.addFiveMinutes() },
             onToggleFadeOut = { viewModel.toggleFadeOut() }
+        )
+    }
+
+    // الجولة 22 (حزمة C): حوارات الوسوم — جماعي
+    // بعدّاده، وإعادة جماعية بتأكيد عدّاد، وتحرير/
+    // إعادة عنصر واحد.
+    if (showBulkTagEdit) {
+        BulkTagEditDialog(
+            count = bulkSelectedIds.size,
+            mediaType = MediaType.AUDIO,
+            onDismiss = { showBulkTagEdit = false },
+            onApply = { edit ->
+                showBulkTagEdit = false
+                if (viewModel.applyBulkLibraryTags(
+                        MediaType.AUDIO, bulkSelectedIds, edit
+                    )
+                ) {
+                    exitBulkSelection()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "عملية وسوم جارية — انتظر انتهاءها",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+    if (showBulkResetConfirm) {
+        ConfirmActionDialog(
+            title = "إعادة للوسوم الأصلية؟",
+            text = "سيُمسح التحرير اليدوي من " +
+                "${bulkSelectedIds.size} مقطع وتعود وسومه " +
+                "الأصلية من المسح/الملف. العناصر بلا تحرير " +
+                "يدوي لا تتغير.",
+            confirmLabel = "إعادة ${bulkSelectedIds.size}",
+            onConfirm = {
+                showBulkResetConfirm = false
+                if (viewModel.resetLibraryTagsToOriginal(
+                        MediaType.AUDIO, bulkSelectedIds
+                    )
+                ) {
+                    exitBulkSelection()
+                }
+            },
+            onDismiss = { showBulkResetConfirm = false },
+            confirmTestTag = "bulk_reset_confirm"
+        )
+    }
+    pendingEditAudio?.let { editAudio ->
+        EditLibraryTagsDialog(
+            item = editAudio,
+            onDismiss = { pendingEditAudio = null },
+            onSave = { edit ->
+                pendingEditAudio = null
+                if (viewModel.editLibraryItemTags(editAudio, edit)) {
+                    Toast.makeText(
+                        context, "حُفظ التحرير في المكتبة",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onResetOriginal = {
+                pendingEditAudio = null
+                pendingResetAudio = editAudio
+            }
+        )
+    }
+    pendingResetAudio?.let { resetAudio ->
+        ConfirmActionDialog(
+            title = "إعادة للوسوم الأصلية؟",
+            text = "سيُمسح التحرير اليدوي من «${resetAudio.title}» " +
+                "وتعود وسومه الأصلية من المسح/الملف.",
+            confirmLabel = "إعادة",
+            onConfirm = {
+                pendingResetAudio = null
+                viewModel.resetLibraryTagsToOriginal(
+                    MediaType.AUDIO, listOf(resetAudio.id)
+                )
+            },
+            onDismiss = { pendingResetAudio = null },
+            confirmTestTag = "audio_reset_confirm"
         )
     }
 
@@ -539,6 +665,50 @@ fun MusicScreen(
 
             headerNotice?.invoke()
 
+            // الجولة 22 (حزمة C): شريطا التحديد
+            // ونتيجة الوسوم الجماعية فوق المحتوى.
+            bulkTagOutcome?.takeIf {
+                it.mediaType == MediaType.AUDIO
+            }?.let { outcome ->
+                BulkTagOutcomeBar(
+                    outcome = outcome,
+                    busy = bulkTagBusy,
+                    onUndo = { viewModel.undoBulkTagEdit() },
+                    onDismiss = { viewModel.dismissBulkTagOutcome() },
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 6.dp
+                    )
+                )
+            }
+            if (bulkSelectionMode &&
+                (musicView == MusicLibraryView.SONGS ||
+                    musicView == MusicLibraryView.ALBUMS)
+            ) {
+                BulkSelectionBar(
+                    selectedCount = bulkSelectedIds.size,
+                    busy = bulkTagBusy,
+                    onSelectAll = {
+                        val visible = if (
+                            musicView == MusicLibraryView.SONGS
+                        ) {
+                            audios
+                        } else {
+                            allAudios
+                        }
+                        bulkSelectedIds = bulkSelectedIds +
+                            visible.map { it.id }
+                    },
+                    onBulkEdit = { showBulkTagEdit = true },
+                    onResetOriginal = {
+                        showBulkResetConfirm = true
+                    },
+                    onCancel = { exitBulkSelection() },
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 6.dp
+                    )
+                )
+            }
+
             if (musicView == MusicLibraryView.PLAYLISTS) {
                 // القوائم داخل الاستماع: شاشتها نفسها بلا
                 // ترويسة مكررة، وخارج قائمة الاستماع الكسولة
@@ -580,6 +750,20 @@ fun MusicScreen(
                     expandedAlbums = albumsExpansion,
                     onExpandedAlbumsChange = { expanded ->
                         viewModel.updateAlbumsExpansion(expanded)
+                    },
+                    selectionMode = bulkSelectionMode,
+                    selectedIds = bulkSelectedIds,
+                    onToggleSelect = { toggleBulkSelect(it) },
+                    onSelectAlbumTracks = { tracks ->
+                        bulkSelectionMode = true
+                        bulkSelectedIds = bulkSelectedIds +
+                            tracks.map { it.id }
+                    },
+                    onEditTags = { pendingEditAudio = it },
+                    onResetTags = { pendingResetAudio = it },
+                    onStartBulkSelect = { track ->
+                        bulkSelectionMode = true
+                        bulkSelectedIds = bulkSelectedIds + track.id
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -713,6 +897,37 @@ fun MusicScreen(
                             currentView = musicView,
                             onViewSelected = { musicView = it }
                         )
+
+                        if (!bulkSelectionMode) {
+                            // الجولة 22 (حزمة C): دخول
+                            // التحديد المتعدد للوسوم
+                            // الجماعية من قائمة الأغاني.
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        bulkSelectionMode = true
+                                    },
+                                    modifier = Modifier
+                                        .testTag(
+                                            "music_bulk_select_button"
+                                        )
+                                ) {
+                                    Icon(
+                                        Icons.Default.Checklist,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(
+                                        modifier = Modifier.width(6.dp)
+                                    )
+                                    Text("تحديد متعدد")
+                                }
+                            }
+                        }
 
                         // توحيد الهدف: أدوات القائمة المسطحة
                         // (بحث/فرز/فئات/متابعة) لعرض الأغاني
@@ -932,6 +1147,23 @@ fun MusicScreen(
                                     } else {
                                         Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
                                     }
+                                },
+                                onEditTags = {
+                                    pendingEditAudio = audio
+                                },
+                                onResetTags = {
+                                    pendingResetAudio = audio
+                                },
+                                onStartBulkSelect = {
+                                    bulkSelectionMode = true
+                                    bulkSelectedIds =
+                                        bulkSelectedIds + audio.id
+                                },
+                                selectionMode = bulkSelectionMode,
+                                isBulkSelected =
+                                    audio.id in bulkSelectedIds,
+                                onToggleBulkSelect = {
+                                    toggleBulkSelect(audio)
                                 }
                             )
                         }
@@ -994,14 +1226,33 @@ fun AudioTrackRowItem(
     // الجولة 13 (حزمة B): إعادة التحميل بصيغة أخرى
     // (يظهر للمحمَّل فقط؛ null في سياقات بلا ViewModel).
     onRedownload: (() -> Unit)? = null,
+    // الجولة 22 (حزمة C): تحرير وسوم العنصر وإعادتها
+    // للأصلية وبدء التحديد المتعدد منه — null في
+    // سياقات لا تعرضها فلا تظهر بنودها.
+    onEditTags: (() -> Unit)? = null,
+    onResetTags: (() -> Unit)? = null,
+    onStartBulkSelect: (() -> Unit)? = null,
+    // وضع التحديد المتعدد: النقرة تبدّل التحديد لا
+    // التشغيل، ومربع اختيار يظهر أول الصف.
+    selectionMode: Boolean = false,
+    isBulkSelected: Boolean = false,
+    onToggleBulkSelect: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
-        onClick = onClick,
+        onClick = {
+            if (selectionMode) {
+                onToggleBulkSelect?.invoke()
+            } else {
+                onClick()
+            }
+        },
         colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) {
+            containerColor = if (selectionMode && isBulkSelected) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else if (isSelected) {
                 MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
             } else {
                 MaterialTheme.colorScheme.surfaceContainer
@@ -1019,6 +1270,16 @@ fun AudioTrackRowItem(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = isBulkSelected,
+                    onCheckedChange = {
+                        onToggleBulkSelect?.invoke()
+                    },
+                    modifier = Modifier
+                        .testTag("audio_bulk_check_${audio.id}")
+                )
+            }
             // v1.0.20 (557): رقم المقطع داخل الألبوم —
             // يُعرض فقط عند وجود رقم (> 0)؛ قائمة الأغاني
             // المسطحة لا تعرضه.
@@ -1225,6 +1486,50 @@ fun AudioTrackRowItem(
                                 onRedownload()
                             },
                             modifier = Modifier.testTag("audio_redownload_${audio.id}")
+                        )
+                    }
+                    if (onEditTags != null) {
+                        DropdownMenuItem(
+                            // الجولة 22 (حزمة C): تحرير
+                            // العنوان والشخص والألبوم —
+                            // كان للفيديو والقوائم فقط.
+                            text = { Text("تحرير العنوان والوسوم", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEditTags()
+                            },
+                            modifier = Modifier.testTag("audio_edit_tags_${audio.id}")
+                        )
+                    }
+                    if (onResetTags != null && hasManualTags(audio)) {
+                        DropdownMenuItem(
+                            // الجولة 22 (حزمة C): مسح
+                            // اليدوي فقط والعودة للممسوح.
+                            text = { Text("إعادة للوسوم الأصلية", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onResetTags()
+                            },
+                            modifier = Modifier.testTag("audio_reset_tags_${audio.id}")
+                        )
+                    }
+                    if (onStartBulkSelect != null && !selectionMode) {
+                        DropdownMenuItem(
+                            text = { Text("تحديد متعدد", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Checklist, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onStartBulkSelect()
+                            },
+                            modifier = Modifier.testTag("audio_bulk_start_${audio.id}")
                         )
                     }
                     DropdownMenuItem(
