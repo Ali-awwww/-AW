@@ -409,7 +409,14 @@ class AudioEqualizerManager(
             band.copy(levelDb = levels.getOrElse(index) { 0 })
         }
 
+        // الجولة 24 (حزمة C): رقائق الأنماط وحدها
+        // كانت حية والمعادل مطفأ (المنزلقات والنطاقات
+        // معطلة)، فنقر نمط يبدّل المستويات بصمت بلا
+        // أي أثر مسموع حتى نقرة ثانية على المفتاح.
+        // اختيار نمط طلب صريح لتطبيقه — يُفعَّل معه
+        // بنقرة واحدة كما عند قمة الفئة.
         _equalizerState.value = _equalizerState.value.copy(
+            isEnabled = true,
             currentPresetId = presetId,
             bands = newBands
         )
