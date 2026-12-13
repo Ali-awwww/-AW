@@ -117,7 +117,7 @@ class AllPlatformsDownloadTest {
         }
         // الجولة 20 (حزمة B): Bluesky المنصة 24،
         // والجولة 21 (حزمة B): Mastodon المنصة 25.
-        assertEquals(26, ExtractorSite.values().size) // الجولة 23ب: PeerTube
+        assertEquals(27, ExtractorSite.values().size) // الجولة 24ب: Rutube
     }
 
     @Test

@@ -603,6 +603,10 @@ fun detectExternalPlatform(url: String): String? {
         // /videos/watch/<uuid> على أي مضيف، والتحقق من
         // واجهة النسخة نفسها قبل الحلّ (PeerTubeExtractor).
         extractPeerTubeVideoRef(url) != null -> "PeerTube"
+        // الجولة 24 (حزمة B): توسعة المنصات — Rutube.
+        // مضيفه نفسه حصراً؛ الخاص يُكشف ليُرفض جداراً
+        // صادقاً لا «ليس فيديو واحداً» (RutubeExtractor).
+        host == "rutube.ru" || host == "www.rutube.ru" -> "Rutube"
         else -> null
     }
 }
@@ -758,6 +762,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Bluesky" -> isBlueskyPostUrl(url)
         "Mastodon" -> isMastodonStatusUrl(url)
         "PeerTube" -> isPeerTubeVideoUrl(url)
+        "Rutube" -> isRutubeVideoUrl(url)
         else -> false
     }
 }

@@ -460,6 +460,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Bluesky" -> extractBlueskyVideo(url)
         "Mastodon" -> extractMastodonVideo(url)
         "PeerTube" -> extractPeerTubeVideo(url)
+        "Rutube" -> extractRutubeVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

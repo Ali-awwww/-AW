@@ -35,7 +35,7 @@ class ContinuousRound6Test {
             detectExternalPlatform("https://streamable.com/7d2df")
         )
         assertTrue(isCanonicalVideoUrl("Streamable", "https://streamable.com/7d2df"))
-        assertEquals(26, ExtractorSite.values().size) // الجولة 23ب: PeerTube
+        assertEquals(27, ExtractorSite.values().size) // الجولة 24ب: Rutube
         // عينة بشكل واجهة البيانات الحقيقية (تحقق حي
         // 2026-12-12): mp4 ‏720 + mp4-mobile ‏360 بأحجام
         // فعلية، وoriginal بلا رابط يُستبعد.
