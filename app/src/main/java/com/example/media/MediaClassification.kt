@@ -598,6 +598,11 @@ fun detectExternalPlatform(url: String): String? {
         // ثلجي طويل على أي مضيف، والتحقق من واجهة
         // النسخة نفسها قبل الحلّ (MastodonExtractor).
         extractMastodonStatusRef(url) != null -> "Mastodon"
+        // الجولة 23 (حزمة B): توسعة المنصات — PeerTube.
+        // نسخ فدرالية: صيغة /w/<shortUUID> أو
+        // /videos/watch/<uuid> على أي مضيف، والتحقق من
+        // واجهة النسخة نفسها قبل الحلّ (PeerTubeExtractor).
+        extractPeerTubeVideoRef(url) != null -> "PeerTube"
         else -> null
     }
 }
@@ -752,6 +757,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Dropbox" -> isDropboxFileUrl(url)
         "Bluesky" -> isBlueskyPostUrl(url)
         "Mastodon" -> isMastodonStatusUrl(url)
+        "PeerTube" -> isPeerTubeVideoUrl(url)
         else -> false
     }
 }

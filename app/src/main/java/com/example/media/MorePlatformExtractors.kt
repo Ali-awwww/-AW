@@ -266,35 +266,40 @@ fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMed
 fun extractThreadsVideo(url: String): PlatformMediaOutcome {
     val postCode = extractThreadsPostCode(url)
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
-    // بوكيل متصفح عادي تردّ Meta هيكل JS فارغاً (مثبت
-    // حياً)؛ وكيل الزاحف يعطي SSR للمحتوى العام نفسه.
-    val fetch = fetchPlatformPage(
-        url,
+    // الجولة 23 (حزمة B) — كسر مثبت حياً: صفحة وكيل
+    // الزاحف (Googlebot) صارت تحمل كود المنشور بلا
+    // `video_versions` إطلاقاً، بينما صفحة وكيل المتصفح
+    // العادي تحملها — عكس ما كان مثبتاً قبلاً حين ردّت
+    // Meta للمتصفح هيكل JS فارغاً. فالمحاولتان معاً:
+    // الزاحف أولاً ثم المتصفح، وأول خيارات مثبَّتة
+    // بالكود تفوز؛ والتصنيف الصادق من الصفحتين.
+    val attempts = listOf(
         mapOf(
             "User-Agent" to
                 "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
-        )
+        ),
+        emptyMap()
     )
-    return when (fetch) {
-        is PlatformFetch.NetworkError ->
-            PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
-        is PlatformFetch.Body -> {
-            if (fetch.code !in 200..299) {
-                PlatformMediaOutcome.Failed(PlatformFailureKind.PLATFORM_BLOCKED)
-            } else {
-                val options = extractThreadsVideoOptions(fetch.text, postCode)
-                if (options.isEmpty()) {
-                    PlatformMediaOutcome.Failed(
-                        if (fetch.text.contains("\"code\":\"$postCode\"")) {
-                            PlatformFailureKind.NO_VIDEO_FOUND
-                        } else {
-                            PlatformFailureKind.PLATFORM_BLOCKED
-                        }
-                    )
-                } else {
+    var sawNetworkError = false
+    var sawBlockedCode = false
+    var sawPostCode = false
+    for (headers in attempts) {
+        when (val fetch = fetchPlatformPage(url, headers)) {
+            is PlatformFetch.NetworkError -> sawNetworkError = true
+            is PlatformFetch.Body -> {
+                if (fetch.code !in 200..299) {
+                    sawBlockedCode = true
+                    continue
+                }
+                if (fetch.text.contains("\"code\":\"$postCode\"")) {
+                    sawPostCode = true
+                }
+                val options =
+                    extractThreadsVideoOptions(fetch.text, postCode)
+                if (options.isNotEmpty()) {
                     val (title, author) =
                         threadsTitleAuthor(fetch.text)
-                    PlatformMediaOutcome.Resolved(
+                    return PlatformMediaOutcome.Resolved(
                         options = options,
                         title = title,
                         author = author,
@@ -304,6 +309,14 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
             }
         }
     }
+    return PlatformMediaOutcome.Failed(
+        when {
+            sawPostCode -> PlatformFailureKind.NO_VIDEO_FOUND
+            sawBlockedCode -> PlatformFailureKind.PLATFORM_BLOCKED
+            sawNetworkError -> PlatformFailureKind.NETWORK_FAILURE
+            else -> PlatformFailureKind.PLATFORM_BLOCKED
+        }
+    )
 }
 
 /** نتيجة سناب شات من HTML صفحة Spotlight — خالصة للاختبار. */

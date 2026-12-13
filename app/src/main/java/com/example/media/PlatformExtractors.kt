@@ -340,6 +340,29 @@ internal fun remoteProbeSizeBytes(
     }
 }
 
+/**
+ * الجولة 23 (حزمة B) — مرجع (Referer) لروابط وسائط
+ * منصات تحجب الربط الساخن: مثبت حياً أن `i.imgur.com`
+ * بلا Referer يردّ HTML ‏(5590 بايت) بدل mp4، وبـ
+ * `Referer: https://imgur.com/` يردّ الملف نفسه بـ206 —
+ * فتنزيل Imgur كان يجلب صفحة HTML لا الفيديو. القائمة
+ * بمضيف الوسائط نفسه لا برابط الصفحة، فيعمل الاستئناف
+ * ولو غاب الأصل. null لغيرها: لا Referer مخترع.
+ */
+fun mediaRefererForUrl(url: String): String? {
+    val host = extractUrlHost(url) ?: return null
+    return when {
+        host == "i.imgur.com" -> "https://imgur.com/"
+        host.endsWith(".tiktok.com") || host.contains("tiktokcdn") ->
+            "https://www.tiktok.com/"
+        host.endsWith(".rumble.cloud") || host.endsWith(".rumble.com") ->
+            "https://rumble.com/"
+        host.endsWith(".dailymotion.com") || host.endsWith(".dmcdn.net") ->
+            "https://www.dailymotion.com/"
+        else -> null
+    }
+}
+
 internal fun probeRemoteFileSize(url: String): Long {
     return try {
         val builder = Request.Builder().url(url)
@@ -347,6 +370,7 @@ internal fun probeRemoteFileSize(url: String): Long {
         for ((name, value) in browserRequestHeaders()) {
             builder.header(name, value)
         }
+        mediaRefererForUrl(url)?.let { builder.header("Referer", it) }
         val response = platformHttpClient()
             .newCall(builder.get().build()).execute()
         try {
@@ -435,6 +459,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Dropbox" -> extractDropboxMedia(url)
         "Bluesky" -> extractBlueskyVideo(url)
         "Mastodon" -> extractMastodonVideo(url)
+        "PeerTube" -> extractPeerTubeVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 
