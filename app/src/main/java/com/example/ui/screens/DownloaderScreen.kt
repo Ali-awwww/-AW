@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -166,6 +167,17 @@ fun DownloaderScreen(
         )
         return
     }
+    // الجولة 22 (حزمة F): قسم «حالات واتساب» داخل مهمة
+    // التحميل — الحفظ تحميل محلي، فلا مهمة رابعة.
+    var showWhatsAppStatuses by remember { mutableStateOf(false) }
+    if (showWhatsAppStatuses) {
+        WhatsAppStatusScreen(
+            viewModel = viewModel,
+            onBack = { showWhatsAppStatuses = false },
+            modifier = modifier.fillMaxSize()
+        )
+        return
+    }
     val clipboardManager = LocalClipboardManager.current
 
     // البند 130: تنزيل بانتظار تأكيد الحذف (حوار التأكيد أدناه).
@@ -292,6 +304,31 @@ fun DownloaderScreen(
                     .fillMaxWidth()
                     .testTag("download_url_input")
             )
+
+            // الجولة 22 (حزمة F): مدخل واضح لحالات واتساب —
+            // حفظ الحالة المشاهدة قبل انتهائها تحميلٌ محلي،
+            // فمكانه هنا في مهمة التحميل.
+            FilledTonalButton(
+                onClick = {
+                    viewModel.refreshWhatsAppStatuses()
+                    showWhatsAppStatuses = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .testTag("open_whatsapp_status_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ChatBubbleOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    "حالات واتساب — احفظها قبل انتهائها",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
 
             AnimatedVisibility(visible = isInspecting) {
                 // الجولة 9 (ملاحظة علي): بطاقة فحص واضحة

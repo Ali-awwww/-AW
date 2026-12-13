@@ -891,6 +891,13 @@ private const val PENDING_BACKUP_IMPORT = "backup_import"
 private const val PENDING_IMPORT_FOLDER = "import_folder"
 private const val PENDING_IMPORT_LOCAL = "import_local"
 private const val PENDING_IMPORT_FILES = "import_files"
+private const val PENDING_WHATSAPP_STATUS_SAVE = "whatsapp_status_save"
+
+/** مفاتيح تفضيلات حالات واتساب ومعرّفا مهمتيها الخلفيتين. */
+private const val KEY_WHATSAPP_TREE_URIS = "tree_uris"
+private const val KEY_WHATSAPP_SAVED_KEYS = "saved_keys"
+private const val WHATSAPP_STATUS_SCAN_ID = "whatsapp_status_scan"
+private const val WHATSAPP_STATUS_SAVE_ID = "whatsapp_status_save_task"
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -972,6 +979,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         importMultipleFilesAsPlaylist(
                             uris, app, customName
                         )
+                    }
+                }
+                PENDING_WHATSAPP_STATUS_SAVE -> {
+                    // حفظ حالات ماتت العملية أثناءه:
+                    // إعادة التنفيذ آمنة (المحفوظ لا
+                    // يُنسخ ثانية — خطة منع التكرار).
+                    val items = task.params
+                        .mapNotNull { decodeWhatsAppStatusParam(it) }
+                    if (items.isNotEmpty()) {
+                        saveWhatsAppStatuses(items)
                     }
                 }
             }
@@ -1366,6 +1383,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             MutableStateFlow<MediaStoreScanState>(MediaStoreScanState.Idle)
                 val mediaStoreScanState: StateFlow<MediaStoreScanState> =
             _mediaStoreScanState.asStateFlow()
+
+    // الجولة 22 (حزمة F) — حالات واتساب: حالة القراءة،
+    // مفاتيح المحفوظة (علامة صادقة تصمد بعد إعادة
+    // التشغيل)، وملاحظة نتيجة الحفظ. روابط مجلدات SAF
+    // الممنوحة في التفضيلات نفسها.
+    private val whatsAppPrefs = application.getSharedPreferences(
+        "whatsapp_status_prefs", Context.MODE_PRIVATE
+    )
+    private val _whatsAppStatusState =
+        MutableStateFlow<WhatsAppStatusState>(WhatsAppStatusState.Idle)
+    val whatsAppStatusState: StateFlow<WhatsAppStatusState> =
+        _whatsAppStatusState.asStateFlow()
+    private val _whatsAppSavedKeys = MutableStateFlow(
+        whatsAppPrefs.getStringSet(KEY_WHATSAPP_SAVED_KEYS, emptySet())
+            .orEmpty().toSet()
+    )
+    val whatsAppSavedKeys: StateFlow<Set<String>> =
+        _whatsAppSavedKeys.asStateFlow()
+    private val _whatsAppStatusNotice = MutableStateFlow<String?>(null)
+    val whatsAppStatusNotice: StateFlow<String?> =
+        _whatsAppStatusNotice.asStateFlow()
             
     // Downloader State
     private val _activeDownloads = MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -4937,6 +4975,580 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
                                                                                          
+    // ---- الجولة 22 (حزمة F): حالات واتساب ----
+    // المنطق النقي في WhatsAppStatus.kt؛ هنا طبقة SAF
+    // النحيفة فقط: منح مجلد .Statuses بإذن دائم (قراءة
+    // فقط)، قراءة خلفية، ونسخ محلي إلى التنزيلات +
+    // المكتبة. لا حذف من مجلد واتساب أبداً، لا رفع،
+    // لا مشاركة تلقائية، ولا صلاحية Manifest جديدة.
+
+    fun clearWhatsAppStatusNotice() {
+        _whatsAppStatusNotice.value = null
+    }
+
+    /** روابط مجلدات الحالات الممنوحة وما زال إذنها قائماً. */
+    private fun grantedWhatsAppTreeUris(context: Context): List<Uri> {
+        val stored = whatsAppPrefs
+            .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
+            .orEmpty()
+        if (stored.isEmpty()) return emptyList()
+        val persisted = runCatching {
+            context.contentResolver.persistedUriPermissions
+                .filter { it.isReadPermission }
+                .map { it.uri.toString() }
+                .toSet()
+        }.getOrDefault(emptySet())
+        // إذن سُحب من إعدادات النظام: يُنسى الرابط بدل
+        // ادعاء منحٍ لم يعد قائماً.
+        val alive = stored.filter { it in persisted }
+        if (alive.size != stored.size) {
+            whatsAppPrefs.edit()
+                .putStringSet(KEY_WHATSAPP_TREE_URIS, alive.toSet())
+                .apply()
+        }
+        return alive.map { Uri.parse(it) }
+    }
+
+    /**
+     * منح المستخدم مجلداً من منتقي SAF: إذن قراءة دائم
+     * يُحفظ رابطه، ثم قراءة فورية. نقبل أي مجلد اختاره
+     * بنفسه (قد يكون .Statuses أو أباه أو مجلداً آخر) —
+     * القراءة تنزل إلى .Statuses إن وُجد وإلا تقرأ
+     * المجلد نفسه، والنتيجة الصادقة تظهر في الواجهة.
+     */
+    fun onWhatsAppStatusFolderGranted(treeUri: Uri, context: Context) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            _whatsAppStatusNotice.value =
+                "تعذّر حفظ إذن المجلد — جرّب المنح مرة أخرى"
+            return
+        }
+        val stored = whatsAppPrefs
+            .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
+            .orEmpty().toMutableSet()
+        stored.add(treeUri.toString())
+        whatsAppPrefs.edit()
+            .putStringSet(KEY_WHATSAPP_TREE_URIS, stored)
+            .apply()
+        refreshWhatsAppStatuses()
+    }
+
+    /**
+     * قراءة الحالات المشاهدة من كل مصدر متاح: مجلدات SAF
+     * الممنوحة، وقراءة مباشرة بالمسار حيث يسمح النظام
+     * (أندرويد قديم بإذن وسائط ممنوح أصلاً — بلا طلب
+     * جديد). عملية خلفية مضمونة بإشعار تقدم؛ موت
+     * العملية أثناءها لا يخسر شيئاً (قراءة فقط، تُعاد
+     * عند الدخول التالي).
+     */
+    fun refreshWhatsAppStatuses() {
+        if (_whatsAppStatusState.value == WhatsAppStatusState.Loading &&
+            BackgroundTasks.isRunning(WHATSAPP_STATUS_SCAN_ID)
+        ) {
+            return
+        }
+        // إعادة قراءة فوق قائمة ظاهرة لا تُخفيها: تبقى
+        // الحالات معروضة حتى تصل القراءة الجديدة.
+        val current = _whatsAppStatusState.value
+        if (current !is WhatsAppStatusState.Ready &&
+            current !is WhatsAppStatusState.Empty
+        ) {
+            _whatsAppStatusState.value = WhatsAppStatusState.Loading
+        }
+        launchLongTask(
+            id = WHATSAPP_STATUS_SCAN_ID,
+            title = "قراءة حالات واتساب"
+        ) { report ->
+            val app = getApplication<Application>()
+            try {
+                val items = mutableListOf<WhatsAppStatusItem>()
+                val labels = mutableListOf<String>()
+
+                val trees = grantedWhatsAppTreeUris(app)
+                for (treeUri in trees) {
+                    val relativePath = runCatching {
+                        relativePathFromStatusDocId(
+                            DocumentsContract.getTreeDocumentId(treeUri)
+                        )
+                    }.getOrDefault("")
+                    val label = whatsAppStatusSourceForPath(relativePath)
+                        ?.label ?: "مجلد ممنوح"
+                    labels.add(label)
+                    items.addAll(
+                        readWhatsAppStatusesFromTree(app, treeUri, label)
+                    )
+                }
+
+                // قراءة مباشرة: تنفع على أندرويد قديم فقط؛
+                // في الحديث canRead كاذبة فيُتخطّى بصمت
+                // ويبقى SAF هو الطريق المعلن في الواجهة.
+                @Suppress("DEPRECATION")
+                val storageRoot = Environment.getExternalStorageDirectory()
+                for (source in WHATSAPP_STATUS_SOURCES) {
+                    val dir = File(storageRoot, source.relativePath)
+                    val files = runCatching {
+                        if (dir.canRead()) dir.listFiles() else null
+                    }.getOrNull() ?: continue
+                    val direct = files.mapNotNull { file ->
+                        if (!file.isFile) return@mapNotNull null
+                        val kind = classifyWhatsAppStatus(file.name, "")
+                            ?: return@mapNotNull null
+                        WhatsAppStatusItem(
+                            uri = Uri.fromFile(file).toString(),
+                            name = file.name,
+                            kind = kind,
+                            sizeBytes = file.length(),
+                            modifiedMs = file.lastModified(),
+                            sourceLabel = source.label
+                        )
+                    }
+                    if (direct.isNotEmpty()) {
+                        labels.add(source.label)
+                        items.addAll(direct)
+                    }
+                }
+
+                val unique = dedupeWhatsAppStatuses(
+                    sortWhatsAppStatuses(items)
+                )
+                // مدة الفيديو/الصوت من الملف نفسه؛ فشلها
+                // يبقي 0 فلا تُعرض مدة مخترعة.
+                val withDurations = unique.mapIndexed { index, item ->
+                    report(index, unique.size)
+                    if (item.kind == WhatsAppStatusKind.IMAGE ||
+                        item.durationMs > 0
+                    ) {
+                        item
+                    } else {
+                        val duration = runCatching {
+                            extractImportMetadata(
+                                app, Uri.parse(item.uri)
+                            )?.durationMs ?: 0L
+                        }.getOrDefault(0L)
+                        item.copy(durationMs = duration)
+                    }
+                }
+                report(unique.size, unique.size)
+
+                _whatsAppStatusState.value = when {
+                    trees.isEmpty() && labels.isEmpty() ->
+                        WhatsAppStatusState.NoGrant
+                    withDurations.isEmpty() ->
+                        WhatsAppStatusState.Empty(labels.distinct())
+                    else -> WhatsAppStatusState.Ready(
+                        withDurations, labels.distinct()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _whatsAppStatusState.value = WhatsAppStatusState.Failed(
+                    e.message ?: e.javaClass.simpleName
+                )
+            }
+        }
+    }
+
+    /**
+     * أبناء مجلد ممنوح: نجرّب `.Statuses` تحت الممنوح
+     * أولاً (منح الأب Media/WhatsApp شائع)، وإن لم يعطِ
+     * وسائط نقرأ المجلد الممنوح نفسه (منح .Statuses
+     * مباشرة، أو مجلداً مخصصاً). أول مرشح يعطي وسائط
+     * يفوز؛ كلاهما فارغ = قائمة فارغة صادقة.
+     */
+    private fun readWhatsAppStatusesFromTree(
+        context: Context,
+        treeUri: Uri,
+        label: String
+    ): List<WhatsAppStatusItem> {
+        val treeDocId = runCatching {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        }.getOrNull() ?: return emptyList()
+        val volume = treeDocId.substringBefore(':', "primary")
+        val relativePath = relativePathFromStatusDocId(treeDocId)
+        val statusesDocId =
+            "$volume:${statusesDirPathUnder(relativePath)}"
+        val candidates = listOf(statusesDocId, treeDocId).distinct()
+        for (docId in candidates) {
+            val found = queryWhatsAppStatusChildren(
+                context, treeUri, docId, label
+            )
+            if (found.isNotEmpty()) return found
+        }
+        return emptyList()
+    }
+
+    private fun queryWhatsAppStatusChildren(
+        context: Context,
+        treeUri: Uri,
+        parentDocId: String,
+        label: String
+    ): List<WhatsAppStatusItem> {
+        val childrenUri = DocumentsContract
+            .buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val items = mutableListOf<WhatsAppStatusItem>()
+        try {
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID
+                )
+                val nameCol = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                )
+                val mimeCol = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                )
+                val sizeCol = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_SIZE
+                )
+                val modifiedCol = cursor.getColumnIndex(
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                )
+                while (cursor.moveToNext()) {
+                    val docId = if (idCol >= 0) {
+                        cursor.getString(idCol)
+                    } else {
+                        null
+                    } ?: continue
+                    val name = if (nameCol >= 0) {
+                        cursor.getString(nameCol)
+                    } else {
+                        null
+                    } ?: continue
+                    val mime = if (mimeCol >= 0) {
+                        cursor.getString(mimeCol).orEmpty()
+                    } else {
+                        ""
+                    }
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        continue
+                    }
+                    val kind = classifyWhatsAppStatus(name, mime)
+                        ?: continue
+                    items.add(
+                        WhatsAppStatusItem(
+                            uri = DocumentsContract
+                                .buildDocumentUriUsingTree(treeUri, docId)
+                                .toString(),
+                            name = name,
+                            kind = kind,
+                            sizeBytes = if (sizeCol >= 0 &&
+                                !cursor.isNull(sizeCol)
+                            ) {
+                                cursor.getLong(sizeCol)
+                            } else {
+                                -1L
+                            },
+                            modifiedMs = if (modifiedCol >= 0 &&
+                                !cursor.isNull(modifiedCol)
+                            ) {
+                                cursor.getLong(modifiedCol)
+                            } else {
+                                0L
+                            },
+                            sourceLabel = label
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            // مجلد غير موجود/إذن مسحوب: مرشح فارغ،
+            // والحالة العامة تُحسم في refresh بصدق.
+            return emptyList()
+        }
+        return items
+    }
+
+    /**
+     * حفظ حالة/حالات: نسخ محلي إلى
+     * Download/MediaPlayer/حالات واتساب، وإدخال الصوت/
+     * الفيديو إلى المكتبة بنوعه الصحيح (الصورة لا نوع
+     * لها في المكتبة فتُحفظ في التنزيلات فقط ويُقال ذلك).
+     * خلفي مضمون بإشعار تقدم وقابل للاستئناف بعد موت
+     * العملية؛ المحفوظ أصلاً لا يُنسخ ثانية أبداً
+     * (planWhatsAppStatusSave + معرّف مكتبة حتمي).
+     */
+    fun saveWhatsAppStatuses(items: List<WhatsAppStatusItem>) {
+        if (items.isEmpty()) return
+        launchLongTask(
+            id = WHATSAPP_STATUS_SAVE_ID,
+            title = "حفظ حالات واتساب",
+            pending = PendingBackgroundTask(
+                PENDING_WHATSAPP_STATUS_SAVE,
+                items.map { encodeWhatsAppStatusParam(it) }
+            )
+        ) { report ->
+            val app = getApplication<Application>()
+            val libraryIds = (_allVideos.value + _allAudios.value)
+                .map { it.id }.toSet()
+            val plan = planWhatsAppStatusSave(
+                items, _whatsAppSavedKeys.value, libraryIds
+            )
+            if (plan.toSave.isEmpty()) {
+                _whatsAppStatusNotice.value =
+                    "محفوظة أصلاً — لا نسخة مكررة"
+                return@launchLongTask
+            }
+            var saved = 0
+            var savedToLibrary = 0
+            var failed = 0
+            plan.toSave.forEachIndexed { index, item ->
+                report(index, plan.toSave.size)
+                val savedUri = copyWhatsAppStatusToDownloads(app, item)
+                if (savedUri == null) {
+                    failed++
+                } else {
+                    saved++
+                    recordWhatsAppStatusSaved(item)
+                    if (addWhatsAppStatusToLibrary(item, savedUri)) {
+                        savedToLibrary++
+                    }
+                }
+            }
+            report(plan.toSave.size, plan.toSave.size)
+            _whatsAppStatusNotice.value = buildString {
+                if (saved > 0) {
+                    append("حُفظت $saved حالة محلياً في التنزيلات")
+                    if (savedToLibrary > 0) {
+                        append(" وأُضيفت $savedToLibrary إلى المكتبة")
+                    }
+                }
+                if (plan.alreadySaved.isNotEmpty()) {
+                    if (isNotEmpty()) append("؛ ")
+                    append(
+                        "${plan.alreadySaved.size} محفوظة أصلاً " +
+                            "بلا نسخ مكرر"
+                    )
+                }
+                if (failed > 0) {
+                    if (isNotEmpty()) append("؛ ")
+                    append("تعذّر حفظ $failed — جرّب مرة أخرى")
+                }
+            }
+        }
+    }
+
+    /** تسجيل مفتاح محفوظة فور نجاح النسخ (commit لا apply). */
+    private fun recordWhatsAppStatusSaved(item: WhatsAppStatusItem) {
+        val key = whatsAppStatusIdentityKey(item)
+        val updated = _whatsAppSavedKeys.value + key
+        _whatsAppSavedKeys.value = updated
+        whatsAppPrefs.edit()
+            .putStringSet(KEY_WHATSAPP_SAVED_KEYS, updated)
+            .commit()
+    }
+
+    /**
+     * إدخال حالة صوت/فيديو محفوظة إلى المكتبة بمعرّفها
+     * الحتمي؛ موجود أصلاً = لا إدخال ثانٍ. الصورة تعيد
+     * false (لا نوع صورة في المكتبة — حفظها تنزيلات فقط).
+     */
+    private suspend fun addWhatsAppStatusToLibrary(
+        item: WhatsAppStatusItem,
+        savedUri: String
+    ): Boolean {
+        val mediaType = whatsAppStatusMediaType(item.kind)
+            ?: return false
+        val itemId = whatsAppStatusLibraryItemId(item)
+        val mediaItem = MediaItemData(
+            id = itemId,
+            title = whatsAppStatusSaveFileName(item)
+                .substringBeforeLast('.', whatsAppStatusSaveFileName(item)),
+            artistOrDesc = "حالة واتساب • ${item.sourceLabel}",
+            addedAtMs = System.currentTimeMillis(),
+            mediaUri = savedUri,
+            artworkUri = "",
+            durationMs = item.durationMs,
+            mediaType = mediaType,
+            category = "حالات واتساب",
+            isLocal = true,
+            sourceChannel = "حالات واتساب",
+            folderPath = "Download/MediaPlayer/حالات واتساب/"
+        )
+        val added = withContext(Dispatchers.Main) {
+            if (mediaType == MediaType.VIDEO) {
+                if (_allVideos.value.any { it.id == itemId }) {
+                    false
+                } else {
+                    _allVideos.value = listOf(mediaItem) + _allVideos.value
+                    persistVideos()
+                    true
+                }
+            } else {
+                if (_allAudios.value.any { it.id == itemId }) {
+                    false
+                } else {
+                    _allAudios.value = listOf(mediaItem) + _allAudios.value
+                    persistAudios()
+                    true
+                }
+            }
+        }
+        if (added && mediaType == MediaType.VIDEO) {
+            ensureVideoThumbnail(mediaItem)
+        }
+        return added
+    }
+
+    /**
+     * نسخ حالة إلى التنزيلات (MediaStore في أندرويد 10+،
+     * ملف مباشر قبلها). يتحقق من عدد البايتات المنسوخة
+     * مقابل الحجم المعروف؛ نقصٌ = فشل وحذف النسخة
+     * الناقصة — لا «محفوظة» كاذبة. الأصل في مجلد
+     * واتساب لا يُمسّ أبداً.
+     */
+    private fun copyWhatsAppStatusToDownloads(
+        context: Context,
+        item: WhatsAppStatusItem
+    ): String? {
+        val fileName = whatsAppStatusSaveFileName(item)
+        val mimeType = whatsAppStatusMimeType(item)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                    put(
+                        MediaStore.MediaColumns.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_DOWNLOADS}/" +
+                            "MediaPlayer/حالات واتساب"
+                    )
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                ) ?: return null
+                try {
+                    val copied = resolver.openInputStream(
+                        Uri.parse(item.uri)
+                    )?.use { input ->
+                        resolver.openOutputStream(uri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: -1L
+                    } ?: -1L
+                    if (copied < 0 ||
+                        (item.sizeBytes > 0 && copied != item.sizeBytes)
+                    ) {
+                        resolver.delete(uri, null, null)
+                        return null
+                    }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uri.toString()
+                } catch (_: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    null
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val publicDir = Environment
+                    .getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS
+                    )
+                val targetDir = File(
+                    File(publicDir, "MediaPlayer"), "حالات واتساب"
+                )
+                if (!targetDir.exists()) targetDir.mkdirs()
+                val destDir = if (targetDir.canWrite()) {
+                    targetDir
+                } else {
+                    context.getExternalFilesDir(
+                        Environment.DIRECTORY_DOWNLOADS
+                    ) ?: context.filesDir
+                }
+                var dest = File(destDir, fileName)
+                var suffix = 2
+                while (dest.exists()) {
+                    val base = fileName.substringBeforeLast('.')
+                    val ext = fileName.substringAfterLast('.', "")
+                    dest = File(
+                        destDir,
+                        if (ext.isEmpty()) {
+                            "$base ($suffix)"
+                        } else {
+                            "$base ($suffix).$ext"
+                        }
+                    )
+                    suffix++
+                }
+                val copied = context.contentResolver.openInputStream(
+                    Uri.parse(item.uri)
+                )?.use { input ->
+                    dest.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: -1L
+                if (copied < 0 ||
+                    (item.sizeBytes > 0 && copied != item.sizeBytes)
+                ) {
+                    runCatching { dest.delete() }
+                    null
+                } else {
+                    Uri.fromFile(dest).toString()
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * تشغيل حالة فيديو/صوت داخل التطبيق من مجلد واتساب
+     * مباشرة (المنح يغطي القراءة)، بطابور حالات نوعها
+     * نفسه بترتيب العرض. الصورة تُعرض في الواجهة لا هنا.
+     */
+    fun playWhatsAppStatus(
+        item: WhatsAppStatusItem,
+        siblings: List<WhatsAppStatusItem>
+    ) {
+        val mediaType = whatsAppStatusMediaType(item.kind) ?: return
+        fun toMediaItem(status: WhatsAppStatusItem) = MediaItemData(
+            id = whatsAppStatusLibraryItemId(status),
+            title = whatsAppStatusSaveFileName(status)
+                .substringBeforeLast(
+                    '.', whatsAppStatusSaveFileName(status)
+                ),
+            artistOrDesc = "حالة واتساب • ${status.sourceLabel}",
+            mediaUri = status.uri,
+            artworkUri = "",
+            durationMs = status.durationMs,
+            mediaType = mediaType,
+            category = "حالات واتساب",
+            isLocal = true,
+            sourceChannel = "حالات واتساب"
+        )
+        val queue = siblings
+            .filter { it.kind == item.kind }
+            .map { toMediaItem(it) }
+        val index = queue.indexOfFirst {
+            it.id == whatsAppStatusLibraryItemId(item)
+        }.coerceAtLeast(0)
+        if (queue.isEmpty()) return
+        if (mediaType == MediaType.VIDEO) {
+            playVideoList(queue, index)
+        } else {
+            playAudioList(queue, index)
+        }
+    }
+
     fun importMultipleFilesAsPlaylist(uris: List<Uri>, context: Context, customName: String? = null) {
         // حزمة F: استيراد ملفات كثيرة عملية طويلة خلفية
         // بإشعار تقدم واستئناف بعد موت العملية.
