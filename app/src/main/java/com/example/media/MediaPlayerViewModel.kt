@@ -1077,6 +1077,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val voiceprints: StateFlow<Map<String, TrackVoiceprint>?> =
         _voiceprints.asStateFlow()
 
+    // جيل البصمات: يزداد عند حذفها كلها، فإعادة تحميل
+    // بدأت قبل الحذف لا تُطبَّق بعده وتعيد المحذوف للواجهة.
+    @Volatile
+    private var voiceprintsGeneration: Int = 0
+
     private val _voiceprintScanState =
         MutableStateFlow(VoiceprintScanUiState())
     val voiceprintScanState: StateFlow<VoiceprintScanUiState> =
@@ -2356,6 +2361,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** إعادة تحميل البصمات من Room واقتراح ألبومات إن لزم. */
     fun refreshVoiceprints() {
+        val generation = voiceprintsGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = runCatching {
                 storage.loadVoiceprints()
@@ -2363,8 +2369,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     .associate { it.trackKey to it.toTrackVoiceprint() }
             }.getOrDefault(emptyMap())
             withContext(Dispatchers.Main) {
-                _voiceprints.value = loaded
-                proposeSpeakerAlbumsIfNeeded(loaded)
+                // حذفٌ وقع أثناء التحميل: النتيجة قديمة، لا تُطبَّق.
+                if (generation == voiceprintsGeneration) {
+                    _voiceprints.value = loaded
+                    proposeSpeakerAlbumsIfNeeded(loaded)
+                }
             }
         }
     }
@@ -2599,7 +2608,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * ألبومات. المكتبة نفسها لا تُمسّ.
      */
     fun deleteAllVoiceprints() {
+        voiceprintsGeneration++
         viewModelScope.launch(Dispatchers.IO) {
+            // إلغاء المسح الكامل والتزايدي وانتظار توقفهما
+            // فعلاً قبل مسح الجدول، وإلا أكملت الحلقة حفظ
+            // بقية المقاطع بعد المسح وعادت بصمات محذوفة.
+            runCatching {
+                VoiceprintWorker.cancelAllAndAwaitStopped(
+                    getApplication<Application>()
+                )
+            }
             runCatching { storage.clearVoiceprints() }
             withContext(Dispatchers.Main) {
                 _voiceprints.value = emptyMap()
