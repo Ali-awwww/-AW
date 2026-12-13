@@ -1264,6 +1264,38 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _albumsExpansion.value = expanded
     }
 
+    // الجولة 22 (حزمة D): حالة تصفح المجلد الهرمي داخل
+    // الاستماع تعيش هنا طوال الجلسة — المسار الحالي
+    // ونطاق التشغيل (المجلد وفروعه/المستوى فقط) وعرض
+    // «بلا مسار معروف» — فتبقى عند مغادرة العرض والعودة
+    // كتوسيع الألبومات أعلاه.
+    private val _folderBrowserPath =
+        MutableStateFlow<List<String>>(emptyList())
+    val folderBrowserPath: StateFlow<List<String>> =
+        _folderBrowserPath.asStateFlow()
+
+    fun updateFolderBrowserPath(path: List<String>) {
+        _folderBrowserPath.value = path
+    }
+
+    private val _folderBrowserIncludeSubfolders =
+        MutableStateFlow(true)
+    val folderBrowserIncludeSubfolders: StateFlow<Boolean> =
+        _folderBrowserIncludeSubfolders.asStateFlow()
+
+    fun updateFolderBrowserIncludeSubfolders(include: Boolean) {
+        _folderBrowserIncludeSubfolders.value = include
+    }
+
+    private val _folderBrowserShowUnknown =
+        MutableStateFlow(false)
+    val folderBrowserShowUnknown: StateFlow<Boolean> =
+        _folderBrowserShowUnknown.asStateFlow()
+
+    fun updateFolderBrowserShowUnknown(show: Boolean) {
+        _folderBrowserShowUnknown.value = show
+    }
+
     // ---- الجولة 13 (حزمة A): مجلد الشخص ببصمة صوت المتحدث ----
 
     // حالة الألبومات (قرارات المستخدم) تُقرأ عند البناء.
@@ -8270,6 +8302,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             mediaType = mediaType,
             category = "التحميلات",
             isLocal = true,
+            // الجولة 22 (حزمة D): مسار الحفظ الحقيقي —
+            // حفظ MediaStore (رابط محتوى) بـRELATIVE_PATH
+            // Download/MediaPlayer دائماً، وملف ما قبل Q
+            // هناك أيضاً إلا احتياط مجلد التطبيق عند تعذر
+            // الكتابة — فلا ادّعاء مسار إلا حيث ثبت،
+            // والباقي يشتقّ من رابط ملفه أو يبقى مجهولاً.
+            folderPath = if (
+                savedUri.startsWith("content://") ||
+                savedUri.contains("Download/MediaPlayer")
+            ) {
+                "Download/MediaPlayer/"
+            } else {
+                ""
+            },
             // مجلد الشخص: قناة المصدر من عنصر التنزيل نفسه.
             sourceChannel = _activeDownloads.value
                 .firstOrNull { it.id == downloadId }?.sourceChannel.orEmpty(),
