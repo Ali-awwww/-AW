@@ -78,7 +78,7 @@ class ContinuousRound7Test {
             "OK.ru",
             detectExternalPlatform("https://ok.ru/video/1385206973937")
         )
-        assertEquals(25, ExtractorSite.values().size) // الجولة 21ب: Mastodon
+        assertEquals(26, ExtractorSite.values().size) // الجولة 23ب: PeerTube
         // عينة بشكل صفحة التضمين الحقيقية (تحقق حي
         // 2026-12-12): data-options مهربّة HTML وmetadata
         // كائن بقائمة videos بالأسماء.

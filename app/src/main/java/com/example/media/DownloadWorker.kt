@@ -458,6 +458,11 @@ class DownloadWorker(
                 // (okcdn يرد 400 على وكيل آخر — مثبت حياً)
                 // فالتنزيل بوكيل الاستخراج نفسه.
                 .header("User-Agent", BROWSER_DESKTOP_UA)
+            // الجولة 23ب: منصات تحجب الربط الساخن (Imgur
+            // مثبت حياً) تحتاج Referer مضيفها وإلا ردّت HTML.
+            mediaRefererForUrl(url)?.let {
+                requestBuilder.header("Referer", it)
+            }
             if (existingBytes > 0L) {
                 requestBuilder.header("Range", "bytes=$existingBytes-")
             }
@@ -628,10 +633,11 @@ class DownloadWorker(
             .followSslRedirects(true)
             .build()
 
-        val probe = Request.Builder().url(url)
+        val probeBuilder = Request.Builder().url(url)
             .header("User-Agent", BROWSER_DESKTOP_UA)
             .header("Range", "bytes=0-0")
-            .build()
+        mediaRefererForUrl(url)?.let { probeBuilder.header("Referer", it) }
+        val probe = probeBuilder.build()
         // الجولة 12 (حزمة B): فحص النطاق يتحقق من
         // Content-Range نفسه (يبدأ 0 وينتهي 0 وحجم كلي
         // معلن) ويأخذ هوية الملف (ETag/Last-Modified)
@@ -700,10 +706,13 @@ class DownloadWorker(
                     var offset = chunk.start + done[chunk.index]
                     while (offset <= chunk.endInclusive) {
                         if (isStopped) return@Thread
-                        val request = Request.Builder().url(url)
+                        val requestBuilder = Request.Builder().url(url)
                             .header("User-Agent", BROWSER_DESKTOP_UA)
                             .header("Range", "bytes=$offset-${chunk.endInclusive}")
-                            .build()
+                        mediaRefererForUrl(url)?.let {
+                            requestBuilder.header("Referer", it)
+                        }
+                        val request = requestBuilder.build()
                         val call = client.newCall(request)
                         activeCalls.add(call)
                         try {
@@ -861,6 +870,7 @@ class DownloadWorker(
         fun fetchText(target: String): String {
             val builder = Request.Builder().url(target)
             for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+            mediaRefererForUrl(target)?.let { builder.header("Referer", it) }
             val response = client.newCall(builder.get().build()).execute()
             response.use { resp ->
                 if (!resp.isSuccessful) {
@@ -954,6 +964,9 @@ class DownloadWorker(
                 }
                 val builder = Request.Builder().url(segment.url)
                 for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+                mediaRefererForUrl(segment.url)?.let {
+                    builder.header("Referer", it)
+                }
                 if (segment.byteRangeLength > 0) {
                     builder.header(
                         "Range",
