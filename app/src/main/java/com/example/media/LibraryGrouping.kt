@@ -38,16 +38,12 @@ import java.util.Locale
  * الإدخال (الفرز مستقر). لا يعدّل المدخَلة أبداً.
  */
 fun sortAlbumTracks(items: List<MediaItemData>): List<MediaItemData> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
     // الجولة 24 (أداء): مفتاح تجميع لكل عنوان مرة واحدة
-    // بدل مقارنة Collator كاملة عند كل مقارنة فرز —
-    // ألبوم/سلسلة بآلاف المقاطع كان يدفعها n log n مرة.
-    // الترتيب نفسه حرفياً (المفتاح يعادل المقارنة).
-    val keyCache = HashMap<String, java.text.CollationKey>()
-    fun keyOf(title: String): java.text.CollationKey =
-        keyCache.getOrPut(title) { collator.getCollationKey(title) }
+    // من الذاكرة المشتركة بدل مقارنة Collator كاملة
+    // عند كل مقارنة فرز — ألبوم/سلسلة بآلاف المقاطع
+    // كان يدفعها n log n مرة. الترتيب نفسه حرفياً.
     return items
-        .map { it to keyOf(it.title) }
+        .map { it to cachedCollationKey(it.title) }
         .sortedWith(
             compareBy<Pair<MediaItemData, java.text.CollationKey>> {
                 if (it.first.discNumber > 0) it.first.discNumber else 1

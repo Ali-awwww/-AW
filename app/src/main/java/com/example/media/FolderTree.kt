@@ -1,8 +1,5 @@
 package com.example.media
 
-import java.text.Collator
-import java.util.Locale
-
 /**
  * الجولة 22 (حزمة D) — تصفح مجلد هرمي اختياري داخل
  * الاستماع (بند خطة التفوق 5): شجرة مجلدات حقيقية من
@@ -141,21 +138,28 @@ private class FolderNodeBuilder(
     var totalCount = 0
     var totalDurationMs = 0L
 
-    fun freeze(keyOf: (String) -> java.text.CollationKey): FolderNode =
-        FolderNode(
-            name = name,
-            path = path,
-            children = childrenByName.values
-                .map { it.freeze(keyOf) }
-                .sortedWith { a, b ->
-                    compareNames(keyOf, a.name, b.name)
-                },
-            directItems = directItems.sortedWith { a, b ->
-                compareNames(keyOf, a.title, b.title)
-            },
-            totalCount = totalCount,
-            totalDurationMs = totalDurationMs
-        )
+    fun freeze(): FolderNode = FolderNode(
+        name = name,
+        path = path,
+        // تزيين بالمفتاح مرة لكل عنصر قبل الفرز —
+        // بحث خريطة عند كل مقارنة كان يلتهم مكسب
+        // المفاتيح نفسها (قياس الجولة 24).
+        children = childrenByName.values
+            .map { it.freeze() }
+            .map { it to cachedCollationKey(it.name) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.name, b.second, b.first.name)
+            }
+            .map { it.first },
+        directItems = directItems
+            .map { it to cachedCollationKey(it.title) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.title, b.second, b.first.title)
+            }
+            .map { it.first },
+        totalCount = totalCount,
+        totalDurationMs = totalDurationMs
+    )
 }
 
 /**
@@ -165,12 +169,13 @@ private class FolderNodeBuilder(
  * n log n). كسر التعادل بنقاط الشفرة كما كان،
  * فالترتيب حرفياً نفسه.
  */
-private fun compareNames(
-    keyOf: (String) -> java.text.CollationKey,
+private fun compareKeys(
+    keyA: java.text.CollationKey,
     a: String,
+    keyB: java.text.CollationKey,
     b: String
 ): Int {
-    val byLocale = keyOf(a).compareTo(keyOf(b))
+    val byLocale = keyA.compareTo(keyB)
     return if (byLocale != 0) byLocale else a.compareTo(b)
 }
 
@@ -180,12 +185,6 @@ private fun compareNames(
  * العنصر أثناء إدراجه، فلا إعادة جمع عند العرض.
  */
 fun buildFolderTree(items: List<MediaItemData>): FolderTree {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
-    // ذاكرة مفاتيح لبناء واحد تُرمى بعده.
-    val keyCache = HashMap<String, java.text.CollationKey>()
-    val keyOf: (String) -> java.text.CollationKey = { text ->
-        keyCache.getOrPut(text) { collator.getCollationKey(text) }
-    }
     val root = FolderNodeBuilder("", emptyList())
     val unknown = ArrayList<MediaItemData>()
     for (item in items) {
@@ -210,10 +209,13 @@ fun buildFolderTree(items: List<MediaItemData>): FolderTree {
         node.directItems.add(item)
     }
     return FolderTree(
-        root = root.freeze(keyOf),
-        unknownItems = unknown.sortedWith { a, b ->
-            compareNames(keyOf, a.title, b.title)
-        }
+        root = root.freeze(),
+        unknownItems = unknown
+            .map { it to cachedCollationKey(it.title) }
+            .sortedWith { a, b ->
+                compareKeys(a.second, a.first.title, b.second, b.first.title)
+            }
+            .map { it.first }
     )
 }
 

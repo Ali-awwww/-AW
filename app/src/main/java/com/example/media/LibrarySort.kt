@@ -141,6 +141,17 @@ fun librarySortDirectionLabel(ascending: Boolean): String =
  * سقف 20 ألف نص بأقدمية الاستعمال حتى لا تنمو
  * الذاكرة بلا حدّ في مكتبة ضخمة.
  */
+/**
+ * الجولة 24 (حزمة D): الذاكرة مشتركة الآن بين الفرز
+ * وشجرة المجلدات وتجميع الألبومات — كلها تعيد البناء
+ * عند تغيّر القائمة فتجد المفاتيح دافئة بدل توليدها
+ * من الصفر عند كل فتح عرض.
+ */
+internal fun cachedCollationKey(text: String): java.text.CollationKey =
+    CollationKeyCache.key(
+        Collator.getInstance(Locale.forLanguageTag("ar")), text
+    )
+
 private object CollationKeyCache {
     private const val MAX_ENTRIES = 20_000
     private val map = LinkedHashMap<String, java.text.CollationKey>(

@@ -86,11 +86,19 @@ class PreparedExclusions(exclusions: Set<String>) {
     val isEmpty: Boolean
         get() = folderPrefixes.isEmpty() && trackKeys.isEmpty()
 
+    // مسارات المجلدات تتكرر على آلاف الصفوف — تطبيعها
+    // يُخبَّأ هنا (قياس الجولة 24: كان نصف الكلفة).
+    private val normalizedPathCache = HashMap<String, String>()
+
     fun isExcluded(mediaUri: String, relativePath: String?): Boolean {
         if (trackExclusionKey(mediaUri) in trackKeys) return true
         if (folderPrefixes.isEmpty()) return false
         val normalized = relativePath
-            ?.let { normalizeExclusionPath(it) }
+            ?.let { raw ->
+                normalizedPathCache.getOrPut(raw) {
+                    normalizeExclusionPath(raw)
+                }
+            }
             ?.takeIf { it.isNotBlank() }
             ?: return false
         return folderPrefixes.any { excluded ->
