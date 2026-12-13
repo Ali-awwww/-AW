@@ -165,7 +165,21 @@ class AudioWindowDecoder(private val context: Context) {
                 android.media.AudioFormat.ENCODING_PCM_16BIT
             }
 
+            // مهلة توقف: مفكّ عالق لا يعلّق المسح كله.
+            val decodeStartedNs = System.nanoTime()
+            var lastProgressNs = decodeStartedNs
             while (!outputDone) {
+                val nowNs = System.nanoTime()
+                if (decodeWindowStalled(
+                        elapsedMs = (nowNs - decodeStartedNs) / 1_000_000,
+                        sinceProgressMs =
+                            (nowNs - lastProgressNs) / 1_000_000
+                    )
+                ) {
+                    return Result.Failure(
+                        "توقف فكّ صوت المقطع على هذا الجهاز"
+                    )
+                }
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (inputIndex >= 0) {
@@ -189,6 +203,7 @@ class AudioWindowDecoder(private val context: Context) {
                                 inputIndex, 0, read, sampleTimeUs, 0
                             )
                             extractor.advance()
+                            lastProgressNs = System.nanoTime()
                         }
                     }
                 }
@@ -215,15 +230,40 @@ class AudioWindowDecoder(private val context: Context) {
                         }
                     }
                     outputIndex >= 0 -> {
+                        lastProgressNs = System.nanoTime()
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
-                        if (outputBuffer != null && bufferInfo.size > 0 &&
-                            bufferInfo.presentationTimeUs <= endUs
-                        ) {
+                        if (outputBuffer != null && bufferInfo.size > 0) {
                             outputBuffer.position(bufferInfo.offset)
                             outputBuffer.limit(
                                 bufferInfo.offset + bufferInfo.size
                             )
-                            pcm.append(outputBuffer, channels, pcmEncoding)
+                            // قصّ ما قبل النافذة (إطار مزامنة
+                            // سابق) وما بعدها بإطارات دقيقة.
+                            val bytesPerFrame = channels.coerceAtLeast(1) *
+                                when (pcmEncoding) {
+                                    android.media.AudioFormat
+                                        .ENCODING_PCM_FLOAT -> 4
+                                    android.media.AudioFormat
+                                        .ENCODING_PCM_8BIT -> 1
+                                    else -> 2
+                                }
+                            val frameCount =
+                                bufferInfo.size / bytesPerFrame
+                            val trim = windowFrameTrim(
+                                presentationUs =
+                                    bufferInfo.presentationTimeUs,
+                                frameCount = frameCount,
+                                sampleRate = sampleRate,
+                                windowStartUs = window.startMs * 1000,
+                                windowEndUs = endUs
+                            )
+                            if (trim != null) {
+                                pcm.append(
+                                    outputBuffer, channels, pcmEncoding,
+                                    skipFrames = trim.first,
+                                    takeFrames = trim.last - trim.first + 1
+                                )
+                            }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
                         if (bufferInfo.flags and
@@ -264,26 +304,43 @@ class AudioWindowDecoder(private val context: Context) {
         var frameCount = 0
             private set
 
-        fun append(source: ByteBuffer, channels: Int, pcmEncoding: Int) {
+        fun append(
+            source: ByteBuffer,
+            channels: Int,
+            pcmEncoding: Int,
+            skipFrames: Int = 0,
+            takeFrames: Int = Int.MAX_VALUE
+        ) {
             val ordered = source.duplicate().order(ByteOrder.nativeOrder())
             val channelCount = channels.coerceAtLeast(1)
+            val skipSamples = skipFrames.coerceAtLeast(0) * channelCount
+            val takeSamples = takeFrames.coerceAtLeast(0)
+                .toLong() * channelCount
             when (pcmEncoding) {
                 android.media.AudioFormat.ENCODING_PCM_FLOAT -> {
                     val floats = ordered.asFloatBuffer()
+                    if (skipSamples >= floats.remaining()) return
+                    floats.position(floats.position() + skipSamples)
                     val count = minOf(
-                        floats.remaining(),
-                        (maxFrames - frameCount) * channelCount
-                    )
+                        floats.remaining().toLong(),
+                        takeSamples,
+                        (maxFrames - frameCount).toLong() * channelCount
+                    ).toInt()
+                    if (count <= 0) return
                     ensureCapacity(size + count)
                     floats.get(buffer, size, count)
                     size += count
                     frameCount += count / channelCount
                 }
                 android.media.AudioFormat.ENCODING_PCM_8BIT -> {
+                    if (skipSamples >= ordered.remaining()) return
+                    ordered.position(ordered.position() + skipSamples)
                     val count = minOf(
-                        ordered.remaining(),
-                        (maxFrames - frameCount) * channelCount
-                    )
+                        ordered.remaining().toLong(),
+                        takeSamples,
+                        (maxFrames - frameCount).toLong() * channelCount
+                    ).toInt()
+                    if (count <= 0) return
                     ensureCapacity(size + count)
                     for (i in 0 until count) {
                         buffer[size + i] =
@@ -294,10 +351,14 @@ class AudioWindowDecoder(private val context: Context) {
                 }
                 else -> { // PCM 16-bit، الافتراضي الشائع
                     val shorts = ordered.asShortBuffer()
+                    if (skipSamples >= shorts.remaining()) return
+                    shorts.position(shorts.position() + skipSamples)
                     val count = minOf(
-                        shorts.remaining(),
-                        (maxFrames - frameCount) * channelCount
-                    )
+                        shorts.remaining().toLong(),
+                        takeSamples,
+                        (maxFrames - frameCount).toLong() * channelCount
+                    ).toInt()
+                    if (count <= 0) return
                     ensureCapacity(size + count)
                     for (i in 0 until count) {
                         buffer[size + i] = shorts.get() / 32768f

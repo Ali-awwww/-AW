@@ -1351,7 +1351,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     // معايرة عتبة مخزّنة مؤقتاً بمفتاح البصمات حتى لا
     // تُعاد حسابات الأزواج مع كل تغيّر مكتبة.
-    private var calibrationCacheKey: Int = Int.MIN_VALUE
+    private var calibrationCacheKeyValue: Int = Int.MIN_VALUE
     private var calibrationCache: VoiceThresholds = VoiceThresholds()
 
     /**
@@ -1374,7 +1374,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val items = (audios + videos).distinctBy {
                 personTrackKey(it) to it.mediaType
             }
-            val thresholds = calibratedThresholds(items, voiceprints)
+            val thresholds = calibratedThresholds(items, voiceprints, albumState)
             assignSpeakerAlbums(
                 items, voiceprints, albumState, thresholds,
                 mediaType = MediaType.AUDIO
@@ -1395,7 +1395,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val items = (audios + videos).distinctBy {
                 personTrackKey(it) to it.mediaType
             }
-            val thresholds = calibratedThresholds(items, voiceprints)
+            val thresholds = calibratedThresholds(items, voiceprints, albumState)
             assignSpeakerAlbums(
                 items, voiceprints, albumState, thresholds,
                 mediaType = MediaType.VIDEO
@@ -1405,15 +1405,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         emit(null)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    /** عتبة معايَرة من أزواج نفس الاسم+القناة/أسماء مختلفة. */
+    /**
+     * عتبة معايَرة من أزواج نفس الاسم+القناة/أسماء
+     * مختلفة، مضافاً إليها أزواج قرارات المستخدم
+     * المؤكدة/المرفوضة (الجولة 23). مفتاح الذاكرة
+     * يرى الوسوم والبصمات والقرارات فلا تبقى عتبة
+     * قديمة بعد تحرير وسوم أو إعادة مسح أو نقل.
+     */
     private fun calibratedThresholds(
         items: List<MediaItemData>,
-        voiceprints: Map<String, TrackVoiceprint>
+        voiceprints: Map<String, TrackVoiceprint>,
+        albumState: SpeakerAlbumState
     ): VoiceThresholds {
-        val embedded = voiceprints.values.filter { it.embedding != null }
-        val cacheKey = embedded.size * 31 +
-            embedded.sumOf { it.trackKey.hashCode() }
-        if (cacheKey == calibrationCacheKey) return calibrationCache
         val itemByKey = items.associateBy { personTrackKey(it) }
         fun nameKey(trackKey: String): String {
             val item = itemByKey[trackKey] ?: return ""
@@ -1432,14 +1435,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val typesByKey = items.groupBy(
             { personTrackKey(it) }, { it.mediaType }
         )
-        val (same, different) = calibrationPairScores(
-            embedded, ::nameKey, ::channelKey,
-            typeOfKey = { key ->
-                typesByKey[key]?.distinct()?.singleOrNull()
-            }
+        fun typeOfKey(key: String): MediaType? =
+            typesByKey[key]?.distinct()?.singleOrNull()
+        val cacheKey = calibrationCacheKey(
+            voiceprints, ::nameKey, ::channelKey, ::typeOfKey, albumState
         )
-        val thresholds = calibrateVoiceThresholds(same, different)
-        calibrationCacheKey = cacheKey
+        if (cacheKey == calibrationCacheKeyValue) return calibrationCache
+        val embedded = voiceprints.values.filter { it.embedding != null }
+        val (textSame, textDifferent) = calibrationPairScores(
+            embedded, ::nameKey, ::channelKey,
+            typeOfKey = ::typeOfKey
+        )
+        val (decisionSame, decisionDifferent) =
+            decisionPairScores(voiceprints, albumState)
+        val thresholds = calibrateVoiceThresholds(
+            textSame + decisionSame,
+            textDifferent + decisionDifferent
+        )
+        calibrationCacheKeyValue = cacheKey
         calibrationCache = thresholds
         return thresholds
     }
@@ -2793,6 +2806,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (state.seeded && state.albums.isNotEmpty()) return
         val embedded = voiceprints.values.filter { it.embedding != null }
         if (embedded.size < MIN_ALBUM_CLUSTER_SIZE) return
+        // الجولة 23: لا بذر من مسح جزئي موقوف — تجميع
+        // أول المكتبة وختم seeded كانا يحرمان بقية
+        // الأشخاص ألبوماتهم للأبد. المسح الخلفي يكمل،
+        // وعند اكتماله (أو شبهه) يُقترح من الكل.
+        val libraryKeys = (_allAudios.value + _allVideos.value)
+            .map { personTrackKey(it) }.toSet()
+        val scanned = voiceprints.keys.count { it in libraryKeys }
+        if (!shouldSeedSpeakerAlbums(
+                scannedTracks = scanned,
+                totalTracks = libraryKeys.size,
+                embeddedTracks = embedded.count {
+                    it.trackKey in libraryKeys
+                }
+            )
+        ) {
+            return
+        }
         // حزمة F: تجميع مجلدات الأشخاص عملية طويلة —
         // خلفية لا تموت بالخروج؛ نتيجتها تُحفَظ مرة
         // واحدة فإعادة حسابها بعد موت عملية آمنة.
@@ -2806,16 +2836,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // وترحيل قراراته، لا نوع أول نسخة وحده.
             val items = (_allAudios.value + _allVideos.value)
                 .distinctBy { personTrackKey(it) to it.mediaType }
-            val itemByKey = items.associateBy { personTrackKey(it) }
+            // نسخة كل نوع بمفتاحها: الاسم المقترح لألبوم
+            // الصوت من نسخ الصوت لا من نسخة فيديو غطّتها.
+            val itemByKeyAndType = items.associateBy {
+                personTrackKey(it) to it.mediaType
+            }
             val typesByKey = items.groupBy(
                 { personTrackKey(it) }, { it.mediaType }
             ).mapValues { it.value.toSet() }
-            fun dominantName(memberKeys: List<String>): String {
-                val names = memberKeys.mapNotNull { itemByKey[it] }
+            fun dominantName(
+                memberKeys: List<String>,
+                type: MediaType
+            ): String {
+                val members = memberKeys.mapNotNull {
+                    itemByKeyAndType[it to type]
+                }
+                val names = members
                     .map { resolveArtistName(it).first }
                     .filter { it.isNotBlank() }
                 if (names.isNotEmpty()) return cleanestDisplayName(names)
-                val channels = memberKeys.mapNotNull { itemByKey[it] }
+                val channels = members
                     .map { it.sourceChannel.trim() }
                     .filter { it.isNotBlank() }
                 return if (channels.isEmpty()) {
@@ -2828,8 +2868,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // وفيديو (ملاحظة علي، الجولة 14).
             val proposed = proposeSpeakerAlbumsByType(
                 voiceprints = embedded,
-                dominantNameOf = ::dominantName,
-                typesOfKey = { key -> typesByKey[key].orEmpty() }
+                dominantNameOf = { members ->
+                    dominantName(members, MediaType.AUDIO)
+                },
+                typesOfKey = { key -> typesByKey[key].orEmpty() },
+                dominantNameOfType = ::dominantName
             )
             withContext(Dispatchers.Main) {
                 val current = _speakerAlbumState.value
@@ -2883,13 +2926,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         WorkInfo.State.RUNNING,
                         WorkInfo.State.ENQUEUED,
                         WorkInfo.State.BLOCKED -> {
-                            _voiceprintScanState.value = VoiceprintScanUiState(
-                                running = true,
-                                done = intOf(VoiceprintWorker.KEY_DONE),
-                                total = intOf(VoiceprintWorker.KEY_TOTAL),
-                                embedded = intOf(VoiceprintWorker.KEY_EMBEDDED),
-                                failed = intOf(VoiceprintWorker.KEY_FAILED)
-                            )
+                            // بين إعادة محاولة بعد إيقاف نظام
+                            // قد يفرغ تقدم العمل: العدّادات
+                            // الأخيرة تبقى معروضة لا صفراً.
+                            val total = intOf(VoiceprintWorker.KEY_TOTAL)
+                            val previous = _voiceprintScanState.value
+                            _voiceprintScanState.value = if (
+                                total == 0 && previous.total > 0 &&
+                                info.state != WorkInfo.State.RUNNING
+                            ) {
+                                previous.copy(running = true)
+                            } else {
+                                VoiceprintScanUiState(
+                                    running = true,
+                                    done = intOf(VoiceprintWorker.KEY_DONE),
+                                    total = total,
+                                    embedded = intOf(
+                                        VoiceprintWorker.KEY_EMBEDDED
+                                    ),
+                                    failed = intOf(
+                                        VoiceprintWorker.KEY_FAILED
+                                    )
+                                )
+                            }
                         }
                         WorkInfo.State.SUCCEEDED -> {
                             val wasRunning =
@@ -3038,6 +3097,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
+    /** رفض اقتراح دمج ألبومين — لا يتكرر لهما أبداً. */
+    fun rejectSpeakerAlbumMergeSuggestion(
+        firstAlbumId: String,
+        secondAlbumId: String
+    ) {
+        updateSpeakerAlbumState(
+            rejectSpeakerAlbumMerge(
+                splitMixedNow(_speakerAlbumState.value),
+                firstAlbumId, secondAlbumId
+            )
+        )
+    }
+
     /** حذف ألبوم؛ مقاطعه تعود «غير مصنّف». */
     fun deleteSpeakerAlbum(albumId: String) {
         // التقسيم أولاً: حذف الألبوم المعروض لا يحذف
@@ -3074,7 +3146,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             runCatching { storage.clearVoiceprints() }
             withContext(Dispatchers.Main) {
                 _voiceprints.value = emptyMap()
-                calibrationCacheKey = Int.MIN_VALUE
+                calibrationCacheKeyValue = Int.MIN_VALUE
                 val state = _speakerAlbumState.value
                 if (state.albums.isEmpty() && state.seeded) {
                     updateSpeakerAlbumState(state.copy(seeded = false))

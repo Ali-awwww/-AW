@@ -337,10 +337,10 @@ class ContinuousRound21aTest {
         state = rejectAlbumSuggestion(
             state, key, "a1", trackMediaType = MediaType.AUDIO
         )
-        // بصمة في منطقة الاقتراح (0.35) للنوعين معاً.
+        // بصمة في منطقة الاقتراح العالية (0.48) للنوعين معاً.
         val prints = (audioSeeds + videoSeeds)
             .associate { personTrackKey(it) to print(it) } +
-            (key to TrackVoiceprint(key, atAngle(0, 5, 0.35f), 0.9f))
+            (key to TrackVoiceprint(key, atAngle(0, 5, 0.48f), 0.9f))
         val audio = assignSpeakerAlbums(
             items, prints, state, mediaType = MediaType.AUDIO
         )
@@ -518,13 +518,13 @@ class ContinuousRound21aTest {
             personTrackKey(seed) to print(seed, axis = 0),
             dualKey to print(dualAudio, axis = 1),
             personTrackKey(probe) to TrackVoiceprint(
-                personTrackKey(probe), atAngle(0, 5, 0.35f), 0.9f
+                personTrackKey(probe), atAngle(0, 5, 0.48f), 0.9f
             )
         )
         val result = assignSpeakerAlbums(
             items, prints, state, mediaType = MediaType.AUDIO
         )
-        // بملف نظيف درجة probe ‏0.35 = اقتراح؛ بملوث
+        // بملف نظيف درجة probe ‏0.48 = اقتراح؛ بملوث
         // تنزل دون عتبة الاقتراح فيصمت.
         assertTrue(
             result.suggestions.any {

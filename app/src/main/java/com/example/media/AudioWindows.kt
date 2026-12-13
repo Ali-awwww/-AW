@@ -75,6 +75,60 @@ fun shiftedVoiceWindow(
     return VoiceWindow(start, min(durationMs, start + length))
 }
 
+/**
+ * إطارات تُحفَظ من مخزن فكّ يبدأ عند [presentationUs]
+ * داخل نافذة [windowStartUs]..[windowEndUs] (الجولة
+ * 23 — عيب مؤكد): بحث المزامنة `SEEK_TO_CLOSEST_SYNC`
+ * يقف عند إطار مفتاحي قبل بداية النافذة، وكان الفك
+ * يجمع PCM من هناك بلا قصّ فتدخل مقدمة/ضيف قبل
+ * النافذة في العيّنة وتمتد لثماني ثوانٍ. يعيد مدى
+ * إطارات [from, until) أو null إن المخزن كله خارج
+ * النافذة. طابع صفر مع بداية موجبة = طابع غير موثوق
+ * من بعض المفكّات، فيُحفَظ المخزن كله كالسابق.
+ */
+fun windowFrameTrim(
+    presentationUs: Long,
+    frameCount: Int,
+    sampleRate: Int,
+    windowStartUs: Long,
+    windowEndUs: Long
+): IntRange? {
+    if (frameCount <= 0 || sampleRate <= 0) return null
+    if (presentationUs <= 0L && windowStartUs > 0L) {
+        return 0 until frameCount
+    }
+    val frameEndUs = presentationUs +
+        frameCount.toLong() * 1_000_000L / sampleRate
+    if (frameEndUs <= windowStartUs || presentationUs >= windowEndUs) {
+        return null
+    }
+    val skip = if (presentationUs < windowStartUs) {
+        ((windowStartUs - presentationUs) * sampleRate +
+            999_999L) / 1_000_000L
+    } else {
+        0L
+    }
+    val keepUntil = if (frameEndUs > windowEndUs) {
+        ((windowEndUs - presentationUs) * sampleRate +
+            999_999L) / 1_000_000L
+    } else {
+        frameCount.toLong()
+    }
+    val from = skip.toInt().coerceIn(0, frameCount)
+    val until = keepUntil.toInt().coerceIn(from, frameCount)
+    return if (until > from) from until until else null
+}
+
+/**
+ * هل توقف فكّ نافذة (الجولة 23): مفكّ لا يقدّم
+ * مدخلاً ولا مخرجاً كان يعلّق حلقة الفك للأبد فيقف
+ * المسح كله عند مقطع واحد ولا ينفع إيقاف. لا تقدم
+ * 10 ثوانٍ أو نافذة تتجاوز 30 ثانية = فشل صادق
+ * لهذا المقطع وحده ويكمل المسح.
+ */
+fun decodeWindowStalled(elapsedMs: Long, sinceProgressMs: Long): Boolean =
+    sinceProgressMs > 10_000L || elapsedMs > 30_000L
+
 /** إحصاء طاقة عيّنة: RMS ونسبة القصّ (clipping). */
 data class WindowEnergy(val rms: Float, val clippingRatio: Float) {
     /** صامتة عملياً: لا كلام يُبصَم. */
@@ -123,9 +177,19 @@ fun mixToMono(interleaved: FloatArray, channels: Int): FloatArray {
 
 /**
  * إعادة عيّنة mono إلى [targetRate] بمرشح sinc نافذي
- * (Hann، نصف عرض 16 عيّنة مصدر) — 18 ثانية فقط فالكلفة
- * مهملة، والمرشح يمنع طيّ الترددات (aliasing) عند
- * النزول من 44.1/48kHz إلى 16kHz. معدل مساوٍ = نسخة.
+ * (Hann، نصف عرض 16) — والمرشح يمنع طيّ الترددات
+ * (aliasing) عند النزول من 44.1/48kHz إلى 16kHz.
+ * معدل مساوٍ = نسخة.
+ *
+ * الجولة 23 (حزمة C، سرعة المسح): الحساب المباشر كان
+ * يحسب sin وcos لكل عيّنة مصدر في كل نافذة — نافذة
+ * 6 ثوانٍ من 48kHz تعني 96 ألف عيّنة خرج × ~97 وزناً
+ * ≈ 9.3 مليون زوج sin/cos، وثلاث نوافذ لكل مقطع في
+ * مكتبة 1438 مقطعاً. الوزن يعتمد فقط على الكسر من
+ * موضع المركز، فجدول أطوار (polyphase) بـ256 طوراً
+ * يُبنى مرة واحدة لكل زوج معدلات ويُخزَّن، ويبقى شكل
+ * المرشح نفسه حرفياً (تكمية الكسر 1/256 عيّنة مصدر —
+ * خطأ طور مهمل، وبصمات قديمة وجديدة قابلة للمقارنة).
  */
 fun resampleMono(
     samples: FloatArray,
@@ -139,30 +203,31 @@ fun resampleMono(
     val ratio = sourceRate.toDouble() / targetRate
     val outputLength = (samples.size / ratio).roundToInt().coerceAtLeast(1)
     val output = FloatArray(outputLength)
-    // قطع المرشح عند نصف معدل الهدف عند النزول.
-    val cutoff = min(1.0, targetRate.toDouble() / sourceRate)
-    val halfWidth = 16
+    val kernel = resampleKernel(sourceRate, targetRate)
+    val radius = kernel.radius
+    val lastIndex = samples.size - 1
     for (outIndex in 0 until outputLength) {
         val center = outIndex * ratio
-        val start = max(0, (center - halfWidth / cutoff).toInt())
-        val end = min(
-            samples.size - 1,
-            (center + halfWidth / cutoff).toInt() + 1
-        )
+        var base = center.toInt()
+        var phase = ((center - base) * RESAMPLE_PHASES).roundToInt()
+        if (phase >= RESAMPLE_PHASES) {
+            phase = 0
+            base++
+        }
+        val weights = kernel.weights[phase]
         var sum = 0.0
         var weightSum = 0.0
-        for (inIndex in start..end) {
-            val distance = (inIndex - center) * cutoff
-            if (abs(distance) >= halfWidth) continue
-            val sinc = if (abs(distance) < 1e-9) {
-                1.0
-            } else {
-                sin(PI * distance) / (PI * distance)
+        var tap = 0
+        while (tap < weights.size) {
+            val inIndex = base + tap - radius
+            if (inIndex in 0..lastIndex) {
+                val weight = weights[tap].toDouble()
+                if (weight != 0.0) {
+                    sum += samples[inIndex] * weight
+                    weightSum += weight
+                }
             }
-            val window = 0.5 + 0.5 * cos(PI * distance / halfWidth)
-            val weight = sinc * window
-            sum += samples[inIndex] * weight
-            weightSum += weight
+            tap++
         }
         output[outIndex] = if (weightSum != 0.0) {
             (sum / weightSum).toFloat()
@@ -171,6 +236,60 @@ fun resampleMono(
         }
     }
     return output
+}
+
+/** أطوار جدول مرشح إعادة العيّنة (كسر المركز مكمّى). */
+private const val RESAMPLE_PHASES = 256
+
+/** مرشح sinc نافذي مجدول بالأطوار لزوج معدلات واحد. */
+private class ResampleKernel(
+    /** نصف قطر المرشح بعيّنات المصدر. */
+    val radius: Int,
+    /** أوزان كل طور: `2*radius+1` وزناً حول المركز. */
+    val weights: Array<FloatArray>
+)
+
+private val resampleKernelCache =
+    mutableMapOf<Pair<Int, Int>, ResampleKernel>()
+
+/**
+ * جدول مرشح زوج المعدلات، مخزَّناً: معدلات المصدر
+ * الشائعة قليلة (8/16/22.05/24/32/44.1/48kHz) فالسقف
+ * 6 جداول (~100KB للواحد عند 48kHz) يكفي مكتبة كاملة
+ * بلا إعادة بناء لكل نافذة. آمن للخيوط بقفل الخريطة.
+ */
+private fun resampleKernel(sourceRate: Int, targetRate: Int): ResampleKernel {
+    val key = sourceRate to targetRate
+    synchronized(resampleKernelCache) {
+        resampleKernelCache[key]?.let { return it }
+    }
+    // قطع المرشح عند نصف معدل الهدف عند النزول.
+    val cutoff = min(1.0, targetRate.toDouble() / sourceRate)
+    val halfWidth = 16
+    val radius = (halfWidth / cutoff).toInt() + 1
+    val weights = Array(RESAMPLE_PHASES) { phase ->
+        val fraction = phase.toDouble() / RESAMPLE_PHASES
+        FloatArray(2 * radius + 1) { tap ->
+            val distance = (tap - radius - fraction) * cutoff
+            if (abs(distance) >= halfWidth) {
+                0f
+            } else {
+                val sinc = if (abs(distance) < 1e-9) {
+                    1.0
+                } else {
+                    sin(PI * distance) / (PI * distance)
+                }
+                val window = 0.5 + 0.5 * cos(PI * distance / halfWidth)
+                (sinc * window).toFloat()
+            }
+        }
+    }
+    val kernel = ResampleKernel(radius, weights)
+    synchronized(resampleKernelCache) {
+        if (resampleKernelCache.size >= 6) resampleKernelCache.clear()
+        resampleKernelCache[key] = kernel
+    }
+    return kernel
 }
 
 /**

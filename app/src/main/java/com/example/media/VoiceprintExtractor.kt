@@ -131,20 +131,29 @@ class VoiceprintExtractor(
         }
 
         val embeddings = mutableListOf<FloatArray>()
+        // الجولة 23: بوابة القصّ كانت معرّفة ولا
+        // تُستعمل — نافذة مقصوصة بشدة بصمتها مشوّهة.
+        // تُزاح بحثاً عن أنظف، وبصماتها احتياط أخير
+        // إن لم توجد نافذة نظيفة واحدة.
+        val clippedEmbeddings = mutableListOf<FloatArray>()
         var firstFailure: String? = null
         var silentWindows = 0
         for (window in windows) {
-            val samples = decodeWithSpeechSearch(item, window, durationMs)
+            val (samples, energy) =
+                decodeWithSpeechSearch(item, window, durationMs)
             when (samples) {
                 is AudioWindowDecoder.Result.Success -> {
-                    val energy = windowEnergy(samples.samples16k)
-                    if (energy.isSilent) {
+                    if (energy == null || energy.isSilent) {
                         silentWindows++
                         continue
                     }
                     val embedding = engine.embed(samples.samples16k)
                     if (embedding != null) {
-                        embeddings.add(embedding)
+                        if (energy.isHeavilyClipped) {
+                            clippedEmbeddings.add(embedding)
+                        } else {
+                            embeddings.add(embedding)
+                        }
                     } else if (firstFailure == null) {
                         firstFailure = "تعذّر حساب بصمة صوت المقطع"
                     }
@@ -154,7 +163,11 @@ class VoiceprintExtractor(
             }
         }
 
-        val combined = combineWindowEmbeddings(embeddings)
+        val usedClipped = embeddings.isEmpty() &&
+            clippedEmbeddings.isNotEmpty()
+        val combined = combineWindowEmbeddings(
+            if (usedClipped) clippedEmbeddings else embeddings
+        )
             ?: return failure(
                 trackKey,
                 firstFailure ?: if (silentWindows > 0) {
@@ -163,12 +176,11 @@ class VoiceprintExtractor(
                     "تعذّر استخراج بصمة صوت المقطع"
                 }
             )
-        // مقطع قصير بعينة واحدة: جودة أخفض بصدق معروض.
-        val quality = if (durationMs < 12_000L) {
-            combined.second * 0.7f
-        } else {
-            combined.second
-        }
+        // مقطع قصير بعينة واحدة أو بصمة من نوافذ
+        // مقصوصة: جودة أخفض بصدق معروض.
+        var quality = combined.second
+        if (durationMs < 12_000L) quality *= 0.7f
+        if (usedClipped) quality *= 0.7f
         return TrackVoiceprint(
             trackKey = trackKey,
             embedding = combined.first,
@@ -177,31 +189,36 @@ class VoiceprintExtractor(
     }
 
     /**
-     * فك نافذة مع بحث عن كلام: صامتة تُزاح +10ث ثم -10ث
-     * (مرتين كحد أقصى) قبل الاستسلام لها.
+     * فك نافذة مع بحث عن كلام نظيف: صامتة أو مقصوصة
+     * بشدة تُزاح +10ث ثم -10ث (مرتين كحد أقصى) قبل
+     * الاستسلام لها. الطاقة تُحسب مرة واحدة هنا
+     * وتُمرَّر للمستدعي فلا تُعاد على العيّنات نفسها.
      */
     private fun decodeWithSpeechSearch(
         item: MediaItemData,
         window: VoiceWindow,
         durationMs: Long
-    ): AudioWindowDecoder.Result {
+    ): Pair<AudioWindowDecoder.Result, WindowEnergy?> {
+        fun usable(energy: WindowEnergy): Boolean =
+            !energy.isSilent && !energy.isHeavilyClipped
         val first = decoder.decodeWindow(item.mediaUri, window)
-        if (first !is AudioWindowDecoder.Result.Success ||
-            !windowEnergy(first.samples16k).isSilent
-        ) {
-            return first
+        if (first !is AudioWindowDecoder.Result.Success) {
+            return first to null
         }
+        val firstEnergy = windowEnergy(first.samples16k)
+        if (usable(firstEnergy)) return first to firstEnergy
         for (shift in listOf(VOICE_WINDOW_SHIFT_MS, -VOICE_WINDOW_SHIFT_MS)) {
             val shifted = shiftedVoiceWindow(window, shift, durationMs)
             if (shifted.startMs == window.startMs) continue
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)
-            if (attempt is AudioWindowDecoder.Result.Success &&
-                !windowEnergy(attempt.samples16k).isSilent
-            ) {
-                return attempt
+            if (attempt is AudioWindowDecoder.Result.Success) {
+                val attemptEnergy = windowEnergy(attempt.samples16k)
+                if (usable(attemptEnergy)) {
+                    return attempt to attemptEnergy
+                }
             }
         }
-        return first
+        return first to firstEnergy
     }
 
     private fun failure(trackKey: String, reason: String) = TrackVoiceprint(
