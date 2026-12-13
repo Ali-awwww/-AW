@@ -61,6 +61,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,13 +100,21 @@ import com.example.ui.components.MediaTimeFormatter
  * وحالة «موسّع» بمفتاح المجموعة/الألبوم لا بموضعها
  * فلا تنتقل لشخص آخر بعد إعادة التجميع. المضيفة تعطيه
  * ارتفاعها (weight) خارج قائمتها الكسولة فلا تداخل.
+ * الجولة 18 (حزمة B): مفاتيح المقاطع بترتيب ظهور
+ * المعرّف لا بالموضع المطلق (إدراج مقطع في الأعلى لا
+ * يبدّل هوية الصفوف ولا حالتها)، وحالة التوسيع
+ * محفوظة عبر التدوير وموت العملية بمفتاح الشخص،
+ * ونقرة نسخة مكررة متطابقة تمرّر موضع ظهورها المنقور
+ * فلا تقفز لأول ظهور (باقي الجولة 15).
  */
 @Composable
 fun PersonFolderScreen(
     result: PersonFolderResult,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    // الجولة 18: الموضع الثالث موضع الظهور المنقور —
+    // نسخة مكررة متطابقة تُشغَّل من ظهورها لا الأول.
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     onShufflePlay: (List<MediaItemData>) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onShare: (MediaItemData) -> Unit,
@@ -143,9 +153,24 @@ fun PersonFolderScreen(
     var moveFromName by remember { mutableStateOf("") }
     // الجولة 16 (22): حالة التوسيع بمفاتيح ثابتة في
     // الشاشة — المقاطع الموسّعة عناصر كسولة مستقلة.
-    var expandedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var expandedAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var expandedUnclassified by remember { mutableStateOf(false) }
+    // الجولة 18: محفوظة (rememberSaveable) بمفتاح لكل
+    // نوع وسائط، فتتبع الشخص عبر التدوير وموت العملية
+    // (إعادة إنشاء النشاط)، لا موضعه في القائمة.
+    val expandedSetSaver = listSaver<Set<String>, String>(
+        save = { it.toList() },
+        restore = { it.toSet() }
+    )
+    var expandedGroups: Set<String> by rememberSaveable(
+        key = "person_expanded_groups_${mediaType.name}",
+        stateSaver = expandedSetSaver
+    ) { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedAlbums: Set<String> by rememberSaveable(
+        key = "person_expanded_albums_${mediaType.name}",
+        stateSaver = expandedSetSaver
+    ) { mutableStateOf<Set<String>>(emptySet()) }
+    var expandedUnclassified: Boolean by rememberSaveable(
+        key = "person_expanded_unclassified_${mediaType.name}"
+    ) { mutableStateOf(false) }
     // حوارات الألبومات هنا لا في قسمها: القسم عناصر
     // كسولة (LazyListScope) لا مكوّناً يحمل حالة.
     var renameAlbum by remember { mutableStateOf<SpeakerAlbumView?>(null) }
@@ -341,23 +366,32 @@ fun PersonFolderScreen(
                             }
                         }
                     }
+                    // الجولة 18: مفتاح بترتيب ظهور المعرّف
+                    // لا بالموضع المطلق — إدراج في الأعلى
+                    // لا يبدّل هوية بقية الصفوف.
+                    val occurrences = trackOccurrences(
+                        group.tracks.map { it.id }
+                    )
                     itemsIndexed(
                         group.tracks,
                         key = { index, track ->
-                            "person_track_${groupKey}_${track.id}_$index"
-                        }
-                    ) { _, track ->
+                            "person_track_${groupKey}_${track.id}" +
+                                "#${occurrences[index]}"
+                        },
+                        contentType = { _, _ -> "person_track" }
+                    ) { index, track ->
                         Box(
                             modifier = Modifier.padding(start = 16.dp)
                         ) {
                             PersonFolderTrackRow(
                                 track = track,
+                                occurrence = occurrences[index],
                                 isCurrent =
                                     currentPlayingItem?.id == track.id,
                                 isPlaying = isPlaying &&
                                     currentPlayingItem?.id == track.id,
                                 onClick = {
-                                    onPlayTrack(track, group.tracks)
+                                    onPlayTrack(track, group.tracks, index)
                                 },
                                 onToggleFavorite = {
                                     onToggleFavorite(track)
@@ -583,7 +617,7 @@ private fun PersonFolderCard(
     onToggleExpanded: () -> Unit,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     onShufflePlay: (List<MediaItemData>) -> Unit
 ) {
     val firstTrack = group.tracks.firstOrNull()
@@ -652,7 +686,7 @@ private fun PersonFolderCard(
                     Text(
                         text = formatCountWithDurationSuffix(
                             counts,
-                            group.tracks.sumOf { it.durationMs }
+                            group.totalDurationMs
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
@@ -689,7 +723,7 @@ private fun PersonFolderCard(
                         )
                     }
                     FilledTonalIconButton(
-                        onClick = { onPlayTrack(firstTrack, group.tracks) },
+                        onClick = { onPlayTrack(firstTrack, group.tracks, 0) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -731,6 +765,9 @@ private fun PersonFolderCard(
 @Composable
 private fun PersonFolderTrackRow(
     track: MediaItemData,
+    // الجولة 18: ترتيب ظهور هذا المعرّف في قائمته —
+    // وسم النسخ المكررة مميز، والأول بلا لاحقة كسابقاً.
+    occurrence: Int = 0,
     isCurrent: Boolean,
     isPlaying: Boolean,
     onClick: () -> Unit,
@@ -756,7 +793,13 @@ private fun PersonFolderTrackRow(
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("person_folder_track_${track.id}")
+            .testTag(
+                if (occurrence == 0) {
+                    "person_folder_track_${track.id}"
+                } else {
+                    "person_folder_track_${track.id}_occ$occurrence"
+                }
+            )
     ) {
         Row(
             modifier = Modifier
@@ -1136,7 +1179,7 @@ private fun LazyListScope.speakerAlbumsItems(
     onToggleAlbum: (String) -> Unit,
     expandedUnclassified: Boolean,
     onToggleUnclassified: () -> Unit,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     onShufflePlay: (List<MediaItemData>) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
     onShare: (MediaItemData) -> Unit,
@@ -1205,22 +1248,29 @@ private fun LazyListScope.speakerAlbumsItems(
             val displayName = album.def.displayName.ifBlank {
                 "ألبوم بلا اسم"
             }
+            val occurrences = trackOccurrences(
+                album.assignments.map { it.track.id }
+            )
             itemsIndexed(
                 album.assignments,
                 key = { index, assignment ->
                     "speaker_album_track_${album.def.id}_" +
-                        "${assignment.track.id}_$index"
-                }
-            ) { _, assignment ->
+                        "${assignment.track.id}#${occurrences[index]}"
+                },
+                contentType = { _, _ -> "person_track" }
+            ) { index, assignment ->
                 Box(modifier = Modifier.padding(start = 16.dp)) {
                     PersonFolderTrackRow(
                         track = assignment.track,
+                        occurrence = occurrences[index],
                         isCurrent = currentPlayingItem?.id ==
                             assignment.track.id,
                         isPlaying = isPlaying &&
                             currentPlayingItem?.id == assignment.track.id,
                         onClick = {
-                            onPlayTrack(assignment.track, album.tracks)
+                            onPlayTrack(
+                                assignment.track, album.tracks, index
+                            )
                         },
                         onToggleFavorite = {
                             onToggleFavorite(assignment.track)
@@ -1249,21 +1299,27 @@ private fun LazyListScope.speakerAlbumsItems(
         }
         if (expandedUnclassified) {
             val tracks = result.unclassified.map { it.track }
+            val occurrences = trackOccurrences(
+                result.unclassified.map { it.track.id }
+            )
             itemsIndexed(
                 result.unclassified,
                 key = { index, assignment ->
-                    "unclassified_track_${assignment.track.id}_$index"
-                }
-            ) { _, assignment ->
+                    "unclassified_track_${assignment.track.id}" +
+                        "#${occurrences[index]}"
+                },
+                contentType = { _, _ -> "person_track" }
+            ) { index, assignment ->
                 Box(modifier = Modifier.padding(start = 16.dp)) {
                     PersonFolderTrackRow(
                         track = assignment.track,
+                        occurrence = occurrences[index],
                         isCurrent = currentPlayingItem?.id ==
                             assignment.track.id,
                         isPlaying = isPlaying &&
                             currentPlayingItem?.id == assignment.track.id,
                         onClick = {
-                            onPlayTrack(assignment.track, tracks)
+                            onPlayTrack(assignment.track, tracks, index)
                         },
                         onToggleFavorite = {
                             onToggleFavorite(assignment.track)
@@ -1386,7 +1442,7 @@ private fun SpeakerAlbumCard(
     onToggleExpanded: () -> Unit,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
-    onPlayTrack: (MediaItemData, List<MediaItemData>) -> Unit,
+    onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
     onShufflePlay: (List<MediaItemData>) -> Unit,
     onRenameRequest: () -> Unit,
     onMergeRequest: () -> Unit,
@@ -1446,7 +1502,7 @@ private fun SpeakerAlbumCard(
                     Text(
                         text = formatCountWithDurationSuffix(
                             counts,
-                            album.tracks.sumOf { it.durationMs }
+                            album.totalDurationMs
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
@@ -1484,7 +1540,7 @@ private fun SpeakerAlbumCard(
                         )
                     }
                     FilledTonalIconButton(
-                        onClick = { onPlayTrack(firstTrack, album.tracks) },
+                        onClick = { onPlayTrack(firstTrack, album.tracks, 0) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor =
                                 MaterialTheme.colorScheme.secondaryContainer,
@@ -1733,4 +1789,22 @@ private fun AlbumPickerDialog(
             ) { Text("إلغاء") }
         }
     )
+}
+
+/**
+ * الجولة 18 (حزمة B) — ترتيب ظهور كل معرّف في قائمته:
+ * أول ظهور 0، وثاني ظهور للمعرّف نفسه 1، وهكذا.
+ * مفاتيح الصفوف الكسولة بهذا الترتيب لا بالموضع
+ * المطلق، فإدراج مقطع جديد في أعلى مجلد شخص بآلاف
+ * المقاطع لا يبدّل هوية بقية الصفوف ولا تنتقل حالة
+ * صف (قائمته المفتوحة) لصف آخر، والنسخ المكررة
+ * المتطابقة تبقى مميزة المفاتيح والوسوم.
+ */
+internal fun trackOccurrences(ids: List<String>): List<Int> {
+    val seen = HashMap<String, Int>(ids.size)
+    return ids.map { id ->
+        val occurrence = seen.getOrDefault(id, 0)
+        seen[id] = occurrence + 1
+        occurrence
+    }
 }

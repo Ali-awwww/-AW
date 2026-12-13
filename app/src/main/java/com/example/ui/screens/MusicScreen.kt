@@ -575,8 +575,10 @@ fun MusicScreen(
                     result = personFolders,
                     currentPlayingItem = currentPlayingItem,
                     isPlaying = isPlaying,
-                    onPlayTrack = { track, tracks ->
-                        viewModel.playPersonFolderTrack(track, tracks)
+                    onPlayTrack = { track, tracks, index ->
+                        viewModel.playPersonFolderTrack(
+                            track, tracks, index
+                        )
                     },
                     onShufflePlay = { tracks ->
                         viewModel.shufflePersonFolder(tracks)
