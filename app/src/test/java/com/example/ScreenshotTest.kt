@@ -1017,4 +1017,54 @@ class ScreenshotTest {
             )
         }
     }
+
+    // الجولة 21 (حزمة D): قائمة خيارات فيديو ممسوح —
+    // قبل: لا بند «تحرير العنوان والوسوم» للممسوح
+    // أصلاً؛ بعد: البند حاضر وتحريره وسوم يدوية تصمد
+    // بعد إعادة المسح. رسم الحوار مباشرة علّق Compose
+    // بلا خمول تحت Robolectric (AppNotIdle) في ثلاث
+    // محاولات، فاللقطة للقائمة التي تفتحه.
+    @Test
+    fun scannedVideoEditTagsRound21Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        seed(
+            vm, "_allVideos",
+            listOf(
+                com.example.media.MediaItemData(
+                    id = "mediastore_video_9",
+                    title = "درس مصور من الجهاز",
+                    artistOrDesc = "فيديو من الجهاز",
+                    mediaUri =
+                        "content://media/external/video/media/9",
+                    artworkUri = "",
+                    durationMs = 2_400_000L,
+                    mediaType = com.example.media.MediaType.VIDEO,
+                    category = "مكتبة الجهاز",
+                    isLocal = true
+                )
+            ) + seededVideos(3)
+        )
+        capture(
+            "scanned-video-menu-round21",
+            interact = {
+                composeRule.onAllNodes(
+                    androidx.compose.ui.test
+                        .hasContentDescription("خيارات الفيديو")
+                )[0].performClick()
+                composeRule.waitForIdle()
+                // البند حاضر للممسوح (قبل الجولة 21 غائب)؛
+                // نافذة القائمة المنبثقة لا تُرسم في لقطة
+                // النشاط (حدّ الأداة المعروف، كلقطة الفرز)،
+                // فالحضور يُثبَت بالعقدة لا بالصورة.
+                composeRule.onNode(
+                    androidx.compose.ui.test
+                        .hasText("تحرير العنوان والوسوم")
+                ).assertExists()
+            }
+        ) { VideosScreen(viewModel = vm) }
+    }
 }

@@ -12,7 +12,7 @@ import java.util.Locale
  * الجولة 20 (حزمة D) — مكتبة وبحث ومسح وأداء:
  * فهرس بحث مكافئ حرفياً، فرز بمفاتيح تجميع مكافئ،
  * منح بصري جزئي لا يحذف، نص نتيجة صادق، تحرير وسوم
- * غير الممسوح.
+ * (الجولة 21: الممسوح أيضاً بوسوم يدوية).
  */
 class ContinuousRound20dTest {
 
@@ -244,15 +244,19 @@ class ContinuousRound20dTest {
     }
 
     @Test
-    fun `tag edit refuses scan owned and blank title`() {
+    fun `tag edit refuses blank title and allows scan owned`() {
+        // الجولة 21 (حزمة D): الممسوح صار يُحرَّر بوسوم
+        // يدوية تصمد بعد المسح — التفاصيل في
+        // ContinuousRound21dTest.
         val scanned = item(
             "mediastore_audio_7", "ممسوح", "فنان", "ألبوم"
         )
-        assertFalse(canEditLibraryTags(scanned))
-        assertNull(
+        assertTrue(canEditLibraryTags(scanned))
+        assertEquals(
+            "جديد",
             editedLibraryItem(
                 scanned, LibraryTagEdit(title = "جديد")
-            )
+            )?.title
         )
         val downloaded = item("dl_2", "عنوان")
         assertTrue(canEditLibraryTags(downloaded))

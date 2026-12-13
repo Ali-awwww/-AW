@@ -77,7 +77,22 @@ data class MediaItemData(
      * أساس «إعادة التحميل بصيغة أخرى»: يبقى مع عنصر
      * المكتبة بعد خروج صف التنزيل من قائمة الـ 50.
      */
-    val sourceUrl: String = ""
+    val sourceUrl: String = "",
+    /**
+     * الجولة 21 (حزمة D) — وسوم معدّلة يدوياً داخل
+     * التطبيق، حقلاً حقلاً: null = لم يُحرَّر هذا
+     * الحقل فيتبع مصدره (مسح MediaStore يعيد كتابته)،
+     * وقيمة (ولو فارغة للفنان/الألبوم/الوصف) = تحرير
+     * صريح يصمد بعد إعادة المسح — المصالحة تطبّقه فوق
+     * وسوم المسح الجديد. العنوان اليدوي لا يكون فارغاً
+     * أبداً (التحرير يرفضه). تعبر Room (v11) وJSON
+     * القوائم/السجل/النسخ الاحتياطي كما تعبر بقية
+     * الحقول، فلا يضيع تحرير عند تغيير الهاتف.
+     */
+    val manualTitle: String? = null,
+    val manualArtist: String? = null,
+    val manualAlbum: String? = null,
+    val manualDescription: String? = null
 )
 
 data class PlaylistCheckpoint(

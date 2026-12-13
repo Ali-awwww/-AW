@@ -423,8 +423,13 @@ internal fun backfillScannedFields(
     val byId = scanned.associateBy { it.id }
     return existing.map { old ->
         val fresh = byId[old.id] ?: return@map old
-        val album = old.album.ifBlank { fresh.album.trim() }
-        val artist = old.artist.ifBlank { fresh.artist.trim() }
+        // الجولة 21: فنان/ألبوم مُسحا قصداً بالتحرير
+        // اليدوي (قيمة فارغة صريحة) لا تعبّئهما التعبئة
+        // الرجعية من المسح — الفراغ هنا قرار لا جهل.
+        val album = if (old.manualAlbum != null) old.album
+            else old.album.ifBlank { fresh.album.trim() }
+        val artist = if (old.manualArtist != null) old.artist
+            else old.artist.ifBlank { fresh.artist.trim() }
         val trackNumber = if (old.trackNumber == 0) fresh.trackNumber else old.trackNumber
         val discNumber = if (old.discNumber == 0) fresh.discNumber else old.discNumber
         // مجلد الشخص: مسار مجلد الملف من المسح نفسه.
@@ -471,7 +476,7 @@ internal fun resolveFolderPlaylistImport(
         // يُحفَظ هو الآخر (المسح الجديد يختم عناصره كلها
         // بـ «الآن» فيصير كل شيء «الأحدث» لولا هذا).
         val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items
-        else preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items))
+        else preserveManualTags(existing.items, preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items)))
         return FolderPlaylistImport.Reused(
             existing.copy(
                 name = "مجلد: ${folderName.trim()}",
@@ -3247,11 +3252,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * الجولة 20 (حزمة D، تدقيق 48) — تحرير وسوم عنصر
-     * غير ممسوح وتطبيقه على كل نسخه: قائمتا المكتبة،
+     * وتطبيقه على كل نسخه (الجولة 21: الممسوح أيضاً، بوسوم يدوية تصمد بعد المسح): قائمتا المكتبة،
      * قوائم التشغيل (منها المفضلة والتحميلات المدمجة)،
      * سجل التشغيل، الفيديو المحدد، وملف التحميلات
      * المحفوظ. يعيد false إن رفضه المنطق النقي (عنوان
-     * فارغ أو عنصر مسح تعيد المصالحة وسمه). نسخة
+     * فارغ). نسخة
      * الطابور الجارية لا تُبدَّل وسط التشغيل — التحرير
      * يظهر من التشغيل التالي.
      */
@@ -3259,7 +3264,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         item: MediaItemData,
         edit: LibraryTagEdit
     ): Boolean {
-        // رفض المنطق النقي (عنوان فارغ/ممسوح) قبل أي لمس.
+        // رفض المنطق النقي (عنوان فارغ) قبل أي لمس.
         editedLibraryItem(item, edit) ?: return false
         fun List<MediaItemData>.replaced(): List<MediaItemData> =
             map { existing ->
@@ -4482,9 +4487,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             // v1.0.18 (521): كما في إعادة الاستيراد —
                             // الأغلفة اليدوية تُحفَظ عبر المزامنة.
                             // v1.0.19 (528): ووقت الإضافة الأول كذلك.
-                            items = preserveAddedAtMs(
+                            items = preserveManualTags(
                                 it.items,
-                                preserveManualArtwork(it.items, scanned)
+                                preserveAddedAtMs(
+                                    it.items,
+                                    preserveManualArtwork(it.items, scanned)
+                                )
                             ),
                             description = "${scanned.size} ملفات وسائط متزامنة"
                         )

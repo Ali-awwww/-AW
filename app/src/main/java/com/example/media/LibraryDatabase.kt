@@ -98,7 +98,20 @@ data class MediaItemEntity(
      * في آخر الجدول عند الترحيل v7→v8).
      */
     @ColumnInfo(defaultValue = "''")
-    val sourceUrl: String
+    val sourceUrl: String,
+    /**
+     * الجولة 21 (حزمة D) — وسوم معدّلة يدوياً حقلاً
+     * حقلاً؛ null = لم يُحرَّر فيتبع المسح، وقيمة
+     * (ولو فارغة) = تحرير صريح تصمد به المصالحة.
+     * أعمدة أخيرة قصداً (ترتيب الإعلان = ما يضيفه
+     * ALTER TABLE في آخر الجدول عند الترحيل v10→v11)،
+     * وقابلة للغياب فلا DEFAULT — صف قديم يقرأ null
+     * أي «لا تحرير» بصدق.
+     */
+    val manualTitle: String? = null,
+    val manualArtist: String? = null,
+    val manualAlbum: String? = null,
+    val manualDescription: String? = null
 )
 
 @Entity(tableName = "playlists")
@@ -584,9 +597,27 @@ val MIGRATION_9_10: Migration = object : Migration(9, 10) {
     }
 }
 
+/**
+ * الجولة 21 (حزمة D) — ترحيل v10→v11: أربعة أعمدة
+ * وسوم يدوية قابلة للغياب في `media_items` فقط
+ * (تحرير وسوم عنصر المسح يصمد بعد إعادة المسح)؛
+ * بقية الجداول بلا مساس. بلا DEFAULT: صف قائم يقرأ
+ * null = لم يُحرَّر قط، وهو الصدق — لا وسم يدوي
+ * يُخترع لمكتبة قائمة. لا
+ * `fallbackToDestructiveMigration` أبداً.
+ */
+val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE media_items ADD COLUMN manualTitle TEXT")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN manualArtist TEXT")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN manualAlbum TEXT")
+        db.execSQL("ALTER TABLE media_items ADD COLUMN manualDescription TEXT")
+    }
+}
+
 @Database(
     entities = [MediaItemEntity::class, PlaylistEntity::class, HistoryEntity::class, DownloadTaskEntity::class, VoiceprintEntity::class, PlayCountEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class AWLibraryDatabase : RoomDatabase() {

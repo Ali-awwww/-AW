@@ -883,7 +883,7 @@ fun VideoCardItem(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    // الجولة 20 (حزمة D): حوار تحرير الوسوم لغير الممسوح.
+    // الجولة 20 (حزمة D): حوار تحرير الوسوم؛ الجولة 21 للممسوح أيضاً.
     var showEditTags by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
@@ -1153,8 +1153,8 @@ fun VideoCardItem(
                             DropdownMenuItem(
                                 // الجولة 20 (حزمة D، تدقيق 48):
                                 // تحرير العنوان والوصف في
-                                // المكتبة — الممسوح لا زر له
-                                // لأن المسح يعيد وسمه.
+                                // المكتبة — الجولة 21: الممسوح أيضاً،
+                                // بوسوم يدوية تصمد بعد المسح.
                                 text = { Text("تحرير العنوان والوسوم", style = MaterialTheme.typography.bodyMedium) },
                                 leadingIcon = {
                                     Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
