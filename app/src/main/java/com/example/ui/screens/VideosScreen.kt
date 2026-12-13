@@ -1021,7 +1021,7 @@ fun VideoCardItem(
                     IconButton(
                         onClick = { menuExpanded = true },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .testTag("video_menu_${video.id}")
                     ) {
                         Icon(

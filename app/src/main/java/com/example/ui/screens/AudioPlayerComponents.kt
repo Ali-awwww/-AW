@@ -207,7 +207,7 @@ fun BottomMiniPlayer(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     ),
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .testTag("mini_player_play_pause")
                 ) {
                     if (isBuffering) {
@@ -372,7 +372,7 @@ fun FullScreenAudioPlayer(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                         ),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("audio_player_collapse")
                     ) {
                         Icon(
@@ -482,7 +482,7 @@ fun FullScreenAudioPlayer(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest
                             ),
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .testTag("open_queue_button")
                         ) {
                             Icon(
@@ -503,7 +503,7 @@ fun FullScreenAudioPlayer(
                                 }
                             ),
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .testTag("open_equalizer_button")
                         ) {
                             Icon(

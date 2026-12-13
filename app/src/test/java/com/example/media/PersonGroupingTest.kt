@@ -58,25 +58,6 @@ class PersonGroupingTest {
         )
     }
 
-    @Test
-    fun `name variants from several places form one group with cleanest display`() {
-        val items = listOf(
-            item(id = "1", artist = "الشيخ سمير مصطفى"),
-            item(
-                id = "2",
-                mediaUri = "file:///storage/emulated/0/Download/سمير مصطفي - محاضرة الصبر.mp3"
-            ),
-            item(
-                id = "3",
-                mediaUri = "file:///storage/emulated/0/Music/سمير مصطفى/درس.mp3"
-            ),
-            item(id = "4", title = "محاضرة في الصبر - الشيخ سمير مصطفى")
-        )
-        val groups = groupArtistAlbums(items)
-        assertEquals(1, groups.size)
-        assertEquals("سمير مصطفى", groups.single().name)
-        assertEquals(4, groups.single().tracks.size)
-    }
 
     // ---- 2. مطابقة تقريبية محافظة ----
 
@@ -154,32 +135,7 @@ class PersonGroupingTest {
         )
     }
 
-    @Test
-    fun `fuzzy grouping merges typo but keeps different people apart`() {
-        val items = listOf(
-            item(id = "1", artist = "سمير مصطفى"),
-            item(id = "2", artist = "سمير مصطفا"),
-            item(id = "3", artist = "سمير محمود"),
-            item(id = "4", artist = "محمد علي"),
-            item(id = "5", artist = "محمود علي")
-        )
-        val groups = groupArtistAlbums(items)
-        assertEquals(4, groups.size)
-        val sameer = groups.first { it.tracks.any { track -> track.id == "1" } }
-        assertEquals(listOf("1", "2"), sameer.tracks.map { it.id }.sorted())
-        assertEquals("سمير مصطفى", sameer.name)
-    }
 
-    @Test
-    fun `ambiguous fuzzy candidates do not chain-merge`() {
-        // الأوسط مرشح للطرفين — لا دمج أصلاً، فلا سلسلة.
-        val items = listOf(
-            item(id = "1", artist = "سمير مصطفى"),
-            item(id = "2", artist = "سمير مصطفا"),
-            item(id = "3", artist = "سمير مصطفات")
-        )
-        assertEquals(3, groupArtistAlbums(items).size)
-    }
 
     // ---- 3. بحث الاسم داخل العنوان ----
 
@@ -229,47 +185,8 @@ class PersonGroupingTest {
 
     // ---- 4. دمج ونقل يدوي ----
 
-    @Test
-    fun `manual merge is respected in later grouping`() {
-        val items = listOf(
-            item(id = "1", artist = "سمير مصطفى"),
-            item(id = "2", artist = "أبو أنس الشامي"),
-            item(id = "3", artist = "الشيخ أبو أنس الشامي")
-        )
-        val overrides = mergePersonOverrides(
-            PersonOverrides(), fromName = "أبو أنس الشامي", intoName = "سمير مصطفى"
-        )
-        val groups = groupArtistAlbums(items, overrides)
-        assertEquals(1, groups.size)
-        assertEquals("سمير مصطفى", groups.single().name)
-        assertEquals(3, groups.single().tracks.size)
-        assertEquals(ArtistNameSource.MANUAL, groups.single().source)
-    }
 
-    @Test
-    fun `manual track move overrides resolved name`() {
-        val moved = item(id = "2", artist = "سمير محمود")
-        val items = listOf(item(id = "1", artist = "سمير مصطفى"), moved)
-        val overrides = assignTrackToPerson(
-            PersonOverrides(), personTrackKey(moved), intoName = "سمير مصطفى"
-        )
-        val groups = groupArtistAlbums(items, overrides)
-        assertEquals(1, groups.size)
-        assertEquals(listOf("1", "2"), groups.single().tracks.map { it.id }.sorted())
-    }
 
-    @Test
-    fun `manual target is not fuzzy-merged away`() {
-        // قرار المستخدم: الهدف يبقى كما هو ولو شابه غيره بحرف.
-        val moved = item(id = "2", title = "بلا اسم")
-        val items = listOf(item(id = "1", artist = "سمير مصطفا"), moved)
-        val overrides = assignTrackToPerson(
-            PersonOverrides(), personTrackKey(moved), intoName = "سمير مصطفى"
-        )
-        val groups = groupArtistAlbums(items, overrides)
-        assertEquals(2, groups.size)
-        assertTrue(groups.any { it.name == "سمير مصطفى" && it.tracks.single().id == "2" })
-    }
 
     @Test
     fun `overrides survive encode decode round trip`() {

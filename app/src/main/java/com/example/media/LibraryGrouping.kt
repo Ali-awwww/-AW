@@ -206,51 +206,6 @@ private fun splitSameNameAlbum(
 }
 
 /**
- * فنان واحد: اسمه وألبوماته (كل ألبوم بمقاطعه بترتيب
- * المقطع). القائمة المسطحة للتشغيل: ألبومات بالترتيب،
- * مقاطع بالترتيب.
- */
-data class ArtistGroup(
-    val artist: String,
-    val albums: List<AlbumGroup>
-) {
-    val tracks: List<MediaItemData>
-        get() = albums.flatMap { it.tracks }
-}
-
-/**
- * يجمّع الصوتيات في فنانين: الفنان الفارغ يُستبعَد؛
- * والفنان بترتيب اسم عربي. داخل كل فنان: ألبوماته
- * أولاً ([groupAlbums] مع `includeUnknown = true` —
- * فمقاطع الفنان بلا ألبوم تظهر تحت مجموعة «بدون ألبوم»
- * أخيرة، فيبقى عدّ المقاطع صادقاً)، لا قائمة مسطحة
- * (القائمة المسطحة كانت ستعيد الترتيب الأبجدي من باب
- * آخر). لا يعدّل المدخَلة أبداً.
- */
-fun groupArtists(items: List<MediaItemData>): List<ArtistGroup> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
-    val byArtist = linkedMapOf<String, MutableList<MediaItemData>>()
-    val displayName = mutableMapOf<String, String>()
-    for (item in items) {
-        if (item.mediaType != MediaType.AUDIO) continue
-        val name = item.artist.trim()
-        if (name.isEmpty()) continue
-        val key = name.lowercase(Locale.ROOT)
-        if (key !in byArtist) {
-            byArtist[key] = mutableListOf()
-            displayName[key] = name
-        }
-        byArtist.getValue(key).add(item)
-    }
-    return byArtist.entries.map { (key, tracks) ->
-        ArtistGroup(
-            artist = displayName.getValue(key),
-            albums = groupAlbums(tracks, includeUnknown = true)
-        )
-    }.sortedWith(compareBy(collator) { it.artist })
-}
-
-/**
  * الجولة 15 (تدقيق 36) — توحيد نص البحث عربياً:
  * الهمزات (أ إ آ ٱ ← ا، ؤ ← و، ئ ← ي)، التاء المربوطة
  * ← هاء، الألف المقصورة ← ياء، حذف التشكيل والتطويل،
@@ -305,7 +260,7 @@ fun matchesLibrarySearch(item: MediaItemData, query: String): Boolean =
  * بأمر علي 2026-12-11: «يفرز الملفات الصوتية لكل شخص
  * ألبوم مثلا ألبوم الشيخ كذا».
  *
- * التجميع القائم ([groupArtists]) بالوسم وحده ويستبعد
+ * التجميع بالوسم وحده كان يستبعد
  * من لا وسم له، فمحاضرات وتلاوات بلا وسم فنان تختفي
  * من العرض. هنا حلّ اسم الشخص بترتيب ثقة صريح، دون
  * اختراع أسماء:
@@ -328,22 +283,6 @@ fun matchesLibrarySearch(item: MediaItemData, query: String): Boolean =
  * المكتبة بمعرّف dl_) ويتحدث تلقائياً عند الإضافة.
  */
 enum class ArtistNameSource { MANUAL, METADATA, FOLDER, FILE_NAME, UNKNOWN }
-
-data class ArtistAlbumGroup(
-    /** اسم الشخص؛ "" لمجموعة «غير معروف». */
-    val name: String,
-    /** أقوى مصدر حلّ الاسم بين مقاطع المجموعة. */
-    val source: ArtistNameSource,
-    val albums: List<AlbumGroup>
-) {
-    val tracks: List<MediaItemData>
-        get() = albums.flatMap { it.tracks }
-
-    /** مقطع الغلاف: أول مقطع له غلاف، وإلا الأول. */
-    val coverTrack: MediaItemData?
-        get() = tracks.firstOrNull { it.artworkUri.isNotBlank() }
-            ?: tracks.firstOrNull()
-}
 
 private val GENERIC_ARTIST_NAMES = setOf(
     "unknown", "<unknown>", "unknown artist", "various artists",
@@ -376,7 +315,7 @@ private val GENERIC_FOLDER_NAMES = setOf(
  * و«سمير مصطفي» مفتاح واحد.
  *
  * التوحيد لمفتاح التجميع فقط — الاسم المعروض أنظف صيغة
- * موجودة فعلاً (انظر [groupArtistAlbums])، لا صيغة مخترعة:
+ * موجودة فعلاً، لا صيغة مخترعة:
  * - حذف التشكيل (U+064B–U+0652 وU+0670 وعلامات الوقف
  *   القرآنية U+06D6–U+06ED) والتطويل (U+0640).
  * - الهمزات: أ إ آ ٱ ← ا، ؤ ← و، ئ ← ي.
@@ -1076,115 +1015,4 @@ internal fun manualMergeTarget(overrides: PersonOverrides, key: String): String?
         currentKey = normalizePersonName(next)
     }
     return target
-}
-
-/**
- * يجمّع كل الصوتيات في ألبوم لكل شخص: لا مقطع
- * يُستبعَد، و«غير معروف» أخيرة دائماً، والباقي بترتيب
- * اسم عربي. صيغ الاسم الواحد تجتمع بمفتاحها الموحَّد
- * ([normalizePersonName]) ثم بالمطابقة التقريبية
- * المحافظة ([isFuzzyPersonNameMatch]) إن كان المرشح
- * وحيداً للطرفين — مرشحان متنافسان يعني لا دمج، فلا
- * سلسلة تدمج أشخاصاً مختلفين. الاسم المعروض أنظف صيغة
- * موجودة، وقرار يدوي ([overrides]) يغلب الكل ويُعرَض
- * كما اختاره المستخدم. داخل كل شخص ألبوماته
- * ([groupAlbums] مع المجهول) ومقاطعها بترتيب المقطع.
- * لا يعدّل المدخَلة.
- */
-fun groupArtistAlbums(
-    items: List<MediaItemData>,
-    overrides: PersonOverrides = PersonOverrides()
-): List<ArtistAlbumGroup> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
-
-    class Bucket {
-        val tracks = mutableListOf<MediaItemData>()
-        val variants = mutableListOf<String>()
-        var manualDisplay: String? = null
-        var source: ArtistNameSource = ArtistNameSource.UNKNOWN
-    }
-
-    val buckets = linkedMapOf<String, Bucket>()
-    for (item in items) {
-        if (item.mediaType != MediaType.AUDIO) continue
-        val assigned = overrides.trackAssignments[personTrackKey(item)]
-        val (rawName, rawSource) = resolveArtistName(item)
-        val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
-            ?.let { manualMergeTarget(overrides, normalizePersonName(it)) }
-        val key = when {
-            manualTarget != null -> normalizePersonName(manualTarget)
-            rawName.isBlank() -> ""
-            else -> normalizePersonName(rawName)
-        }
-        val bucket = buckets.getOrPut(key) { Bucket() }
-        bucket.tracks.add(item)
-        if (rawName.isNotBlank()) bucket.variants.add(rawName)
-        if (manualTarget != null && bucket.manualDisplay == null) {
-            bucket.manualDisplay = manualTarget
-        }
-        val source = if (manualTarget != null) ArtistNameSource.MANUAL else rawSource
-        if (source.ordinal < bucket.source.ordinal) bucket.source = source
-    }
-
-    // مطابقة تقريبية: زوج وحيد المرشح للطرفين فقط،
-    // والهدف اليدوي والمجهول خارجها تماماً.
-    val manualKeys = (overrides.merges.values + overrides.trackAssignments.values)
-        .map { normalizePersonName(it) }.toSet()
-    val fuzzyKeys = buckets.keys.filter {
-        it.isNotBlank() && it !in manualKeys &&
-            buckets.getValue(it).manualDisplay == null
-    }
-    val candidates = mutableMapOf<String, MutableSet<String>>()
-    // الجولة 4: أزواج مرشحة مفهرسة بدل مسح كل الأزواج.
-    val tokensByKey = fuzzyKeys.associateWith {
-        it.split(' ').filter { token -> token.isNotBlank() }
-    }
-    for ((a, b) in fuzzyNameCandidatePairs(fuzzyKeys) {
-        tokensByKey.getValue(it)
-    }) {
-        if (isFuzzyPersonNameMatchTokens(
-                tokensByKey.getValue(a), tokensByKey.getValue(b)
-            )
-        ) {
-            candidates.getOrPut(a) { mutableSetOf() }.add(b)
-            candidates.getOrPut(b) { mutableSetOf() }.add(a)
-        }
-    }
-    val parent = fuzzyKeys.associateWith { it }.toMutableMap()
-    fun root(key: String): String {
-        var current = key
-        while (parent.getValue(current) != current) current = parent.getValue(current)
-        return current
-    }
-    for ((a, partners) in candidates) {
-        val b = partners.singleOrNull() ?: continue
-        if (candidates[b]?.singleOrNull() != a) continue
-        val (rootA, rootB) = root(a) to root(b)
-        if (rootA != rootB) parent[rootB] = rootA
-    }
-
-    val merged = linkedMapOf<String, Bucket>()
-    for ((key, bucket) in buckets) {
-        val rootKey = if (key in parent) root(key) else key
-        val target = merged.getOrPut(rootKey) { Bucket() }
-        target.tracks.addAll(bucket.tracks)
-        target.variants.addAll(bucket.variants)
-        if (target.manualDisplay == null) target.manualDisplay = bucket.manualDisplay
-        if (bucket.source.ordinal < target.source.ordinal) target.source = bucket.source
-    }
-
-    return merged.entries.map { (key, bucket) ->
-        ArtistAlbumGroup(
-            name = when {
-                key.isBlank() -> ""
-                bucket.manualDisplay != null -> bucket.manualDisplay!!
-                else -> cleanestDisplayName(bucket.variants)
-            },
-            source = bucket.source,
-            albums = groupAlbums(bucket.tracks, includeUnknown = true)
-        )
-    }.sortedWith(
-        compareBy<ArtistAlbumGroup> { it.name.isBlank() }
-            .thenBy(collator) { it.name }
-    )
 }

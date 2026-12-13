@@ -95,48 +95,6 @@ class ArtistAlbumsGroupingTest {
         assertEquals("" to ArtistNameSource.UNKNOWN, resolveArtistName(track))
     }
 
-    @Test
-    fun `grouping keeps every audio track and unknown is last`() {
-        val items = listOf(
-            item(id = "1", title = "بلا اسم"),
-            item(id = "2", artist = "الشيخ ابن باز"),
-            item(
-                id = "3",
-                mediaUri = "file:///storage/emulated/0/الشيخ ابن باز/درس.mp3"
-            ),
-            item(id = "4", artist = "القارئ العفاسي"),
-            item(id = "5", mediaType = MediaType.VIDEO, artist = "الشيخ ابن باز")
-        )
-        val groups = groupArtistAlbums(items)
-        assertEquals(3, groups.size)
-        assertEquals("", groups.last().name)
-        assertEquals(ArtistNameSource.UNKNOWN, groups.last().source)
-        val ibnBaz = groups.first { it.name == "الشيخ ابن باز" }
-        assertEquals(listOf("2", "3"), ibnBaz.tracks.map { it.id }.sorted())
-        // مصدر المجموعة الأقوى: الوسم يغلب المجلد.
-        assertEquals(ArtistNameSource.METADATA, ibnBaz.source)
-        assertEquals(4, groups.sumOf { it.tracks.size })
-    }
 
-    @Test
-    fun `cover track is first track with artwork`() {
-        val items = listOf(
-            item(id = "1", artist = "الشيخ ابن باز"),
-            item(id = "2", artist = "الشيخ ابن باز", artworkUri = "file:///cover.jpg")
-        )
-        assertEquals("2", groupArtistAlbums(items).single().coverTrack?.id)
-    }
 
-    @Test
-    fun `downloaded track in library is grouped too`() {
-        val items = listOf(
-            item(
-                id = "dl_9", title = "الشيخ ابن عثيمين - شرح رياض الصالحين",
-                mediaUri = "content://media/external/audio/media/99"
-            )
-        )
-        val group = groupArtistAlbums(items).single()
-        assertEquals("الشيخ ابن عثيمين", group.name)
-        assertEquals(ArtistNameSource.FILE_NAME, group.source)
-    }
 }

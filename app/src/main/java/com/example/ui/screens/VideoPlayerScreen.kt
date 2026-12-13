@@ -17,6 +17,7 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -115,6 +116,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.media.LONG_PRESS_TEMP_SPEED
+import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.MediaItemData
 import com.example.media.PlaybackManager
 import com.example.media.restoreSpeedAfterLongPress
@@ -154,6 +156,7 @@ fun VideoPlayerScreen(
     val currentPosMs by PlaybackManager.currentPositionMs.collectAsState()
     val durationMs by PlaybackManager.durationMs.collectAsState()
     val speed by PlaybackManager.playbackSpeed.collectAsState()
+    val keepScreenOn by PlaybackManager.keepScreenOn.collectAsState()
     val abLoop by PlaybackManager.abLoopState.collectAsState()
     val isBuffering by PlaybackManager.isBuffering.collectAsState()
     // العنوان يتبع الجاري بعد تقدّم الطابور (تدقيق P1).
@@ -209,6 +212,21 @@ fun VideoPlayerScreen(
             isLandscape = false
         } else {
             onClose()
+        }
+    }
+
+    // الجولة 16 (حزمة C): إبقاء الشاشة مضيئة ما دام
+    // الفيديو يعمل والإعداد مفعّلاً — العلم يُرفع ويُمسح
+    // مع الحالة، ويُمسح حتماً عند مغادرة الشاشة.
+    DisposableEffect(isPlaying, keepScreenOn) {
+        val window = activity?.window
+        if (isPlaying && keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -653,7 +671,7 @@ fun VideoPlayerScreen(
                                 contentColor = secondaryColor
                             ),
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("video_background_audio_button")
                         ) {
                             Icon(Icons.Default.Headphones, contentDescription = "تشغيل كصوت في الخلفية")
@@ -666,7 +684,7 @@ fun VideoPlayerScreen(
                                 contentColor = primaryColor
                             ),
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("video_subtitles_tracks_button")
                         ) {
                             Icon(Icons.Default.ClosedCaption, contentDescription = "الترجمة والمسارات الصوتية")
@@ -697,7 +715,7 @@ fun VideoPlayerScreen(
                                 contentColor = primaryColor
                             ),
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("video_screenshot_button")
                         ) {
                             Icon(Icons.Default.CameraAlt, contentDescription = "التقاط صورة من الفيديو")
@@ -711,7 +729,7 @@ fun VideoPlayerScreen(
                                     contentColor = primaryColor
                                 ),
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("video_pip_button")
                             ) {
                                 Icon(Icons.Default.PictureInPictureAlt, contentDescription = "نافذة مصغرة PiP")
@@ -764,7 +782,7 @@ fun VideoPlayerScreen(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = RoundedCornerShape(16.dp)
                             ) {
-                                listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { s ->
+                                PLAYBACK_SPEED_OPTIONS.forEach { s ->
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -797,7 +815,7 @@ fun VideoPlayerScreen(
                                 contentColor = primaryColor
                             ),
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("video_fullscreen_button")
                         ) {
                             Icon(Icons.Default.ScreenRotation, contentDescription = "تدوير الشاشة")

@@ -82,15 +82,9 @@ class DownloadUpgrade1024Test {
         )
     }
 
-    @Test
-    fun `isShortLinkUrl covers fb-watch ig-me tt-site and share`() {
-        assertTrue(isShortLinkUrl("https://fb.watch/abc123/"))
-        assertTrue(isShortLinkUrl("https://ig.me/p/abc/"))
-        assertTrue(isShortLinkUrl("https://tt.site/abc"))
-        assertTrue(isShortLinkUrl("https://www.facebook.com/share/r/1Abc/"))
-        assertFalse(isShortLinkUrl("https://www.facebook.com/watch/?v=123"))
-        assertFalse(isShortLinkUrl("https://example.com/video.mp4"))
-    }
+    // isShortLinkUrl حُذفت في الجولة 16 (حزمة C): تعليقها
+    // ادّعى استعمالها في حلّال إعادة التوجيه، والبحث أثبت
+    // أن لا مستدعي لها في الإنتاج إطلاقاً.
 
     @Test
     fun `extractMediaUrlExpiryMs parses hex oe param`() {

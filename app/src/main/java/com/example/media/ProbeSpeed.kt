@@ -132,8 +132,11 @@ fun genericResumeChoice(
 fun isFacebookHostUrl(url: String): Boolean {
     if (!url.startsWith("https://", ignoreCase = true)) return false
     val host = extractUrlHost(url) ?: return false
-    return isHostOrSubdomain(host, "facebook.com") ||
-        isHostOrSubdomain(host, "fb.com")
+    // الجولة 16 (حزمة C): فرع fb.com كان ميتاً ومضللاً —
+    // كل مستدعٍ يقترن بـ isFacebookCookieHost التي تقصر
+    // الكوكيز على facebook.com حصراً (إصلاح كونان)، فلا
+    // كوكيز لـ fb.com فعلاً ولا ادّعاء عكس ذلك.
+    return isHostOrSubdomain(host, "facebook.com")
 }
 
 /** هل تُرسَل كوكيز الجلسة إلى هذا الرابط؟ فيسبوك https فقط. */

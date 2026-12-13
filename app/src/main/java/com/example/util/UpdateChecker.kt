@@ -1,8 +1,6 @@
 package com.example.util
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -299,26 +297,36 @@ object UpdateChecker {
         // الجولة 5: تاريخ اليوم يُسجَّل بعد نجاح الجلب لا
         // قبله — فشل شبكة صباحاً كان يمنع إعادة المحاولة
         // طوال اليوم.
-        return when (val result = fetchLatestUpdate(context)) {
-            is LatestCheckResult.Available -> {
-                prefs(context).edit()
-                    .putString(KEY_LAST_CHECK_DATE, today()).apply()
-                result.update
-            }
-            LatestCheckResult.UpToDate -> {
-                prefs(context).edit()
-                    .putString(KEY_LAST_CHECK_DATE, today()).apply()
-                cached
-            }
-            else -> cached
-        }
+        return applyLaunchCheckResult(
+            context, fetchLatestUpdate(context), cached
+        )
     }
 
-    /** يفتح رابط APK في المتصفح لتنزيل التحديث. */
-    fun openUpdate(context: Context, update: UpdateInfo) {
-        if (!isTrustedApkUrl(update.apkUrl)) return
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.apkUrl))
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+    /**
+     * تطبيق نتيجة فحص الإقلاع على الكاش والتاريخ (درز
+     * قابل للاختبار): متاح → الجديد؛ «لا أحدث» → مسح
+     * الكاش (إصدار مسحوب لا يبقى معروضاً — تدقيق P3)؛
+     * تعذّر وصول → المخزّن يبقى ولا يُسجَّل تاريخ اليوم
+     * حتى تُعاد المحاولة.
+     */
+    @VisibleForTesting
+    internal fun applyLaunchCheckResult(
+        context: Context,
+        result: LatestCheckResult,
+        cached: UpdateInfo?
+    ): UpdateInfo? = when (result) {
+        is LatestCheckResult.Available -> {
+            prefs(context).edit()
+                .putString(KEY_LAST_CHECK_DATE, today()).apply()
+            result.update
+        }
+        LatestCheckResult.UpToDate -> {
+            clearCachedUpdate(context)
+            prefs(context).edit()
+                .putString(KEY_LAST_CHECK_DATE, today()).apply()
+            null
+        }
+        LatestCheckResult.Unreachable -> cached
     }
+
 }

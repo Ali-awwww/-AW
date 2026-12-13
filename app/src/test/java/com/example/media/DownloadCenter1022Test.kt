@@ -407,15 +407,9 @@ class DownloadCenter1022Test {
         assertNull(alternateFacebookCanonicalForm("https://www.facebook.com/share/abc"))
     }
 
-    // --- سقف الجسم — أول 2 م.ب فقط ---
-
-    @Test
-    fun `page body cap truncates at two megabytes`() {
-        val big = ByteArray(3 * 1024 * 1024) { 65 }
-        assertEquals(FACEBOOK_PAGE_BODY_CAP_BYTES, capPageBodyBytes(big).size)
-        val small = ByteArray(100) { 65 }
-        assertEquals(100, capPageBodyBytes(small).size)
-    }
+    // سقف الجسم حي في readCappedBytes (قراءة مقيّدة من
+    // التدفق) — الدالة الميتة capPageBodyBytes حُذفت
+    // في الجولة 16 (حزمة C) بعد التحقق من عدم استعمالها.
 
     // --- تصعيد F-4 — 3 في أسبوع أو أقدم من 7 أيام ---
 

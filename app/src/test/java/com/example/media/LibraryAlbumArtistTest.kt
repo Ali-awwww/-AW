@@ -301,52 +301,9 @@ class LibraryAlbumArtistTest {
 
     // --- تجميع الفنانين ---
 
-    @Test
-    fun `groupArtists groups by artist and nests albums in track order`() {
-        val items = listOf(
-            item("a", artist = "ماجد", album = "Second", trackNumber = 1),
-            item("b", artist = "ماجد", album = "First", trackNumber = 2),
-            item("c", artist = "ماجد", album = "First", trackNumber = 1),
-            item("d", artist = "أحمد", album = "Solo", trackNumber = 1)
-        )
-        val groups = groupArtists(items)
-        assertEquals(listOf("أحمد", "ماجد"), groups.map { it.artist })
-        val majid = groups[1]
-        assertEquals(listOf("First", "Second"), majid.albums.map { it.album })
-        assertEquals(listOf("c", "b"), majid.albums[0].tracks.map { it.id })
-        // القائمة المسطحة للتشغيل: ألبومات بالترتيب، مقاطع بالترتيب.
-        assertEquals(listOf("c", "b", "a"), majid.tracks.map { it.id })
-    }
 
-    @Test
-    fun `groupArtists excludes blank artist`() {
-        val items = listOf(
-            item("a", artist = ""),
-            item("b", artist = "ماجد", album = "X", trackNumber = 1)
-        )
-        assertEquals(listOf("ماجد"), groupArtists(items).map { it.artist })
-    }
 
-    @Test
-    fun `groupArtists keeps blank-album tracks under trailing unknown album`() {
-        val items = listOf(
-            item("a", artist = "ماجد", album = "", trackNumber = 2),
-            item("b", artist = "ماجد", album = "Known", trackNumber = 1),
-            item("c", artist = "ماجد", album = "", trackNumber = 1)
-        )
-        val artist = groupArtists(items).single()
-        assertEquals(listOf("Known", ""), artist.albums.map { it.album })
-        assertEquals(listOf("b", "c", "a"), artist.tracks.map { it.id })
-    }
 
-    @Test
-    fun `groupArtists excludes video items`() {
-        val items = listOf(
-            item("a", artist = "ماجد", album = "X", mediaType = MediaType.VIDEO),
-            item("b", artist = "ماجد", album = "X", trackNumber = 1)
-        )
-        assertEquals(listOf("b"), groupArtists(items).single().tracks.map { it.id })
-    }
 
     // --- الدمج يحمل الحقول الجديدة ---
 

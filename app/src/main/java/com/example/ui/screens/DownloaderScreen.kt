@@ -1218,8 +1218,9 @@ fun DownloadCard(
                 if (download.status == DownloadStatus.COMPLETED) {
                     IconButton(
                         onClick = onRedownload,
+                        // هدف لمس 48dp (الجولة 16 حزمة C).
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(48.dp)
                             .testTag("redownload_${download.id}")
                     ) {
                         Icon(Icons.Default.Download, contentDescription = "إعادة التحميل بصيغة أخرى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
