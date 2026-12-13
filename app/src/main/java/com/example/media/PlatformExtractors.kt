@@ -434,6 +434,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Google Drive" -> extractGoogleDriveMedia(url)
         "Dropbox" -> extractDropboxMedia(url)
         "Bluesky" -> extractBlueskyVideo(url)
+        "Mastodon" -> extractMastodonVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

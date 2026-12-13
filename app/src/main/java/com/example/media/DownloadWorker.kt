@@ -453,7 +453,11 @@ class DownloadWorker(
 
             val requestBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", "MediaPlayerAndroid/1.0")
+                // الجولة 21 (حزمة B): روابط وسائط موقّعة
+                // مربوطة بوكيل المتصفح الذي استخرجها
+                // (okcdn يرد 400 على وكيل آخر — مثبت حياً)
+                // فالتنزيل بوكيل الاستخراج نفسه.
+                .header("User-Agent", BROWSER_DESKTOP_UA)
             if (existingBytes > 0L) {
                 requestBuilder.header("Range", "bytes=$existingBytes-")
             }
@@ -625,7 +629,7 @@ class DownloadWorker(
             .build()
 
         val probe = Request.Builder().url(url)
-            .header("User-Agent", "MediaPlayerAndroid/1.0")
+            .header("User-Agent", BROWSER_DESKTOP_UA)
             .header("Range", "bytes=0-0")
             .build()
         // الجولة 12 (حزمة B): فحص النطاق يتحقق من
@@ -697,7 +701,7 @@ class DownloadWorker(
                     while (offset <= chunk.endInclusive) {
                         if (isStopped) return@Thread
                         val request = Request.Builder().url(url)
-                            .header("User-Agent", "MediaPlayerAndroid/1.0")
+                            .header("User-Agent", BROWSER_DESKTOP_UA)
                             .header("Range", "bytes=$offset-${chunk.endInclusive}")
                             .build()
                         val call = client.newCall(request)

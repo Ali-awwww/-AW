@@ -441,6 +441,11 @@ fun detectExternalPlatform(url: String): String? {
         // وسائط مستخرَجة فلا يُصنَّف صفحة منصة فيرفضه
         // بدء التحميل (درس Imgur/الجولة 12).
         host == "bsky.app" || host == "www.bsky.app" -> "Bluesky"
+        // الجولة 21 (حزمة B): توسعة المنصات — Mastodon.
+        // نسخ فدرالية: نسخة معروفة أو صيغة حالة بمعرّف
+        // ثلجي طويل على أي مضيف، والتحقق من واجهة
+        // النسخة نفسها قبل الحلّ (MastodonExtractor).
+        extractMastodonStatusRef(url) != null -> "Mastodon"
         else -> null
     }
 }
@@ -594,6 +599,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Google Drive" -> extractGoogleDriveFileId(url) != null
         "Dropbox" -> isDropboxFileUrl(url)
         "Bluesky" -> isBlueskyPostUrl(url)
+        "Mastodon" -> isMastodonStatusUrl(url)
         else -> false
     }
 }

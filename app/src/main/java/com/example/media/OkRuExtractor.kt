@@ -102,6 +102,17 @@ fun parseOkRuEmbedPage(html: String): PlatformMediaOutcome {
         val quality = okRuQualityForName(name) ?: continue
         val videoUrl = video.optString("url").takeIf { it.isNotBlank() }
             ?: continue
+        // الجولة 21 (حزمة B): فيديو مضمّن من مزود خارجي
+        // (provider=OPEN_GRAPH، روابطه صفحات تضمين مثل
+        // coub.com/embed) ليس ملف وسائط — كان يُعرض
+        // خيارات جودة وينزّل HTML. ملفات OK.ru على
+        // okcdn.ru حصراً؛ غيرها يُستبعد ويفشل بصدق.
+        val mediaHost = extractUrlHost(videoUrl)
+        if (mediaHost == null ||
+            !(mediaHost == "okcdn.ru" || mediaHost.endsWith(".okcdn.ru"))
+        ) {
+            continue
+        }
         ranked += okRuNameRank(name) to ResolvedMediaOption(
             quality = quality,
             url = videoUrl,

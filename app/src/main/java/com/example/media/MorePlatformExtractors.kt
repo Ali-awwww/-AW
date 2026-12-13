@@ -197,6 +197,24 @@ fun extractThreadsPostCode(url: String): String? {
  * قبل `"code":"<shortcode>"` (الصفحة تحمل الردود أيضاً —
  * أول ظهور عشوائي قد يكون رداً لا المنشور). خالص للاختبار.
  */
+/**
+ * عنوان/مؤلف ثريدز من og — درز نقي. الجولة 21 (حزمة B):
+ * صفحة الزاحف قد تحمل og عاماً لصفحة الدخول
+ * («Join Threads… Log in» عنواناً و«Threads • Log in»
+ * مؤلفاً — مثبت حياً) فلا يُعرض كأنه المنشور؛ غيابهما
+ * بصدق خير من عنوان كاذب.
+ */
+internal fun threadsTitleAuthor(html: String): Pair<String?, String?> {
+    val ogTitle = extractOgMeta(html, "title")
+    val description = extractOgMeta(html, "description")
+    val generic = ogTitle?.contains("Log in", ignoreCase = true) == true ||
+        description?.startsWith("Join Threads", ignoreCase = true) == true
+    if (generic) return null to null
+    val author = ogTitle
+        ?.substringBefore(" (@")?.takeIf { it.isNotBlank() }
+    return (description ?: ogTitle) to author
+}
+
 fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMediaOption> {
     val codeIndex = html.indexOf("\"code\":\"$postCode\"")
     val searchRegion = if (codeIndex >= 0) html.substring(0, codeIndex) else html
@@ -274,12 +292,11 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
                         }
                     )
                 } else {
-                    val ogTitle = extractOgMeta(fetch.text, "title")
-                    val author = ogTitle
-                        ?.substringBefore(" (@")?.takeIf { it.isNotBlank() }
+                    val (title, author) =
+                        threadsTitleAuthor(fetch.text)
                     PlatformMediaOutcome.Resolved(
                         options = options,
-                        title = extractOgMeta(fetch.text, "description") ?: ogTitle,
+                        title = title,
                         author = author,
                         thumbnailUrl = extractOgMeta(fetch.text, "image")
                     )
