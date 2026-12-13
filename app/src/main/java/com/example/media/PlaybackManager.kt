@@ -516,6 +516,55 @@ internal fun shouldCountPlayStart(
         Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
     )
 
+/**
+ * الجولة 23 (حزمة D) — وجهة التالي/السابق اليدوي:
+ * التفاف عند الطرفين كما كان، لكن القرار درز نقي.
+ * الأهم سلوكياً أدناه: التخطي اليدوي أثناء الإيقاف
+ * المؤقت يبقى موقوفاً (قمة الفئة: Poweramp وMusicolet
+ * يحفظان حالة الإيقاف) — كان «التالي» أثناء الإيقاف
+ * يشغّل من تلقائه، و«السابق» بعد 3 ثوانٍ يبقى موقوفاً
+ * بينما قبلها يشغّل، تناقض في الزر نفسه.
+ */
+internal fun manualSkipTargetIndex(
+    currentIndex: Int,
+    queueSize: Int,
+    forward: Boolean
+): Int? {
+    if (queueSize <= 0 || currentIndex !in 0 until queueSize) {
+        return null
+    }
+    return if (forward) {
+        (currentIndex + 1) % queueSize
+    } else {
+        (currentIndex - 1 + queueSize) % queueSize
+    }
+}
+
+/** هل يشغّل التخطي اليدوي بعد القفز؟ فقط إن كان مشغّلاً. */
+internal fun shouldPlayAfterManualSkip(
+    wasPlayWhenReady: Boolean
+): Boolean = wasPlayWhenReady
+
+/**
+ * الجولة 23 (حزمة D) — «شغّله تالياً» من ورقة الطابور
+ * بنقرة واحدة: وجهة نقل عنصر قادم ليصير بعد الجاري
+ * مباشرة، بدل نقرات سهم لأعلى بعدد مواضعه. null إن
+ * كان جارياً/سابقاً/التالي أصلاً/خارج الطابور.
+ */
+internal fun queueMoveToNextTarget(
+    index: Int,
+    currentIndex: Int,
+    queueSize: Int
+): Int? {
+    if (index !in 0 until queueSize ||
+        currentIndex !in 0 until queueSize
+    ) {
+        return null
+    }
+    val target = currentIndex + 1
+    return if (index > target) target else null
+}
+
 object PlaybackManager {
 
     private var exoPlayer: ExoPlayer? = null
@@ -1282,6 +1331,15 @@ object PlaybackManager {
         exoPlayer?.moveMediaItem(fromIndex, toIndex)
     }
 
+    /** ينقل عنصراً قادماً ليكون التالي بعد الجاري بنقرة. */
+    fun moveQueueItemToNext(index: Int): Boolean {
+        val target = queueMoveToNextTarget(
+            index, _queueIndex.value, _queue.value.size
+        ) ?: return false
+        moveQueueItem(index, target)
+        return true
+    }
+
     fun removeFromQueue(index: Int) {
         val q = _queue.value.toMutableList()
         if (index !in q.indices || q.size <= 1) return
@@ -1292,6 +1350,12 @@ object PlaybackManager {
         if (index < curIdx) {
             _queueIndex.value = curIdx - 1
         } else if (index == curIdx) {
+            // الجولة 23 (حزمة D): إزالة الجاري تنقل
+            // المشغّل للتالي بسبب PLAYLIST_CHANGED الذي
+            // لا يمسح حلقة A-B في المستمع (حتى لا تُمسح
+            // عند إعادة بناء الطابور نفسه) — فكانت نقاط
+            // A-B من المقطع المزال تُطبَّق على خليفته.
+            clearABLoop()
             val safeIdx = curIdx.coerceAtMost(q.lastIndex)
             _queueIndex.value = safeIdx
             _currentMediaItem.value = q[safeIdx]
@@ -1525,21 +1589,33 @@ object PlaybackManager {
         val player = exoPlayer
         val q = _queue.value
         if (q.isEmpty()) return
+        // الجولة 23 (حزمة D): حفظ حالة الإيقاف — تخطٍّ
+        // يدوي أثناء الإيقاف لا يشغّل من تلقائه.
+        val wasPlayWhenReady = player?.playWhenReady ?: true
         if (player != null && player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
-            player.play()
+            if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+                player.play()
+            } else {
+                player.pause()
+            }
             return
         }
         // v1.0.12 (181): لا اختيار عشوائي هنا بعد اليوم — الخلط
         // يعيش في ترتيب _queue نفسه (toggleShuffle)، وnext()
         // تتقدم تسلسلياً في ذلك الترتيب، فيتطابق ما يُعرض في
         // ورقة الطابور مع ما سيُشغَّل فعلاً.
-        val currentIdx = _queueIndex.value
-        val nextIdx = (currentIdx + 1) % q.size
+        val nextIdx = manualSkipTargetIndex(
+            _queueIndex.value, q.size, forward = true
+        ) ?: return
         play(
             q[nextIdx], playlistId = _activePlaylistId.value,
             startIndex = nextIdx
         )
+        if (!shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+            exoPlayer?.pause()
+            _isPlaying.value = false
+        }
     }
 
     fun previous() {
@@ -1550,17 +1626,27 @@ object PlaybackManager {
             seekTo(0L)
             return
         }
+        val wasPlayWhenReady = player?.playWhenReady ?: true
         if (player != null && player.hasPreviousMediaItem()) {
             player.seekToPreviousMediaItem()
-            player.play()
+            if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+                player.play()
+            } else {
+                player.pause()
+            }
             return
         }
-        val currentIdx = _queueIndex.value
-        val prevIdx = if (currentIdx - 1 < 0) q.size - 1 else currentIdx - 1
+        val prevIdx = manualSkipTargetIndex(
+            _queueIndex.value, q.size, forward = false
+        ) ?: return
         play(
             q[prevIdx], playlistId = _activePlaylistId.value,
             startIndex = prevIdx
         )
+        if (!shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+            exoPlayer?.pause()
+            _isPlaying.value = false
+        }
     }
 
     /**

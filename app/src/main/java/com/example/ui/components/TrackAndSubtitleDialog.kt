@@ -375,6 +375,42 @@ fun TrackAndSubtitleDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // الجولة 23 (حزمة D): خطوة ثانية كاملة
+                // بجانب ربع الثانية — تأخير ثانيتين كان
+                // 8 نقرات، صار نقرتين (MX يضبط بالإيماء).
+                val minusSecondEnabled =
+                    subtitleDelayMs > -SUBTITLE_DELAY_MAX_MS
+                Surface(
+                    onClick = {
+                        PlaybackManager.stepSubtitleDelay(-4)
+                    },
+                    enabled = minusSecondEnabled,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("subtitle_delay_minus_second")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "-1ث",
+                            color = if (minusSecondEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                                    .copy(alpha = 0.4f)
+                            },
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 val minusEnabled =
                     subtitleDelayMs > -SUBTITLE_DELAY_MAX_MS
                 Surface(
@@ -466,6 +502,37 @@ fun TrackAndSubtitleDialog(
                                     .copy(alpha = 0.4f)
                             },
                             modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        PlaybackManager.stepSubtitleDelay(4)
+                    },
+                    enabled = plusEnabled,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("subtitle_delay_plus_second")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "+1ث",
+                            color = if (plusEnabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                                    .copy(alpha = 0.4f)
+                            },
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

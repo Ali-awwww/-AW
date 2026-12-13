@@ -421,6 +421,27 @@ internal fun shouldPersistCheckpoint(
     return nowMs - lastPersistMs >= 4_500L
 }
 
+/**
+ * الجولة 23 (حزمة D) — حفظ سجل الاستئناف فوراً عند
+ * الإيقاف أو قفزة بحث، كما نقطة القائمة أصلاً
+ * (shouldPersistCheckpoint): السجل كان يُحفظ كل
+ * 5 ثوانٍ فقط، فبحثٌ أثناء الإيقاف إلى موضع بعيد
+ * ثم قتل العملية يستأنف من الموضع القديم — عيب
+ * استئناف موثق عند VLC وتفوقنا المعلن ضده.
+ */
+internal fun shouldFlushHistoryEntry(
+    sameItem: Boolean,
+    isPlaying: Boolean,
+    lastPersistedPosMs: Long,
+    posMs: Long,
+    lastPersistMs: Long,
+    nowMs: Long
+): Boolean =
+    !sameItem ||
+        (!isPlaying && posMs != lastPersistedPosMs) ||
+        kotlin.math.abs(posMs - lastPersistedPosMs) > 10_000L ||
+        nowMs - lastPersistMs >= 5_000L
+
 internal fun backfillScannedFields(
     existing: List<MediaItemData>,
     scanned: List<MediaItemData>
@@ -2234,7 +2255,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 playback.isPlaying
             ) { activePlId, currentItem, posMs, durMs, playing ->
                 if (currentItem != null) {
-                    updateHistoryEntry(currentItem, posMs, durMs)
+                    updateHistoryEntry(
+                        currentItem, posMs, durMs, playing
+                    )
                     if (activePlId != null && posMs > 0) {
                         saveCheckpoint(
                             playlistId = activePlId,
@@ -2270,11 +2293,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private var lastHistoryPersistMs = 0L
+    private var lastHistoryPersistedPosMs = 0L
     private var lastCheckpointPersistMs = 0L
     private var lastCheckpointKey: String? = null
     private var lastCheckpointPosMs = 0L
 
-    private fun updateHistoryEntry(item: MediaItemData, posMs: Long, durMs: Long) {
+    private fun updateHistoryEntry(
+        item: MediaItemData,
+        posMs: Long,
+        durMs: Long,
+        isPlaying: Boolean = true
+    ) {
         // الجولة 5: نبضة الموضع كل 250ms كانت تستبدل قائمة
         // السجل 4 مرات/ثانية (إعادة تركيب كل شاشة تجمعها)
         // وتحفظ runBlocking على الخيط الرئيسي كل ثانيتين.
@@ -2283,7 +2312,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val current = _playbackHistory.value
         val existingIdx = current.indexOfFirst { it.item.id == item.id }
         val now = System.currentTimeMillis()
-        if (existingIdx == 0 && now - lastHistoryPersistMs < 1000L) return
+        val flush = shouldFlushHistoryEntry(
+            sameItem = existingIdx == 0,
+            isPlaying = isPlaying,
+            lastPersistedPosMs = lastHistoryPersistedPosMs,
+            posMs = posMs,
+            lastPersistMs = lastHistoryPersistMs,
+            nowMs = now
+        )
+        // خنق الذاكرة أثناء التشغيل فقط: إيقاف/بحث
+        // لا يُخنقان أبداً (الجولة 23).
+        if (existingIdx == 0 && isPlaying && !flush &&
+            now - lastHistoryPersistMs < 1000L
+        ) {
+            return
+        }
         val updatedEntry = PlaybackHistoryEntry(
             item = item,
             lastPositionMs = posMs,
@@ -2293,8 +2336,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val trimmed = prependHistoryEntry(current, updatedEntry)
         _playbackHistory.value = trimmed
 
-        if (now - lastHistoryPersistMs >= 5000L || existingIdx != 0) {
+        if (flush) {
             lastHistoryPersistMs = now
+            lastHistoryPersistedPosMs = posMs
             viewModelScope.launch(Dispatchers.IO) {
                 storage.saveHistory(trimmed)
             }
