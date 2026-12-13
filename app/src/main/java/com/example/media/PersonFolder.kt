@@ -61,7 +61,15 @@ data class PersonFolderGroup(
     val confidence: PersonFolderConfidence,
     val nameSource: ArtistNameSource,
     /** نوع مقاطع المجلد كلها — صوت أو فيديو، لا خلط. */
-    val mediaType: MediaType = MediaType.AUDIO
+    val mediaType: MediaType = MediaType.AUDIO,
+    /**
+     * الجولة 19 (حزمة D): هل أكّدت القناةُ الاسمَ
+     * فعلاً (قناة تحمل الاسم، أو قناة واحدة تتكرر
+     * عبر مقطعين فأكثر) — لا مجرد حضور قناة ما في
+     * مقطع. به يصدق [signalLabel]: «بالاسم والقناة»
+     * للتأكيد وحده.
+     */
+    val channelCorroborates: Boolean = false
 ) {
     // الجولة 18 (حزمة B): إحصاءات البطاقة مخزّنة كسولاً
     // مرة واحدة لكل مجموعة — كانت تُمسَح قائمة آلاف
@@ -97,9 +105,25 @@ data class PersonFolderGroup(
             else -> {
                 val parts = mutableListOf<String>()
                 if (PersonSignal.NAME in signals) parts.add("بالاسم")
-                if (PersonSignal.CHANNEL in signals) parts.add("القناة")
+                // الجولة 19 (حزمة D): قناة حاضرة لا تؤكد
+                // الاسم لا تُعرَض شريكةً له — كانت البطاقة
+                // تقول «بالاسم والقناة» لمقطع واحد قناته
+                // مختلفة تماماً (تدقيق 19) ولو هبطت الثقة.
+                if (PersonSignal.CHANNEL in signals &&
+                    channelCorroborates
+                ) {
+                    parts.add("القناة")
+                }
                 if (PersonSignal.COVER in signals) parts.add("الصورة")
-                if (parts.isEmpty()) "بلا إشارة" else parts.joinToString(" و")
+                when {
+                    parts.isEmpty() -> "بلا إشارة"
+                    PersonSignal.NAME in signals &&
+                        PersonSignal.CHANNEL in signals &&
+                        !channelCorroborates ->
+                        parts.joinToString(" و") +
+                            " — القناة لا تؤكده"
+                    else -> parts.joinToString(" و")
+                }
             }
         }
 }
@@ -238,6 +262,15 @@ private class FolderCluster {
     val nameKeys = mutableSetOf<String>()
     val channelKeys = mutableSetOf<String>()
 
+    /**
+     * الجولة 19 (حزمة D): كم مقطعاً من كل قناة — تأكيد
+     * القناة بالتكرار يحتاج قناة واحدة عبر مقطعين
+     * فأكثر. يُعدّ عند البذر حيث المفتاح موحَّد أصلاً
+     * ويُدمج في [absorb]، فلا إعادة توحيد لكل مقطع
+     * عند بناء المجموعات (أداء التجميع مقاس باختبار).
+     */
+    val channelKeyCounts = mutableMapOf<String, Int>()
+
     /** كل مفاتيح الأسماء شاملة الأساسي، بلا فراغ. */
     fun allNameKeys(): Set<String> =
         (nameKeys + nameKey).filter { it.isNotBlank() }.toSet()
@@ -257,6 +290,10 @@ private class FolderCluster {
         channelVariants.addAll(other.channelVariants)
         nameKeys.addAll(other.allNameKeys())
         channelKeys.addAll(other.allChannelKeys())
+        for ((key, count) in other.channelKeyCounts) {
+            channelKeyCounts[key] =
+                (channelKeyCounts[key] ?: 0) + count
+        }
         if (manualDisplay == null) manualDisplay = other.manualDisplay
         if (nameKey.isBlank()) nameKey = other.nameKey
         if (channelKey.isBlank()) channelKey = other.channelKey
@@ -372,6 +409,8 @@ fun groupPersonFolders(
             cluster.channelVariants.add(channel)
             if (cluster.channelKey.isBlank()) cluster.channelKey = channelKey
             cluster.channelKeys.add(channelKey)
+            cluster.channelKeyCounts[channelKey] =
+                (cluster.channelKeyCounts[channelKey] ?: 0) + 1
             cluster.signals.add(PersonSignal.CHANNEL)
         }
         if (manualTarget != null) {
@@ -739,10 +778,18 @@ fun groupPersonFolders(
         // الاسم. القناة تؤكد فقط إن حملت الاسم (أو حمله
         // اسمها) أو تكرر الاسم+القناة في مقطعين فأكثر.
         // أي قناة معروفة تحمل أي اسم معروف تؤكد (تدقيق 20).
+        // الجولة 19 (حزمة D): «مقطعان فأكثر» وحده كان
+        // واسعاً — مقطعان بالاسم نفسه من قناتين مختلفتين
+        // لا تحمل أيٌّ منهما الاسم كانا يأخذان التأكيد
+        // كأن القناة وافقت، والقناتان لا تتفقان أصلاً.
+        // التأكيد بالتكرار لقناة واحدة تتكرر عبر مقطعين
+        // فأكثر من مقاطع العنقود.
+        val sharedChannel = cluster.channelKeyCounts
+            .values.any { it >= 2 }
         val channelCorroborates =
             PersonSignal.CHANNEL in cluster.signals &&
                 cluster.allChannelKeys().isNotEmpty() &&
-                (cluster.tracks.size >= 2 ||
+                (sharedChannel ||
                     cluster.allChannelKeys().any { channelKey ->
                         cluster.allNameKeys().any { nameKey ->
                             containsTokenSequence(
@@ -784,7 +831,8 @@ fun groupPersonFolders(
             signals = cluster.signals.toSet(),
             confidence = confidence,
             nameSource = cluster.nameSource,
-            mediaType = groupMediaType
+            mediaType = groupMediaType,
+            channelCorroborates = channelCorroborates
         )
     }.sortedWith(
         compareBy<PersonFolderGroup> {

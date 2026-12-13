@@ -92,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.LibrarySort
+import com.example.media.effectiveLibraryCategory
 import com.example.media.queueAddToast
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
@@ -277,9 +278,14 @@ fun VideosScreen(
                                 // v1.0.13 (152): العدد + المدة الإجمالية
                                 // لفيديوهات القائمة المعروضة. v1.0.16 (245):
                                 // مدة مجهولة (صفر) تعني نص العدد وحده.
+                                // الجولة 19 (حزمة D، تدقيق 13):
+                                // في مجلد الشخص المحتوى من
+                                // المكتبة كلها فالعدّاد منها —
+                                // لا عدّاد مفلتر ببحث خفي.
                                 text = formatCountWithDurationSuffix(
-                                    "${videos.size} فيديو",
-                                    videos.sumOf { it.durationMs }
+                                    "${(if (showPersonFolder) allVideos else videos).size} فيديو",
+                                    (if (showPersonFolder) allVideos else videos)
+                                        .sumOf { it.durationMs }
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -550,7 +556,13 @@ fun VideosScreen(
                             )
                             CategoryFilterRow(
                                 categories = categories,
-                                selectedCategory = selectedCategory,
+                                // الجولة 19 (حزمة D، تدقيق 13):
+                                // كما في MusicScreen — رقاقة
+                                // الفئة الفعالة لا المختارة
+                                // المختفية.
+                                selectedCategory = effectiveLibraryCategory(
+                                    selectedCategory, allVideos
+                                ),
                                 onCategorySelected = { viewModel.setVideoCategory(it) },
                                 modifier = Modifier.weight(1f)
                             )

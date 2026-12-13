@@ -4190,8 +4190,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * - بلا إذن وسائط: الحالة PermissionDenied (الواجهة تطلب الإذن أولاً؛
      *   هذه الدالة لا تطلب الإذن بنفسها لأن طلب الإذن عمل واجهة).
      * - مسحٌ جارٍ: الطلب الثاني يُتجاهل — مسح واحد في المرة.
-     * - الدمج إضافي فقط (mergeScannedTracks): لا حذف ولا تعديل لعناصر
-     *   موجودة، والمسح الثاني يضيف 0.
+     * - الدمج (mergeScannedTracks) يضيف الجديد فقط،
+     *   والمصالحة بعده (reconcileScannedLibrary) تحدّث
+     *   الوسوم وتزيل ما غاب ملفه من مسح موثوق — عدا
+     *   المحمي بوجوده في قائمة/المفضلة/التحميلات
+     *   (الجولة 19، حزمة D) — والمسح الثاني يضيف 0.
      * - الدمج يُحسب على Main بالقوائم الحالية لحظة الكتابة (F1):
      *   الاستعلام وحده على IO؛ أما الدمج فبعد عودته، لأن لقطة
      *   من وقت بدء المسح لا ترى ملفاً أُضيف أثناءه فتعيده مكرراً.
@@ -4227,12 +4230,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // فقط) + ملف التنزيلات + عناصر سجل التشغيل
                 // (v1.0.17، 519/A6 — الدرز النقي
                 // `collectLiveArtworkIds`).
+                // الجولة 19 (حزمة D): معرّفات التحميلات
+                // المحفوظة تُقرأ مرة واحدة — للكنس هنا
+                // ولحماية المصالحة أدناه.
+                val downloadedIds = storage.loadDownloadedMedia()
+                    .map { it.id }
                 val liveArtworkIds = collectLiveArtworkIds(
                     libraryAudioIds = _allAudios.value.map { it.id },
                     libraryVideoIds = _allVideos.value.map { it.id },
                     scannedIds = outcome.items.map { it.id },
                     playlistItemIds = _playlists.value.flatMap { pl -> pl.items.map { it.id } },
-                    downloadedIds = storage.loadDownloadedMedia().map { it.id },
+                    downloadedIds = downloadedIds,
                     historyIds = _playbackHistory.value.map { it.item.id }
                 )
                 sweepStaleArtworkFiles(getApplication<Application>(), liveArtworkIds)
@@ -4305,13 +4313,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         (scannedCount > 0 || existing.none {
                             it.id.startsWith("mediastore_")
                         })
+                    // الجولة 19 (حزمة D): حماية عناصر
+                    // القوائم (منها المفضلة والتحميلات
+                    // المدمجة) والتحميلات المحفوظة من
+                    // حذف المصالحة — تُحسب لحظة الكتابة
+                    // على Main كالدمج (F1).
+                    val protectedIds = _playlists.value
+                        .flatMap { pl -> pl.items.map { it.id } }
+                        .toSet() + downloadedIds
                     val audioReconcile = reconcileScannedLibrary(
                         _allAudios.value, audios,
                         authoritative(
                             audioGranted, outcome.audioQueryOk,
                             outcome.audioTruncated, audios.size,
                             _allAudios.value
-                        )
+                        ),
+                        protectedIds = protectedIds
                     )
                     if (audioReconcile.items != _allAudios.value) {
                         _allAudios.value = audioReconcile.items
@@ -4323,7 +4340,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             videoGranted, outcome.videoQueryOk,
                             outcome.videoTruncated, videos.size,
                             _allVideos.value
-                        )
+                        ),
+                        protectedIds = protectedIds
                     )
                     if (videoReconcile.items != _allVideos.value) {
                         _allVideos.value = videoReconcile.items
@@ -4346,6 +4364,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         rawScannedTotal = outcome.rawScannedTotal,
                         removedMissing = audioReconcile.removedMissing +
                             videoReconcile.removedMissing,
+                        protectedMissing =
+                            audioReconcile.protectedMissing +
+                                videoReconcile.protectedMissing,
                         scanTruncated = outcome.audioTruncated ||
                             outcome.videoTruncated,
                         audioOmittedByLimit =

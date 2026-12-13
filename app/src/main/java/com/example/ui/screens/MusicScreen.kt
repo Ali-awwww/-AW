@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AlbumGroup
+import com.example.media.effectiveLibraryCategory
 import com.example.media.queueAddToast
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
@@ -450,9 +451,15 @@ fun MusicScreen(
                                 // v1.0.13 (152): العدد + المدة الإجمالية
                                 // لمقاطع القائمة المعروضة. v1.0.16 (245):
                                 // مدة مجهولة (صفر) تعني نص العدد وحده.
+                                // الجولة 19 (حزمة D، تدقيق 13):
+                                // خارج عرض الأغاني المحتوى من
+                                // المكتبة كلها (ألبومات/شخص/قوائم)
+                                // فالعدّاد منها أيضاً — عدّاد
+                                // المفلتر ببحث خفي كان يكذب هناك.
                                 text = formatCountWithDurationSuffix(
-                                    "${audios.size} مقطع صوتي",
-                                    audios.sumOf { it.durationMs }
+                                    "${(if (musicView == MusicLibraryView.SONGS) audios else allAudios).size} مقطع صوتي",
+                                    (if (musicView == MusicLibraryView.SONGS) audios else allAudios)
+                                        .sumOf { it.durationMs }
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -789,7 +796,15 @@ fun MusicScreen(
                             }
                             CategoryFilterRow(
                                 categories = categories,
-                                selectedCategory = selectedCategory,
+                                // الجولة 19 (حزمة D، تدقيق 13):
+                                // فئة مختارة اختفت من المكتبة
+                                // تعود «الكل» في الفلترة فعلاً
+                                // (effectiveLibraryCategory) —
+                                // الرقاقة تقول الشيء نفسه بدل
+                                // لا رقاقة محددة فوق قائمة كاملة.
+                                selectedCategory = effectiveLibraryCategory(
+                                    selectedCategory, allAudios
+                                ),
                                 onCategorySelected = { viewModel.setAudioCategory(it) },
                                 modifier = Modifier.weight(1f)
                             )
