@@ -316,6 +316,30 @@ internal fun fetchPlatformPage(
  * `Content-Length` عند 200. أي فشل → -1 (مجهول بصدق،
  * لا تقدير يُعرض كفعلي). بلا Accept-Encoding يدوي.
  */
+/**
+ * حجم من ردّ فحص Range — درز نقي للاختبار. الجولة 19
+ * (حزمة B): ردّ HTML (صفحة حجب/خطأ بـ200 أو 206) طوله
+ * ليس حجم الملف — قبوله كان يعيد كسر Bandcamp نفسه
+ * (حجم غير فعلي يُحفظ totalBytes فيكسر مطابقة
+ * الاستئناف). HTML = مجهول بصدق (-1).
+ */
+internal fun remoteProbeSizeBytes(
+    code: Int,
+    contentType: String?,
+    contentRange: String?,
+    contentLength: String?
+): Long {
+    val type = contentType?.substringBefore(';')?.trim()?.lowercase()
+        .orEmpty()
+    if (type.startsWith("text/html")) return -1L
+    return when (code) {
+        206 -> driveTotalSizeFromContentRange(contentRange)
+        in 200..299 -> contentLength?.toLongOrNull()
+            ?.takeIf { it > 0 } ?: -1L
+        else -> -1L
+    }
+}
+
 internal fun probeRemoteFileSize(url: String): Long {
     return try {
         val builder = Request.Builder().url(url)
@@ -326,14 +350,12 @@ internal fun probeRemoteFileSize(url: String): Long {
         val response = platformHttpClient()
             .newCall(builder.get().build()).execute()
         try {
-            when (response.code) {
-                206 -> driveTotalSizeFromContentRange(
-                    response.header("Content-Range")
-                )
-                in 200..299 -> response.header("Content-Length")
-                    ?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
-                else -> -1L
-            }
+            remoteProbeSizeBytes(
+                code = response.code,
+                contentType = response.header("Content-Type"),
+                contentRange = response.header("Content-Range"),
+                contentLength = response.header("Content-Length")
+            )
         } finally {
             response.close()
         }

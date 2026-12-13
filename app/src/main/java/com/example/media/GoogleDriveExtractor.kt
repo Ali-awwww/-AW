@@ -112,7 +112,8 @@ fun parseGoogleDriveProbe(
     contentType: String?,
     contentDisposition: String?,
     contentRange: String?,
-    htmlBody: String? = null
+    htmlBody: String? = null,
+    contentLength: Long = -1L
 ): PlatformMediaOutcome {
     if (code == 404) {
         return PlatformMediaOutcome.Failed(
@@ -164,7 +165,14 @@ fun parseGoogleDriveProbe(
                     FacebookVideoQuality.UNKNOWN
                 },
                 url = googleDriveDownloadUrl(fileId),
+                // الجولة 19: ردّ 200 (تجاهل Range) بلا
+                // Content-Range — الحجم الفعلي من
+                // Content-Length بدل مجهول، وهو طول الملف
+                // كله لأن النوع وسائط مؤكد أعلاه.
                 sizeBytes = driveTotalSizeFromContentRange(contentRange)
+                    .takeIf { it > 0 }
+                    ?: contentLength.takeIf { code == 200 && it > 0 }
+                    ?: -1L
             )
         ),
         title = title,
@@ -214,7 +222,9 @@ fun extractGoogleDriveMedia(url: String): PlatformMediaOutcome {
                 contentType = contentType,
                 contentDisposition = response.header("Content-Disposition"),
                 contentRange = response.header("Content-Range"),
-                htmlBody = htmlBody
+                htmlBody = htmlBody,
+                contentLength = response.header("Content-Length")
+                    ?.toLongOrNull() ?: -1L
             )
         } finally {
             response.close()

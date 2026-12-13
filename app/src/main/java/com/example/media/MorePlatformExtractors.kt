@@ -31,12 +31,16 @@ private fun qualityForMinDimension(minDim: Int): FacebookVideoQuality =
     qualityForMeasuredHeight(minDim)
 
 /** أبعاد من رابط فيديو إكس `.../480x848/...`؛ null عند الغياب. */
-fun twitterVariantMinDimension(url: String): Int? {
+fun twitterVariantDimensions(url: String): Pair<Int, Int>? {
     val match = Regex("""/(\d+)x(\d+)/""").find(url) ?: return null
     val w = match.groupValues[1].toIntOrNull() ?: return null
     val h = match.groupValues[2].toIntOrNull() ?: return null
-    return minOf(w, h)
+    if (w !in 16..16384 || h !in 16..16384) return null
+    return w to h
 }
+
+fun twitterVariantMinDimension(url: String): Int? =
+    twitterVariantDimensions(url)?.let { minOf(it.first, it.second) }
 
 /** توكن syndication المشتق من معرّف التغريدة (الصيغة المعروفة). */
 fun twitterSyndicationToken(tweetId: String): String {
@@ -96,30 +100,54 @@ fun twitterSyndicationOutcome(jsonText: String): PlatformMediaOutcome {
             val media = mediaDetails.optJSONObject(i) ?: continue
             val variants = media.optJSONObject("video_info")?.optJSONArray("variants")
                 ?: continue
-            val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+            // الجولة 19 (حزمة B): الخريطة بدرجة الجودة كانت
+            // تطوي متغيرات الدرجة نفسها صامتاً — تحقق حي
+            // 2026-12-13: تغريدة فيها 1920x1080 و3840x2160
+            // كلاهما P1080 فيُحذف 4K، والأول بترتيب المصفوفة
+            // (تصاعدي البت‌ريت) يفوز دائماً. الآن كل متغير
+            // خياره بأبعاده المقاسة من رابطه، وتكرار الأبعاد
+            // نفسها يُطوى لأعلى بت‌ريت فقط.
+            data class Variant(
+                val option: ResolvedMediaOption,
+                val minDim: Int,
+                val bitrate: Long
+            )
+            val byDimensions = linkedMapOf<Pair<Int, Int>?, Variant>()
             for (j in 0 until variants.length()) {
                 val variant = variants.optJSONObject(j) ?: continue
                 if (!variant.optString("content_type").startsWith("video/mp4")) continue
                 val variantUrl = variant.optString("url").takeIf { it.isNotBlank() }
                     ?: continue
-                val quality = qualityForMinDimension(
-                    twitterVariantMinDimension(variantUrl) ?: 0
+                val dimensions = twitterVariantDimensions(variantUrl)
+                val minDim = dimensions?.let { minOf(it.first, it.second) } ?: 0
+                val candidate = Variant(
+                    option = ResolvedMediaOption(
+                        quality = qualityForMinDimension(minDim),
+                        url = variantUrl,
+                        width = dimensions?.first ?: 0,
+                        height = dimensions?.second ?: 0
+                    ),
+                    minDim = minDim,
+                    bitrate = variant.optLong("bitrate", 0L)
                 )
-                if (quality !in byQuality) {
-                    byQuality[quality] = ResolvedMediaOption(quality, variantUrl)
+                val existing = byDimensions[dimensions]
+                if (existing == null || candidate.bitrate > existing.bitrate) {
+                    byDimensions[dimensions] = candidate
                 }
             }
-            if (byQuality.isNotEmpty()) {
+            if (byDimensions.isNotEmpty()) {
                 if (thumbnail == null) {
                     thumbnail = media.optString("media_url_https")
                         .takeIf { it.isNotBlank() }
                 }
-                val order = listOf(
-                    FacebookVideoQuality.SD, FacebookVideoQuality.P360,
-                    FacebookVideoQuality.P480, FacebookVideoQuality.P720,
-                    FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
-                )
-                perVideo += order.mapNotNull { byQuality[it] }
+                perVideo += byDimensions.values
+                    .sortedWith(
+                        compareBy(
+                            { if (it.minDim == 0) Int.MAX_VALUE else it.minDim },
+                            { it.bitrate }
+                        )
+                    )
+                    .map { it.option }
             }
         }
     }

@@ -81,7 +81,8 @@ fun parseDropboxProbe(
     code: Int,
     contentType: String?,
     contentDisposition: String?,
-    contentRange: String?
+    contentRange: String?,
+    contentLength: Long = -1L
 ): PlatformMediaOutcome {
     if (code == 404) {
         return PlatformMediaOutcome.Failed(
@@ -129,7 +130,13 @@ fun parseDropboxProbe(
                     FacebookVideoQuality.UNKNOWN
                 },
                 url = directUrl,
+                // الجولة 19: كما Drive — 200 بلا
+                // Content-Range حجمه من Content-Length
+                // (200 حصراً؛ طول 206 طول النطاق لا الملف).
                 sizeBytes = driveTotalSizeFromContentRange(contentRange)
+                    .takeIf { it > 0 }
+                    ?: contentLength.takeIf { code == 200 && it > 0 }
+                    ?: -1L
             )
         ),
         title = title,
@@ -161,7 +168,9 @@ fun extractDropboxMedia(url: String): PlatformMediaOutcome {
                 code = response.code,
                 contentType = response.header("Content-Type"),
                 contentDisposition = response.header("Content-Disposition"),
-                contentRange = response.header("Content-Range")
+                contentRange = response.header("Content-Range"),
+                contentLength = response.header("Content-Length")
+                    ?.toLongOrNull() ?: -1L
             )
         } finally {
             response.close()
