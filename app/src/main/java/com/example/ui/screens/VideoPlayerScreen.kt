@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,8 +51,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -65,7 +68,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,10 +125,17 @@ import androidx.media3.ui.PlayerView
 import com.example.media.LONG_PRESS_TEMP_SPEED
 import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.MediaItemData
+import com.example.media.MediaPlayerViewModel
 import com.example.media.PlaybackManager
+import com.example.media.RepeatState
+import com.example.media.SleepTimerManager
+import com.example.media.SleepTimerMode
 import com.example.media.restoreSpeedAfterLongPress
+import com.example.media.subtitleFractionalTextSize
 import com.example.media.videoScreenItem
 import com.example.ui.components.MediaTimeFormatter
+import com.example.ui.components.QueueSheetDialog
+import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.TrackAndSubtitleDialog
 import com.example.ui.theme.MonoTextStyle
 import kotlinx.coroutines.Dispatchers
@@ -144,7 +158,12 @@ fun VideoPlayerScreen(
     onEnterPip: () -> Unit = {},
     onPlayInBackgroundAudio: () -> Unit = {},
     onUpdatePipParams: (Rational?, Rect?) -> Unit = { _, _ -> },
-    onAttachSubtitle: (uri: String, fileName: String?) -> Unit = { _, _ -> }
+    onAttachSubtitle: (uri: String, fileName: String?) -> Unit = { _, _ -> },
+    // الجولة 17 (حزمة C): ورقة الطابور تحتاج ViewModel
+    // (حفظ الطابور كقائمة) كما في مشغّل الصوت؛ اختياري
+    // حتى لا تنكسر الاستدعاءات/الاختبارات بلا ViewModel،
+    // وزر الطابور يختفي عند غيابه بدل زر ميت.
+    viewModel: MediaPlayerViewModel? = null
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -157,6 +176,18 @@ fun VideoPlayerScreen(
     val durationMs by PlaybackManager.durationMs.collectAsState()
     val speed by PlaybackManager.playbackSpeed.collectAsState()
     val keepScreenOn by PlaybackManager.keepScreenOn.collectAsState()
+    // الجولة 17 (حزمة C، بند 51): حالة بمستوى مشغّل
+    // الصوت — خلط/تكرار/طابور/مؤقت نوم/حجم خط ترجمة،
+    // كلها من المصدر الواحد نفسه فلا تتباعد الشاشتان.
+    val isShuffle by PlaybackManager.isShuffle.collectAsState()
+    val repeatMode by PlaybackManager.repeatMode.collectAsState()
+    val subtitleTextSizeScale by
+        PlaybackManager.subtitleTextSizeScale.collectAsState()
+    val sleepTimerMode by SleepTimerManager.mode.collectAsState()
+    val sleepSeconds by
+        SleepTimerManager.remainingSeconds.collectAsState()
+    val isFadeOut by
+        SleepTimerManager.fadeOutEnabled.collectAsState()
     val abLoop by PlaybackManager.abLoopState.collectAsState()
     val isBuffering by PlaybackManager.isBuffering.collectAsState()
     // العنوان يتبع الجاري بعد تقدّم الطابور (تدقيق P1).
@@ -170,6 +201,8 @@ fun VideoPlayerScreen(
     var speedMenuOpen by remember { mutableStateOf(false) }
     var isLandscape by remember { mutableStateOf(false) }
     var showTracksDialog by remember { mutableStateOf(false) }
+    var showQueueDialog by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -200,6 +233,40 @@ fun VideoPlayerScreen(
             videoId = displayedVideo.id,
             onAttachSubtitle = onAttachSubtitle,
             onDismiss = { showTracksDialog = false }
+        )
+    }
+
+    if (showQueueDialog && viewModel != null) {
+        QueueSheetDialog(
+            viewModel = viewModel,
+            onDismiss = { showQueueDialog = false }
+        )
+    }
+
+    if (showSleepDialog) {
+        // الحوار نفسه ومدير المؤقت نفسه كما في الصوت —
+        // المؤقت يعيش في خدمة التشغيل فلا يموت بإغلاق
+        // شاشة الفيديو، و«نهاية المقطع» تتبع الجاري.
+        SleepTimerDialog(
+            timerMode = sleepTimerMode,
+            currentRemainingSeconds = sleepSeconds,
+            isFadeOut = isFadeOut,
+            currentTrackTitle = displayedVideo.title,
+            onDismiss = { showSleepDialog = false },
+            onSetDuration = { minutes, fadeOut ->
+                SleepTimerManager.start(minutes, fadeOut)
+            },
+            onSetEndOfTrack = {
+                SleepTimerManager.setEndOfTrack(
+                    PlaybackManager.currentMediaItem.value?.id
+                        ?: displayedVideo.id
+                )
+            },
+            onCancelTimer = { SleepTimerManager.cancel() },
+            onAddFiveMinutes = { SleepTimerManager.addFiveMinutes() },
+            onToggleFadeOut = {
+                SleepTimerManager.setFadeOutEnabled(!isFadeOut)
+            }
         )
     }
 
@@ -449,6 +516,21 @@ fun VideoPlayerScreen(
                 playerView.player = player
                 playerView.resizeMode = resizeMode
                 playerViewRef = playerView
+                // الجولة 17 (بند 51): حجم خط الترجمة
+                // المحفوظ يُطبَّق على SubtitleView الفعلي.
+                // الافتراضي 1.0 يبقي سلوك Media3 كما كان
+                // (أحجام الخط المدمجة في ملف ASS تُحترم)،
+                // وأي اختيار آخر يفرض حجم المستخدم.
+                playerView.subtitleView?.apply {
+                    setFractionalTextSize(
+                        subtitleFractionalTextSize(
+                            subtitleTextSizeScale
+                        )
+                    )
+                    setApplyEmbeddedFontSizes(
+                        subtitleTextSizeScale == 1.0f
+                    )
+                }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -824,11 +906,32 @@ fun VideoPlayerScreen(
                 }
 
                 // Center Playback Controls
+                // الجولة 17 (حزمة C، بند 51): سابق/التالي
+                // حول ±10 كما في مشغّل الصوت، بأزرار أصغر
+                // (48dp) ومسافة أضيق حتى لا يزدحم الصف:
+                // 48+56+74+56+48 ومسافات 16 = 346dp.
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    FilledTonalIconButton(
+                        onClick = { PlaybackManager.previous() },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = overlayContainer,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_previous_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipPrevious,
+                            contentDescription = "السابق",
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
                     FilledTonalIconButton(
                         onClick = { PlaybackManager.skipBackward(10) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -879,6 +982,23 @@ fun VideoPlayerScreen(
                             modifier = Modifier.size(30.dp)
                         )
                     }
+
+                    FilledTonalIconButton(
+                        onClick = { PlaybackManager.next() },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = overlayContainer,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "التالي",
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
                 }
 
                 // Bottom Progress Bar & A-B Repeat Strip
@@ -890,6 +1010,173 @@ fun VideoPlayerScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // الجولة 17 (حزمة C، بند 51): خلط/تكرار/
+                    // طابور/مؤقت نوم في صف واحد فوق رقائق
+                    // A-B — الشريط العلوي مزدحم أصلاً بثمانية
+                    // أزرار قابلة للتمرير، فلا تُحشر فيه.
+                    // التلوين كما في مشغّل الصوت: الخلط
+                    // بالأساسي والتكرار بالثانوي عند التفعيل.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            12.dp, Alignment.CenterHorizontally
+                        ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                PlaybackManager.toggleShuffle()
+                            },
+                            colors = IconButtonDefaults
+                                .filledTonalIconButtonColors(
+                                    containerColor = if (isShuffle) {
+                                        MaterialTheme.colorScheme
+                                            .primaryContainer
+                                    } else {
+                                        overlayContainer
+                                    },
+                                    contentColor = if (isShuffle) {
+                                        primaryColor
+                                    } else {
+                                        Color.White
+                                    }
+                                ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("video_shuffle_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shuffle,
+                                contentDescription = "تشغيل عشوائي",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = {
+                                PlaybackManager.cycleRepeatMode()
+                            },
+                            colors = IconButtonDefaults
+                                .filledTonalIconButtonColors(
+                                    containerColor =
+                                        if (repeatMode != RepeatState.OFF) {
+                                            MaterialTheme.colorScheme
+                                                .secondaryContainer
+                                        } else {
+                                            overlayContainer
+                                        },
+                                    contentColor =
+                                        if (repeatMode != RepeatState.OFF) {
+                                            secondaryColor
+                                        } else {
+                                            Color.White
+                                        }
+                                ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("video_repeat_button")
+                        ) {
+                            Icon(
+                                imageVector =
+                                    if (repeatMode == RepeatState.ONE) {
+                                        Icons.Default.RepeatOne
+                                    } else {
+                                        Icons.Default.Repeat
+                                    },
+                                contentDescription = "التكرار",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        if (viewModel != null) {
+                            FilledTonalIconButton(
+                                onClick = { showQueueDialog = true },
+                                colors = IconButtonDefaults
+                                    .filledTonalIconButtonColors(
+                                        containerColor = overlayContainer,
+                                        contentColor = Color.White
+                                    ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("video_queue_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored
+                                        .Filled.QueueMusic,
+                                    contentDescription = "طابور التشغيل",
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        val isTimerActive =
+                            sleepTimerMode != SleepTimerMode.OFF
+                        Surface(
+                            onClick = { showSleepDialog = true },
+                            shape = RoundedCornerShape(50),
+                            color = if (isTimerActive) {
+                                MaterialTheme.colorScheme
+                                    .secondaryContainer
+                            } else {
+                                overlayContainer
+                            },
+                            border = if (isTimerActive) {
+                                BorderStroke(1.dp, secondaryColor)
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("video_sleep_timer_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(
+                                    horizontal = 14.dp
+                                ),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bedtime,
+                                    contentDescription = "مؤقت النوم",
+                                    tint = if (isTimerActive) {
+                                        secondaryColor
+                                    } else {
+                                        Color.White
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (sleepTimerMode ==
+                                    SleepTimerMode.DURATION
+                                ) {
+                                    Text(
+                                        text = MediaTimeFormatter
+                                            .formatMs(
+                                                sleepSeconds * 1000L
+                                            ),
+                                        color = secondaryColor,
+                                        style = MonoTextStyle.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    )
+                                } else if (sleepTimerMode ==
+                                    SleepTimerMode.END_OF_TRACK
+                                ) {
+                                    Text(
+                                        text = "نهاية",
+                                        color = secondaryColor,
+                                        style = MaterialTheme
+                                            .typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),

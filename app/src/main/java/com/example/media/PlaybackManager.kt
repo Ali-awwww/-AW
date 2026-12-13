@@ -116,6 +116,32 @@ internal fun shouldSeekSameQueue(
 internal val PLAYBACK_SPEED_OPTIONS: List<Float> =
     listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+/**
+ * الجولة 17 (حزمة C، تدقيق P3 بند 51) — حجم خط الترجمة:
+ * مضاعفات لحجم Media3 الافتراضي
+ * (SubtitleView.DEFAULT_TEXT_SIZE_FRACTION = 0.0533 من
+ * ارتفاع الفيديو). 1.0 هو السلوك الحالي حرفياً، وأي
+ * اختيار آخر يفرض الحجم على الترجمة المدمجة والخارجية
+ * معاً (setFractionalTextSize + إيقاف أحجام الخط
+ * المدمجة في ملف الترجمة نفسه).
+ */
+internal val SUBTITLE_TEXT_SIZE_OPTIONS: List<Float> =
+    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+internal const val SUBTITLE_DEFAULT_TEXT_SIZE_FRACTION: Float = 0.0533f
+
+/** قيمة محفوظة فاسدة/خارج النطاق لا تُستعاد كما هي. */
+internal fun resolveSubtitleTextSizeScale(stored: Float?): Float =
+    (stored ?: 1.0f).coerceIn(
+        SUBTITLE_TEXT_SIZE_OPTIONS.first(),
+        SUBTITLE_TEXT_SIZE_OPTIONS.last()
+    )
+
+/** الكسر الفعلي الذي يُمرَّر إلى SubtitleView. */
+internal fun subtitleFractionalTextSize(scale: Float): Float =
+    SUBTITLE_DEFAULT_TEXT_SIZE_FRACTION *
+        resolveSubtitleTextSizeScale(scale)
+
 /** سرعة/تكرار/خلط محفوظة تُستعاد عند إقلاع التطبيق. */
 internal data class PersistedPlaybackSettings(
     val speed: Float,
@@ -349,6 +375,15 @@ object PlaybackManager {
     private val _keepScreenOn = MutableStateFlow(true)
     val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
 
+    /**
+     * الجولة 17 (حزمة C، بند 51): مضاعف حجم خط الترجمة،
+     * يُحفَظ مع بقية إعدادات التشغيل ويُطبَّق على
+     * SubtitleView في شاشة الفيديو.
+     */
+    private val _subtitleTextSizeScale = MutableStateFlow(1.0f)
+    val subtitleTextSizeScale: StateFlow<Float> =
+        _subtitleTextSizeScale.asStateFlow()
+
     private val _queue = MutableStateFlow<List<MediaItemData>>(emptyList())
     val queue: StateFlow<List<MediaItemData>> = _queue.asStateFlow()
 
@@ -374,6 +409,7 @@ object PlaybackManager {
     private var repeatChangedBeforeLoad = false
     private var shuffleChangedBeforeLoad = false
     private var keepScreenOnChangedBeforeLoad = false
+    private var subtitleSizeChangedBeforeLoad = false
 
     /**
      * خلط مستعاد من جلسة سابقة ينتظر أول طابور جديد
@@ -412,18 +448,32 @@ object PlaybackManager {
             _keepScreenOn.value =
                 prefs.getBoolean("keep_screen_on", true)
         }
+        if (!subtitleSizeChangedBeforeLoad) {
+            _subtitleTextSizeScale.value =
+                resolveSubtitleTextSizeScale(
+                    if (prefs.contains("subtitle_text_size_scale")) {
+                        prefs.getFloat("subtitle_text_size_scale", 1.0f)
+                    } else {
+                        null
+                    }
+                )
+        }
         if (speedChangedBeforeLoad || repeatChangedBeforeLoad ||
-            shuffleChangedBeforeLoad || keepScreenOnChangedBeforeLoad
+            shuffleChangedBeforeLoad || keepScreenOnChangedBeforeLoad ||
+            subtitleSizeChangedBeforeLoad
         ) {
             speedChangedBeforeLoad = false
             repeatChangedBeforeLoad = false
             shuffleChangedBeforeLoad = false
             keepScreenOnChangedBeforeLoad = false
+            subtitleSizeChangedBeforeLoad = false
             persistPlaybackSettings()
         }
     }
 
-    private enum class PlaybackSetting { SPEED, REPEAT, SHUFFLE, KEEP_SCREEN_ON }
+    private enum class PlaybackSetting {
+        SPEED, REPEAT, SHUFFLE, KEEP_SCREEN_ON, SUBTITLE_SIZE
+    }
 
     private fun persistPlaybackSettings(
         changed: PlaybackSetting? = null
@@ -436,11 +486,14 @@ object PlaybackManager {
                 PlaybackSetting.SHUFFLE -> shuffleChangedBeforeLoad = true
                 PlaybackSetting.KEEP_SCREEN_ON ->
                     keepScreenOnChangedBeforeLoad = true
+                PlaybackSetting.SUBTITLE_SIZE ->
+                    subtitleSizeChangedBeforeLoad = true
                 null -> {
                     speedChangedBeforeLoad = true
                     repeatChangedBeforeLoad = true
                     shuffleChangedBeforeLoad = true
                     keepScreenOnChangedBeforeLoad = true
+                    subtitleSizeChangedBeforeLoad = true
                 }
             }
             return
@@ -450,6 +503,10 @@ object PlaybackManager {
             .putString("repeat_mode", _repeatMode.value.name)
             .putBoolean("shuffle", _isShuffle.value)
             .putBoolean("keep_screen_on", _keepScreenOn.value)
+            .putFloat(
+                "subtitle_text_size_scale",
+                _subtitleTextSizeScale.value
+            )
             .apply()
     }
 
@@ -1181,6 +1238,13 @@ object PlaybackManager {
     fun setKeepScreenOn(enabled: Boolean) {
         _keepScreenOn.value = enabled
         persistPlaybackSettings(PlaybackSetting.KEEP_SCREEN_ON)
+    }
+
+    /** حجم خط الترجمة — يُحفَظ فوراً ويُطبَّق في شاشة الفيديو. */
+    fun setSubtitleTextSizeScale(scale: Float) {
+        _subtitleTextSizeScale.value =
+            resolveSubtitleTextSizeScale(scale)
+        persistPlaybackSettings(PlaybackSetting.SUBTITLE_SIZE)
     }
 
     /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */
