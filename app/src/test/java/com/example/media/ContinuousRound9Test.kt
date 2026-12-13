@@ -13,7 +13,7 @@ class ContinuousRound9Test {
 
     @Test
     fun `registry has 22 platforms`() {
-        assertEquals(23, ExtractorSite.values().size)
+        assertEquals(24, ExtractorSite.values().size) // الجولة 20ب: Bluesky
         assertEquals(
             ExtractorSite.LINKEDIN,
             extractorSiteForPlatform("LinkedIn")

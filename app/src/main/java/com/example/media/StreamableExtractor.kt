@@ -22,8 +22,10 @@ fun extractStreamableId(url: String): String? {
         else -> return null
     }
     // معرّفات Streamable أبجدية رقمية قصيرة؛ صفحة قسم
-    // مثل /login ليست فيديو.
-    if (id.length !in 4..10 || !id.all { it.isLetterOrDigit() }) return null
+    // مثل /login ليست فيديو. الجولة 20 (حزمة B): تحقق
+    // حي — معرّف ثلاثي حقيقي (streamable.com/moo) كان
+    // يُرفض NOT_SINGLE_VIDEO رغم أن واجهته تعيد ملفاته.
+    if (id.length !in 3..10 || !id.all { it.isLetterOrDigit() }) return null
     if (id.lowercase() in setOf("login", "signup", "upload", "pricing")) {
         return null
     }
@@ -37,10 +39,27 @@ private fun streamableQualityForHeight(height: Int): FacebookVideoQuality =
  * تطبيع رابط ملف Streamable (درز نقي): رابط بلا مخطط
  * (`//cdn…streamable.com/…mp4`) أو http على نطاقه الفرعي
  * يُرقَّى https — وإلا رفضته بوابة بدء التحميل صامتاً رغم
- * نجاح الاستخراج (الجولة 12، P0). غير ذلك كما هو.
+ * نجاح الاستخراج (الجولة 12، P0). الجولة 20 (حزمة B):
+ * تحقق حي — ملف moo يأتي بمخطط مكرر
+ * (`https:https://cdn…mp4`) فينكسر الرابط كله؛ يُجرَّد
+ * التكرار. غير ذلك كما هو.
  */
 fun normalizeStreamableFileUrl(fileUrl: String): String {
-    val trimmed = fileUrl.trim()
+    var trimmed = fileUrl.trim()
+    while (true) {
+        val lower = trimmed.lowercase()
+        trimmed = when {
+            lower.startsWith("https:https://") ->
+                trimmed.substring("https:".length)
+            lower.startsWith("https:http://") ->
+                trimmed.substring("https:".length)
+            lower.startsWith("http:https://") ->
+                trimmed.substring("http:".length)
+            lower.startsWith("http:http://") ->
+                trimmed.substring("http:".length)
+            else -> break
+        }
+    }
     if (trimmed.startsWith("//")) return "https:$trimmed"
     if (trimmed.startsWith("http://", ignoreCase = true)) {
         val host = extractUrlHost(trimmed)
@@ -80,7 +99,10 @@ fun parseStreamableVideo(jsonText: String): PlatformMediaOutcome {
             option = ResolvedMediaOption(
                 quality = streamableQualityForHeight(height),
                 url = normalizeStreamableFileUrl(fileUrl),
+                // الجولة 20: حجم 0 الحي (ملف moo) ليس حجماً
+                // فعلياً — مجهول بصدق -1 لا صفر يكسر المطابقة.
                 sizeBytes = file.optLong("size", -1L)
+                    .takeIf { it > 0 } ?: -1L
             ),
             height = height
         )

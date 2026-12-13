@@ -78,7 +78,7 @@ class ContinuousRound7Test {
             "OK.ru",
             detectExternalPlatform("https://ok.ru/video/1385206973937")
         )
-        assertEquals(23, ExtractorSite.values().size)
+        assertEquals(24, ExtractorSite.values().size) // الجولة 20ب: Bluesky
         // عينة بشكل صفحة التضمين الحقيقية (تحقق حي
         // 2026-12-12): data-options مهربّة HTML وmetadata
         // كائن بقائمة videos بالأسماء.
