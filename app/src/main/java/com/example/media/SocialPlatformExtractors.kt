@@ -43,25 +43,63 @@ fun isTelegramPrivatePostUrl(url: String): Boolean {
         segments[2].all { it.isDigit() }
 }
 
+/**
+ * أبعاد فيديو تيليغرام من غلافه في embed — خالصة
+ * للاختبار. الجولة 19 (حزمة B): الغلاف
+ * `tgme_widget_message_video_wrap` يحمل
+ * `style="width:<w>px;padding-top:<h/w*100>%"` — تحقق
+ * حي 2026-12-13 (gzip فقط، بلا كوكيز): المشتق طابق
+ * tkhd الفعلي تماماً في 1920x1920 و1920x1080 و1280x720،
+ * فالدرجة من أبعاد مقاسة لا HD مدّعاة (تدقيق P2) ولا
+ * UNKNOWN مع وجود القياس. بلا غلاف/نسبة سليمة = null
+ * فيسقط الخيار لدرجة UNKNOWN بصدق.
+ */
+fun telegramWrapDimensions(style: String): Pair<Int, Int>? {
+    val width = Regex("""width:\s*(\d+)px""").find(style)
+        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: return null
+    val padding = Regex("""padding-top:\s*([\d.]+)%""").find(style)
+        ?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return null
+    if (width !in 16..16384 || padding !in 10.0..400.0) return null
+    val height = kotlin.math.round(width * padding / 100.0).toInt()
+    if (height !in 16..16384) return null
+    return width to height
+}
+
 /** نتيجة تيليغرام من HTML embed — خالصة للاختبار. */
 fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
     // فيديوهات المنشور نفسه (ألبوم = عدة) مميزة بتسمية
     // عند التعدد؛ فيديو معاينة رابط لا يحل محلها إن وُجدت.
+    // كل فيديو بأبعاد غلافه السابق له مباشرة إن وُجد.
     val videoTag = Regex("""<video\b[^>]*>""")
     val srcAttr = Regex("""src=["']([^"']+)["']""")
-    val mainVideos = mutableListOf<String>()
-    val previewVideos = mutableListOf<String>()
+    val wrapStyle = Regex(
+        """tgme_widget_message_video_wrap"[^>]*style=["']([^"']*)["']"""
+    )
+    val wraps = wrapStyle.findAll(html).toList()
+    val mainVideos = mutableListOf<Pair<String, Pair<Int, Int>?>>()
+    val previewVideos = mutableListOf<Pair<String, Pair<Int, Int>?>>()
+    var previousVideoEnd = 0
     for (tag in videoTag.findAll(html)) {
         val src = srcAttr.find(tag.value)?.groupValues?.getOrNull(1)
             ?.let { unescapeHtmlEntities(it) }
-            ?.takeIf { it.isNotBlank() } ?: continue
-        if (tag.value.contains("link_preview_video")) {
-            previewVideos += src
-        } else {
-            mainVideos += src
+            ?.takeIf { it.isNotBlank() }
+        if (src != null) {
+            val dimensions = wraps.lastOrNull {
+                it.range.last < tag.range.first &&
+                    it.range.first >= previousVideoEnd &&
+                    tag.range.first - it.range.last <= 500
+            }?.groupValues?.getOrNull(1)?.let { telegramWrapDimensions(it) }
+            if (tag.value.contains("link_preview_video")) {
+                previewVideos += src to dimensions
+            } else {
+                mainVideos += src to dimensions
+            }
         }
+        previousVideoEnd = tag.range.last + 1
     }
-    val videoUrls = (mainVideos.ifEmpty { previewVideos }).distinct()
+    val videos = (mainVideos.ifEmpty { previewVideos })
+        .distinctBy { it.first }
+    val videoUrls = videos.map { it.first }
     if (videoUrls.isEmpty()) {
         return PlatformMediaOutcome.Failed(
             if (html.contains("Media is too big")) {
@@ -87,11 +125,19 @@ fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
         """tgme_widget_message_video_thumb[^>]*background-image:url\('([^']+)'\)"""
     ).find(html)?.groupValues?.getOrNull(1)
     return PlatformMediaOutcome.Resolved(
-        // الجولة 14: أبعاد ملف embed غير معروفة — لا HD مدّعاة.
-        options = videoUrls.mapIndexed { index, videoUrl ->
+        // الجولة 14: لا HD مدّعاة. الجولة 19: الدرجة من
+        // أبعاد الغلاف المقاسة متى وُجدت، وإلا UNKNOWN.
+        options = videos.mapIndexed { index, (videoUrl, dimensions) ->
             ResolvedMediaOption(
-                FacebookVideoQuality.UNKNOWN, videoUrl,
-                label = if (videoUrls.size > 1) "فيديو ${index + 1}" else null
+                quality = qualityForMeasuredDimensions(
+                    dimensions?.let {
+                        MeasuredDimensions(it.first, it.second)
+                    }
+                ),
+                url = videoUrl,
+                label = if (videos.size > 1) "فيديو ${index + 1}" else null,
+                width = dimensions?.first ?: 0,
+                height = dimensions?.second ?: 0
             )
         },
         title = title,

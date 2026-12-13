@@ -327,12 +327,41 @@ data class SoundCloudTrackInfo(
     val failure: PlatformFailureKind?
 )
 
+/**
+ * بت‌ريت preset ساوند كلاود المعلن (kbps) لترتيب HLS —
+ * خالص للاختبار. `aac_160k`/`aac_96k` رقمهما صريح،
+ * و`mp3_*` هو 128 المعروف، و`opus_*` هو 64، و`abr_sq`
+ * تكيّفي بلا رقم فيُحسب وسطاً (128) فلا يهزم صريحاً
+ * أعلى ولا يسقط تحت صريح أدنى. غير المعروف 0.
+ */
+fun soundCloudPresetRankKbps(preset: String): Int {
+    Regex("""_(\d+)k$""").find(preset)?.groupValues?.getOrNull(1)
+        ?.toIntOrNull()?.let { return it }
+    return when {
+        preset.startsWith("mp3") -> 128
+        preset.startsWith("opus") -> 64
+        preset.startsWith("abr") -> 128
+        else -> 0
+    }
+}
+
 fun parseSoundCloudHydration(
     html: String,
     expectedSlug: String? = null
 ): SoundCloudTrackInfo {
-    val clientId = Regex(""""apiClient"\s*:\s*\{\s*"id"\s*:\s*"([A-Za-z0-9]+)"""")
-        .find(html)?.groupValues?.getOrNull(1)
+    // الجولة 19 (حزمة B): شكل hydration الحي تغيّر —
+    // تحقق حي 2026-12-13 (gzip فقط، بلا كوكيز) على مقطع
+    // عام: الكائن صار
+    // `{"hydratable":"apiClient","data":{"id":"…"}}`
+    // فلم يطابق النمط القديم `"apiClient":{"id":…}` ولا
+    // يوجد `client_id` في الصفحة أصلاً، فكان كل استخراج
+    // SoundCloud ينتهي PAGE_STRUCTURE_CHANGED رغم سلامة
+    // بقية البيانات. الشكل الحي أولاً والقديم احتياطاً.
+    val clientId = Regex(
+        """"hydratable"\s*:\s*"apiClient"\s*,\s*"data"\s*:\s*\{\s*"id"\s*:\s*"([A-Za-z0-9]+)""""
+    ).find(html)?.groupValues?.getOrNull(1)
+        ?: Regex(""""apiClient"\s*:\s*\{\s*"id"\s*:\s*"([A-Za-z0-9]+)"""")
+            .find(html)?.groupValues?.getOrNull(1)
         ?: Regex(""""client_id"\s*:\s*"([A-Za-z0-9]+)"""")
             .find(html)?.groupValues?.getOrNull(1)
     // الجولة 14 (تدقيق P2): أول title/username/policy في
@@ -395,8 +424,13 @@ fun parseSoundCloudHydration(
     // والاستئناف) يُفضَّل على HLS، وHLS الصريح بديله —
     // كان HLS وحده يُؤخَذ فمقطع مشفَّر HLS وله progressive
     // صريح يفشل بلا سبب. المشفَّر والمقتطع مرفوضان دائماً.
+    // الجولة 19: HLS بأعلى بت‌ريت معلن في preset لا أول
+    // ظهور — الشكل الحي (2026-12-13) aac_160k ثم aac_96k
+    // ثم abr_sq، فأي إعادة ترتيب من المنصة كانت تُنزّل
+    // الأضعف صامتاً.
     var progressiveUrl: String? = null
     var hlsUrl: String? = null
+    var hlsRank = -1
     for (match in transcodingPattern.findAll(region)) {
         val preset = match.groupValues[2]
         val snipped = match.groupValues[3] == "true"
@@ -405,8 +439,12 @@ fun parseSoundCloudHydration(
         val candidate = unescapeFacebookJsonString(match.groupValues[1])
         if (protocol == "progressive" && progressiveUrl == null) {
             progressiveUrl = candidate
-        } else if (protocol == "hls" && hlsUrl == null) {
-            hlsUrl = candidate
+        } else if (protocol == "hls") {
+            val rank = soundCloudPresetRankKbps(preset)
+            if (rank > hlsRank) {
+                hlsRank = rank
+                hlsUrl = candidate
+            }
         }
     }
     val transcodingUrl = progressiveUrl ?: hlsUrl
