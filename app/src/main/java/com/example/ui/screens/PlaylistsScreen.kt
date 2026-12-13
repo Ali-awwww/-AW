@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -108,8 +110,10 @@ import com.example.media.formatTotalDurationSuffix
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackManager
 import com.example.media.Playlist
+import com.example.media.SMART_MOST_PLAYED_ID
 import com.example.media.canManuallyAddToPlaylist
 import com.example.media.canManuallyRemoveFromPlaylist
+import com.example.media.isSmartPlaylistId
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
@@ -127,6 +131,9 @@ fun PlaylistsScreen(
 ) {
     val context = LocalContext.current
     val playlists by viewModel.playlists.collectAsState()
+    // الجولة 17 (بند 50): القائمتان الذكيتان
+    // الافتراضيتان — مشتقتان، لا في جدول القوائم.
+    val smartPlaylists by viewModel.smartPlaylists.collectAsState()
     val allVideos by viewModel.allVideos.collectAsState()
     val allAudios by viewModel.allAudios.collectAsState()
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
@@ -158,6 +165,7 @@ fun PlaylistsScreen(
     }
 
     val selectedPlaylist = playlists.find { it.id == selectedPlaylistId }
+        ?: smartPlaylists.find { it.id == selectedPlaylistId }
 
     if (showCreateDialog) {
         CreatePlaylistDialog(
@@ -196,18 +204,48 @@ fun PlaylistsScreen(
     }
 
     if (selectedPlaylist != null) {
+        // الجولة 17 (بند 50): تفاصيل الذكية بنفس
+        // الشاشة؛ تشغيلها بلا نقطة استئناف، وإضافتها/
+        // إزالتها اليدوية محجوبتان بالبوابة فلا زرّ لهما.
+        val isSmart = isSmartPlaylistId(selectedPlaylist.id)
         PlaylistDetailView(
             playlist = selectedPlaylist,
             viewModel = viewModel,
             libraryItems = remember(allAudios, allVideos) { (allAudios + allVideos).distinctBy { it.id } },
             onBack = { selectedPlaylistId = null },
-            onResume = { viewModel.resumePlaylist(selectedPlaylist.id) },
-            onPlayFromStart = { viewModel.playPlaylistFromStart(selectedPlaylist.id) },
-            onShufflePlay = { viewModel.shufflePlayPlaylist(selectedPlaylist.id) },
+            onResume = {
+                if (isSmart) {
+                    viewModel.playSmartPlaylistFromStart(selectedPlaylist)
+                } else {
+                    viewModel.resumePlaylist(selectedPlaylist.id)
+                }
+            },
+            onPlayFromStart = {
+                if (isSmart) {
+                    viewModel.playSmartPlaylistFromStart(selectedPlaylist)
+                } else {
+                    viewModel.playPlaylistFromStart(selectedPlaylist.id)
+                }
+            },
+            onShufflePlay = {
+                if (isSmart) {
+                    viewModel.shufflePlaySmartPlaylist(selectedPlaylist)
+                } else {
+                    viewModel.shufflePlayPlaylist(selectedPlaylist.id)
+                }
+            },
             onSyncFolder = { viewModel.syncFolderPlaylist(selectedPlaylist.id) },
             onAddItems = { items -> viewModel.addItemsToPlaylist(selectedPlaylist.id, items) },
             onRemoveItem = { itemId -> viewModel.removeItemFromPlaylist(selectedPlaylist.id, itemId) },
-            onPlayItem = { item, index -> viewModel.playItemInPlaylist(selectedPlaylist.id, item, index) },
+            onPlayItem = { item, index ->
+                if (isSmart) {
+                    viewModel.playSmartPlaylistItem(
+                        selectedPlaylist, item, index
+                    )
+                } else {
+                    viewModel.playItemInPlaylist(selectedPlaylist.id, item, index)
+                }
+            },
             onAddToQueueNext = { item -> PlaybackManager.addToQueueNext(item) },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             // v1.0.14 (206 — بقية): مشاركة المقطع من صف تفاصيل
@@ -304,6 +342,26 @@ fun PlaylistsScreen(
                         }
                     }
 
+                    // الجولة 17 (بند 50): الذكيتان أولاً —
+                    // «الأكثر تشغيلاً» (عدّها يبدأ من الآن)
+                    // و«المضافة حديثاً» (بختم إضافة حقيقي).
+                    items(smartPlaylists, key = { it.id }) { playlist ->
+                        PlaylistCardItem(
+                            playlist = playlist,
+                            canEditOrDelete = false,
+                            onClick = { selectedPlaylistId = playlist.id },
+                            onResume = {
+                                viewModel.playSmartPlaylistFromStart(playlist)
+                            },
+                            onShuffle = {
+                                viewModel.shufflePlaySmartPlaylist(playlist)
+                            },
+                            onRename = {},
+                            onSyncFolder = {},
+                            onDelete = {}
+                        )
+                    }
+
                     items(playlists, key = { it.id }) { playlist ->
                         PlaylistCardItem(
                             playlist = playlist,
@@ -349,6 +407,7 @@ fun PlaylistCardItem(
     onDelete: () -> Unit
 ) {
     val isFav = playlist.id == "fav_playlist"
+    val isSmart = isSmartPlaylistId(playlist.id)
     val accentColor = if (isFav) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
     val containerTint = if (isFav) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer
     val cp = playlist.checkpoint
@@ -356,7 +415,13 @@ fun PlaylistCardItem(
     // v1.0.17 (252): غلاف البطاقة = غلاف أول مقطع فيها يحمل
     // غلافاً حقيقياً، عبر `MediaArtworkThumb` المشترك؛ بلا
     // غلاف في أي مقطع يبقى صندوق الأيقونة كما كان.
-    val coverItem = playlist.items.firstOrNull { it.artworkUri.isNotBlank() }
+    // الذكية بهويتها الأيقونية دائماً — غلاف أول مقطع
+    // فيها يتغير مع الاشتقاق فلا يعرّفها.
+    val coverItem = if (isSmartPlaylistId(playlist.id)) {
+        null
+    } else {
+        playlist.items.firstOrNull { it.artworkUri.isNotBlank() }
+    }
 
     ElevatedCard(
         onClick = onClick,
@@ -396,7 +461,14 @@ fun PlaylistCardItem(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (isFav) Icons.Default.Favorite else Icons.AutoMirrored.Filled.PlaylistPlay,
+                            imageVector = when {
+                                isFav -> Icons.Default.Favorite
+                                playlist.id == SMART_MOST_PLAYED_ID ->
+                                    Icons.AutoMirrored.Filled.TrendingUp
+                                isSmart -> Icons.Default.History
+                                else ->
+                                    Icons.AutoMirrored.Filled.PlaylistPlay
+                            },
                             contentDescription = null,
                             tint = accentColor,
                             modifier = Modifier.size(28.dp)
@@ -441,8 +513,20 @@ fun PlaylistCardItem(
                     )
                 }
 
+                // الجولة 17: لا زر قائمة بلا أي إجراء —
+                // «الأكثر تشغيلاً» الفارغة (والمفضلة
+                // الفارغة) كانت تفتح قائمة خالية.
+                if (playlist.items.isNotEmpty() ||
+                    playlist.sourceTreeUri != null ||
+                    canEditOrDelete
+                ) {
                 Box {
-                    IconButton(onClick = { menuExpanded = true }) {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag(
+                            "playlist_menu_${playlist.id}"
+                        )
+                    ) {
                         Icon(Icons.Default.MoreVert, contentDescription = "خيارات القائمة", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DropdownMenu(
@@ -490,6 +574,7 @@ fun PlaylistCardItem(
                             )
                         }
                     }
+                }
                 }
             }
 
@@ -680,6 +765,18 @@ fun PlaylistDetailView(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
+                        // الجولة 17 (بند 50): وصف القائمة في
+                        // تفاصيلها — للذكية يقول حدّ بياناتها
+                        // بصدق («عدّ التشغيل يبدأ من الآن»).
+                        if (playlist.description.isNotBlank()) {
+                            Text(
+                                text = playlist.description,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     if (playlist.sourceTreeUri != null) {

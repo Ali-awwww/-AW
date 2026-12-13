@@ -99,14 +99,16 @@ class LibraryMigrationAndScanRobolectricTest {
         // لإعادة ربط العامل الجاري بعد موت العملية.
         assertEquals(DownloadStatus.DOWNLOADING, downloads.first().status)
 
-        // العلم مرفوع، والنسخ الاحتياطية موجودة، والخام لم يُمسّ.
+        // الجولة 17 (بند 54): العلم مرفوع، وبعد تأكيد
+        // الترحيل بقراءة راجعة حُذف JSON القديم ونسخه
+        // `.bak_v1` — البيانات في Room أعلاه كاملة.
         assertTrue(prefs().getBoolean("room_migrated_v1", false))
         for (key in listOf(
             "library_audios_json", "library_videos_json", "downloaded_media_json",
             "playback_history_json", "playlists_json", "download_tasks_json"
         )) {
-            assertNotNull(prefs().getString("$key.bak_v1", null))
-            assertNotNull(prefs().getString(key, null))
+            assertNull(prefs().getString("$key.bak_v1", null))
+            assertNull(prefs().getString(key, null))
         }
     }
 
@@ -135,7 +137,109 @@ class LibraryMigrationAndScanRobolectricTest {
         val audios = storage.loadAudios()
         assertEquals(listOf("Good One", "Good Two"), audios.map { it.title })
         assertTrue(prefs().getBoolean("room_migrated_v1", false))
-        assertNotNull(prefs().getString("library_audios_json.bak_v1", null))
+        // الجولة 17 (بند 54): التالف تُخطّي وحده
+        // والسليم تأكد في Room، فحُذف القديم ونسخته.
+        assertNull(prefs().getString("library_audios_json", null))
+        assertNull(prefs().getString("library_audios_json.bak_v1", null))
+    }
+
+    @Test
+    fun `already migrated install cleans legacy json and bak`() {
+        // تثبيت رحّل في نسخة سابقة (العلم مرفوع) وبقي
+        // JSON القديم و`.bak_v1` على القرص: أول وصول
+        // إلى Room مقروء يحذفهما ولا يمسّ بيانات Room.
+        prefs().edit()
+            .putBoolean("room_migrated_v1", true)
+            .putString(
+                "library_audios_json",
+                "[${mediaItemJson("old1", "Stale Copy")}]"
+            )
+            .putString(
+                "library_audios_json.bak_v1",
+                "[${mediaItemJson("old1", "Stale Copy")}]"
+            )
+            .commit()
+        val db = Room.inMemoryDatabaseBuilder(
+            app, AWLibraryDatabase::class.java
+        ).build()
+        val storage = LibraryPersistence(app, db)
+        storage.saveAudios(
+            listOf(
+                MediaItemData(
+                    id = "a1", title = "Current", artistOrDesc = "A",
+                    mediaUri = "u-a1", artworkUri = ""
+                )
+            )
+        )
+        // أول عملية: Room كان فارغاً لحظة التنظيف
+        // فأبقى الحارس البقايا؛ العملية التالية
+        // (مثيل جديد على القاعدة نفسها) ترى بيانات
+        // Room فتنظّف، وبيانات Room كما هي.
+        val nextProcess = LibraryPersistence(app, db)
+        assertEquals(
+            listOf("Current"),
+            nextProcess.loadAudios().map { it.title }
+        )
+        assertNull(prefs().getString("library_audios_json", null))
+        assertNull(
+            prefs().getString("library_audios_json.bak_v1", null)
+        )
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+    }
+
+    @Test
+    fun `bak only copy still migrates instead of being deleted`() {
+        // الخام غائب و`.bak_v1` وحده يحمل البيانات:
+        // يُرحَّل منه لا يُحذف صامتاً.
+        prefs().edit()
+            .putString(
+                "library_audios_json.bak_v1",
+                "[${mediaItemJson("a1", "From Backup")}]"
+            )
+            .commit()
+        val storage = inMemoryPersistence()
+        assertEquals(
+            listOf("From Backup"),
+            storage.loadAudios().map { it.title }
+        )
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+        assertNull(
+            prefs().getString("library_audios_json.bak_v1", null)
+        )
+    }
+
+    @Test
+    fun `empty room with legacy entries keeps the only copy`() {
+        // علم مرفوع لكن Room فارغ تماماً والبقايا تحمل
+        // عناصر (ملف قاعدة حُذف؟) — لا حذف.
+        prefs().edit()
+            .putBoolean("room_migrated_v1", true)
+            .putString(
+                "library_audios_json.bak_v1",
+                "[${mediaItemJson("a1", "Only Copy")}]"
+            )
+            .commit()
+        val storage = inMemoryPersistence()
+        assertTrue(storage.loadAudios().isEmpty())
+        assertNotNull(
+            prefs().getString("library_audios_json.bak_v1", null)
+        )
+    }
+
+    @Test
+    fun `corrupt top level json keeps its backup`() {
+        // خام غير فارغ لا يُحلَّل أصلاً: الترحيل يرفع
+        // العلم (Room المرجع) لكن النسخة تبقى.
+        prefs().edit()
+            .putString("library_audios_json", "not json at all")
+            .commit()
+        val storage = inMemoryPersistence()
+        assertTrue(storage.loadAudios().isEmpty())
+        assertTrue(prefs().getBoolean("room_migrated_v1", false))
+        assertNotNull(prefs().getString("library_audios_json", null))
+        assertNotNull(
+            prefs().getString("library_audios_json.bak_v1", null)
+        )
     }
 
     @Test
