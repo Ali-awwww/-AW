@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,12 +53,15 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -86,7 +90,12 @@ import com.example.media.filterWhatsAppStatuses
 import com.example.media.generateVideoThumbnail
 import com.example.media.isWhatsAppStatusSaved
 import com.example.media.whatsAppStatusAgeLabel
+import com.example.media.whatsAppStatusExpiryLabel
+import com.example.media.whatsAppStatusIdentityKey
 import com.example.ui.components.MediaTimeFormatter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -113,6 +122,9 @@ fun WhatsAppStatusScreen(
     val state by viewModel.whatsAppStatusState.collectAsState()
     val savedKeys by viewModel.whatsAppSavedKeys.collectAsState()
     val notice by viewModel.whatsAppStatusNotice.collectAsState()
+    val refreshing by viewModel.whatsAppRefreshing.collectAsState()
+    val savingKeys by viewModel.whatsAppSavingKeys.collectAsState()
+    val saveProgress by viewModel.whatsAppSaveProgress.collectAsState()
     val allVideos by viewModel.allVideos.collectAsState()
     val allAudios by viewModel.allAudios.collectAsState()
     val libraryIds = remember(allVideos, allAudios) {
@@ -121,6 +133,7 @@ fun WhatsAppStatusScreen(
 
     var filter by remember { mutableStateOf<WhatsAppStatusKind?>(null) }
     var previewImage by remember { mutableStateOf<WhatsAppStatusItem?>(null) }
+    var confirmRevoke by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
 
@@ -130,6 +143,32 @@ fun WhatsAppStatusScreen(
     LaunchedEffect(Unit) {
         if (state == WhatsAppStatusState.Idle) {
             viewModel.refreshWhatsAppStatuses()
+        }
+    }
+    // عودة من واتساب بعد مشاهدة حالة: تحديث تلقائي
+    // (الجولة 23) — كانت القائمة تبقى قديمة حتى ضغطة
+    // تحديث يدوية. الـViewModel يمنع القراءة المكررة
+    // إن انتهت قراءة قبل ثوانٍ.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        // أول ON_RESUME هو مزامنة المراقب عند التسجيل
+        // لا عودة فعلية — زر المدخل حدّث أصلاً قبل
+        // الفتح، فلا قراءة مكررة عند كل دخول.
+        var firstResume = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (firstResume) {
+                    firstResume = false
+                } else {
+                    viewModel.refreshWhatsAppStatuses(
+                        fromResume = true
+                    )
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
     LaunchedEffect(notice) {
@@ -216,6 +255,7 @@ fun WhatsAppStatusScreen(
             actions = {
                 FilledTonalIconButton(
                     onClick = { viewModel.refreshWhatsAppStatuses() },
+                    enabled = !refreshing,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -232,6 +272,49 @@ fun WhatsAppStatusScreen(
                 }
             }
         )
+
+        // مؤشرا عمل جارٍ صادقان: تحديث فوق قائمة
+        // ظاهرة، وحفظ خلفي بتقدمه (يمكن الخروج —
+        // الحفظ يكمل في الخلفية المضمونة).
+        if (refreshing &&
+            state !is WhatsAppStatusState.Loading &&
+            state !is WhatsAppStatusState.Idle
+        ) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("whatsapp_status_refreshing")
+            )
+        }
+        saveProgress?.let { (done, total) ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "جارٍ حفظ الحالات في الخلفية " +
+                        "($done من $total) — يمكنك الخروج " +
+                        "وسيكمل الحفظ",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = {
+                        if (total > 0) {
+                            done.toFloat() / total
+                        } else {
+                            0f
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_status_saving")
+                )
+            }
+        }
 
         when (val current = state) {
             WhatsAppStatusState.Idle,
@@ -287,6 +370,17 @@ fun WhatsAppStatusScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if ("مجلد ممنوح" in current.grantedLabels) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "تنبيه: المجلد الممنوح ليس " +
+                                        "مجلد حالات واتساب معروفاً — " +
+                                        "تأكد أنك منحت مجلد " +
+                                        ".Statuses نفسه.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                             if (current.grantedLabels.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
@@ -331,6 +425,14 @@ fun WhatsAppStatusScreen(
                                 "منح مجلد حالات آخر"
                             }
                         )
+                    }
+                    TextButton(
+                        onClick = { confirmRevoke = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("whatsapp_status_revoke")
+                    ) {
+                        Text("إلغاء منح مجلد الحالات")
                     }
                 }
             }
@@ -423,7 +525,8 @@ fun WhatsAppStatusScreen(
                             onClick = {
                                 viewModel.saveWhatsAppStatuses(unsavedVisible)
                             },
-                            enabled = unsavedVisible.isNotEmpty(),
+                            enabled = unsavedVisible.isNotEmpty() &&
+                                savingKeys.isEmpty(),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("whatsapp_status_save_all")
@@ -459,6 +562,31 @@ fun WhatsAppStatusScreen(
                             Text("مجلد آخر")
                         }
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "المصدر: " +
+                                current.grantedLabels.joinToString("، "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = { confirmRevoke = true },
+                            modifier = Modifier.testTag(
+                                "whatsapp_status_revoke"
+                            )
+                        ) {
+                            Text("إلغاء المنح")
+                        }
+                    }
                     if (visible.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -490,6 +618,9 @@ fun WhatsAppStatusScreen(
                                     saved = isWhatsAppStatusSaved(
                                         item, savedKeys, libraryIds
                                     ),
+                                    saving = whatsAppStatusIdentityKey(
+                                        item
+                                    ) in savingKeys,
                                     onOpen = {
                                         if (item.kind ==
                                             WhatsAppStatusKind.IMAGE
@@ -505,6 +636,12 @@ fun WhatsAppStatusScreen(
                                         viewModel.saveWhatsAppStatuses(
                                             listOf(item)
                                         )
+                                    },
+                                    onSaveAgain = {
+                                        viewModel.saveWhatsAppStatuses(
+                                            listOf(item),
+                                            force = true
+                                        )
                                     }
                                 )
                             }
@@ -513,6 +650,36 @@ fun WhatsAppStatusScreen(
                 }
             }
         }
+    }
+
+    if (confirmRevoke) {
+        AlertDialog(
+            onDismissRequest = { confirmRevoke = false },
+            title = { Text("إلغاء منح مجلد الحالات؟") },
+            text = {
+                Text(
+                    "لن يقرأ التطبيق حالات واتساب بعدها حتى " +
+                        "تمنح المجلد من جديد. الحالات المحفوظة " +
+                        "أصلاً في التنزيلات والمكتبة لا تُمسّ."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRevoke = false
+                        viewModel.revokeWhatsAppStatusGrants(context)
+                    },
+                    modifier = Modifier.testTag(
+                        "whatsapp_status_revoke_confirm"
+                    )
+                ) { Text("إلغاء المنح") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmRevoke = false }
+                ) { Text("تراجع") }
+            }
+        )
     }
 
     previewImage?.let { item ->
@@ -542,24 +709,44 @@ fun WhatsAppStatusScreen(
                             )
                         }
                     }
-                    AsyncImage(
-                        model = Uri.parse(item.uri),
-                        contentDescription = "صورة الحالة",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 520.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
+                    var previewFailed by remember(item.uri) {
+                        mutableStateOf(false)
+                    }
+                    if (previewFailed) {
+                        Text(
+                            text = "تعذّر عرض هذه الصورة على " +
+                                "هذا الجهاز — حفظها في " +
+                                "التنزيلات ما زال ممكناً",
+                            style = MaterialTheme.typography
+                                .bodyMedium,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            modifier = Modifier.padding(
+                                vertical = 24.dp
+                            )
+                        )
+                    } else {
+                        AsyncImage(
+                            model = Uri.parse(item.uri),
+                            contentDescription = "صورة الحالة",
+                            contentScale = ContentScale.Fit,
+                            onError = { previewFailed = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 520.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     val saved = isWhatsAppStatusSaved(
                         item, savedKeys, libraryIds
                     )
                     Button(
                         onClick = {
-                            viewModel.saveWhatsAppStatuses(listOf(item))
+                            viewModel.saveWhatsAppStatuses(
+                                listOf(item), force = saved
+                            )
                         },
-                        enabled = !saved,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("whatsapp_status_preview_save")
@@ -576,7 +763,7 @@ fun WhatsAppStatusScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             if (saved) {
-                                "محفوظة في التنزيلات"
+                                "محفوظة — حفظ نسخة إضافية"
                             } else {
                                 "حفظ الصورة في التنزيلات"
                             }
@@ -675,12 +862,28 @@ private fun WhatsAppStatusFilterChip(
     )
 }
 
+/**
+ * ذاكرة مصغّرات فيديو الحالات بعمر العملية (الجولة
+ * 23): توليدها عند كل تمرير/إعادة تركيب كان يثقل
+ * القائمة. حدّها 60 مصغّرة صغيرة.
+ */
+private val whatsAppThumbnailCache: MutableMap<String, Bitmap> =
+    java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Bitmap>(64, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Bitmap>?
+            ): Boolean = size > 60
+        }
+    )
+
 @Composable
 private fun WhatsAppStatusCard(
     item: WhatsAppStatusItem,
     saved: Boolean,
+    saving: Boolean,
     onOpen: () -> Unit,
-    onSave: () -> Unit
+    onSave: () -> Unit,
+    onSaveAgain: () -> Unit
 ) {
     val context = LocalContext.current
     ElevatedCard(
@@ -704,23 +907,51 @@ private fun WhatsAppStatusCard(
                 contentAlignment = Alignment.Center
             ) {
                 when (item.kind) {
-                    WhatsAppStatusKind.IMAGE -> AsyncImage(
-                        model = Uri.parse(item.uri),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    WhatsAppStatusKind.IMAGE -> {
+                        // صورة لا يفكّها الجهاز (HEIC قديم
+                        // مثلاً): أيقونة صادقة بدل فراغ،
+                        // والحفظ يعمل على أي حال.
+                        var imageFailed by remember(item.uri) {
+                            mutableStateOf(false)
+                        }
+                        if (imageFailed) {
+                            Icon(
+                                imageVector = Icons.Default
+                                    .ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        } else {
+                            AsyncImage(
+                                model = Uri.parse(item.uri),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                onError = { imageFailed = true },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                     WhatsAppStatusKind.VIDEO -> {
                         val thumbnail by produceState<Bitmap?>(
-                            initialValue = null,
+                            initialValue = whatsAppThumbnailCache[
+                                item.uri
+                            ],
                             item.uri
                         ) {
-                            value = withContext(Dispatchers.IO) {
-                                generateVideoThumbnail(
-                                    context,
-                                    Uri.parse(item.uri),
-                                    Size(240, 240)
-                                )
+                            if (value == null) {
+                                value = withContext(Dispatchers.IO) {
+                                    generateVideoThumbnail(
+                                        context,
+                                        Uri.parse(item.uri),
+                                        Size(240, 240)
+                                    )?.also { generated ->
+                                        whatsAppThumbnailCache[
+                                            item.uri
+                                        ] = generated
+                                    }
+                                }
                             }
                         }
                         val bitmap = thumbnail
@@ -806,6 +1037,24 @@ private fun WhatsAppStatusCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val expiry = whatsAppStatusExpiryLabel(
+                    System.currentTimeMillis(), item.modifiedMs
+                )
+                if (expiry.isNotEmpty() && !saved) {
+                    Text(
+                        text = expiry,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (expiry.startsWith("تجاوزت") ||
+                            expiry.contains("دقيقة") ||
+                            expiry.contains("الآن")
+                        ) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
+                        }
+                    )
+                }
                 if (item.kind == WhatsAppStatusKind.IMAGE) {
                     Text(
                         text = "تُحفظ في التنزيلات (المكتبة صوت وفيديو)",
@@ -815,23 +1064,61 @@ private fun WhatsAppStatusCard(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            if (saved) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+            when {
+                saving -> Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "محفوظة",
+                        text = "جارٍ الحفظ…",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
                     )
                 }
-            } else {
-                FilledTonalButton(
+                saved -> Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "محفوظة",
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    // حذف المستخدم نسخته المحفوظة؟ باب
+                    // صريح لنسخة إضافية بدل سدّ نهائي.
+                    TextButton(
+                        onClick = onSaveAgain,
+                        contentPadding = PaddingValues(
+                            horizontal = 8.dp, vertical = 2.dp
+                        ),
+                        modifier = Modifier.testTag(
+                            "whatsapp_status_save_again_${item.name}"
+                        )
+                    ) {
+                        Text(
+                            "حفظ مجدداً",
+                            style = MaterialTheme.typography
+                                .labelMedium
+                        )
+                    }
+                }
+                else -> FilledTonalButton(
                     onClick = onSave,
                     contentPadding = PaddingValues(
                         horizontal = 14.dp, vertical = 8.dp

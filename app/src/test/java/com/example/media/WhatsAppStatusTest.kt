@@ -399,4 +399,140 @@ class WhatsAppStatusTest {
         assertNull(decodeWhatsAppStatusParam("garbage"))
         assertNull(decodeWhatsAppStatusParam(""))
     }
+
+    // ---- الجولة 23 (حزمة A): مرشحون/انتهاء/قصّ/إجبار ----
+
+    @Test
+    fun candidatePathsForKnownParentsCoverBothApps() {
+        // منح Android/media: واتساب وأعمال معاً، ولا
+        // سقوط لوسائط الأب نفسه.
+        val both = whatsAppStatusCandidatePaths("Android/media")
+        assertEquals(2, both.size)
+        assertEquals(
+            listOf("واتساب", "واتساب أعمال"),
+            both.map { it.second }
+        )
+        assertTrue(both.all { it.first.endsWith("/.Statuses") })
+        // منح Media: مصدر واحد معروف فقط.
+        assertEquals(
+            listOf(
+                "Android/media/com.whatsapp/WhatsApp/Media/.Statuses" to
+                    "واتساب"
+            ),
+            whatsAppStatusCandidatePaths(
+                "Android/media/com.whatsapp/WhatsApp/Media"
+            )
+        )
+        // الممنوح .Statuses نفسه: هو وحده بوسمه.
+        assertEquals(
+            listOf("WhatsApp/Media/.Statuses" to "واتساب"),
+            whatsAppStatusCandidatePaths("WhatsApp/Media/.Statuses")
+        )
+        // جذر التخزين: كل المسارات المعروفة.
+        assertEquals(
+            WHATSAPP_STATUS_SOURCES.size,
+            whatsAppStatusCandidatePaths("").size
+        )
+        // مجلد مخصص: .Statuses تحته ثم هو، بوسم صادق.
+        assertEquals(
+            listOf(
+                "MyFolder/.Statuses" to "مجلد ممنوح",
+                "MyFolder" to "مجلد ممنوح"
+            ),
+            whatsAppStatusCandidatePaths("MyFolder")
+        )
+        // .Statuses مجهول المصدر: نفسه بوسم مجلد ممنوح.
+        assertEquals(
+            listOf("Other/.Statuses" to "مجلد ممنوح"),
+            whatsAppStatusCandidatePaths("Other/.Statuses")
+        )
+    }
+
+    @Test
+    fun usableFilterDropsZeroSizeOnly() {
+        val empty = item("VID-0.mp4", WhatsAppStatusKind.VIDEO, size = 0)
+        val unknown = item(
+            "VID-1.mp4", WhatsAppStatusKind.VIDEO, size = -1
+        )
+        val real = item("VID-2.mp4", WhatsAppStatusKind.VIDEO)
+        assertEquals(
+            listOf(unknown, real),
+            filterUsableWhatsAppStatuses(listOf(empty, unknown, real))
+        )
+    }
+
+    @Test
+    fun expiryLabelHonest() {
+        val now = 1_700_000_000_000L
+        val hour = 60L * 60 * 1000
+        assertEquals(
+            "تنتهي خلال 23 ساعة",
+            whatsAppStatusExpiryLabel(now, now - hour)
+        )
+        assertEquals(
+            "تنتهي خلال ساعة",
+            whatsAppStatusExpiryLabel(now, now - 23 * hour)
+        )
+        assertEquals(
+            "تنتهي خلال 30 دقيقة",
+            whatsAppStatusExpiryLabel(
+                now, now - 24 * hour + 30 * 60_000L
+            )
+        )
+        assertEquals(
+            "تجاوزت 24 ساعة وما زالت على الجهاز — احفظها الآن",
+            whatsAppStatusExpiryLabel(now, now - 25 * hour)
+        )
+        assertEquals("", whatsAppStatusExpiryLabel(now, 0))
+        assertEquals("", whatsAppStatusExpiryLabel(now, now + hour))
+    }
+
+    @Test
+    fun pruneSavedKeysDropsOnlyOldDatedKeys() {
+        val now = 1_700_000_000_000L
+        val day = WHATSAPP_STATUS_LIFETIME_MS
+        val fresh = "vid-1.mp4|1000|${now - day}"
+        val old = "vid-2.mp4|1000|${now - 40 * day}"
+        val undated = "uri|content://tree/VID-3.mp4"
+        val zeroTime = "vid-4.mp4|1000|0"
+        assertEquals(
+            setOf(fresh, undated, zeroTime),
+            pruneWhatsAppSavedKeys(
+                setOf(fresh, old, undated, zeroTime), now
+            )
+        )
+    }
+
+    @Test
+    fun forceSavePlanIgnoresSavedRegistry() {
+        val savedImage = item("IMG-1.jpg", WhatsAppStatusKind.IMAGE)
+        val plan = planWhatsAppStatusSave(
+            items = listOf(savedImage),
+            savedKeys = setOf(whatsAppStatusIdentityKey(savedImage)),
+            libraryItemIds = emptySet(),
+            force = true
+        )
+        assertEquals(listOf(savedImage), plan.toSave)
+        assertTrue(plan.alreadySaved.isEmpty())
+    }
+
+    @Test
+    fun saveNoticeDistinguishesGoneFromRetryable() {
+        assertEquals(
+            "محفوظة أصلاً — لا نسخة مكررة",
+            whatsAppStatusSaveNotice(0, 0, 2, 0, 0)
+        )
+        val mixed = whatsAppStatusSaveNotice(
+            saved = 3, savedToLibrary = 2,
+            alreadySaved = 1, failedGone = 1, failedOther = 1
+        )
+        assertTrue(mixed.contains("حُفظت 3 حالة"))
+        assertTrue(mixed.contains("أُضيفت 2 إلى المكتبة"))
+        assertTrue(mixed.contains("لم تعد موجودة"))
+        assertTrue(mixed.contains("جرّب مرة أخرى"))
+        // فشل الغياب وحده لا يعد بإعادة محاولة نافعة.
+        val goneOnly = whatsAppStatusSaveNotice(0, 0, 0, 2, 0)
+        assertTrue(goneOnly.contains("لم تعد موجودة"))
+        assertFalse(goneOnly.contains("جرّب مرة أخرى"))
+    }
 }

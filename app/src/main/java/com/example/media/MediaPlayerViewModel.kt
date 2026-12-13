@@ -41,7 +41,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -49,7 +51,11 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 enum class AppTab {
     VIDEOS,
@@ -900,6 +906,7 @@ private const val KEY_WHATSAPP_TREE_URIS = "tree_uris"
 private const val KEY_WHATSAPP_SAVED_KEYS = "saved_keys"
 private const val WHATSAPP_STATUS_SCAN_ID = "whatsapp_status_scan"
 private const val WHATSAPP_STATUS_SAVE_ID = "whatsapp_status_save_task"
+private const val WHATSAPP_FORCE_SAVE_MARKER = "force_save"
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -1009,10 +1016,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // حفظ حالات ماتت العملية أثناءه:
                     // إعادة التنفيذ آمنة (المحفوظ لا
                     // يُنسخ ثانية — خطة منع التكرار).
+                    // علامة حفظ صريح مجدداً تسبق العناصر
+                    // إن وُجدت (سجل قديم بلا علامة = عادي).
+                    val force = task.params.firstOrNull() ==
+                        WHATSAPP_FORCE_SAVE_MARKER
                     val items = task.params
+                        .drop(if (force) 1 else 0)
                         .mapNotNull { decodeWhatsAppStatusParam(it) }
                     if (items.isNotEmpty()) {
-                        saveWhatsAppStatuses(items)
+                        saveWhatsAppStatuses(items, force = force)
                     }
                 }
             }
@@ -1479,6 +1491,40 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _whatsAppStatusNotice = MutableStateFlow<String?>(null)
     val whatsAppStatusNotice: StateFlow<String?> =
         _whatsAppStatusNotice.asStateFlow()
+
+    // الجولة 23 (حزمة A): مؤشرا قراءة/حفظ جاريين
+    // للواجهة (كانت القائمة صامتة أثناء التحديث فوقها
+    // وأزرار الحفظ بلا أي إشارة)، ومفاتيح حالات تُحفظ
+    // الآن فلا تُضغط مرتين، وتقدم الدفعة الحالية.
+    private val _whatsAppRefreshing = MutableStateFlow(false)
+    val whatsAppRefreshing: StateFlow<Boolean> =
+        _whatsAppRefreshing.asStateFlow()
+    private val _whatsAppSavingKeys =
+        MutableStateFlow<Set<String>>(emptySet())
+    val whatsAppSavingKeys: StateFlow<Set<String>> =
+        _whatsAppSavingKeys.asStateFlow()
+    private val _whatsAppSaveProgress =
+        MutableStateFlow<Pair<Int, Int>?>(null)
+    val whatsAppSaveProgress: StateFlow<Pair<Int, Int>?> =
+        _whatsAppSaveProgress.asStateFlow()
+
+    // تسلسل دفعات الحفظ: دفعة ثانية أثناء الأولى كانت
+    // تُبتلع صامتة لاشتراكهما معرّف المهمة (BackgroundTasks
+    // يعيد الجارية ويتجاهل الجديدة) — الآن لكل دفعة
+    // معرّفها وسجل استئنافها، والمزلاج يرتّب تنفيذها
+    // فلا نسختين ولا مفاتيح محفوظة ضائعة بالتزامن.
+    private val whatsAppSaveMutex = Mutex()
+    private val whatsAppSaveBatchCounter = AtomicLong(0)
+    private val whatsAppActiveSaveBatches = AtomicInteger(0)
+    // طلب إعادة قراءة وصل أثناء قراءة جارية (منح مجلد
+    // جديد مثلاً): يُنفَّذ بعدها بدل ابتلاعه.
+    private val whatsAppRescanRequested = AtomicBoolean(false)
+    @Volatile
+    private var whatsAppLastScanFinishedMs = 0L
+    // ذاكرة مدد الحالات بهويتها: استخراج مدة كل فيديو/
+    // صوت عند كل تحديث كان يطيل القراءة بلا داعٍ.
+    private val whatsAppDurationCache =
+        ConcurrentHashMap<String, Long>()
             
     // Downloader State
     private val _activeDownloads = MutableStateFlow<List<DownloadItem>>(emptyList())
@@ -5432,12 +5478,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
             .orEmpty()
         if (stored.isEmpty()) return emptyList()
+        // فشل قراءة الأذونات الدائمة نفسه لا يعني سحبها:
+        // كان يُترجم مجموعة فارغة فيُنسى المنح نهائياً
+        // بخطأ عابر واحد (الجولة 23). الفشل = إبقاء
+        // الروابط كما هي والمحاولة بها.
         val persisted = runCatching {
             context.contentResolver.persistedUriPermissions
                 .filter { it.isReadPermission }
                 .map { it.uri.toString() }
                 .toSet()
-        }.getOrDefault(emptySet())
+        }.getOrNull() ?: return stored.map { Uri.parse(it) }
         // إذن سُحب من إعدادات النظام: يُنسى الرابط بدل
         // ادعاء منحٍ لم يعد قائماً.
         val alive = stored.filter { it in persisted }
@@ -5462,6 +5512,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
+        } catch (_: SecurityException) {
+            // حدّ الأذونات الدائمة للنظام ممتلئ غالباً
+            // بمنح قديمة متراكمة — الرسالة تقول الحل
+            // الصادق بدل «جرّب مرة أخرى» العبثية.
+            _whatsAppStatusNotice.value =
+                "تعذّر حفظ إذن المجلد — ربما امتلأ حدّ " +
+                    "أذونات المجلدات الدائمة في النظام؛ " +
+                    "ألغِ منح مجلد الحالات القديم ثم امنح من جديد"
+            return
         } catch (_: Exception) {
             _whatsAppStatusNotice.value =
                 "تعذّر حفظ إذن المجلد — جرّب المنح مرة أخرى"
@@ -5474,6 +5533,51 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         whatsAppPrefs.edit()
             .putStringSet(KEY_WHATSAPP_TREE_URIS, stored)
             .apply()
+        // مجلد لا علاقة معروفة له بواتساب: تنبيه صادق
+        // قبل القراءة، فلا تُعرض وسائط مجلد آخر على
+        // أنها حالات واتساب بلا بيان.
+        val relativePath = runCatching {
+            relativePathFromStatusDocId(
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+        }.getOrDefault("")
+        if (whatsAppStatusSourceForPath(relativePath) == null &&
+            !isStatusesDirPath(relativePath)
+        ) {
+            _whatsAppStatusNotice.value =
+                "المجلد الممنوح ليس مجلد حالات واتساب " +
+                    "معروفاً — ستُقرأ وسائطه كما هي بوسم " +
+                    "«مجلد ممنوح»"
+        }
+        refreshWhatsAppStatuses()
+    }
+
+    /**
+     * إلغاء منح مجلدات الحالات (الجولة 23): تحرير الإذن
+     * الدائم من النظام ونسيان الروابط — لم يكن للمستخدم
+     * أي طريق للتراجع عن منح خاطئ أو قديم داخل التطبيق،
+     * والأذونات الدائمة تتراكم حتى حدّ النظام. الحالات
+     * المحفوظة أصلاً في التنزيلات/المكتبة لا تُمسّ.
+     */
+    fun revokeWhatsAppStatusGrants(context: Context) {
+        val stored = whatsAppPrefs
+            .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
+            .orEmpty()
+        for (uriString in stored) {
+            runCatching {
+                context.contentResolver
+                    .releasePersistableUriPermission(
+                        Uri.parse(uriString),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+            }
+        }
+        whatsAppPrefs.edit()
+            .remove(KEY_WHATSAPP_TREE_URIS)
+            .apply()
+        _whatsAppStatusNotice.value =
+            "أُلغي منح مجلد الحالات — المحفوظة أصلاً باقية " +
+                "في التنزيلات والمكتبة"
         refreshWhatsAppStatuses()
     }
 
@@ -5484,142 +5588,208 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * جديد). عملية خلفية مضمونة بإشعار تقدم؛ موت
      * العملية أثناءها لا يخسر شيئاً (قراءة فقط، تُعاد
      * عند الدخول التالي).
+     *
+     * الجولة 23: طلب قراءة أثناء قراءة جارية (منح مجلد
+     * جديد، عودة من واتساب) لم يعد يُبتلع لاشتراك
+     * معرّف المهمة — يُعلَّم ويُنفَّذ فور انتهاء الجارية.
+     * وعودة الواجهة للواجهة ([fromResume]) تحدّث تلقائياً
+     * إلا إن انتهت قراءة قبل ثوانٍ (عودة من منتقي
+     * المجلدات مثلاً) فلا قراءتان متتاليتان عبثاً.
      */
-    fun refreshWhatsAppStatuses() {
-        if (_whatsAppStatusState.value == WhatsAppStatusState.Loading &&
-            BackgroundTasks.isRunning(WHATSAPP_STATUS_SCAN_ID)
+    fun refreshWhatsAppStatuses(fromResume: Boolean = false) {
+        if (fromResume &&
+            System.currentTimeMillis() -
+            whatsAppLastScanFinishedMs < 15_000L
         ) {
             return
         }
+        // القفل عبر الإطلاق نفسه: نداءان متزامنان لا
+        // يمرّان معاً قبل تسجيل المهمة فيضيع طلب الثاني.
+        synchronized(whatsAppRescanRequested) {
+            if (BackgroundTasks.isRunning(WHATSAPP_STATUS_SCAN_ID)) {
+                whatsAppRescanRequested.set(true)
+                return
+            }
+            startWhatsAppStatusScan()
+        }
+    }
+
+    private fun startWhatsAppStatusScan() {
         // إعادة قراءة فوق قائمة ظاهرة لا تُخفيها: تبقى
-        // الحالات معروضة حتى تصل القراءة الجديدة.
+        // الحالات معروضة حتى تصل القراءة الجديدة،
+        // ومؤشر التحديث يقول إن قراءة جارية.
         val current = _whatsAppStatusState.value
         if (current !is WhatsAppStatusState.Ready &&
             current !is WhatsAppStatusState.Empty
         ) {
             _whatsAppStatusState.value = WhatsAppStatusState.Loading
         }
+        _whatsAppRefreshing.value = true
         launchLongTask(
             id = WHATSAPP_STATUS_SCAN_ID,
             title = "قراءة حالات واتساب"
         ) { report ->
             val app = getApplication<Application>()
             try {
-                val items = mutableListOf<WhatsAppStatusItem>()
-                val labels = mutableListOf<String>()
-
-                val trees = grantedWhatsAppTreeUris(app)
-                for (treeUri in trees) {
-                    val relativePath = runCatching {
-                        relativePathFromStatusDocId(
-                            DocumentsContract.getTreeDocumentId(treeUri)
-                        )
-                    }.getOrDefault("")
-                    val label = whatsAppStatusSourceForPath(relativePath)
-                        ?.label ?: "مجلد ممنوح"
-                    labels.add(label)
-                    items.addAll(
-                        readWhatsAppStatusesFromTree(app, treeUri, label)
-                    )
-                }
-
-                // قراءة مباشرة: تنفع على أندرويد قديم فقط؛
-                // في الحديث canRead كاذبة فيُتخطّى بصمت
-                // ويبقى SAF هو الطريق المعلن في الواجهة.
-                @Suppress("DEPRECATION")
-                val storageRoot = Environment.getExternalStorageDirectory()
-                for (source in WHATSAPP_STATUS_SOURCES) {
-                    val dir = File(storageRoot, source.relativePath)
-                    val files = runCatching {
-                        if (dir.canRead()) dir.listFiles() else null
-                    }.getOrNull() ?: continue
-                    val direct = files.mapNotNull { file ->
-                        if (!file.isFile) return@mapNotNull null
-                        val kind = classifyWhatsAppStatus(file.name, "")
-                            ?: return@mapNotNull null
-                        WhatsAppStatusItem(
-                            uri = Uri.fromFile(file).toString(),
-                            name = file.name,
-                            kind = kind,
-                            sizeBytes = file.length(),
-                            modifiedMs = file.lastModified(),
-                            sourceLabel = source.label
-                        )
-                    }
-                    if (direct.isNotEmpty()) {
-                        labels.add(source.label)
-                        items.addAll(direct)
-                    }
-                }
-
-                val unique = dedupeWhatsAppStatuses(
-                    sortWhatsAppStatuses(items)
-                )
-                // مدة الفيديو/الصوت من الملف نفسه؛ فشلها
-                // يبقي 0 فلا تُعرض مدة مخترعة.
-                val withDurations = unique.mapIndexed { index, item ->
-                    report(index, unique.size)
-                    if (item.kind == WhatsAppStatusKind.IMAGE ||
-                        item.durationMs > 0
-                    ) {
-                        item
-                    } else {
-                        val duration = runCatching {
-                            extractImportMetadata(
-                                app, Uri.parse(item.uri)
-                            )?.durationMs ?: 0L
-                        }.getOrDefault(0L)
-                        item.copy(durationMs = duration)
-                    }
-                }
-                report(unique.size, unique.size)
-
-                _whatsAppStatusState.value = when {
-                    trees.isEmpty() && labels.isEmpty() ->
-                        WhatsAppStatusState.NoGrant
-                    withDurations.isEmpty() ->
-                        WhatsAppStatusState.Empty(labels.distinct())
-                    else -> WhatsAppStatusState.Ready(
-                        withDurations, labels.distinct()
-                    )
-                }
+                do {
+                    whatsAppRescanRequested.set(false)
+                    scanWhatsAppStatusesOnce(app, report)
+                } while (whatsAppRescanRequested.get())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // رسالة عربية صادقة، والتفصيل التقني
+                // بعدها لا وحده (كان يظهر خاماً بالإنجليزية).
                 _whatsAppStatusState.value = WhatsAppStatusState.Failed(
-                    e.message ?: e.javaClass.simpleName
+                    "تعذّرت قراءة مجلد الحالات — تأكد أن " +
+                        "المنح ما زال قائماً ثم حدّث" +
+                        (e.message?.let { " ($it)" } ?: "")
                 )
+            } finally {
+                whatsAppLastScanFinishedMs =
+                    System.currentTimeMillis()
+                _whatsAppRefreshing.value = false
             }
         }
     }
 
+    /** قراءة واحدة كاملة تنشر نتيجتها في الحالة. */
+    private fun scanWhatsAppStatusesOnce(
+        app: Application,
+        report: (done: Int, total: Int) -> Unit
+    ) {
+        // قصّ سجل المحفوظة القديم عند كل قراءة.
+        val prunedKeys = pruneWhatsAppSavedKeys(
+            _whatsAppSavedKeys.value, System.currentTimeMillis()
+        )
+        if (prunedKeys.size != _whatsAppSavedKeys.value.size) {
+            _whatsAppSavedKeys.value = prunedKeys
+            whatsAppPrefs.edit()
+                .putStringSet(KEY_WHATSAPP_SAVED_KEYS, prunedKeys)
+                .apply()
+        }
+
+        val items = mutableListOf<WhatsAppStatusItem>()
+        val labels = mutableListOf<String>()
+
+        val trees = grantedWhatsAppTreeUris(app)
+        for (treeUri in trees) {
+            val (found, treeLabels) =
+                readWhatsAppStatusesFromTree(app, treeUri)
+            labels.addAll(treeLabels)
+            items.addAll(found)
+        }
+
+        // قراءة مباشرة: تنفع على أندرويد قديم فقط؛
+        // في الحديث canRead كاذبة فيُتخطّى بصمت
+        // ويبقى SAF هو الطريق المعلن في الواجهة.
+        @Suppress("DEPRECATION")
+        val storageRoot = Environment.getExternalStorageDirectory()
+        for (source in WHATSAPP_STATUS_SOURCES) {
+            val dir = File(storageRoot, source.relativePath)
+            val files = runCatching {
+                if (dir.canRead()) dir.listFiles() else null
+            }.getOrNull() ?: continue
+            val direct = files.mapNotNull { file ->
+                if (!file.isFile) return@mapNotNull null
+                val kind = classifyWhatsAppStatus(file.name, "")
+                    ?: return@mapNotNull null
+                WhatsAppStatusItem(
+                    uri = Uri.fromFile(file).toString(),
+                    name = file.name,
+                    kind = kind,
+                    sizeBytes = file.length(),
+                    modifiedMs = file.lastModified(),
+                    sourceLabel = source.label
+                )
+            }
+            if (direct.isNotEmpty()) {
+                labels.add(source.label)
+                items.addAll(direct)
+            }
+        }
+
+        val unique = filterUsableWhatsAppStatuses(
+            dedupeWhatsAppStatuses(sortWhatsAppStatuses(items))
+        )
+        // مدة الفيديو/الصوت من الملف نفسه، مخزّنة
+        // بهوية الحالة فلا تُستخرج عند كل تحديث؛
+        // فشلها يبقي 0 فلا تُعرض مدة مخترعة.
+        val withDurations = unique.mapIndexed { index, item ->
+            report(index, unique.size)
+            if (item.kind == WhatsAppStatusKind.IMAGE ||
+                item.durationMs > 0
+            ) {
+                item
+            } else {
+                val key = whatsAppStatusIdentityKey(item)
+                val cached = whatsAppDurationCache[key]
+                if (cached != null) {
+                    item.copy(durationMs = cached)
+                } else {
+                    val duration = runCatching {
+                        extractImportMetadata(
+                            app, Uri.parse(item.uri)
+                        )?.durationMs ?: 0L
+                    }.getOrDefault(0L)
+                    if (duration > 0) {
+                        if (whatsAppDurationCache.size > 500) {
+                            whatsAppDurationCache.clear()
+                        }
+                        whatsAppDurationCache[key] = duration
+                    }
+                    item.copy(durationMs = duration)
+                }
+            }
+        }
+        report(unique.size, unique.size)
+
+        _whatsAppStatusState.value = when {
+            trees.isEmpty() && labels.isEmpty() ->
+                WhatsAppStatusState.NoGrant
+            withDurations.isEmpty() ->
+                WhatsAppStatusState.Empty(labels.distinct())
+            else -> WhatsAppStatusState.Ready(
+                withDurations, labels.distinct()
+            )
+        }
+    }
+
     /**
-     * أبناء مجلد ممنوح: نجرّب `.Statuses` تحت الممنوح
-     * أولاً (منح الأب Media/WhatsApp شائع)، وإن لم يعطِ
-     * وسائط نقرأ المجلد الممنوح نفسه (منح .Statuses
-     * مباشرة، أو مجلداً مخصصاً). أول مرشح يعطي وسائط
-     * يفوز؛ كلاهما فارغ = قائمة فارغة صادقة.
+     * أبناء مجلد ممنوح عبر مرشّحيه الصادقين
+     * ([whatsAppStatusCandidatePaths]): أبٌ معروف يقرأ
+     * كل `.Statuses` تحته (واتساب وأعمال معاً عند منح
+     * `Android/media`) ولا يسقط لوسائط الأب نفسه،
+     * ومجلد مخصص يجرّب `.Statuses` تحته ثم نفسه.
+     * يعيد العناصر ووسوم المصادر الممنوحة فعلاً.
      */
     private fun readWhatsAppStatusesFromTree(
         context: Context,
-        treeUri: Uri,
-        label: String
-    ): List<WhatsAppStatusItem> {
+        treeUri: Uri
+    ): Pair<List<WhatsAppStatusItem>, List<String>> {
         val treeDocId = runCatching {
             DocumentsContract.getTreeDocumentId(treeUri)
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return emptyList<WhatsAppStatusItem>() to
+            listOf("مجلد ممنوح")
         val volume = treeDocId.substringBefore(':', "primary")
         val relativePath = relativePathFromStatusDocId(treeDocId)
-        val statusesDocId =
-            "$volume:${statusesDirPathUnder(relativePath)}"
-        val candidates = listOf(statusesDocId, treeDocId).distinct()
-        for (docId in candidates) {
+        val candidates = whatsAppStatusCandidatePaths(relativePath)
+        val items = mutableListOf<WhatsAppStatusItem>()
+        for ((candidatePath, label) in candidates) {
             val found = queryWhatsAppStatusChildren(
-                context, treeUri, docId, label
+                context, treeUri, "$volume:$candidatePath", label
             )
-            if (found.isNotEmpty()) return found
+            items.addAll(found)
+            // مجلد مخصص: أول مرشح يعطي وسائط يفوز،
+            // فلا تختلط وسائط المجلد بحالات تحته.
+            if (found.isNotEmpty() &&
+                label == "مجلد ممنوح" &&
+                candidates.size > 1
+            ) {
+                break
+            }
         }
-        return emptyList()
+        return items to candidates.map { it.second }.distinct()
     }
 
     private fun queryWhatsAppStatusChildren(
@@ -5722,76 +5892,126 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * لها في المكتبة فتُحفظ في التنزيلات فقط ويُقال ذلك).
      * خلفي مضمون بإشعار تقدم وقابل للاستئناف بعد موت
      * العملية؛ المحفوظ أصلاً لا يُنسخ ثانية أبداً
-     * (planWhatsAppStatusSave + معرّف مكتبة حتمي).
+     * (planWhatsAppStatusSave + معرّف مكتبة حتمي) إلا
+     * بحفظ صريح مجدداً ([force] — حذف المستخدم نسخته).
+     *
+     * الجولة 23: لكل دفعة معرّف مهمة خاص وسجل استئناف
+     * خاص — دفعة ثانية أثناء الأولى (حفظ فردي أثناء
+     * حفظ الكل) كانت تُبتلع صامتة لاشتراك المعرّف،
+     * فلا تُحفظ ولا يُقال شيء. التنفيذ متسلسل بمزلاج
+     * فلا نسختان متزامنتان ولا مفاتيح ضائعة.
      */
-    fun saveWhatsAppStatuses(items: List<WhatsAppStatusItem>) {
+    fun saveWhatsAppStatuses(
+        items: List<WhatsAppStatusItem>,
+        force: Boolean = false
+    ) {
         if (items.isEmpty()) return
+        val batchKeys = items
+            .map { whatsAppStatusIdentityKey(it) }.toSet()
+        synchronized(_whatsAppSavingKeys) {
+            _whatsAppSavingKeys.value =
+                _whatsAppSavingKeys.value + batchKeys
+        }
+        whatsAppActiveSaveBatches.incrementAndGet()
+        val batchId = WHATSAPP_STATUS_SAVE_ID + "_" +
+            whatsAppSaveBatchCounter.incrementAndGet()
         launchLongTask(
-            id = WHATSAPP_STATUS_SAVE_ID,
+            id = batchId,
             title = "حفظ حالات واتساب",
             pending = PendingBackgroundTask(
                 PENDING_WHATSAPP_STATUS_SAVE,
-                items.map { encodeWhatsAppStatusParam(it) }
+                (if (force) {
+                    listOf(WHATSAPP_FORCE_SAVE_MARKER)
+                } else {
+                    emptyList()
+                }) + items.map { encodeWhatsAppStatusParam(it) }
             )
         ) { report ->
-            val app = getApplication<Application>()
-            val libraryIds = (_allVideos.value + _allAudios.value)
-                .map { it.id }.toSet()
-            val plan = planWhatsAppStatusSave(
-                items, _whatsAppSavedKeys.value, libraryIds
-            )
-            if (plan.toSave.isEmpty()) {
-                _whatsAppStatusNotice.value =
-                    "محفوظة أصلاً — لا نسخة مكررة"
-                return@launchLongTask
-            }
-            var saved = 0
-            var savedToLibrary = 0
-            var failed = 0
-            plan.toSave.forEachIndexed { index, item ->
-                report(index, plan.toSave.size)
-                val savedUri = copyWhatsAppStatusToDownloads(app, item)
-                if (savedUri == null) {
-                    failed++
-                } else {
-                    saved++
-                    recordWhatsAppStatusSaved(item)
-                    if (addWhatsAppStatusToLibrary(item, savedUri)) {
-                        savedToLibrary++
-                    }
+            try {
+                whatsAppSaveMutex.withLock {
+                    saveWhatsAppStatusBatch(items, force, report)
+                }
+            } finally {
+                synchronized(_whatsAppSavingKeys) {
+                    _whatsAppSavingKeys.value =
+                        _whatsAppSavingKeys.value - batchKeys
+                }
+                if (whatsAppActiveSaveBatches.decrementAndGet() <= 0) {
+                    _whatsAppSaveProgress.value = null
                 }
             }
-            report(plan.toSave.size, plan.toSave.size)
-            _whatsAppStatusNotice.value = buildString {
-                if (saved > 0) {
-                    append("حُفظت $saved حالة محلياً في التنزيلات")
-                    if (savedToLibrary > 0) {
-                        append(" وأُضيفت $savedToLibrary إلى المكتبة")
-                    }
-                }
-                if (plan.alreadySaved.isNotEmpty()) {
-                    if (isNotEmpty()) append("؛ ")
-                    append(
-                        "${plan.alreadySaved.size} محفوظة أصلاً " +
-                            "بلا نسخ مكرر"
-                    )
-                }
-                if (failed > 0) {
-                    if (isNotEmpty()) append("؛ ")
-                    append("تعذّر حفظ $failed — جرّب مرة أخرى")
+        }
+    }
+
+    /** تنفيذ دفعة حفظ واحدة (تحت مزلاج التسلسل). */
+    private suspend fun saveWhatsAppStatusBatch(
+        items: List<WhatsAppStatusItem>,
+        force: Boolean,
+        report: (done: Int, total: Int) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        val libraryIds = (_allVideos.value + _allAudios.value)
+            .map { it.id }.toSet()
+        val plan = planWhatsAppStatusSave(
+            items, _whatsAppSavedKeys.value, libraryIds,
+            force = force
+        )
+        if (plan.toSave.isEmpty()) {
+            _whatsAppStatusNotice.value =
+                whatsAppStatusSaveNotice(
+                    saved = 0, savedToLibrary = 0,
+                    alreadySaved = plan.alreadySaved.size,
+                    failedGone = 0, failedOther = 0
+                )
+            return
+        }
+        var saved = 0
+        var savedToLibrary = 0
+        var failedGone = 0
+        var failedOther = 0
+        plan.toSave.forEachIndexed { index, item ->
+            report(index, plan.toSave.size)
+            _whatsAppSaveProgress.value =
+                index to plan.toSave.size
+            val (savedUri, sourceGone) =
+                copyWhatsAppStatusToDownloads(app, item)
+            if (savedUri == null) {
+                if (sourceGone) failedGone++ else failedOther++
+            } else {
+                saved++
+                recordWhatsAppStatusSaved(item)
+                if (addWhatsAppStatusToLibrary(item, savedUri)) {
+                    savedToLibrary++
                 }
             }
+        }
+        report(plan.toSave.size, plan.toSave.size)
+        _whatsAppSaveProgress.value =
+            plan.toSave.size to plan.toSave.size
+        _whatsAppStatusNotice.value = whatsAppStatusSaveNotice(
+            saved = saved,
+            savedToLibrary = savedToLibrary,
+            alreadySaved = plan.alreadySaved.size,
+            failedGone = failedGone,
+            failedOther = failedOther
+        )
+        // حالة انتهت أثناء الحفظ ما زالت في القائمة
+        // المعروضة — تحديث يزيلها بصدق.
+        if (failedGone > 0) {
+            refreshWhatsAppStatuses()
         }
     }
 
     /** تسجيل مفتاح محفوظة فور نجاح النسخ (commit لا apply). */
     private fun recordWhatsAppStatusSaved(item: WhatsAppStatusItem) {
         val key = whatsAppStatusIdentityKey(item)
-        val updated = _whatsAppSavedKeys.value + key
-        _whatsAppSavedKeys.value = updated
-        whatsAppPrefs.edit()
-            .putStringSet(KEY_WHATSAPP_SAVED_KEYS, updated)
-            .commit()
+        synchronized(_whatsAppSavedKeys) {
+            val updated = _whatsAppSavedKeys.value + key
+            _whatsAppSavedKeys.value = updated
+            whatsAppPrefs.edit()
+                .putStringSet(KEY_WHATSAPP_SAVED_KEYS, updated)
+                .commit()
+        }
     }
 
     /**
@@ -5849,104 +6069,115 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     /**
      * نسخ حالة إلى التنزيلات (MediaStore في أندرويد 10+،
      * ملف مباشر قبلها). يتحقق من عدد البايتات المنسوخة
-     * مقابل الحجم المعروف؛ نقصٌ = فشل وحذف النسخة
-     * الناقصة — لا «محفوظة» كاذبة. الأصل في مجلد
-     * واتساب لا يُمسّ أبداً.
+     * مقابل الحجم المعروف؛ نقصٌ أو نسخة فارغة = فشل
+     * وحذف النسخة الناقصة — لا «محفوظة» كاذبة. الأصل
+     * في مجلد واتساب لا يُمسّ أبداً.
+     *
+     * يعيد (رابط النسخة، هل المصدر لم يعد موجوداً):
+     * انتهاء الحالة بين القراءة والحفظ فشلٌ لا تنفع
+     * إعادة محاولته، فيُقال بصدق بدل «جرّب مرة أخرى»
+     * (الجولة 23). المصدر يُفتح قبل إنشاء الوجهة فلا
+     * تبقى نسخة معلّقة يتيمة عند غيابه.
      */
     private fun copyWhatsAppStatusToDownloads(
         context: Context,
         item: WhatsAppStatusItem
-    ): String? {
+    ): Pair<String?, Boolean> {
         val fileName = whatsAppStatusSaveFileName(item)
         val mimeType = whatsAppStatusMimeType(item)
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(
-                        MediaStore.MediaColumns.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_DOWNLOADS}/" +
-                            "MediaPlayer/حالات واتساب"
-                    )
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                val uri = resolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
-                ) ?: return null
-                try {
-                    val copied = resolver.openInputStream(
-                        Uri.parse(item.uri)
-                    )?.use { input ->
-                        resolver.openOutputStream(uri)?.use { output ->
-                            input.copyTo(output)
-                        } ?: -1L
-                    } ?: -1L
-                    if (copied < 0 ||
-                        (item.sizeBytes > 0 && copied != item.sizeBytes)
-                    ) {
-                        resolver.delete(uri, null, null)
-                        return null
-                    }
-                    values.clear()
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    uri.toString()
-                } catch (_: Exception) {
-                    runCatching { resolver.delete(uri, null, null) }
-                    null
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val publicDir = Environment
-                    .getExternalStoragePublicDirectory(
-                        Environment.DIRECTORY_DOWNLOADS
-                    )
-                val targetDir = File(
-                    File(publicDir, "MediaPlayer"), "حالات واتساب"
-                )
-                if (!targetDir.exists()) targetDir.mkdirs()
-                val destDir = if (targetDir.canWrite()) {
-                    targetDir
-                } else {
-                    context.getExternalFilesDir(
-                        Environment.DIRECTORY_DOWNLOADS
-                    ) ?: context.filesDir
-                }
-                var dest = File(destDir, fileName)
-                var suffix = 2
-                while (dest.exists()) {
-                    val base = fileName.substringBeforeLast('.')
-                    val ext = fileName.substringAfterLast('.', "")
-                    dest = File(
-                        destDir,
-                        if (ext.isEmpty()) {
-                            "$base ($suffix)"
-                        } else {
-                            "$base ($suffix).$ext"
-                        }
-                    )
-                    suffix++
-                }
-                val copied = context.contentResolver.openInputStream(
-                    Uri.parse(item.uri)
-                )?.use { input ->
-                    dest.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                } ?: -1L
-                if (copied < 0 ||
-                    (item.sizeBytes > 0 && copied != item.sizeBytes)
-                ) {
-                    runCatching { dest.delete() }
-                    null
-                } else {
-                    Uri.fromFile(dest).toString()
-                }
-            }
+        val input = try {
+            context.contentResolver.openInputStream(Uri.parse(item.uri))
+        } catch (_: java.io.FileNotFoundException) {
+            return null to true
+        } catch (_: SecurityException) {
+            return null to true
         } catch (_: Exception) {
-            null
+            return null to false
+        } ?: return null to true
+        return input.use { source ->
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                        put(
+                            MediaStore.MediaColumns.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_DOWNLOADS}/" +
+                                "MediaPlayer/حالات واتساب"
+                        )
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                    ) ?: return@use null to false
+                    try {
+                        val copied = resolver.openOutputStream(uri)
+                            ?.use { output -> source.copyTo(output) }
+                            ?: -1L
+                        if (copied <= 0 ||
+                            (item.sizeBytes > 0 &&
+                                copied != item.sizeBytes)
+                        ) {
+                            resolver.delete(uri, null, null)
+                            return@use null to false
+                        }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        uri.toString() to false
+                    } catch (_: Exception) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        null to false
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val publicDir = Environment
+                        .getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS
+                        )
+                    val targetDir = File(
+                        File(publicDir, "MediaPlayer"), "حالات واتساب"
+                    )
+                    if (!targetDir.exists()) targetDir.mkdirs()
+                    val destDir = if (targetDir.canWrite()) {
+                        targetDir
+                    } else {
+                        context.getExternalFilesDir(
+                            Environment.DIRECTORY_DOWNLOADS
+                        ) ?: context.filesDir
+                    }
+                    var dest = File(destDir, fileName)
+                    var suffix = 2
+                    while (dest.exists()) {
+                        val base = fileName.substringBeforeLast('.')
+                        val ext = fileName.substringAfterLast('.', "")
+                        dest = File(
+                            destDir,
+                            if (ext.isEmpty()) {
+                                "$base ($suffix)"
+                            } else {
+                                "$base ($suffix).$ext"
+                            }
+                        )
+                        suffix++
+                    }
+                    val copied = dest.outputStream().use { output ->
+                        source.copyTo(output)
+                    }
+                    if (copied <= 0 ||
+                        (item.sizeBytes > 0 &&
+                            copied != item.sizeBytes)
+                    ) {
+                        runCatching { dest.delete() }
+                        null to false
+                    } else {
+                        Uri.fromFile(dest).toString() to false
+                    }
+                }
+            } catch (_: Exception) {
+                null to false
+            }
         }
     }
 

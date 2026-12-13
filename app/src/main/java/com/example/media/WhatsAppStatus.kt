@@ -163,6 +163,51 @@ fun statusesDirPathUnder(relativePath: String): String {
     return if (path.isEmpty()) ".Statuses" else "$path/.Statuses"
 }
 
+/**
+ * مرشّحو مجلد الحالات تحت مجلد ممنوح، بمسارات نسبية
+ * ووسوم مصدرها (الجولة 23 حزمة A — صيد أخطاء):
+ * - الممنوح `.Statuses` نفسه: هو وحده.
+ * - الممنوح أبٌ معروف (Media/WhatsApp/Android/media…):
+ *   كل `.Statuses` معروف تحته — منح `Android/media`
+ *   يشمل واتساب وواتساب أعمال معاً، وكان المسار الأول
+ *   وحده يُقرأ فيضيع الثاني بصمت. ولا سقوط لقراءة
+ *   الأب نفسه: ملفات شاردة في Media ليست حالات.
+ * - مجلد مخصص مجهول: `.Statuses` تحته أولاً ثم هو
+ *   نفسه (اختيار المستخدم الصريح)، بوسم «مجلد ممنوح»
+ *   الصادق لا «واتساب».
+ */
+fun whatsAppStatusCandidatePaths(
+    relativePath: String
+): List<Pair<String, String>> {
+    val path = normalizedStatusPath(relativePath)
+    if (isStatusesDirPath(path)) {
+        val label = whatsAppStatusSourceForPath(path)?.label
+            ?: "مجلد ممنوح"
+        return listOf(path to label)
+    }
+    val knownUnder = WHATSAPP_STATUS_SOURCES.filter { source ->
+        path.isEmpty() ||
+            source.relativePath.startsWith("$path/", ignoreCase = true)
+    }
+    if (knownUnder.isNotEmpty()) {
+        return knownUnder.map { it.relativePath to it.label }
+    }
+    return listOf(
+        "$path/.Statuses" to "مجلد ممنوح",
+        path to "مجلد ممنوح"
+    )
+}
+
+/**
+ * حالات قابلة للحفظ فعلاً: ملف حجمه صفر ناقص/تالف
+ * (حالة تُنزَّل الآن أو بقايا) — عرضه و«حفظه» يصنع
+ * نسخة فارغة كاذبة في التنزيلات والمكتبة. الحجم
+ * المجهول (-1) يبقى: لا دليل على فساده.
+ */
+fun filterUsableWhatsAppStatuses(
+    items: List<WhatsAppStatusItem>
+): List<WhatsAppStatusItem> = items.filter { it.sizeBytes != 0L }
+
 /** ترتيب الحالات: الأحدث أولاً، والاسم/الرابط كاسر تعادل ثابت. */
 fun sortWhatsAppStatuses(
     items: List<WhatsAppStatusItem>
@@ -240,9 +285,19 @@ data class WhatsAppStatusSavePlan(
 fun planWhatsAppStatusSave(
     items: List<WhatsAppStatusItem>,
     savedKeys: Set<String>,
-    libraryItemIds: Set<String>
+    libraryItemIds: Set<String>,
+    force: Boolean = false
 ): WhatsAppStatusSavePlan {
     val unique = dedupeWhatsAppStatuses(items)
+    // حفظ صريح مجدداً (الجولة 23): المستخدم حذف النسخة
+    // المحفوظة ويريدها ثانية قبل انتهاء الحالة — سجل
+    // «محفوظة» وحده كان يسدّ الباب نهائياً. الإجبار
+    // قراره الصريح وحده، والافتراضي منع التكرار كما هو.
+    if (force) {
+        return WhatsAppStatusSavePlan(
+            toSave = unique, alreadySaved = emptyList()
+        )
+    }
     val (saved, fresh) = unique.partition {
         isWhatsAppStatusSaved(it, savedKeys, libraryItemIds)
     }
@@ -317,6 +372,97 @@ fun whatsAppStatusAgeLabel(nowMs: Long, modifiedMs: Long): String {
         else -> {
             val days = minutes / (60 * 24)
             if (days == 1L) "قبل يوم" else "قبل $days يوم"
+        }
+    }
+}
+
+/** عمر حالة واتساب قبل حذفها من مجلدها: 24 ساعة. */
+const val WHATSAPP_STATUS_LIFETIME_MS: Long = 24L * 60 * 60 * 1000
+
+/**
+ * وصف انتهاء الحالة (الجولة 23): كم بقي لها قبل أن
+ * يحذفها واتساب، أو أنها تجاوزت 24 ساعة وما زالت على
+ * الجهاز (واتساب لم يُفتح لينظّفها) فحفظها الآن آخر
+ * فرصة. وقت مجهول/مستقبلي يعيد "" فلا يُخترع انتهاء.
+ */
+fun whatsAppStatusExpiryLabel(nowMs: Long, modifiedMs: Long): String {
+    if (modifiedMs <= 0 || nowMs < modifiedMs) return ""
+    val remainingMs = modifiedMs + WHATSAPP_STATUS_LIFETIME_MS - nowMs
+    if (remainingMs <= 0) {
+        return "تجاوزت 24 ساعة وما زالت على الجهاز — احفظها الآن"
+    }
+    val minutes = remainingMs / 60_000L
+    return when {
+        minutes < 1 -> "تنتهي الآن تقريباً"
+        minutes < 60 -> "تنتهي خلال $minutes دقيقة"
+        else -> {
+            val hours = minutes / 60
+            if (hours == 1L) {
+                "تنتهي خلال ساعة"
+            } else {
+                "تنتهي خلال $hours ساعة"
+            }
+        }
+    }
+}
+
+/**
+ * قصّ سجل مفاتيح المحفوظة (الجولة 23): مفتاح حالة
+ * انتهت منذ زمن طويل لا يفيد علامةً ولا منع تكرار،
+ * وتراكمه بلا حدّ يثقل التفضيلات. يُستخرج وقت الحالة
+ * من آخر المفتاح؛ مفتاح بلا وقت قابل للقراءة يبقى
+ * (لا حذف بتخمين). الحدّ سخي (30 يوماً) فلا تختفي
+ * علامة حالة ما زالت على الجهاز واقعياً.
+ */
+fun pruneWhatsAppSavedKeys(
+    keys: Set<String>,
+    nowMs: Long,
+    maxAgeMs: Long = 30L * WHATSAPP_STATUS_LIFETIME_MS
+): Set<String> = keys.filter { key ->
+    val modifiedMs = key.substringAfterLast('|', "")
+        .toLongOrNull() ?: return@filter true
+    modifiedMs <= 0 || nowMs - modifiedMs <= maxAgeMs
+}.toSet()
+
+/**
+ * رسالة نتيجة حفظ صادقة بأعدادها (الجولة 23): تفرّق
+ * فشل «الحالة لم تعد موجودة» (انتهت/حُذفت — إعادة
+ * المحاولة لا تنفع) عن فشل عابر يستحق إعادة. درز
+ * نقي مختبَر بدل بناء السلسلة داخل الـViewModel.
+ */
+fun whatsAppStatusSaveNotice(
+    saved: Int,
+    savedToLibrary: Int,
+    alreadySaved: Int,
+    failedGone: Int,
+    failedOther: Int
+): String {
+    if (saved == 0 && failedGone == 0 && failedOther == 0 &&
+        alreadySaved > 0
+    ) {
+        return "محفوظة أصلاً — لا نسخة مكررة"
+    }
+    return buildString {
+        if (saved > 0) {
+            append("حُفظت $saved حالة محلياً في التنزيلات")
+            if (savedToLibrary > 0) {
+                append(" وأُضيفت $savedToLibrary إلى المكتبة")
+            }
+        }
+        if (alreadySaved > 0) {
+            if (isNotEmpty()) append("؛ ")
+            append("$alreadySaved محفوظة أصلاً بلا نسخ مكرر")
+        }
+        if (failedGone > 0) {
+            if (isNotEmpty()) append("؛ ")
+            append(
+                "تعذّر حفظ $failedGone — لم تعد موجودة في " +
+                    "مجلد واتساب (ربما انتهت)؛ حُدّثت القائمة"
+            )
+        }
+        if (failedOther > 0) {
+            if (isNotEmpty()) append("؛ ")
+            append("تعذّر حفظ $failedOther — جرّب مرة أخرى")
         }
     }
 }
