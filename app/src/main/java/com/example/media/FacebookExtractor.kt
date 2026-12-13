@@ -67,18 +67,6 @@ fun facebookBudgetTimeoutMs(
 /** سقف جسم الصفحة المقروء: أول 2 م.ب فقط — المفاتيح في أول ~1 م.ب. */
 const val FACEBOOK_PAGE_BODY_CAP_BYTES: Int = 2 * 1024 * 1024
 
-/**
- * وكيل المتصفح المكتبي المثبَّت (RESEARCH-1.0.22 §3.2 — مُتحقَّق
- * حياً: وكيل الجوال يعيد HTTP 400 من هذا الجهاز؛ وكيل المكتبة
- * يعيد 200 مع المفاتيح). تغييره تغييرٌ في المحلِّل — يرفع
- * `PARSER_VERSION`.
- * v1.0.24 — مُستبدَل بـ `BROWSER_DESKTOP_UA` (Chrome 138 +
- * ترويسات `sec-fetch-*` في `browserRequestHeaders`)؛ يُبقى
- * هنا للتوافق فقط ولا يُستخدَم في أي طلب جديد.
- */
-const val FACEBOOK_DESKTOP_UA: String =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
 /** ملاحظة الاستخدام الشخصي N-0 — تُعرَض في بطاقة الفحص فوق اختيار الجودة. */
 const val FACEBOOK_PERSONAL_USE_NOTE: String =
     "هذا الفيديو للعرض دون اتصال لاستخدامك الشخصي فقط — لا تعيد رفعه أو مشاركته دون إذن صاحبه."
@@ -879,10 +867,6 @@ fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
 // سقف الجسم وعدّاد F-4
 // ---------------------------------------------------------------------
 
-/** قصّ جسم الصفحة إلى أول 2 م.ب — ما زاد يُهمَل لا يُقرَأ. */
-fun capPageBodyBytes(bytes: ByteArray): ByteArray =
-    if (bytes.size <= FACEBOOK_PAGE_BODY_CAP_BYTES) bytes else bytes.copyOf(FACEBOOK_PAGE_BODY_CAP_BYTES)
-
 /** قراءة مقيَّدة من تدفق: أول `capBytes` بايت فقط، ثم التوقف. (مشتركة مع مستخرجات المواقع الأخرى.) */
 fun readCappedBytes(stream: java.io.InputStream, capBytes: Int): ByteArray {
     val out = ByteArrayOutputStream()
@@ -911,17 +895,38 @@ fun extractPageTitle(html: String): String? {
 fun facebookParserEscalationNeeded(failureCount: Int, daysSinceFirstFailure: Int): Boolean =
     failureCount >= 3 || daysSinceFirstFailure >= 7
 
-/** تسجيل إخفاق F-4: العدّاد + أول/آخر تاريخ (SharedPreferences). */
-fun recordFacebookParserFailure(context: Context) {
+/**
+ * الجولة 16 (حزمة C) — رسالة فشل بنية صفحة فيسبوك:
+ * العدّاد كان يُسجَّل ولا يُقرأ أبداً فلا تصعيد. عند
+ * بلوغ عتبة التصعيد تُضاف إرشادات صادقة (تحديث التطبيق
+ * أو متصفحه الداخلي) بدل وعد «سيُصلح في تحديث قادم»
+ * وحده بعد تكرار الفشل أياماً.
+ */
+fun facebookParserFailureMessage(escalated: Boolean): String =
+    if (escalated) {
+        "غيّر فيسبوك شكل صفحته وتكرر تعذّر قراءتها — حدّث التطبيق إن توفر تحديث، أو افتح الرابط في متصفح التطبيق ثم اضغط «تنزيل هذا الفيديو»."
+    } else {
+        facebookFailureMessage(FacebookFailureKind.PAGE_STRUCTURE_CHANGED)
+    }
+
+/**
+ * تسجيل إخفاق F-4: العدّاد + أول/آخر تاريخ
+ * (SharedPreferences). يعيد هل بلغ التصعيد عتبته بعد
+ * هذا الإخفاق — المستدعي يعرض الرسالة المُصعَّدة.
+ */
+fun recordFacebookParserFailure(context: Context): Boolean {
     val prefs = context.getSharedPreferences("facebook_parser", Context.MODE_PRIVATE)
     val now = System.currentTimeMillis()
-    val count = prefs.getInt(FACEBOOK_PARSER_FAILURES_PREF_KEY, 0)
-    val first = prefs.getLong(FACEBOOK_PARSER_FIRST_FAILURE_MS_KEY, 0L)
+    val count = prefs.getInt(FACEBOOK_PARSER_FAILURES_PREF_KEY, 0) + 1
+    val storedFirst = prefs.getLong(FACEBOOK_PARSER_FIRST_FAILURE_MS_KEY, 0L)
+    val first = if (storedFirst == 0L) now else storedFirst
     prefs.edit()
-        .putInt(FACEBOOK_PARSER_FAILURES_PREF_KEY, count + 1)
-        .putLong(FACEBOOK_PARSER_FIRST_FAILURE_MS_KEY, if (first == 0L) now else first)
+        .putInt(FACEBOOK_PARSER_FAILURES_PREF_KEY, count)
+        .putLong(FACEBOOK_PARSER_FIRST_FAILURE_MS_KEY, first)
         .putLong(FACEBOOK_PARSER_LAST_FAILURE_MS_KEY, now)
         .apply()
+    val daysSinceFirst = ((now - first) / 86_400_000L).toInt()
+    return facebookParserEscalationNeeded(count, daysSinceFirst)
 }
 
 // ---------------------------------------------------------------------

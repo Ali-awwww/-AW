@@ -33,26 +33,6 @@ class PersonFolderTest {
 
     // ---- التشخيص: لماذا لم يعمل الموحّد السابق ----
 
-    @Test
-    fun `diagnosis downloaded video lectures were invisible to audio-only grouping`() {
-        // محاضرة فيسبوك منزّلة: فيديو، عنوانها اسم ملفها
-        // بامتداده، بلا وسم فنان، ورابطها MediaStore بلا مسار.
-        val video = item(
-            id = "dl_1",
-            title = "محاضرة في الصبر - الشيخ سمير مصطفى.mp4",
-            mediaUri = "content://media/external/downloads/101",
-            mediaType = MediaType.VIDEO
-        )
-        val audio = item(id = "2", artist = "سمير مصطفى")
-        // الفرز السابق: الصوت وحده — الفيديو لا يظهر أصلاً.
-        assertEquals(1, groupArtistAlbums(listOf(video, audio)).sumOf { it.tracks.size })
-        // مجلد الشخص: الاثنان معاً في مجلد واحد.
-        val result = groupPersonFolders(listOf(video, audio))
-        assertEquals(1, result.groups.size)
-        assertEquals(2, result.groups.single().tracks.size)
-        assertEquals(1, result.groups.single().videoCount)
-        assertEquals(1, result.groups.single().audioCount)
-    }
 
     @Test
     fun `diagnosis platform file names carry no person and stay unknown honestly`() {

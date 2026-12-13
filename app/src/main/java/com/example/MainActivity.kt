@@ -746,7 +746,7 @@ fun MainAppContent(
                                         label = {
                                             Text(
                                                 text = "تحميل",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 fontWeight = if (currentTab == AppTab.DOWNLOADER) FontWeight.Bold else FontWeight.Medium
@@ -769,7 +769,7 @@ fun MainAppContent(
                                         label = {
                                             Text(
                                                 text = "استماع",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 fontWeight = if (currentTab == AppTab.MUSIC) FontWeight.Bold else FontWeight.Medium
@@ -792,7 +792,7 @@ fun MainAppContent(
                                         label = {
                                             Text(
                                                 text = "تشغيل",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium
@@ -835,7 +835,7 @@ fun MainAppContent(
                                     label = {
                                         Text(
                                             text = "تحميل",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                             maxLines = 1,
                                             softWrap = false,
                                             fontWeight = if (currentTab == AppTab.DOWNLOADER) FontWeight.Bold else FontWeight.Medium
@@ -858,7 +858,7 @@ fun MainAppContent(
                                     label = {
                                         Text(
                                             text = "استماع",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                             maxLines = 1,
                                             softWrap = false,
                                             fontWeight = if (currentTab == AppTab.MUSIC) FontWeight.Bold else FontWeight.Medium
@@ -881,7 +881,7 @@ fun MainAppContent(
                                     label = {
                                         Text(
                                             text = "تشغيل",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 13.sp, letterSpacing = 0.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                             maxLines = 1,
                                             softWrap = false,
                                             fontWeight = if (currentTab == AppTab.VIDEOS) FontWeight.Bold else FontWeight.Medium

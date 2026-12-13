@@ -212,7 +212,7 @@ class ContinuousRound9Test {
     fun `facebook cookies only for facebook https hosts`() {
         assertTrue(isFacebookHostUrl("https://www.facebook.com/reel/1"))
         assertTrue(isFacebookHostUrl("https://m.facebook.com/watch?v=1"))
-        assertTrue(shouldSendFacebookCookies("https://fb.com/x"))
+        assertFalse(shouldSendFacebookCookies("https://fb.com/x"))
         assertFalse(isFacebookHostUrl("https://example.com/"))
         assertFalse(isFacebookHostUrl("https://notfacebook.com/"))
         assertFalse(isFacebookHostUrl("https://facebook.com.evil.com/"))

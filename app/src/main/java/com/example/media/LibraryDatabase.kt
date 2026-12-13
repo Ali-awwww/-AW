@@ -210,7 +210,7 @@ data class VoiceprintEntity(
 
 @Dao
 interface VoiceprintDao {
-    @Query("SELECT * FROM voiceprints")
+    @Query("SELECT * FROM voiceprints ORDER BY rowid ASC")
     fun getAll(): List<VoiceprintEntity>
 
     @Query("SELECT * FROM voiceprints WHERE trackKey = :trackKey")
@@ -226,9 +226,12 @@ interface VoiceprintDao {
     fun countEmbedded(): Int
 }
 
+// الجولة 16 (حزمة C، تدقيق 55): كل استعلام قائمة
+// بـ ORDER BY rowid ASC — ترتيب الإدراج مصرَّح لا ضمني،
+// فلا ينكسر صامتاً مع REPLACE أو خطة استعلام مختلفة.
 @Dao
 interface MediaItemDao {
-    @Query("SELECT * FROM media_items WHERE `list` = :list")
+    @Query("SELECT * FROM media_items WHERE `list` = :list ORDER BY rowid ASC")
     fun getByList(list: String): List<MediaItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -259,7 +262,7 @@ interface MediaItemDao {
 
 @Dao
 interface PlaylistDao {
-    @Query("SELECT * FROM playlists")
+    @Query("SELECT * FROM playlists ORDER BY rowid ASC")
     fun getAll(): List<PlaylistEntity>
 
     /** v1.0.18 (A2) — صف قائمة واحدة بالمعرّف (لتحديث عضو فيها). */
@@ -316,7 +319,7 @@ interface HistoryDao {
 
 @Dao
 interface DownloadTaskDao {
-    @Query("SELECT * FROM download_tasks")
+    @Query("SELECT * FROM download_tasks ORDER BY rowid ASC")
     fun getAll(): List<DownloadTaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

@@ -339,6 +339,16 @@ object PlaybackManager {
     private val _isShuffle = MutableStateFlow(false)
     val isShuffle: StateFlow<Boolean> = _isShuffle.asStateFlow()
 
+    /**
+     * الجولة 16 (حزمة C، تدقيق 52): إبقاء الشاشة مضيئة
+     * أثناء تشغيل فيديو — إعداد تشغيل في الإعدادات،
+     * افتراضياً مفعّل (سلوك مشغّلات الفيديو المعتاد؛
+     * بلا علم كانت الشاشة تنطفئ وسط الفيديو)، ويُحفَظ
+     * مع بقية إعدادات التشغيل ويُستعاد عند الإقلاع.
+     */
+    private val _keepScreenOn = MutableStateFlow(true)
+    val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
+
     private val _queue = MutableStateFlow<List<MediaItemData>>(emptyList())
     val queue: StateFlow<List<MediaItemData>> = _queue.asStateFlow()
 
@@ -363,6 +373,7 @@ object PlaybackManager {
     private var speedChangedBeforeLoad = false
     private var repeatChangedBeforeLoad = false
     private var shuffleChangedBeforeLoad = false
+    private var keepScreenOnChangedBeforeLoad = false
 
     /**
      * خلط مستعاد من جلسة سابقة ينتظر أول طابور جديد
@@ -397,17 +408,22 @@ object PlaybackManager {
             _isShuffle.value = restored.shuffle
             pendingRestoredShuffle = restored.shuffle
         }
+        if (!keepScreenOnChangedBeforeLoad) {
+            _keepScreenOn.value =
+                prefs.getBoolean("keep_screen_on", true)
+        }
         if (speedChangedBeforeLoad || repeatChangedBeforeLoad ||
-            shuffleChangedBeforeLoad
+            shuffleChangedBeforeLoad || keepScreenOnChangedBeforeLoad
         ) {
             speedChangedBeforeLoad = false
             repeatChangedBeforeLoad = false
             shuffleChangedBeforeLoad = false
+            keepScreenOnChangedBeforeLoad = false
             persistPlaybackSettings()
         }
     }
 
-    private enum class PlaybackSetting { SPEED, REPEAT, SHUFFLE }
+    private enum class PlaybackSetting { SPEED, REPEAT, SHUFFLE, KEEP_SCREEN_ON }
 
     private fun persistPlaybackSettings(
         changed: PlaybackSetting? = null
@@ -418,10 +434,13 @@ object PlaybackManager {
                 PlaybackSetting.SPEED -> speedChangedBeforeLoad = true
                 PlaybackSetting.REPEAT -> repeatChangedBeforeLoad = true
                 PlaybackSetting.SHUFFLE -> shuffleChangedBeforeLoad = true
+                PlaybackSetting.KEEP_SCREEN_ON ->
+                    keepScreenOnChangedBeforeLoad = true
                 null -> {
                     speedChangedBeforeLoad = true
                     repeatChangedBeforeLoad = true
                     shuffleChangedBeforeLoad = true
+                    keepScreenOnChangedBeforeLoad = true
                 }
             }
             return
@@ -430,6 +449,7 @@ object PlaybackManager {
             .putFloat("playback_speed", _playbackSpeed.value)
             .putString("repeat_mode", _repeatMode.value.name)
             .putBoolean("shuffle", _isShuffle.value)
+            .putBoolean("keep_screen_on", _keepScreenOn.value)
             .apply()
     }
 
@@ -1155,6 +1175,12 @@ object PlaybackManager {
         _playbackSpeed.value = clamped
         exoPlayer?.playbackParameters = PlaybackParameters(clamped)
         if (persist) persistPlaybackSettings(PlaybackSetting.SPEED)
+    }
+
+    /** إبقاء الشاشة مضيئة أثناء الفيديو — يُحفَظ فوراً. */
+    fun setKeepScreenOn(enabled: Boolean) {
+        _keepScreenOn.value = enabled
+        persistPlaybackSettings(PlaybackSetting.KEEP_SCREEN_ON)
     }
 
     /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */

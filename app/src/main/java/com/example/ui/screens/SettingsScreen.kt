@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,10 +24,13 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.media.ArtworkFetchState
 import com.example.media.MediaPlayerViewModel
+import com.example.media.PLAYBACK_SPEED_OPTIONS
+import com.example.media.PlaybackManager
 import com.example.media.describeExclusion
 import com.example.media.relativePathFromDocId
 import com.example.ui.components.ConfirmActionDialog
@@ -101,6 +107,7 @@ fun SettingsScreen(
         VoiceprintSection(viewModel = viewModel)
 
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
+        PlaybackSettingsSection()
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -587,6 +594,119 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                     ) {
                         Text("حذف بصمات الصوت")
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * الجولة 16 (حزمة C، تدقيق 52) — إعدادات تشغيل في
+ * الإعدادات أخيراً: سرعة التشغيل (نفس خيارات المشغّلين،
+ * تُطبَّق فوراً وتُحفَظ للإقلاع التالي) وإبقاء الشاشة
+ * مضيئة أثناء تشغيل فيديو. لا إعداد وهمي: كلاهما موصول
+ * بـ [PlaybackManager] مباشرة.
+ */
+@Composable
+private fun PlaybackSettingsSection() {
+    val speed by PlaybackManager.playbackSpeed.collectAsState()
+    val keepScreenOn by PlaybackManager.keepScreenOn.collectAsState()
+
+    Column(modifier = Modifier.testTag("playback_settings_section")) {
+        Text(
+            text = "إعدادات التشغيل",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "سرعة التشغيل",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "تُطبَّق فوراً على الصوت والفيديو وتبقى بعد إغلاق التطبيق.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                PLAYBACK_SPEED_OPTIONS.chunked(3).forEach { rowSpeeds ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowSpeeds.forEach { option ->
+                            val selected = speed == option
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    PlaybackManager.setPlaybackSpeed(option)
+                                },
+                                label = {
+                                    Text(
+                                        text = if (option == 1.0f) {
+                                            "1x عادية"
+                                        } else {
+                                            "${option}x"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Medium
+                                        }
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme
+                                        .colorScheme.surfaceContainer,
+                                    labelColor = MaterialTheme
+                                        .colorScheme.onSurfaceVariant,
+                                    selectedContainerColor = MaterialTheme
+                                        .colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme
+                                        .colorScheme.onPrimaryContainer
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("playback_speed_$option")
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "إبقاء الشاشة مضيئة أثناء الفيديو",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "لا تنطفئ الشاشة ما دام الفيديو يعمل.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = keepScreenOn,
+                        onCheckedChange = { enabled ->
+                            PlaybackManager.setKeepScreenOn(enabled)
+                        },
+                        modifier = Modifier.testTag("keep_screen_on_switch")
+                    )
                 }
             }
         }

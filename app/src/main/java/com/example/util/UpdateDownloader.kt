@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +77,12 @@ object UpdateDownloader {
             null
         }
 
+    /**
+     * إعادة الحالة إلى الخمول — تُستدعى عند إلغاء تنزيل
+     * جارٍ (مغادرة الشاشة تلغي نطاق الواجهة) حتى لا تعلق
+     * الحالة على Downloading فتمنع أي محاولة لاحقة حتى
+     * موت العملية (تدقيق P3، الجولة 16 حزمة C).
+     */
     fun reset() {
         _state.value = State.Idle
     }
@@ -124,6 +131,21 @@ object UpdateDownloader {
      * [install]. الفشل حالة صادقة لا صمت.
      */
     suspend fun download(context: Context, update: UpdateChecker.UpdateInfo) {
+        try {
+            downloadInternal(context, update)
+        } catch (e: CancellationException) {
+            // إلغاء نطاق الواجهة وسط التنزيل: الحالة لا
+            // تبقى Downloading عالقة — إعادة للخمول ثم
+            // إعادة رمي الإلغاء كما يقتضي التعاون.
+            reset()
+            throw e
+        }
+    }
+
+    private suspend fun downloadInternal(
+        context: Context,
+        update: UpdateChecker.UpdateInfo
+    ) {
         if (_state.value is State.Downloading) return
         if (!UpdateChecker.isTrustedApkUrl(update.apkUrl) ||
             !UpdateChecker.isSafeVersionTag(update.tag)

@@ -375,7 +375,12 @@ internal fun shouldPersistCheckpoint(
     isPlaying: Boolean
 ): Boolean {
     if (lastKey != key) return true
-    if (!isPlaying) return true
+    // الجولة 16 (حزمة C): إيقاف مؤقت بموضع لم يتغير منذ
+    // آخر كتابة لا يعيد كتابة التفضيلات واستبدال قائمة
+    // القوائم مع كل نبضة/تغيّر مخزن مؤقت — الهدر كان
+    // مثبتاً في القرار نفسه (true دائماً عند الإيقاف).
+    // إيقاف بموضع جديد يُكتب فوراً كما كان.
+    if (!isPlaying) return posMs != lastPosMs
     if (kotlin.math.abs(posMs - lastPosMs) > 10_000L) return true
     return nowMs - lastPersistMs >= 5_000L
 }
@@ -807,7 +812,7 @@ private const val KEY_LIBRARY_EXCLUSIONS = "library_exclusions"
  * فرز الأشخاص (2026-12-11): مفتاح قرارات الدمج/النقل
  * اليدوية في SharedPreferences نفسها: مجموعة نصية
  * مرمّزة بـ [encodePersonOverrides]، تبقى بعد إعادة
- * التشغيل ويحترمها [groupArtistAlbums] قبل أي تخمين.
+ * التشغيل ويحترمها تجميع مجلد الشخص قبل أي تخمين.
  */
 private const val KEY_PERSON_OVERRIDES = "person_overrides"
 
@@ -4677,9 +4682,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                     is FacebookPageOutcome.Failed -> {
-                        if (outcome.kind == FacebookFailureKind.PAGE_STRUCTURE_CHANGED) {
-                            recordFacebookParserFailure(getApplication<Application>())
-                        }
+                        // الجولة 16 (حزمة C): عدّاد فشل
+                        // المحلّل يُقرأ أخيراً — عند التصعيد
+                        // رسالة بإرشاد عملي لا وعد وحده.
+                        val parserEscalated =
+                            outcome.kind == FacebookFailureKind.PAGE_STRUCTURE_CHANGED &&
+                                recordFacebookParserFailure(getApplication<Application>())
                         _linkInspection.value = LinkInspectionResult(
                             url = pastedUrl,
                             isSupportedPlatformPage = true,
@@ -4690,7 +4698,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             supportsRange = false,
                             detectedMediaType = MediaType.VIDEO,
                             resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
-                            refusalReason = facebookFailureMessage(outcome.kind),
+                            refusalReason = if (parserEscalated) {
+                                facebookParserFailureMessage(escalated = true)
+                            } else {
+                                facebookFailureMessage(outcome.kind)
+                            },
                             showRecheck = facebookFailureShowsRecheck(outcome.kind)
                         )
                         _isInspectingLink.value = false

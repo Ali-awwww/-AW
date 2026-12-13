@@ -145,21 +145,6 @@ fun preferDesktopFacebookHost(url: String): String {
 }
 
 /**
- * هل الرابط رابط قصير/مبهم الهوية يحتاج حلّ إعادة توجيه
- * قبل أي تصنيف؟ `fb.watch` و`ig.me` و`tt.site` و`facebook.com/share/`.
- * (النسخة الفيسبوكية وحدها في `isShareLinkUrl` — هذه أوسع،
- * لكل المواقع، وتُستخدم في حلّال إعادة التوجيه.)
- */
-fun isShortLinkUrl(url: String): Boolean {
-    val host = extractUrlHost(url) ?: return false
-    if (isHostOrSubdomain(host, "fb.watch")) return true
-    if (isHostOrSubdomain(host, "ig.me")) return true
-    if (isHostOrSubdomain(host, "tt.site")) return true
-    if (!isHostOrSubdomain(host, "facebook.com")) return false
-    return extractUrlPath(url).startsWith("/share/")
-}
-
-/**
  * انتهاء صلاحية رابط وسائط موقَّع من معامل `oe` (epoch
  * سداسي عشري، كما في روابط fbcdn): يعيد مللي ثانية منذ
  * الحقبة، أو null عند الغياب/العيب — لا يرمي أبداً.
