@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -406,20 +408,26 @@ fun TrackAndSubtitleDialog(
                     color = MaterialTheme.colorScheme
                         .primaryContainer,
                     shape = RoundedCornerShape(50),
+                    // الجولة 19: هدف لمس 48dp (كان ~40dp).
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
+                        .heightIn(min = 48.dp)
                         .testTag("subtitle_delay_reset")
                 ) {
-                    Text(
-                        text = "تصفير التأخير",
-                        color = MaterialTheme.colorScheme
-                            .onPrimaryContainer,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(
-                            horizontal = 16.dp, vertical = 8.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "تصفير التأخير",
+                            color = MaterialTheme.colorScheme
+                                .onPrimaryContainer,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                    )
+                    }
                 }
             }
 

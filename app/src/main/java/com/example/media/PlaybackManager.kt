@@ -459,8 +459,25 @@ internal fun abLoopRejectionMessage(current: ABLoopState): String =
     }
 
 /**
+ * الجولة 19 (حزمة C) — نبضة تقدم المشغّل: كانت
+ * 250ms فتوقظ الحلقة وتعيد تركيب كل شاشة تجمع
+ * الموضع (المصغّر/الصوت/الفيديو) وتفحص نقطة
+ * الاستئناف والسجل 4 مرات/ثانية. صارت 500ms:
+ * نصف الإيقاظات وإعادة التركيب، ونص الوقت بدقة
+ * ثانية أصلاً وخطوة المنزلق نصف ثانية لا تُرى.
+ * دقة الاستئناف لا تتدهور: كتابات الإيقاف/البحث/
+ * تبدّل المقطع حدثية فورية لا نبضية، والكتابة
+ * الدورية عتبتها 4.5 ثوانٍ (shouldPersistCheckpoint)
+ * فأسوأ قِدم لنقطة محفوظة عند قتل العملية
+ * 4.5+0.5=5.0 ثوانٍ، أقل من 5.0+0.25 قبلها.
+ * حلقة A-B وحدها تبقى بسقف 250ms أدناه لأن
+ * تجاوز B مسموع.
+ */
+internal const val PROGRESS_TICK_MS: Long = 500L
+
+/**
  * الجولة 15 (بند 40) — فحص حلقة A-B أدق من نبضة
- * 250ms ثابتة تتجاوز B: النوم حتى B نفسه (مقسوماً
+ * ثابتة تتجاوز B: النوم حتى B نفسه (مقسوماً
  * على السرعة) بسقف 250ms وأرضية 25ms حتى لا يدور
  * الفحص بلا نوم.
  */
@@ -1538,6 +1555,37 @@ object PlaybackManager {
         persistPlaybackSettings(PlaybackSetting.SUBTITLE_COLOR)
     }
 
+    /**
+     * الجولة 19 (حزمة C): بعد استعادة نسخ احتياطي
+     * كتب إعدادات الترجمة في التفضيلات، تُعاد قراءتها
+     * إلى الحالة الجارية فوراً (كالمعادل) — بلا هذا
+     * تبقى القيم القديمة في الذاكرة وتدهس المستعادة
+     * عند أول ضبط لاحق. مفتاح غائب (نسخ قديم جزئي)
+     * يبقي قيمته الجارية كما هي.
+     */
+    fun reloadSubtitleSettingsFromPrefs(context: Context) {
+        val prefs = context.getSharedPreferences(
+            AppBackup.PLAYBACK_PREFS, Context.MODE_PRIVATE
+        )
+        // تُقرأ القيم كلها قبل أي ضبط: كل ضبط يحفظ
+        // الحالة الجارية كاملة، فقراءة لاحقة كانت
+        // ستقرأ القيمة القديمة المدهوسة لا المستعادة.
+        val all = prefs.all
+        val size = AppBackup.sanitizeSubtitleSetting(
+            "subtitle_text_size_scale",
+            all["subtitle_text_size_scale"]
+        ) as? Float
+        val delay = AppBackup.sanitizeSubtitleSetting(
+            "subtitle_delay_ms", all["subtitle_delay_ms"]
+        ) as? Long
+        val color = AppBackup.sanitizeSubtitleSetting(
+            "subtitle_color_id", all["subtitle_color_id"]
+        ) as? String
+        size?.let { setSubtitleTextSizeScale(it) }
+        delay?.let { setSubtitleDelayMs(it) }
+        color?.let { setSubtitleColorId(it) }
+    }
+
     /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */
     fun cycleRepeatMode() {
         val nextMode = when (_repeatMode.value) {
@@ -1694,12 +1742,21 @@ object PlaybackManager {
         stopProgressUpdates()
         progressJob = scope.launch {
             while (isActive) {
-                var nextDelayMs = 250L
+                var nextDelayMs = PROGRESS_TICK_MS
                 exoPlayer?.let { player ->
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     _currentPositionMs.value = pos
-                    _durationMs.value = player.duration.coerceAtLeast(0L)
-                    _bufferedPositionMs.value = player.bufferedPosition.coerceAtLeast(0L)
+                    // مدة/مخزن مؤقت لا يتغيران كل نبضة:
+                    // لا كتابة حالة بلا تغيّر فعلي.
+                    val dur = player.duration.coerceAtLeast(0L)
+                    if (_durationMs.value != dur) {
+                        _durationMs.value = dur
+                    }
+                    val buffered =
+                        player.bufferedPosition.coerceAtLeast(0L)
+                    if (_bufferedPositionMs.value != buffered) {
+                        _bufferedPositionMs.value = buffered
+                    }
 
                     val loop = _abLoopState.value
                     if (loop.isActive && loop.pointAMs != null && loop.pointBMs != null) {

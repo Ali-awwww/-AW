@@ -51,6 +51,59 @@ object AppBackup {
     )
 
     /**
+     * الجولة 19 (حزمة C) — إعدادات الترجمة (تأخير/لون/
+     * حجم خط، جولتا 17–18) تعيش في ملف إعدادات التشغيل
+     * نفسه مع السرعة/التكرار/الخلط، وكانت خارج النسخ
+     * الاحتياطي فتضيع عند تغيير الهاتف. تدخل النسخ
+     * الآن بمفاتيحها الثلاثة حصراً: بقية ملف التشغيل
+     * لا تُصدَّر ولا تُستعاد ولا تُمسح عند الاستعادة
+     * (دمج لا استبدال)، وكل قيمة تُتحقق من نوعها
+     * ونطاقها قبل قبولها. نسخ قديم بلا هذه المفاتيح
+     * يبقى صالحاً ويترك إعدادات الترجمة الحالية كما
+     * هي — ويقول الملخص ذلك صراحة.
+     */
+    const val PLAYBACK_PREFS = "vibe_player_playback"
+
+    /** مفاتيح إعدادات الترجمة المنسوخة حصراً. */
+    val SUBTITLE_SETTING_KEYS = listOf(
+        "subtitle_delay_ms",
+        "subtitle_color_id",
+        "subtitle_text_size_scale"
+    )
+
+    /** قيم الترجمة الافتراضية عند غيابها من التفضيلات. */
+    private val SUBTITLE_SETTING_DEFAULTS: Map<String, Any> = mapOf(
+        "subtitle_delay_ms" to 0L,
+        "subtitle_color_id" to SUBTITLE_COLOR_OPTIONS.first().id,
+        "subtitle_text_size_scale" to 1.0f
+    )
+
+    /**
+     * تحقق قيمة إعداد ترجمة واحدة: نوع صارم كما يكتبه
+     * التطبيق (تأخير Long/Int، لون معرّف معروف، حجم
+     * Float منتهٍ) ونطاق مقصوص كقراءة الإقلاع نفسها.
+     * null = قيمة فاسدة/غريبة تُرفض وتُعدّ، لا تُستعاد
+     * بصمت ولا تدهس قيمة الجهاز الحالية.
+     */
+    internal fun sanitizeSubtitleSetting(
+        key: String,
+        value: Any?
+    ): Any? = when (key) {
+        "subtitle_delay_ms" -> when (value) {
+            is Long -> resolveSubtitleDelayMs(value)
+            is Int -> resolveSubtitleDelayMs(value.toLong())
+            else -> null
+        }
+        "subtitle_color_id" -> (value as? String)?.takeIf { id ->
+            SUBTITLE_COLOR_OPTIONS.any { it.id == id }
+        }
+        "subtitle_text_size_scale" -> (value as? Float)
+            ?.takeIf { it.isFinite() }
+            ?.let { resolveSubtitleTextSizeScale(it) }
+        else -> null
+    }
+
+    /**
      * الجولة 13 (حزمة A) — بصمات صوت المتحدث مستثناة
      * صراحة من النسخ الاحتياطي والمشاركة: تعيش في جدول
      * Room محلي فقط (`voiceprints`) ولا تُقرأ هنا أصلاً،
@@ -74,7 +127,13 @@ object AppBackup {
         /** اسم ملف غلاف يدوي (manual_*.jpg) ← بايتاته. */
         val manualArtwork: Map<String, ByteArray>,
         /** عناصر تالفة/مكررة تُخطّيت عند التحليل — تُبلَّغ. */
-        val skippedEntries: Int
+        val skippedEntries: Int,
+        /**
+         * هل حمل الملف إعدادات ترجمة صالحة؟ نسخ قديم
+         * (قبل الجولة 19) لا يحملها: الاستعادة تترك
+         * إعدادات الجهاز الحالية كما هي وتقول ذلك.
+         */
+        val hasSubtitleSettings: Boolean = false
     )
 
     /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
@@ -87,12 +146,24 @@ object AppBackup {
         val safItems: Int,
         /** قوائم مجلدات متزامنة برابط شجرة SAF. */
         val safPlaylists: Int,
-        val skippedEntries: Int = 0
+        val skippedEntries: Int = 0,
+        /** إعدادات الترجمة (تأخير/لون/حجم) ضمن النسخ/الاستعادة. */
+        val subtitleSettings: Boolean = false
     ) {
         fun summaryArabic(restored: Boolean): String {
             val verb = if (restored) "استُعيد" else "نُسخ"
+            val subtitleNote = when {
+                subtitleSettings ->
+                    " وإعدادات الترجمة (التأخير واللون وحجم الخط)."
+                restored ->
+                    " ملف النسخ لا يحمل إعدادات الترجمة" +
+                        " (التأخير واللون وحجم الخط) — نسخ أقدم" +
+                        " منها — فبقيت إعداداتك الحالية كما هي."
+                else -> ""
+            }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
-                "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات."
+                "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
+                subtitleNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
                     "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
@@ -133,6 +204,23 @@ object AppBackup {
         root.put("history", historyArray(history))
         val settingsObj = JSONObject()
         for ((file, values) in settings) {
+            if (file == PLAYBACK_PREFS) {
+                // مفاتيح الترجمة الثلاثة حصراً وبقيم
+                // متحقق منها — سرعة/تكرار/خلط لا تُصدَّر.
+                val fileObj = JSONObject()
+                for (key in SUBTITLE_SETTING_KEYS) {
+                    val clean = sanitizeSubtitleSetting(
+                        key, values[key]
+                    ) ?: continue
+                    encodeSetting(clean)?.let {
+                        fileObj.put(key, it)
+                    }
+                }
+                if (fileObj.length() > 0) {
+                    settingsObj.put(file, fileObj)
+                }
+                continue
+            }
             if (file !in SETTINGS_PREFS) continue
             val fileObj = JSONObject()
             for ((key, value) in values) {
@@ -301,6 +389,34 @@ object AppBackup {
                 }
                 settings[file] = values
             }
+            // إعدادات الترجمة: مفاتيحها الثلاثة حصراً،
+            // وكل قيمة تتحقق من نوعها ونطاقها؛ الفاسد
+            // أو الغريب يُتخطى ويُعدّ في التقرير بدل
+            // استعادة صامتة تدهس قيمة الجهاز. غياب
+            // الملف كله (نسخ قديم) ليس خطأ ولا يُعدّ.
+            val playbackObj = settingsObj.optJSONObject(PLAYBACK_PREFS)
+            if (playbackObj != null) {
+                val values = mutableMapOf<String, Any>()
+                val keys = playbackObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val encoded = playbackObj.optJSONObject(key)
+                    val decoded = encoded?.let { decodeSetting(it) }
+                    val clean = if (key in SUBTITLE_SETTING_KEYS) {
+                        sanitizeSubtitleSetting(key, decoded)
+                    } else {
+                        null
+                    }
+                    if (clean == null) {
+                        skipped++
+                    } else {
+                        values[key] = clean
+                    }
+                }
+                if (values.isNotEmpty()) {
+                    settings[PLAYBACK_PREFS] = values
+                }
+            }
         }
 
         val artwork = mutableMapOf<String, ByteArray>()
@@ -335,7 +451,9 @@ object AppBackup {
             history = history,
             settings = settings,
             manualArtwork = artwork,
-            skippedEntries = skipped
+            skippedEntries = skipped,
+            hasSubtitleSettings =
+                settings[PLAYBACK_PREFS]?.isNotEmpty() == true
         )
     }
 
@@ -375,7 +493,8 @@ object AppBackup {
         downloaded: List<MediaItemData>,
         playlists: List<Playlist>,
         manualArtworkCount: Int,
-        skippedEntries: Int = 0
+        skippedEntries: Int = 0,
+        subtitleSettings: Boolean = false
     ): Report {
         val allItems = audios + videos + downloaded +
             playlists.flatMap { it.items }
@@ -388,7 +507,8 @@ object AppBackup {
             safPlaylists = playlists.count {
                 it.sourceTreeUri?.let { uri -> isSafUri(uri) } == true
             },
-            skippedEntries = skippedEntries
+            skippedEntries = skippedEntries,
+            subtitleSettings = subtitleSettings
         )
     }
 
@@ -412,18 +532,56 @@ object AppBackup {
 
     // --- قراءة/كتابة على الجهاز ---
 
-    /** إعدادات الجهاز الحالية للملفات المسموحة فقط. */
-    fun collectSettings(context: Context): Map<String, Map<String, Any>> =
-        SETTINGS_PREFS.associateWith { file ->
+    /**
+     * إعدادات الجهاز الحالية للملفات المسموحة فقط،
+     * زائد مفاتيح الترجمة الثلاثة من ملف التشغيل
+     * (بقيمها الافتراضية إن لم تُضبط قط، فالنسخ
+     * الجديد يحملها دائماً صراحة).
+     */
+    fun collectSettings(context: Context): Map<String, Map<String, Any>> {
+        val collected = SETTINGS_PREFS.associateWith { file ->
             context.getSharedPreferences(file, Context.MODE_PRIVATE).all
                 .filterKeys { !isVoiceprintSettingKey(it) }
                 .filterValues { it != null }
                 .mapValues { it.value as Any }
+        }.toMutableMap()
+        val playback = context.getSharedPreferences(
+            PLAYBACK_PREFS, Context.MODE_PRIVATE
+        ).all
+        collected[PLAYBACK_PREFS] = SUBTITLE_SETTING_KEYS.associateWith { key ->
+            sanitizeSubtitleSetting(key, playback[key])
+                ?: SUBTITLE_SETTING_DEFAULTS.getValue(key)
         }
+        return collected
+    }
 
-    /** يطبّق إعدادات النسخ: استبدال كامل لكل ملف موجود فيه. */
+    /**
+     * يطبّق إعدادات النسخ: استبدال كامل لكل ملف إعدادات
+     * موجود فيه، إلا ملف التشغيل فدمج مفاتيح الترجمة
+     * المتحقق منها فقط — سرعة/تكرار/خلط الجهاز لا
+     * تُمسح، ونسخ قديم بلا مفاتيح ترجمة لا يلمسها.
+     */
     fun applySettings(context: Context, settings: Map<String, Map<String, Any>>) {
         for ((file, values) in settings) {
+            if (file == PLAYBACK_PREFS) {
+                val editor = context.getSharedPreferences(
+                    file, Context.MODE_PRIVATE
+                ).edit()
+                var changed = false
+                for (key in SUBTITLE_SETTING_KEYS) {
+                    val clean = sanitizeSubtitleSetting(
+                        key, values[key]
+                    ) ?: continue
+                    when (clean) {
+                        is Long -> editor.putLong(key, clean)
+                        is Float -> editor.putFloat(key, clean)
+                        is String -> editor.putString(key, clean)
+                    }
+                    changed = true
+                }
+                if (changed) editor.commit()
+                continue
+            }
             if (file !in SETTINGS_PREFS) continue
             val editor = context.getSharedPreferences(file, Context.MODE_PRIVATE)
                 .edit().clear()

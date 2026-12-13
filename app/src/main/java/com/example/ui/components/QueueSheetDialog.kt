@@ -69,9 +69,17 @@ import com.example.media.upcomingQueueCount
  * الجولة 15 (تدقيق 23): موضع التمرير الابتدائي لورقة
  * الطابور — المقطع الجاري عند فتحها، مقصوصاً لحدود
  * الطابور (فارغ/مؤشر سالب/مؤشر تجاوز الحجم بعد حذف).
+ * الجولة 19: يُفتح بسياق مقطعين قبل الجاري لا
+ * ملتصقاً بأعلى الورقة، فيرى المستخدم ما سبقه
+ * ويبقى الجاري ظاهراً كاملاً في الصف الثالث.
  */
 fun queueInitialScrollIndex(queueSize: Int, currentIndex: Int): Int =
-    if (queueSize <= 0) 0 else currentIndex.coerceIn(0, queueSize - 1)
+    if (queueSize <= 0) {
+        0
+    } else {
+        (currentIndex.coerceIn(0, queueSize - 1) - 2)
+            .coerceAtLeast(0)
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

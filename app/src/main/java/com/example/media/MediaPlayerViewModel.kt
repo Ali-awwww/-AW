@@ -360,10 +360,14 @@ internal fun preserveAddedAtMs(
  */
 /**
  * الجولة 14 — قرار كتابة نقطة استئناف القائمة: كانت
- * تُكتب في التفضيلات مع كل نبضة موضع (250ms). الآن:
- * عند تغيّر المقطع/القائمة، أو الإيقاف المؤقت، أو
- * قفزة موضع كبيرة (بحث)، أو كل 5 ثوانٍ — فلا كتابة
- * دورية بلا معنى ولا فقدان موضع عند الإيقاف.
+ * تُكتب في التفضيلات مع كل نبضة موضع. الآن: عند
+ * تغيّر المقطع/القائمة، أو الإيقاف المؤقت، أو قفزة
+ * موضع كبيرة (بحث)، أو دورياً — فلا كتابة بلا معنى
+ * ولا فقدان موضع عند الإيقاف.
+ * الجولة 19: النبضة صارت 500ms فالعتبة الدورية
+ * 4.5 ثوانٍ — أسوأ قِدم لنقطة محفوظة عند قتل
+ * العملية أثناء التشغيل 5.0 ثوانٍ، لا أسوأ مما
+ * كان (5.25) رغم نصف النبضات.
  */
 internal fun shouldPersistCheckpoint(
     lastKey: String?,
@@ -382,7 +386,7 @@ internal fun shouldPersistCheckpoint(
     // إيقاف بموضع جديد يُكتب فوراً كما كان.
     if (!isPlaying) return posMs != lastPosMs
     if (kotlin.math.abs(posMs - lastPosMs) > 10_000L) return true
-    return nowMs - lastPersistMs >= 5_000L
+    return nowMs - lastPersistMs >= 4_500L
 }
 
 internal fun backfillScannedFields(
@@ -3559,7 +3563,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     videos = snapshot.videos,
                     downloaded = snapshot.downloaded,
                     playlists = snapshot.playlists,
-                    manualArtworkCount = manualArtwork.size
+                    manualArtworkCount = manualArtwork.size,
+                    // collectSettings يحمل مفاتيح الترجمة
+                    // دائماً (بافتراضياتها إن لم تُضبط).
+                    subtitleSettings = true
                 )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
@@ -3634,7 +3641,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     downloaded = downloaded,
                     playlists = playlists,
                     manualArtworkCount = writtenArtwork,
-                    skippedEntries = parsed.skippedEntries
+                    skippedEntries = parsed.skippedEntries,
+                    subtitleSettings = parsed.hasSubtitleSettings
                 )
                 withContext(Dispatchers.Main) {
                     // حالة الواجهة كما بعد إقلاع جديد تماماً.
@@ -3698,6 +3706,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 }
                             }.toMap()
                     playback.equalizerManager?.reloadFromPrefs()
+                    // الجولة 19: إعدادات الترجمة المستعادة
+                    // تدخل الحالة الجارية فوراً كالمعادل،
+                    // فلا تدهسها قيم الذاكرة القديمة.
+                    playback.reloadSubtitleSettingsFromPrefs(context)
                     val artworkNote = if (writtenArtwork < parsed.manualArtwork.size) {
                         " تعذّرت كتابة ${parsed.manualArtwork.size - writtenArtwork} غلاف يدوي."
                     } else {
