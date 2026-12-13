@@ -33,7 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.media.AlbumGroup
 import com.example.media.MediaItemData
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.toggleAlbumExpansion
 import com.example.ui.components.MediaArtworkThumb
 
 /**
@@ -73,6 +75,10 @@ import com.example.ui.components.MediaArtworkThumb
  *   المعرّف لا بالموضع المطلق، ونقرة نسخة مكررة
  *   متطابقة تمرّر موضع ظهورها المنقور فلا تقفز لأول
  *   ظهور — النمط نفسه الذي أُصلح في مجلد الشخص.
+ * - الجولة 20 (باقي 19): حالة التوسيع مرفوعة
+ *   للـViewModel ([expandedAlbums]) فتبقى عند مغادرة
+ *   العرض والعودة داخل الجلسة كعرض مجلد الشخص —
+ *   كانت `remember` محلية تُنسى عند فكّ التركيب.
  */
 @Composable
 fun AlbumsScreen(
@@ -92,13 +98,36 @@ fun AlbumsScreen(
     onExcludeTrack: (MediaItemData) -> Unit,
     onExcludeFolder: (MediaItemData) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * الجولة 20: مفاتيح الألبومات الموسّعة مرفوعة
+     * تعيش في الـViewModel طوال الجلسة؛ null = حالة
+     * محلية محفوظة (اختبارات/لقطات بلا مضيف).
+     */
+    expandedAlbums: Set<String>? = null,
+    onExpandedAlbumsChange: (Set<String>) -> Unit = {},
     /** حشوة القائمة الكسولة — المضيفة تحجز أسفلها للمشغّل المصغّر. */
     contentPadding: PaddingValues = PaddingValues(bottom = 148.dp)
 ) {
-    // الجولة 17 (22): حالة التوسيع بمفاتيح ثابتة في
-    // الشاشة — المقاطع الموسّعة عناصر كسولة مستقلة.
-    var expandedAlbums by remember {
-        mutableStateOf<Set<String>>(emptySet())
+    // الجولة 17 (22): حالة التوسيع بمفاتيح ثابتة —
+    // المقاطع الموسّعة عناصر كسولة مستقلة.
+    // الجولة 20 (باقي 19): المضيف يرفعها للـViewModel
+    // فتبقى عند مغادرة العرض والعودة داخل الجلسة؛
+    // بلا رفع تبقى محلية محفوظة عبر التدوير.
+    var localExpanded: Set<String> by rememberSaveable(
+        key = "albums_expansion",
+        stateSaver = listSaver<Set<String>, String>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf(emptySet()) }
+    val currentExpanded = expandedAlbums ?: localExpanded
+    fun toggleExpanded(cardKey: String) {
+        val next = toggleAlbumExpansion(currentExpanded, cardKey)
+        if (expandedAlbums != null) {
+            onExpandedAlbumsChange(next)
+        } else {
+            localExpanded = next
+        }
     }
 
     LazyColumn(
@@ -152,19 +181,13 @@ fun AlbumsScreen(
 
         albums.forEach { album ->
             val cardKey = albumCardKey(album)
-            val expanded = cardKey in expandedAlbums
+            val expanded = cardKey in currentExpanded
             item(key = "album_$cardKey") {
                 AlbumCardHeader(
                     album = album,
                     cardKey = cardKey,
                     expanded = expanded,
-                    onToggleExpanded = {
-                        expandedAlbums = if (expanded) {
-                            expandedAlbums - cardKey
-                        } else {
-                            expandedAlbums + cardKey
-                        }
-                    },
+                    onToggleExpanded = { toggleExpanded(cardKey) },
                     onPlayTrack = onPlayTrack
                 )
             }

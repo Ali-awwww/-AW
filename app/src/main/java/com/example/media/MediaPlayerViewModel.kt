@@ -1090,6 +1090,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _personFolderExpansion.value + (mediaType to expansion)
     }
 
+    // الجولة 20 (باقي الجولة 19): حالة توسيع عرض
+    // الألبومات تعيش هنا طوال الجلسة بمفاتيح
+    // مجموعاتها، فتبقى عند مغادرة العرض (تبديل
+    // عرض/تبويب يفكّ تركيب الشاشة) والعودة إليه —
+    // كحالة مجلد الشخص أعلاه، وكانت تُنسى.
+    private val _albumsExpansion =
+        MutableStateFlow<Set<String>>(emptySet())
+    val albumsExpansion: StateFlow<Set<String>> =
+        _albumsExpansion.asStateFlow()
+
+    fun updateAlbumsExpansion(expanded: Set<String>) {
+        _albumsExpansion.value = expanded
+    }
+
     // ---- الجولة 13 (حزمة A): مجلد الشخص ببصمة صوت المتحدث ----
 
     // حالة الألبومات (قرارات المستخدم) تُقرأ عند البناء.
@@ -2431,6 +2445,31 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * الجولة 20 (حزمة A): تقسيم أي ألبوم مختلط الآن
+     * بأنواع كل مفتاح في المكتبة كاملة — مفتاح بنسختي
+     * صوت وفيديو يعيد النوعين معاً، فلا تغطي نسخةٌ
+     * أختها في خريطة نوع واحد ويُختم ألبوم صوت نقي
+     * «فيديو» (كسر الفصل الصارم). يُستدعى عند فتح
+     * القسم وبعد نقل/دمج قد يخلط ألبوماً غير مختوم،
+     * فلا يختفي المقطع المنقول «غير مصنّف» داخل
+     * الجلسة بانتظار فتح تالٍ.
+     */
+    private fun splitMixedNow(
+        state: SpeakerAlbumState
+    ): SpeakerAlbumState {
+        if (state.albums.isEmpty()) return state
+        val typesByKey = mutableMapOf<String, MutableSet<MediaType>>()
+        for (item in _allAudios.value + _allVideos.value) {
+            typesByKey.getOrPut(personTrackKey(item)) {
+                mutableSetOf()
+            }.add(item.mediaType)
+        }
+        return splitMixedSpeakerAlbums(state) { key ->
+            typesByKey[key].orEmpty()
+        }
+    }
+
+    /**
      * اقتراح البدء البارد مرة واحدة: تجميع هرمي لبصمات
      * المكتبة وأكبر ≤10 عناقيد ألبومات باسم مقترح من
      * النص، بعد ترحيل قرارات الدمج/النقل القائمة
@@ -2445,12 +2484,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // حتى لو الحالة مزروعة والألبومات قائمة، فالنوع
         // المطرود منه يأخذ ألبومه في تبويبه. ثابت عند
         // التكرار، ويُحفَظ إن تغيّر شيء.
-        val libraryTypeByKey = (_allAudios.value + _allVideos.value)
-            .associate { personTrackKey(it) to it.mediaType }
         updateSpeakerAlbumState(
-            splitMixedSpeakerAlbums(_speakerAlbumState.value) { key ->
-                libraryTypeByKey[key]
-            }
+            splitMixedNow(_speakerAlbumState.value)
         )
         val state = _speakerAlbumState.value
         if (state.seeded && state.albums.isNotEmpty()) return
@@ -2595,11 +2630,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         toAlbumId: String,
         fromAlbumId: String?
     ) {
+        // الجولة 20: نقل لألبوم قديم غير مختوم من نوع
+        // آخر كان يخلطه فيُطرد المقطع «غير مصنّف» حتى
+        // فتح تالٍ — التقسيم الفوري يضعه في ألبوم نوعه.
         updateSpeakerAlbumState(
-            moveTrackToAlbum(
-                _speakerAlbumState.value,
-                personTrackKey(item), toAlbumId, fromAlbumId,
-                trackMediaType = item.mediaType
+            splitMixedNow(
+                moveTrackToAlbum(
+                    _speakerAlbumState.value,
+                    personTrackKey(item), toAlbumId, fromAlbumId,
+                    trackMediaType = item.mediaType
+                )
             )
         )
     }
@@ -2651,9 +2691,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /** دمج ألبومين بقرار المستخدم. */
     fun mergeSpeakerAlbums(fromAlbumId: String, intoAlbumId: String) {
+        // الجولة 20: دمج ألبومين أحدهما غير مختوم من
+        // نوع آخر يخلط الهدف — يُقسَم فوراً كالنقل.
         updateSpeakerAlbumState(
-            mergeSpeakerAlbums(
-                _speakerAlbumState.value, fromAlbumId, intoAlbumId
+            splitMixedNow(
+                mergeSpeakerAlbums(
+                    _speakerAlbumState.value, fromAlbumId, intoAlbumId
+                )
             )
         )
     }

@@ -75,6 +75,20 @@ data class AlbumGroup(
 }
 
 /**
+ * الجولة 20 (حزمة A، باقي الجولة 19): تبديل توسيع
+ * ألبوم في عرض الألبومات بمفتاح مجموعته — الحالة
+ * تعيش في الـViewModel طوال الجلسة (كحالة مجلد
+ * الشخص) فتبقى عند مغادرة العرض والعودة إليه،
+ * وكانت `remember` في الشاشة تُنسى عند فكّ تركيبها.
+ */
+fun toggleAlbumExpansion(
+    expanded: Set<String>,
+    groupKey: String
+): Set<String> =
+    if (groupKey in expanded) expanded - groupKey
+    else expanded + groupKey
+
+/**
  * يجمّع الصوتيات في ألبومات: الألبوم الفارغ يُستبعَد
  * افتراضياً؛ ومع `includeUnknown` يجتمع في مجموعة
  * أخيرة باسم "" (تعرضها الواجهة «بدون ألبوم» — الجولة

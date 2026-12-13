@@ -215,6 +215,10 @@ fun MusicScreen(
     // عند مغادرة العرض والعودة داخل الجلسة.
     val personExpansion by viewModel.personFolderExpansion
         .collectAsState()
+    // الجولة 20: توسيع عرض الألبومات من الـViewModel
+    // فيبقى عند مغادرة العرض والعودة داخل الجلسة.
+    val albumsExpansion by viewModel.albumsExpansion
+        .collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -573,6 +577,10 @@ fun MusicScreen(
                     onRemoveManualArtwork = removeGroupedCover,
                     onExcludeTrack = excludeGroupedTrack,
                     onExcludeFolder = excludeGroupedFolder,
+                    expandedAlbums = albumsExpansion,
+                    onExpandedAlbumsChange = { expanded ->
+                        viewModel.updateAlbumsExpansion(expanded)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 16.dp)

@@ -1422,17 +1422,31 @@ fun deleteSpeakerAlbum(
  * «غير مصنّف» بلا ألبوم لشخصه في تبويبه، واقتراح
  * البدء البارد لا يعيد الاقتراح فوق حالة مزروعة.
  * هنا: البذور والمؤكدات تُقسَم بنوع مقطعها
- * ([typeOfKey]؛ مجهول النوع يبقى مع الأصل)، الأغلبية
+ * ([typesOfKey]؛ مجهول النوع يبقى مع الأصل)، الأغلبية
  * تحتفظ بمعرّف الألبوم الأصلي (فحالة توسيعه وقراراته
  * لا تنكسر) والأقلية تأخذ معرّفاً جديداً لاحقته نوعها،
  * وcannot-link يتبع نوع مقطعه. ألبوم بنوع معروف واحد
  * يُختم بنوعه فلا تتقلب أغلبيته مع تغيّر المكتبة.
  * عملية ثابتة عند التكرار (idempotent): تقسيم المقسّم
  * لا يغيّر شيئاً. لا تُحذف قرارات المستخدم أبداً.
+ *
+ * الجولة 20 (حزمة A، صيد أخطاء): المفتاح نفسه قد يوجد
+ * بنسختين صوت وفيديو (ملف واحد في القائمتين) فـ
+ * [typesOfKey] يعيد النوعين معاً. قبلها كان المتصل
+ * يبني خريطة مفتاح←نوع واحد فتغطي نسخة الفيديو نسخة
+ * الصوت، وألبوم صوت نقي بذوره مزدوجة النسخ يُختم
+ * «فيديو» فيختفي من تبويب الصوت — كسر للفصل الصارم.
+ * الآن: بذرة مزدوجة النوع تدخل ألبومي النوعين عند
+ * تقسيم ألبوم غير مختوم (لكل نسخة ألبومها)، والألبوم
+ * المختوم بنوعه لا يُقسَم لمجرد ازدواج نسخ بذوره
+ * (لا توأم لم يطلبه أحد)، والمؤكد/المرفوض مزدوج
+ * النوع يبقى مع الأصل لأن خريطة القرارات مفتاحها
+ * واحد لا يحتمل تأكيدين — النسخة الأخرى تُسند
+ * بصوتها/اسمها إلى ألبوم نوعها.
  */
 fun splitMixedSpeakerAlbums(
     state: SpeakerAlbumState,
-    typeOfKey: (String) -> MediaType?
+    typesOfKey: (String) -> Set<MediaType>
 ): SpeakerAlbumState {
     if (state.albums.isEmpty()) return state
     val albums = mutableListOf<SpeakerAlbumDef>()
@@ -1444,13 +1458,25 @@ fun splitMixedSpeakerAlbums(
         val confirmedKeys = state.confirmed
             .filterValues { it == def.id }.keys
         val memberKeys = (def.seedTrackKeys + confirmedKeys).distinct()
-        val knownTypes = memberKeys.mapNotNull { typeOfKey(it) }
-        val distinctTypes = knownTypes.distinct()
-        if (distinctTypes.size < 2) {
-            // نوع واحد معروف: يُختم به إن لم يكن مختوماً.
-            val only = distinctTypes.singleOrNull()
+        val typesByKey = memberKeys.associateWith { typesOfKey(it) }
+        // نوع صريح وحيد لكل مفتاح؛ المزدوج لا يحسم وحده.
+        val unambiguous = typesByKey.values
+            .mapNotNull { it.singleOrNull() }
+        val distinctUnambiguous = unambiguous.distinct()
+        val hasAmbiguous = typesByKey.values.any { it.size > 1 }
+        // مختلط يستحق التقسيم: نوعان صريحان، أو ألبوم
+        // غير مختوم بذوره مزدوجة النسخ فلكل نسخة ألبوم.
+        // المختوم لا يُقسَم بازدواج النسخ وحده.
+        val mixed = distinctUnambiguous.size >= 2 ||
+            (hasAmbiguous && def.mediaType == null)
+        if (!mixed) {
+            // نوع صريح واحد ولا ازدواج: يُختم به إن لم
+            // يكن مختوماً؛ غير ذلك يبقى كما هو بصدق.
+            val only = distinctUnambiguous.singleOrNull()
             albums.add(
-                if (def.mediaType == null && only != null) {
+                if (def.mediaType == null && only != null &&
+                    !hasAmbiguous
+                ) {
                     def.copy(mediaType = only)
                 } else {
                     def
@@ -1458,15 +1484,15 @@ fun splitMixedSpeakerAlbums(
             )
             continue
         }
-        // مختلط فعلاً: الأغلبية (بذوراً ومؤكدات معروفة
-        // النوع) تحتفظ بالمعرّف الأصلي؛ تعادلٌ فالنوع
-        // المصرَّح به إن وُجد، وإلا الصوت.
-        val counts = knownTypes.groupingBy { it }.eachCount()
+        // الأغلبية بالنوع الصريح تحتفظ بالمعرّف الأصلي؛
+        // تعادلٌ أو ازدواج وحده فالنوع المصرَّح به إن
+        // وُجد، وإلا الصوت.
+        val counts = unambiguous.groupingBy { it }.eachCount()
         val majority = when {
-            counts.getValue(MediaType.AUDIO) >
-                counts.getValue(MediaType.VIDEO) -> MediaType.AUDIO
-            counts.getValue(MediaType.VIDEO) >
-                counts.getValue(MediaType.AUDIO) -> MediaType.VIDEO
+            (counts[MediaType.AUDIO] ?: 0) >
+                (counts[MediaType.VIDEO] ?: 0) -> MediaType.AUDIO
+            (counts[MediaType.VIDEO] ?: 0) >
+                (counts[MediaType.AUDIO] ?: 0) -> MediaType.VIDEO
             else -> def.mediaType ?: MediaType.AUDIO
         }
         val minority = if (majority == MediaType.AUDIO) {
@@ -1487,9 +1513,9 @@ fun splitMixedSpeakerAlbums(
         )
         fun seedsOf(type: MediaType): List<String> =
             def.seedTrackKeys.filter { key ->
-                val keyType = typeOfKey(key)
-                keyType == type ||
-                    (keyType == null && type == majority)
+                val keyTypes = typesOfKey(key)
+                type in keyTypes ||
+                    (keyTypes.isEmpty() && type == majority)
             }
         albums.add(
             def.copy(
@@ -1510,7 +1536,10 @@ fun splitMixedSpeakerAlbums(
 
     fun remap(trackKey: String, albumId: String): String {
         val byType = splitIds[albumId] ?: return albumId
-        val type = typeOfKey(trackKey) ?: return albumId
+        // مزدوج النوع أو مجهوله يبقى مع الأصل — قرار
+        // واحد بمفتاح واحد لا يتفرع قرارين.
+        val type = typesOfKey(trackKey).singleOrNull()
+            ?: return albumId
         return byType[type] ?: albumId
     }
     return state.copy(

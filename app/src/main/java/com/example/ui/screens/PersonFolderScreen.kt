@@ -18,10 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.filled.ExpandLess
@@ -71,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.media.AlbumAssignReason
 import com.example.media.AlbumTrackAssignment
 import com.example.media.MediaItemData
@@ -342,10 +341,24 @@ fun PersonFolderScreen(
         }
 
         if (!showAlbums) {
-            items(
+            // الجولة 20 (صيد أخطاء): مفتاحا اقتراحين قد
+            // يتصادمان (نفس الاسمين من مجموعتين مختلفتين)
+            // فينهار LazyColumn بمفتاح مكرر — ترتيب
+            // الظهور يميّز النسخ كالمقاطع المكررة.
+            val suggestionOccurrences = trackOccurrences(
+                result.suggestions.map {
+                    "${it.intoName}_${it.fromName}"
+                }
+            )
+            itemsIndexed(
                 result.suggestions,
-                key = { "suggestion_${it.intoName}_${it.fromName}" }
-            ) { suggestion ->
+                key = { index, suggestion ->
+                    "suggestion_${suggestion.intoName}_" +
+                        "${suggestion.fromName}" +
+                        "#${suggestionOccurrences[index]}"
+                },
+                contentType = { _, _ -> "person_suggestion" }
+            ) { _, suggestion ->
                 SuggestionCard(
                     suggestion = suggestion,
                     onAccept = { onAcceptSuggestion(suggestion) },
@@ -353,8 +366,22 @@ fun PersonFolderScreen(
                 )
             }
 
-            result.groups.forEach { group ->
-                val groupKey = personGroupKey(group)
+            // الجولة 20 (صيد أخطاء): مجموعتان قد تحملان
+            // مفتاح التجميع نفسه (مجموعة بالاسم وأخرى
+            // بقناة تحمل الاسم نفسه لم تُدمجا لشك) —
+            // مفتاح كسول مكرر ينهار، وتوسيع واحدة يوسّع
+            // الأخرى. ترتيب الظهور يميّز اللاحقة وحدها
+            // فتبقى حالة الأولى كما كانت.
+            val groupOccurrences = trackOccurrences(
+                result.groups.map { personGroupKey(it) }
+            )
+            result.groups.forEachIndexed { groupIndex, group ->
+                val baseGroupKey = personGroupKey(group)
+                val groupKey = if (groupOccurrences[groupIndex] == 0) {
+                    baseGroupKey
+                } else {
+                    "$baseGroupKey#${groupOccurrences[groupIndex]}"
+                }
                 val expanded = groupKey in currentExpansion.groups
                 item(key = "person_group_$groupKey") {
                     PersonFolderCard(
@@ -986,9 +1013,67 @@ private fun PersonFolderTrackRow(
     }
 }
 
+
+/**
+ * الجولة 20 (حزمة A): هيكل حوار منتقٍ بقائمة كسولة
+ * حقيقية. `AlertDialog` يضع نصه في عمود متمرر،
+ * وقائمة كسولة داخله تُقاس بارتفاع لا نهائي فلا
+ * تهدأ إعادة التركيب (ثبت باختبار Robolectric:
+ * Compose did not get idle) — هنا الحوار سطح
+ * بمظهر AlertDialog نفسه والقائمة الكسولة ابنه
+ * المباشر بارتفاع محدود، فلا تمرير متداخل.
+ */
+@Composable
+private fun LazyPickerDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    content: LazyListScope.() -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 600.dp)
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                LazyColumn(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    content = content
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("إلغاء")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * حوار اختيار شخص هدف للدمج/النقل: شرح القرار وقائمة
  * أشخاص بأهداف لمس 56dp، عربي RTL كسائر الواجهة.
+ * الجولة 20 (حزمة A): القائمة كسولة بسقف ارتفاع —
+ * كانت عموداً متمرراً يُركّب كل الأشخاص دفعة واحدة
+ * (مكتبة بمئات الأشخاص تُركّب كلها عند فتح الحوار)،
+ * وهي آخر قائمة داخلية غير كسولة في مجلد الشخص بعد
+ * قوائم البطاقات والمقاطع (الجولتان 16/17).
  */
 @Composable
 internal fun PersonPickerDialog(
@@ -998,36 +1083,53 @@ internal fun PersonPickerDialog(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = explanation,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (persons.isEmpty()) {
+    // إنشاء شخص جديد من المنتقي نفسه (كان النقل/الدمج
+    // لأشخاص موجودين فقط). الحالة في نطاق الحوار لا
+    // داخل لامبدا النص.
+    var newPersonName by remember { mutableStateOf("") }
+    LazyPickerDialog(title = title, onDismiss = onDismiss) {
+        personPickerItems(
+            explanation = explanation,
+            persons = persons,
+            newPersonName = newPersonName,
+            onNewPersonNameChange = { newPersonName = it },
+            onPick = onPick
+        )
+    }
+}
+
+/** عناصر منتقي الشخص الكسولة — منفصلة لتُختبر بلا نافذة حوار. */
+internal fun LazyListScope.personPickerItems(
+    explanation: String,
+    persons: List<String>,
+    newPersonName: String,
+    onNewPersonNameChange: (String) -> Unit,
+    onPick: (String) -> Unit
+) {
+                item(key = "person_picker_explanation") {
                     Text(
-                        text = "لا يوجد شخص آخر للاختيار منه بعد — " +
-                            "أنشئ شخصاً جديداً بالأسفل.",
-                        style = MaterialTheme.typography.bodyMedium
+                        text = explanation,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                // إنشاء شخص جديد من المنتقي نفسه (كان
-                // النقل/الدمج لأشخاص موجودين فقط).
-                var newPersonName by remember { mutableStateOf("") }
+                if (persons.isEmpty()) {
+                    item(key = "person_picker_empty") {
+                        Text(
+                            text = "لا يوجد شخص آخر للاختيار منه بعد — " +
+                                "أنشئ شخصاً جديداً بالأسفل.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                item(key = "person_picker_create_row") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
                         value = newPersonName,
-                        onValueChange = { newPersonName = it },
+                        onValueChange = onNewPersonNameChange,
                         label = { Text("شخص جديد") },
                         singleLine = true,
                         modifier = Modifier
@@ -1047,7 +1149,14 @@ internal fun PersonPickerDialog(
                         Text("إنشاء")
                     }
                 }
-                persons.forEach { person ->
+                }
+                itemsIndexed(
+                    persons,
+                    key = { index, person ->
+                        "person_picker_${index}_$person"
+                    },
+                    contentType = { _, _ -> "person_picker" }
+                ) { _, person ->
                     Surface(
                         onClick = { onPick(person) },
                         shape = RoundedCornerShape(12.dp),
@@ -1072,18 +1181,6 @@ internal fun PersonPickerDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("إلغاء")
-            }
-        }
-    )
 }
 
 // ---------------------------------------------------------------------
@@ -1232,10 +1329,23 @@ private fun LazyListScope.speakerAlbumsItems(
         it.def.id to it.def.displayName.ifBlank { "ألبوم بلا اسم" }
     }
 
-    items(
+    // الجولة 20 (صيد أخطاء): نسختا مقطع متطابقتان
+    // مقترحتان للألبوم نفسه مفتاحهما واحد — ترتيب
+    // الظهور يمنع انهيار المفتاح المكرر.
+    val suggestionOccurrences = trackOccurrences(
+        result.suggestions.map {
+            "${it.track.id}_${it.suggestedAlbumId}"
+        }
+    )
+    itemsIndexed(
         result.suggestions,
-        key = { "album_suggestion_${it.track.id}_${it.suggestedAlbumId}" }
-    ) { assignment ->
+        key = { index, assignment ->
+            "album_suggestion_${assignment.track.id}_" +
+                "${assignment.suggestedAlbumId}" +
+                "#${suggestionOccurrences[index]}"
+        },
+        contentType = { _, _ -> "album_suggestion" }
+    ) { _, assignment ->
         AlbumSuggestionCard(
             assignment = assignment,
             albumName = albumNameById[assignment.suggestedAlbumId]
@@ -1767,7 +1877,10 @@ private fun AlbumNameDialog(
     )
 }
 
-/** حوار اختيار ألبوم هدف للنقل/الدمج بأهداف لمس 56dp. */
+/**
+ * حوار اختيار ألبوم هدف للنقل/الدمج بأهداف لمس 56dp.
+ * الجولة 20: قائمة كسولة بسقف ارتفاع كمنتقي الشخص.
+ */
 @Composable
 private fun AlbumPickerDialog(
     title: String,
@@ -1776,26 +1889,27 @@ private fun AlbumPickerDialog(
     onPick: (albumId: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = explanation,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (albums.isEmpty()) {
+    LazyPickerDialog(title = title, onDismiss = onDismiss) {
+                item(key = "album_picker_explanation") {
                     Text(
-                        text = "لا يوجد ألبوم آخر للاختيار منه بعد.",
-                        style = MaterialTheme.typography.bodyMedium
+                        text = explanation,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                albums.forEach { album ->
+                if (albums.isEmpty()) {
+                    item(key = "album_picker_empty") {
+                        Text(
+                            text = "لا يوجد ألبوم آخر للاختيار منه بعد.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                items(
+                    albums,
+                    key = { "album_picker_${it.def.id}" },
+                    contentType = { "album_picker" }
+                ) { album ->
                     Surface(
                         onClick = { onPick(album.def.id) },
                         shape = RoundedCornerShape(12.dp),
@@ -1822,16 +1936,7 @@ private fun AlbumPickerDialog(
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) { Text("إلغاء") }
-        }
-    )
+    }
 }
 
 /**

@@ -140,8 +140,8 @@ class ContinuousRound19aTest {
             ),
             seeded = true
         )
-        val split = splitMixedSpeakerAlbums(state) {
-            byKey[it]?.mediaType
+        val split = splitMixedSpeakerAlbums(state) { key ->
+            setOfNotNull(byKey[key]?.mediaType)
         }
         assertEquals(2, split.albums.size)
         // الأغلبية (صوت) تحتفظ بالمعرّف الأصلي والاسم.
@@ -181,7 +181,9 @@ class ContinuousRound19aTest {
         // ثابت عند التكرار، والنوعان ينجوان من الترميز.
         assertEquals(
             split,
-            splitMixedSpeakerAlbums(split) { byKey[it]?.mediaType }
+            splitMixedSpeakerAlbums(split) { key ->
+                setOfNotNull(byKey[key]?.mediaType)
+            }
         )
         val decoded = decodeSpeakerAlbumState(
             encodeSpeakerAlbumState(split)
@@ -204,8 +206,8 @@ class ContinuousRound19aTest {
                 )
             )
         )
-        val stamped = splitMixedSpeakerAlbums(untyped) {
-            byKey[it]?.mediaType
+        val stamped = splitMixedSpeakerAlbums(untyped) { key ->
+            setOfNotNull(byKey[key]?.mediaType)
         }
         assertEquals(
             MediaType.AUDIO, stamped.albums.single().mediaType
@@ -213,12 +215,14 @@ class ContinuousRound19aTest {
         // مختوم أصلاً بنوعه: لا تغيير إطلاقاً.
         assertEquals(
             stamped,
-            splitMixedSpeakerAlbums(stamped) { byKey[it]?.mediaType }
+            splitMixedSpeakerAlbums(stamped) { key ->
+                setOfNotNull(byKey[key]?.mediaType)
+            }
         )
         // بلا معلومة نوع: يبقى كما هو بصدق.
         assertEquals(
             untyped,
-            splitMixedSpeakerAlbums(untyped) { null }
+            splitMixedSpeakerAlbums(untyped) { emptySet() }
         )
     }
 
@@ -242,8 +246,8 @@ class ContinuousRound19aTest {
             ),
             seeded = true
         )
-        val split = splitMixedSpeakerAlbums(legacy) {
-            byKey[it]?.mediaType
+        val split = splitMixedSpeakerAlbums(legacy) { key ->
+            setOfNotNull(byKey[key]?.mediaType)
         }
         val prints = items.associate { personTrackKey(it) to print(it) }
         val videoResult = assignSpeakerAlbums(
