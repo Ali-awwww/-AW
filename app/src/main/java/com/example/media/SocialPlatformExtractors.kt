@@ -339,8 +339,11 @@ fun extractRedditVideo(url: String): PlatformMediaOutcome {
  * لا تسرق المؤلف. بلا أيهما null، لا اسم مخترعاً.
  */
 fun pinterestAuthor(html: String, videoPos: Int): String? {
+    // الجولة 17 (تحقق حي 2026-12-13): الشكل الحالي يحمل
+    // `fullName` داخل `pinner` لا `full_name` — كان المؤلف
+    // يضيع دائماً فلا مجلد شخص لبنترست. الصيغتان مقبولتان.
     val fullNamePattern =
-        Regex(""""full_name"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+        Regex(""""(?:full_name|fullName)"\s*:\s*"((?:[^"\\]|\\.)*)"""")
     fun nameIn(start: Int, end: Int): String? =
         fullNamePattern.find(html.substring(start, end))
             ?.groupValues?.getOrNull(1)
@@ -414,9 +417,26 @@ fun pinterestPageOutcome(
     }
     fun heightOf(videoUrl: String): Int =
         Regex("""/(\d+)p/""").find(videoUrl)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-    val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
-    for (videoUrl in allUrls.sortedByDescending { heightOf(it) }) {
-        val quality = when {
+    // الجولة 17 (تحقق حي): اسم درجة المسار (`/720p/`) ليس
+    // أبعاد الملف — عيّنة حية ملفها 1080×1920 تحت اسم
+    // v720P فكانت الجودة مدّعاة أقل من المقاس. كائن
+    // VideoDetail يحمل width/height قبل url مباشرة:
+    // المقاس أولاً، واسم المسار احتياطاً فقط.
+    fun measuredMinDimension(videoUrl: String): Int {
+        val pos = html.indexOf(videoUrl)
+        if (pos < 0) return 0
+        val window = html.substring(maxOf(0, pos - 400), pos)
+        val dims = Regex(
+            """"width"\s*:\s*(\d+)\s*,\s*"height"\s*:\s*(\d+)"""
+        ).findAll(window).lastOrNull() ?: return 0
+        val width = dims.groupValues[1].toIntOrNull() ?: return 0
+        val height = dims.groupValues[2].toIntOrNull() ?: return 0
+        return minOf(width, height)
+    }
+    fun qualityOf(videoUrl: String): FacebookVideoQuality {
+        val measured = measuredMinDimension(videoUrl)
+        if (measured > 0) return qualityForMeasuredHeight(measured)
+        return when {
             heightOf(videoUrl) >= 1000 -> FacebookVideoQuality.P1080
             heightOf(videoUrl) >= 700 -> FacebookVideoQuality.P720
             heightOf(videoUrl) >= 460 -> FacebookVideoQuality.P480
@@ -424,6 +444,12 @@ fun pinterestPageOutcome(
             // ارتفاع مجهول/منخفض لا يُسمّى HD (الجولة 14).
             else -> FacebookVideoQuality.UNKNOWN
         }
+    }
+    val byQuality = linkedMapOf<FacebookVideoQuality, ResolvedMediaOption>()
+    for (videoUrl in allUrls.sortedByDescending {
+        maxOf(measuredMinDimension(it), heightOf(it))
+    }) {
+        val quality = qualityOf(videoUrl)
         if (quality !in byQuality) {
             byQuality[quality] = ResolvedMediaOption(quality, videoUrl)
         }
@@ -433,7 +459,15 @@ fun pinterestPageOutcome(
         FacebookVideoQuality.P480, FacebookVideoQuality.P720,
         FacebookVideoQuality.P1080, FacebookVideoQuality.UNKNOWN
     )
-    val title = extractOgMeta(html, "title")
+    // الجولة 17 (تحقق حي): og:title بصيغة «العنوان [Video]
+    // | كلمات مفتاحية، …» — الذيل حشو بحث لا عنوان،
+    // فيُجرَّد بصيغته المثبتة فقط ويبقى العنوان نفسه.
+    val title = extractOgMeta(html, "title")?.let { ogTitle ->
+        val marker = ogTitle.indexOf(" [Video]")
+        if (marker > 0) ogTitle.substring(0, marker).trim()
+            .takeIf { it.isNotBlank() } ?: ogTitle
+        else ogTitle
+    }
     val videoPos = mp4Matches.firstOrNull()?.range?.first
         ?: Regex(""""contentUrl"\s*:""").find(html)?.range?.first
         ?: 0

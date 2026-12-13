@@ -190,7 +190,15 @@ data class DownloadItem(
      * على التفضيل الجانبي وحده.
      */
     val thumbnailUrl: String = "",
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    /**
+     * الجولة 17 — هوية الوسيط المختار من وسائط متعددة
+     * (تسميته «فيديو 2»/«صورة 3»/اسم مقطع Archive؛ ""
+     * لوسيط وحيد أو عنصر قبل الجولة 17). عند إعادة
+     * الاستخراج للاستئناف تُطابَق فلا يعود التنزيل
+     * للوسيط الأول، وغيابها رفض صادق لا بديل صامت.
+     */
+    val mediaLabel: String = ""
 )
 
 data class LinkInspectionResult(
