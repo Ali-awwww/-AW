@@ -142,7 +142,8 @@ sealed interface DownloadKindChoice {
 
 /** امتدادات لا يفصل `MediaExtractor`+`MediaMuxer` صوتها إلى m4a بثقة. */
 private val UNSPLITTABLE_EXTENSIONS = setOf(
-    "m3u8", "webm", "mkv", "avi", "flv", "mpg", "mpeg", "ts"
+    "m3u8", "webm", "mkv", "avi", "flv", "mpg", "mpeg",
+    "ts", "m2ts", "vob"
 )
 
 private val IMAGE_EXTENSIONS = setOf(
@@ -170,7 +171,11 @@ fun isAudioSplitSourceUrl(url: String): Boolean {
     val extension = urlPathExtension(url)
     return extension !in UNSPLITTABLE_EXTENSIONS &&
         extension !in IMAGE_EXTENSIONS &&
-        extension !in MEDIA_AUDIO_EXTENSIONS
+        extension !in MEDIA_AUDIO_EXTENSIONS &&
+        // الجولة 22: صيغة بلا مستخرج (wmv/rm/wma) لا
+        // يفصلها MediaExtractor أيضاً — ادعاء قابلية
+        // الفصل كان وعداً كاذباً ينتهي بفشل بعد التنزيل.
+        extension !in UNSUPPORTED_MEDIA_EXTENSIONS
 }
 
 private fun ResolvedMediaOption.toChoice(
@@ -289,12 +294,18 @@ fun directDownloadKindAvailability(
     detectedMediaType: MediaType,
     mimeType: String?
 ): DirectKindAvailability {
+    // الجولة 22: تحذير صيغة غير مدعومة يسبق ملاحظة
+    // النوع — التنزيل يبقى متاحاً، والوعد الكاذب
+    // بالتشغيل داخل التطبيق وحده يُمنع.
+    val formatWarning = unsupportedFormatWarning(url, mimeType)
     if (detectedMediaType == MediaType.AUDIO) {
         return DirectKindAvailability(
             video = false,
             audio = true,
             audioNeedsSplit = false,
-            note = NO_VIDEO_OPTION_NOTE
+            note = listOfNotNull(
+                formatWarning, NO_VIDEO_OPTION_NOTE
+            ).joinToString(" • ")
         )
     }
     val mime = mimeType?.substringBefore(';')?.trim()?.lowercase()
@@ -310,7 +321,10 @@ fun directDownloadKindAvailability(
         video = true,
         audio = splittable,
         audioNeedsSplit = splittable,
-        note = if (splittable) null else NO_AUDIO_OPTION_NOTE
+        note = listOfNotNull(
+            formatWarning,
+            if (splittable) null else NO_AUDIO_OPTION_NOTE
+        ).joinToString(" • ").ifBlank { null }
     )
 }
 
@@ -334,6 +348,28 @@ fun uninspectedKindAvailability(url: String): DirectKindAvailability {
             audioNeedsSplit = false,
             note = NO_VIDEO_OPTION_NOTE
         )
+        // الجولة 22: معروف النوع غير مدعوم — زرّ نوعه
+        // وحده مع تحذير الصيغة، لا زرّان وادعاء فصل.
+        extension in UNSUPPORTED_AUDIO_EXTENSIONS ->
+            DirectKindAvailability(
+                video = false,
+                audio = true,
+                audioNeedsSplit = false,
+                note = listOfNotNull(
+                    unsupportedFormatWarning(url),
+                    NO_VIDEO_OPTION_NOTE
+                ).joinToString(" • ")
+            )
+        extension in UNSUPPORTED_VIDEO_EXTENSIONS ->
+            DirectKindAvailability(
+                video = true,
+                audio = false,
+                audioNeedsSplit = false,
+                note = listOfNotNull(
+                    unsupportedFormatWarning(url),
+                    NO_AUDIO_OPTION_NOTE
+                ).joinToString(" • ")
+            )
         extension in UNSPLITTABLE_EXTENSIONS -> DirectKindAvailability(
             video = true,
             audio = false,
@@ -364,7 +400,9 @@ fun audioOnlyFileName(fileName: String): String =
 /** اسم ملف .m4a الهدف لفصل الصوت: يُستبدَل امتداد الفيديو، وإلا يُلحَق. */
 fun audioSplitTargetName(fileName: String): String {
     val extension = mediaExtensionOf(fileName)
-    return if (extension in MEDIA_VIDEO_EXTENSIONS || extension == "m4v") {
+    return if (extension in MEDIA_VIDEO_EXTENSIONS ||
+        extension in UNSUPPORTED_VIDEO_EXTENSIONS
+    ) {
         fileName.dropLast(extension.length + 1) + ".m4a"
     } else {
         "$fileName.m4a"

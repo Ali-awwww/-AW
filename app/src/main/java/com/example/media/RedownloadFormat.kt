@@ -128,7 +128,12 @@ fun redownloadFormatOptions(
                 needsAudioMux = option.needsAudioMux,
                 expiresAtMs = option.expiresAtMs,
                 quality = option.quality,
-                fileExtension = "mp4",
+                // الجولة 22: امتداد الخيار نفسه بصدق —
+                // webm من Archive/Drive كان يُسمّى mp4
+                // كاذباً في نسخة إعادة التحميل.
+                fileExtension = resolvedMediaExtension(
+                    option.url, isAudio = false
+                ),
                 mediaLabel = option.label.orEmpty()
             )
         }
@@ -142,7 +147,15 @@ fun redownloadFormatOptions(
                 needsAudioSplit = audio.needsAudioSplit,
                 expiresAtMs = audio.expiresAtMs,
                 quality = audio.quality,
-                fileExtension = "m4a",
+                // فصلٌ فعلي ينتج m4a، وصوت صريح يبقى
+                // بامتداده (flac/opus/mp3 لا m4a كاذبة).
+                fileExtension = if (audio.needsAudioSplit) {
+                    "m4a"
+                } else {
+                    resolvedMediaExtension(
+                        audio.url, isAudio = true
+                    )
+                },
                 mediaLabel = audio.label.orEmpty()
             )
         }
