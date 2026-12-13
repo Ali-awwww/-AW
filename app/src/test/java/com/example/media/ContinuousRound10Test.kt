@@ -121,7 +121,7 @@ class ContinuousRound10Test {
             kind(parseGoogleDriveProbe(id, 404, "text/html", null, null))
         )
         assertEquals(
-            PlatformFailureKind.NO_VIDEO_FOUND,
+            PlatformFailureKind.NOT_MEDIA_FILE,
             kind(
                 parseGoogleDriveProbe(
                     id, 206, "application/pdf", null, "bytes 0-0/10"

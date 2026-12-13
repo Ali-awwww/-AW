@@ -16,15 +16,8 @@ import java.net.URLEncoder
  *   فقط حين policy=ALLOW، والمشفَّر يُرفَض بصدق.
  */
 
-private fun qualityForHeightValue(height: Int): FacebookVideoQuality = when {
-    height >= 1000 -> FacebookVideoQuality.P1080
-    height >= 700 -> FacebookVideoQuality.P720
-    height >= 460 -> FacebookVideoQuality.P480
-    height >= 340 -> FacebookVideoQuality.P360
-    height > 0 -> FacebookVideoQuality.SD
-    // ارتفاع مجهول لا يُسمّى SD/HD ادعاءً (الجولة 15).
-    else -> FacebookVideoQuality.UNKNOWN
-}
+private fun qualityForHeightValue(height: Int): FacebookVideoQuality =
+    qualityForMeasuredHeight(height)
 
 /** معرّف فيديو فيميو الرقمي من الرابط؛ null لغيره. */
 fun extractVimeoVideoId(url: String): String? =
@@ -398,16 +391,25 @@ fun parseSoundCloudHydration(
     val transcodingPattern = Regex(
         """"url"\s*:\s*"(https://api-v2\.soundcloud\.com/media/[^"]+)"\s*,\s*"preset"\s*:\s*"([^"]+)"\s*,\s*"duration"\s*:\s*\d+\s*,\s*"snipped"\s*:\s*(true|false)\s*,\s*"format"\s*:\s*\{\s*"protocol"\s*:\s*"([^"]+)""""
     )
-    var transcodingUrl: String? = null
+    // الجولة 16: progressive (mp3 مباشر يدعم Range
+    // والاستئناف) يُفضَّل على HLS، وHLS الصريح بديله —
+    // كان HLS وحده يُؤخَذ فمقطع مشفَّر HLS وله progressive
+    // صريح يفشل بلا سبب. المشفَّر والمقتطع مرفوضان دائماً.
+    var progressiveUrl: String? = null
+    var hlsUrl: String? = null
     for (match in transcodingPattern.findAll(region)) {
         val preset = match.groupValues[2]
         val snipped = match.groupValues[3] == "true"
         val protocol = match.groupValues[4]
-        if (!snipped && protocol == "hls" && "encrypted" !in preset) {
-            transcodingUrl = unescapeFacebookJsonString(match.groupValues[1])
-            break
+        if (snipped || "encrypted" in preset) continue
+        val candidate = unescapeFacebookJsonString(match.groupValues[1])
+        if (protocol == "progressive" && progressiveUrl == null) {
+            progressiveUrl = candidate
+        } else if (protocol == "hls" && hlsUrl == null) {
+            hlsUrl = candidate
         }
     }
+    val transcodingUrl = progressiveUrl ?: hlsUrl
     val failure = when {
         transcodingUrl != null -> null
         policy == "BLOCK" -> PlatformFailureKind.NO_VIDEO_FOUND

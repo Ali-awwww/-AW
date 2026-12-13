@@ -31,13 +31,7 @@ fun extractStreamableId(url: String): String? {
 }
 
 private fun streamableQualityForHeight(height: Int): FacebookVideoQuality =
-    when {
-        height >= 1000 -> FacebookVideoQuality.P1080
-        height >= 700 -> FacebookVideoQuality.P720
-        height >= 460 -> FacebookVideoQuality.P480
-        height > 0 -> FacebookVideoQuality.P360
-        else -> FacebookVideoQuality.SD
-    }
+    qualityForMeasuredHeight(height)
 
 /**
  * تطبيع رابط ملف Streamable (درز نقي): رابط بلا مخطط

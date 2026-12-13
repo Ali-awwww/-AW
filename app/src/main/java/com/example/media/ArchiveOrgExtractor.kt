@@ -24,13 +24,7 @@ fun extractArchiveOrgIdentifier(url: String): String? {
 }
 
 private fun archiveQualityForHeight(height: Int): FacebookVideoQuality =
-    when {
-        height >= 1000 -> FacebookVideoQuality.P1080
-        height >= 700 -> FacebookVideoQuality.P720
-        height >= 460 -> FacebookVideoQuality.P480
-        height > 0 -> FacebookVideoQuality.P360
-        else -> FacebookVideoQuality.SD
-    }
+    qualityForMeasuredHeight(height)
 
 private val ARCHIVE_VIDEO_EXTENSIONS = setOf("mp4", "m4v", "webm", "mov")
 private val ARCHIVE_AUDIO_EXTENSIONS = setOf("mp3", "m4a", "ogg", "opus", "flac", "wav")

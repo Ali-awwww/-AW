@@ -114,7 +114,7 @@ fun parseDropboxProbe(
         (type.startsWith("audio/") || ext in DROPBOX_AUDIO_EXTS)
     if (!isVideo && !isAudio) {
         return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.NO_VIDEO_FOUND
+            PlatformFailureKind.NOT_MEDIA_FILE
         )
     }
     val title = fileName?.substringBeforeLast('.', fileName)

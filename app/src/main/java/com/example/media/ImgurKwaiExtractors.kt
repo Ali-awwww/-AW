@@ -46,13 +46,8 @@ private fun metaContent(html: String, key: String): String? {
     return null
 }
 
-private fun qualityForHeight(height: Int): FacebookVideoQuality = when {
-    height >= 1000 -> FacebookVideoQuality.P1080
-    height >= 700 -> FacebookVideoQuality.P720
-    height >= 460 -> FacebookVideoQuality.P480
-    height > 0 -> FacebookVideoQuality.P360
-    else -> FacebookVideoQuality.SD
-}
+private fun qualityForHeight(height: Int): FacebookVideoQuality =
+    qualityForMeasuredHeight(height)
 
 /** تحليل صفحة Imgur (درز نقي). */
 fun parseImgurPage(html: String): PlatformMediaOutcome {
@@ -61,12 +56,27 @@ fun parseImgurPage(html: String): PlatformMediaOutcome {
     val ogVideo = metaContent(html, "og:video")
         ?.takeIf { it.substringBefore('?').endsWith(".mp4", ignoreCase = true) }
     val videoUrl = stream ?: ogVideo
-        ?: return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.NO_VIDEO_FOUND
+    if (videoUrl == null) {
+        // منشور صورة (og:image بلا فيديو): ليس فيديو — لا
+        // «قد يكون محذوفاً» (تدقيق P2).
+        val hasImage = metaContent(html, "og:image") != null
+        return PlatformMediaOutcome.Failed(
+            if (hasImage) {
+                PlatformFailureKind.NOT_MEDIA_FILE
+            } else {
+                PlatformFailureKind.NO_VIDEO_FOUND
+            }
         )
+    }
     val height = metaContent(html, "og:video:height")?.toIntOrNull() ?: 0
-    val title = metaContent(html, "og:title")
+    val ogTitle = metaContent(html, "og:title")
+    val title = ogTitle
         ?.takeIf { it.isNotBlank() && !it.equals("imgur.com", ignoreCase = true) }
+    // مؤلف من صيغة «الاسم on Imgur» في og:title إن وُجدت.
+    val author = ogTitle
+        ?.substringBefore(" on Imgur")
+        ?.takeIf { it != ogTitle && it.isNotBlank() }
+        ?.let { cleanChannelName(it) }
     return PlatformMediaOutcome.Resolved(
         options = listOf(
             ResolvedMediaOption(
@@ -76,7 +86,7 @@ fun parseImgurPage(html: String): PlatformMediaOutcome {
             )
         ),
         title = title,
-        author = null,
+        author = author,
         thumbnailUrl = metaContent(html, "og:image")
     )
 }
@@ -135,9 +145,13 @@ fun parseKwaiPage(html: String, expectedId: String): PlatformMediaOutcome {
             PlatformFailureKind.PAGE_STRUCTURE_CHANGED
         )
     }
-    // لا نأخذ فيديو غير المطلوب: رابط الكائن يجب أن يحمل المعرّف.
-    val objectUrl = root.optString("url")
-    if (objectUrl.isNotBlank() && !objectUrl.contains(expectedId)) {
+    // لا نأخذ فيديو غير المطلوب: هوية الكائن (url أو
+    // @id أو embedUrl) يجب أن تحمل المعرّف — غيابها كلها
+    // كان يتجاوز الفحص فيُؤخَذ أي فيديو (تدقيق P2).
+    val identity = listOf("url", "@id", "embedUrl")
+        .map { root.optString(it) }
+        .firstOrNull { it.isNotBlank() }
+    if (identity == null || !identity.contains(expectedId)) {
         return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NO_VIDEO_FOUND
         )

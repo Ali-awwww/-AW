@@ -15,15 +15,59 @@ private fun stripHtmlTags(html: String): String =
     unescapeHtmlEntities(html.replace(Regex("<[^>]+>"), " "))
         .replace(Regex("\\s+"), " ").trim()
 
+/**
+ * مرجع منشور تيليغرام العام من رابطه (الجولة 16):
+ * `<channel>/<id>` و`/s/<channel>/<id>` (صيغة العرض
+ * العام — تحقق حي 2026-12-13: تضمينها يعيد صفحة القناة
+ * كلها بأول فيديو فيها لا المنشور المطلوب، فالتحويل
+ * لصيغة التضمين شرط). `/c/<internal>/<id>` قناة خاصة
+ * بلا اسم عام — null مع علم الخصوصية في المستخرج.
+ */
+fun telegramPostRef(url: String): Pair<String, String>? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    val pair = when {
+        segments.size >= 3 && segments[0] == "s" ->
+            segments[1] to segments[2]
+        segments.size >= 2 -> segments[0] to segments[1]
+        else -> return null
+    }
+    if (pair.first == "c" || pair.first == "s") return null
+    if (!pair.second.all { it.isDigit() }) return null
+    return pair
+}
+
+/** هل الرابط منشور قناة تيليغرام خاصة `/c/…`؟ */
+fun isTelegramPrivatePostUrl(url: String): Boolean {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    return segments.size >= 3 && segments[0] == "c" &&
+        segments[2].all { it.isDigit() }
+}
+
 /** نتيجة تيليغرام من HTML embed — خالصة للاختبار. */
 fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
-    val videoUrl = Regex("""<video[^>]+src=["']([^"']+)["']""")
-        .find(html)?.groupValues?.getOrNull(1)
-        ?.let { unescapeHtmlEntities(it) }
-    if (videoUrl.isNullOrBlank()) {
+    // فيديوهات المنشور نفسه (ألبوم = عدة) مميزة بتسمية
+    // عند التعدد؛ فيديو معاينة رابط لا يحل محلها إن وُجدت.
+    val videoTag = Regex("""<video\b[^>]*>""")
+    val srcAttr = Regex("""src=["']([^"']+)["']""")
+    val mainVideos = mutableListOf<String>()
+    val previewVideos = mutableListOf<String>()
+    for (tag in videoTag.findAll(html)) {
+        val src = srcAttr.find(tag.value)?.groupValues?.getOrNull(1)
+            ?.let { unescapeHtmlEntities(it) }
+            ?.takeIf { it.isNotBlank() } ?: continue
+        if (tag.value.contains("link_preview_video")) {
+            previewVideos += src
+        } else {
+            mainVideos += src
+        }
+    }
+    val videoUrls = (mainVideos.ifEmpty { previewVideos }).distinct()
+    if (videoUrls.isEmpty()) {
         return PlatformMediaOutcome.Failed(
             if (html.contains("Media is too big")) {
-                PlatformFailureKind.PLATFORM_BLOCKED
+                // أكبر من التضمين العام — إعادة المحاولة
+                // عبثية فلا «رفض مؤقتاً» (تدقيق P2).
+                PlatformFailureKind.MEDIA_TOO_BIG
             } else {
                 PlatformFailureKind.NO_VIDEO_FOUND
             }
@@ -44,7 +88,12 @@ fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
     ).find(html)?.groupValues?.getOrNull(1)
     return PlatformMediaOutcome.Resolved(
         // الجولة 14: أبعاد ملف embed غير معروفة — لا HD مدّعاة.
-        options = listOf(ResolvedMediaOption(FacebookVideoQuality.UNKNOWN, videoUrl)),
+        options = videoUrls.mapIndexed { index, videoUrl ->
+            ResolvedMediaOption(
+                FacebookVideoQuality.UNKNOWN, videoUrl,
+                label = if (videoUrls.size > 1) "فيديو ${index + 1}" else null
+            )
+        },
         title = title,
         author = author,
         thumbnailUrl = thumbnail
@@ -52,11 +101,14 @@ fun telegramEmbedOutcome(html: String): PlatformMediaOutcome {
 }
 
 fun extractTelegramVideo(url: String): PlatformMediaOutcome {
-    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
-    if (segments.size < 2 || !segments[1].all { it.isDigit() }) {
-        return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
+    if (isTelegramPrivatePostUrl(url)) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+        )
     }
-    val embedUrl = "https://t.me/${segments[0]}/${segments[1]}?embed=1"
+    val (channel, postId) = telegramPostRef(url)
+        ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
+    val embedUrl = "https://t.me/$channel/$postId?embed=1"
     val fetch = fetchPlatformPage(embedUrl)
     return when (fetch) {
         is PlatformFetch.NetworkError ->
@@ -310,18 +362,53 @@ fun pinterestAuthor(html: String, videoPos: Int): String? {
         .takeIf { it.isNotBlank() }
 }
 
-fun pinterestPageOutcome(html: String): PlatformMediaOutcome {
+/**
+ * معرّف pin من رابطه `/pin/<id>/`؛ null لغيره (روابط
+ * pin.it القصيرة تُحلّ توجيهها قبل الاستخراج عادة).
+ */
+fun pinterestPinIdFromUrl(url: String): String? {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (segments.size >= 2 && segments[0] == "pin") {
+        return segments[1].takeIf { it.all { c -> c.isDigit() } }
+    }
+    return null
+}
+
+fun pinterestPageOutcome(
+    html: String,
+    pinId: String? = null
+): PlatformMediaOutcome {
     val mp4Pattern = Regex(
         """"url"\s*:\s*"(https://v1\.pinimg\.com/videos/[^"]+\.mp4)""""
     )
-    val mp4Matches = mp4Pattern.findAll(html).toList()
+    // الجولة 16 (تدقيق P2): صفحة الـpin تحمل pins مقترحة
+    // بفيديوهاتها — التثبيت بمعرّف الـpin المطلوب متى
+    // وُجدت علامات ملكية؛ مملوك لغير المطلوب وحده يُرفَض
+    // بصدق، وبلا علامات يبقى السلوك القديم حدّاً موثقاً.
+    val allMp4Matches = mp4Pattern.findAll(html).toList()
+    val markers = mutableListOf<Pair<Int, String>>()
+    Regex("\"pin_id\"\\s*:\\s*\"?(\\d+)\"?").findAll(html)
+        .forEach { markers += it.range.first to it.groupValues[1] }
+    if (!pinId.isNullOrBlank()) {
+        Regex("\"id\"\\s*:\\s*\"" + Regex.escape(pinId) + "\"")
+            .findAll(html)
+            .forEach { markers += it.range.first to pinId }
+    }
+    val mp4Matches = pinMatchesToOwner(
+        allMp4Matches, markers, pinId, precedingWindow = 40_000
+    )
     val urls = mp4Matches
         .map { unescapeFacebookJsonString(it.groupValues[1]) }
         .distinct().toList()
     val contentUrl = Regex(""""contentUrl"\s*:\s*"(https://[^"]+\.mp4)"""")
         .find(html)?.groupValues?.getOrNull(1)
         ?.let { unescapeFacebookJsonString(it) }
-    val allUrls = (urls + listOfNotNull(contentUrl)).distinct()
+    val allUrls = if (allMp4Matches.isNotEmpty() && urls.isEmpty()) {
+        // فيديوهات الصفحة كلها لـpins أخرى — لا مقترح صامتاً.
+        emptyList()
+    } else {
+        (urls + listOfNotNull(contentUrl)).distinct()
+    }
     if (allUrls.isEmpty()) {
         return PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     }
@@ -367,7 +454,7 @@ fun extractPinterestVideo(url: String): PlatformMediaOutcome {
         is PlatformFetch.Body -> if (fetch.code !in 200..299) {
             PlatformMediaOutcome.Failed(PlatformFailureKind.PLATFORM_BLOCKED)
         } else {
-            pinterestPageOutcome(fetch.text)
+            pinterestPageOutcome(fetch.text, pinterestPinIdFromUrl(url))
         }
     }
 }

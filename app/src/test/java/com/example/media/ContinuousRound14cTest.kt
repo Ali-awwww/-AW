@@ -87,6 +87,9 @@ class ContinuousRound14cTest {
 
     @Test
     fun `twitter multi video tweet keeps first video options only`() {
+        // الجولة 16: كل فيديو خياراته المميزة بتسمية —
+        // التوقعات في ContinuousRound16aTest؛ هنا الغلاف
+        // والأول يبقيان كما كانا.
         val json = """
         {"text":"تغريدة","user":{"name":"Kate","screen_name":"HenshawKate"},
          "mediaDetails":[
@@ -103,8 +106,8 @@ class ContinuousRound14cTest {
         val outcome = twitterSyndicationOutcome(json)
         assertTrue(outcome is PlatformMediaOutcome.Resolved)
         outcome as PlatformMediaOutcome.Resolved
-        assertEquals(2, outcome.options.size)
-        assertTrue(outcome.options.all { it.url.contains("first") })
+        assertEquals(4, outcome.options.size)
+        assertTrue(outcome.options.take(2).all { it.url.contains("first") })
         assertEquals("https://pbs.twimg.com/first.jpg", outcome.thumbnailUrl)
     }
 

@@ -633,6 +633,24 @@ fun DownloaderScreen(
                             // يُنزَّل فيديو، وفيديو لا يبقى كاملاً
                             // في مكتبة الصوت (يُفصَل صوته)، وغياب
                             // الخيار يُعطِّل الزر مع ملاحظة صادقة.
+                            // اسم ملف العمل المختار يحمل
+                            // تسميته عند تعدد الأعمال المميزة
+                            // فلا تتطابق أسماء فيديوهات المنشور.
+                            val downloadFileName = run {
+                                val label = selectedQualityOption?.label
+                                val distinctLabels = info.resolvedOptions
+                                    .mapNotNull { it.label }.distinct()
+                                if (!label.isNullOrBlank() &&
+                                    distinctLabels.size > 1 &&
+                                    !isInventedFallbackName(
+                                        info.suggestedFileName
+                                    )
+                                ) {
+                                    "${info.suggestedFileName} - $label"
+                                } else {
+                                    info.suggestedFileName
+                                }
+                            }
                             val videoChoice = if (
                                 info.resolvedOptions.isNotEmpty()
                             ) {
@@ -644,7 +662,10 @@ fun DownloaderScreen(
                             val audioChoice = if (
                                 info.resolvedOptions.isNotEmpty()
                             ) {
-                                audioDownloadChoice(info.resolvedOptions)
+                                audioDownloadChoice(
+                                    info.resolvedOptions,
+                                    selectedQualityOption
+                                )
                             } else null
                             val directKinds = if (
                                 info.resolvedOptions.isEmpty()
@@ -684,7 +705,7 @@ fun DownloaderScreen(
                                                 context,
                                                 chosen.url,
                                                 MediaType.VIDEO,
-                                                info.suggestedFileName,
+                                                downloadFileName,
                                                 knownTotalBytes = chosen.sizeBytes,
                                                 originUrl = info.originUrl,
                                                 // خيار DASH بصوت منفصل
@@ -724,7 +745,7 @@ fun DownloaderScreen(
                                                 context,
                                                 chosen.url,
                                                 MediaType.AUDIO,
-                                                info.suggestedFileName,
+                                                downloadFileName,
                                                 knownTotalBytes = chosen.sizeBytes,
                                                 originUrl = info.originUrl,
                                                 expiresAtMs = chosen.expiresAtMs,
@@ -740,7 +761,7 @@ fun DownloaderScreen(
                                                 context,
                                                 info.url,
                                                 MediaType.AUDIO,
-                                                info.suggestedFileName,
+                                                downloadFileName,
                                                 originUrl = info.originUrl,
                                                 sourceChannel = info.sourceChannel,
                                                 thumbnailUrl = info.thumbnailUrl,

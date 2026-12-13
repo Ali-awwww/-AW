@@ -124,7 +124,7 @@ class ContinuousRound11Test {
             )
         )
         assertEquals(
-            PlatformFailureKind.NO_VIDEO_FOUND,
+            PlatformFailureKind.NOT_MEDIA_FILE,
             kind(
                 parseDropboxProbe(
                     "https://www.dropbox.com/scl/fi/x/doc.pdf?dl=1",

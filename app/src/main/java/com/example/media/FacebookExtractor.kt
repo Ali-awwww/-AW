@@ -934,7 +934,22 @@ fun recordFacebookParserFailure(context: Context) {
  * يُختار افتراضياً أبداً، ولا شيء من لا شيء.
  */
 fun selectDefaultQualityOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? {
-    val video = options.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }
+    // الجولة 16: خيارات أعمال مختلفة مميزة بتسمية (ألبوم
+    // Archive، فيديوهات تغريدة/منشور متعددة) — الافتراضي
+    // من أول عمل فقط، فلا يقفز لعمل آخر لمجرد أن درجته
+    // SD أو حجمه أصغر.
+    val firstLabel = options.firstOrNull {
+        it.quality != FacebookVideoQuality.AUDIO_ONLY &&
+            !it.label.isNullOrBlank()
+    }?.label
+    val scoped = if (firstLabel != null &&
+        options.any { it.label != null && it.label != firstLabel }
+    ) {
+        options.filter { it.label == firstLabel }
+    } else {
+        options
+    }
+    val video = scoped.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }
     if (video.isEmpty()) return null
     if (video.all { it.sizeBytes > 0 }) {
         return video.minWithOrNull(
@@ -1117,10 +1132,20 @@ fun selectResumeOption(
     else extractFacebookVencodetag(originalUrl)
     val originalQuality: FacebookVideoQuality? = when (mediaType) {
         MediaType.AUDIO -> FacebookVideoQuality.SD
-        MediaType.VIDEO -> when {
-            originalTag?.endsWith("720p") == true -> FacebookVideoQuality.HD
-            originalTag?.endsWith("360p") == true -> FacebookVideoQuality.SD
-            else -> null
+        MediaType.VIDEO -> {
+            // الجولة 16 (تدقيق P2): الوسم كان يعرف 360/720
+            // فقط فاستئناف P480/P1080 يعيد من الصفر دائماً.
+            // أي ارتفاع في الوسم يُقابَل بدرجته (720→HD
+            // و360→SD لمكافئَي التقدمي، وغيرهما درجته).
+            val tagHeight = originalTag
+                ?.let { Regex("""(\d+)p$""").find(it) }
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            when (tagHeight) {
+                null -> null
+                720 -> FacebookVideoQuality.HD
+                360 -> FacebookVideoQuality.SD
+                else -> dashQualityRung(tagHeight)
+            }
         }
     }
     val chosen = originalQuality?.let { quality ->

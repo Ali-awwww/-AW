@@ -32,6 +32,24 @@ private fun okRuQualityForName(name: String): FacebookVideoQuality? =
         else -> null
     }
 
+/**
+ * رتبة اسم درجة OK.ru تصاعدياً (الجولة 16): mobile و
+ * lowest كلاهما SD وكان يبقى الأول في القائمة لا الأفضل
+ * — عند تكرار الدرجة يبقى الأعلى رتبة (lowest قبل
+ * mobile، وultra قبل full).
+ */
+private fun okRuNameRank(name: String): Int = when (name.lowercase()) {
+    "mobile" -> 0
+    "lowest" -> 1
+    "low" -> 2
+    "sd" -> 3
+    "hd" -> 4
+    "full" -> 5
+    "quad" -> 6
+    "ultra" -> 7
+    else -> -1
+}
+
 private fun htmlUnescape(text: String): String = text
     .replace("&quot;", "\"")
     .replace("&#39;", "'")
@@ -77,26 +95,29 @@ fun parseOkRuEmbedPage(html: String): PlatformMediaOutcome {
         ?: return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NO_VIDEO_FOUND
         )
-    val options = mutableListOf<ResolvedMediaOption>()
+    val ranked = mutableListOf<Pair<Int, ResolvedMediaOption>>()
     for (i in 0 until videos.length()) {
         val video = videos.optJSONObject(i) ?: continue
-        val quality = okRuQualityForName(video.optString("name")) ?: continue
+        val name = video.optString("name")
+        val quality = okRuQualityForName(name) ?: continue
         val videoUrl = video.optString("url").takeIf { it.isNotBlank() }
             ?: continue
-        options += ResolvedMediaOption(
+        ranked += okRuNameRank(name) to ResolvedMediaOption(
             quality = quality,
             url = videoUrl,
             sizeBytes = -1L
         )
     }
-    if (options.isEmpty()) {
+    if (ranked.isEmpty()) {
         return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NO_VIDEO_FOUND
         )
     }
-    val sorted = options
-        .sortedByDescending { it.quality.ordinal }
+    val sorted = ranked
+        .sortedByDescending { it.first }
+        .map { it.second }
         .distinctBy { it.quality }
+        .sortedByDescending { it.quality.ordinal }
     val movie = metadata.optJSONObject("movie")
     val title = movie?.optString("title")?.takeIf { it.isNotBlank() }
     val thumbnail = movie?.optString("poster")?.takeIf { it.isNotBlank() }

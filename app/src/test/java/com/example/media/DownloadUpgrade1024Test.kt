@@ -272,7 +272,8 @@ class DownloadUpgrade1024Test {
             "</body></html>"
         val options = extractInstagramMediaOptions(html)
         assertEquals(1, options.size)
-        assertEquals(FacebookVideoQuality.HD, options[0].quality)
+        // الجولة 16: بلا أبعاد مقاسة لا HD مدّعاة.
+        assertEquals(FacebookVideoQuality.UNKNOWN, options[0].quality)
         assertTrue(options[0].url.contains("123.mp4"))
     }
 
@@ -283,7 +284,7 @@ class DownloadUpgrade1024Test {
             "</body></html>"
         val options = extractInstagramMediaOptions(html)
         assertEquals(1, options.size)
-        assertEquals(FacebookVideoQuality.SD, options[0].quality)
+        assertEquals(FacebookVideoQuality.UNKNOWN, options[0].quality)
     }
 
     @Test
@@ -315,7 +316,7 @@ class DownloadUpgrade1024Test {
             "</body></html>"
         val options = extractTikTokVideoOptions(html)
         assertEquals(1, options.size)
-        assertEquals(FacebookVideoQuality.HD, options[0].quality)
+        assertEquals(FacebookVideoQuality.UNKNOWN, options[0].quality)
         assertTrue(options[0].url.contains("play.mp4"))
     }
 
@@ -326,7 +327,7 @@ class DownloadUpgrade1024Test {
             "</body></html>"
         val options = extractTikTokVideoOptions(html)
         assertEquals(1, options.size)
-        assertEquals(FacebookVideoQuality.SD, options[0].quality)
+        assertEquals(FacebookVideoQuality.UNKNOWN, options[0].quality)
     }
 
     @Test
