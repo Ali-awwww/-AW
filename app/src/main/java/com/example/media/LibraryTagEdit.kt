@@ -142,12 +142,17 @@ fun preserveManualTags(
     oldItems: List<MediaItemData>,
     newItems: List<MediaItemData>
 ): List<MediaItemData> {
-    val oldManual = oldItems
-        .filter { hasManualTags(it) }
-        .associateBy { it.id }
+    val manual = oldItems.filter { hasManualTags(it) }
+    val oldManual = manual.associateBy { it.id }
+    // الجولة 24 (حزمة D): مطابقة احتياطية برابط
+    // الوسائط عند تغيّر معرّف العنصر (ترقية معرّف
+    // مجلد الشجرة) فلا تضيع الوسوم اليدوية.
+    val oldByUri = manual
+        .filter { it.mediaUri.isNotBlank() }
+        .associateBy { it.mediaUri }
     if (oldManual.isEmpty()) return newItems
     return newItems.map { newItem ->
-        val old = oldManual[newItem.id]
+        val old = oldManual[newItem.id] ?: oldByUri[newItem.mediaUri]
         if (old != null) applyManualTags(newItem, old) else newItem
     }
 }

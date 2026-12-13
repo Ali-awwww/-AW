@@ -437,10 +437,14 @@ fun whatsAppStatusSaveNotice(
     savedToLibrary: Int,
     alreadySaved: Int,
     failedGone: Int,
-    failedOther: Int
+    failedOther: Int,
+    // الجولة 24 (حزمة D): فشل إذن المجلد (سُحب المنح)
+    // ليس «انتهت الحالة» ولا «جرّب مرة أخرى» — علاجه
+    // إعادة المنح، فيُقال باسمه.
+    failedGrant: Int = 0
 ): String {
     if (saved == 0 && failedGone == 0 && failedOther == 0 &&
-        alreadySaved > 0
+        failedGrant == 0 && alreadySaved > 0
     ) {
         return "محفوظة أصلاً — لا نسخة مكررة"
     }
@@ -462,10 +466,57 @@ fun whatsAppStatusSaveNotice(
                     "مجلد واتساب (ربما انتهت)؛ حُدّثت القائمة"
             )
         }
+        if (failedGrant > 0) {
+            if (isNotEmpty()) append("؛ ")
+            append(
+                "تعذّر حفظ $failedGrant — إذن مجلد الحالات " +
+                    "لم يعد قائماً؛ امنح المجلد من جديد"
+            )
+        }
         if (failedOther > 0) {
             if (isNotEmpty()) append("؛ ")
             append("تعذّر حفظ $failedOther — جرّب مرة أخرى")
         }
+    }
+}
+
+/**
+ * الجولة 24 (حزمة D، صيد أخطاء) — قبول نسخة محفوظة
+ * بحجمها المنسوخ: كان يُشترط مساواة الحجم المعروف
+ * عند القراءة تماماً، فحالة كانت تُنزَّل أثناء القراءة
+ * (حجمها المسجل أصغر) ثم اكتملت عند النسخ تُرفض
+ * نسختها الكاملة وتُحذف ويُقال «فشل». المنسوخ الأكبر
+ * من المسجل نسخة أحدث كاملة؛ الأصغر وحده ناقص.
+ * فارغ دائماً فشل، وحجم مجهول يقبل أي منسوخ موجب.
+ */
+fun whatsAppCopySizeAcceptable(copiedBytes: Long, knownSizeBytes: Long): Boolean =
+    copiedBytes > 0 &&
+        (knownSizeBytes <= 0 || copiedBytes >= knownSizeBytes)
+
+/**
+ * الجولة 24 (حزمة D، صيد أخطاء) — مفاتيح حالات
+ * تُحفظ الآن بعدّاد مرجعي: دفعتا حفظ متداخلتان على
+ * الحالة نفسها كانت أولاهما تنتهي فتمسح المفتاح
+ * بينما الثانية ما زالت تنسخ، فيختفي مؤشر «جارٍ
+ * الحفظ» ويُفتح باب ضغطة ثالثة. المفتاح يبقى ما
+ * دامت دفعة واحدة على الأقل تمسكه.
+ */
+class WhatsAppSavingKeys {
+    private val counts = mutableMapOf<String, Int>()
+
+    @Synchronized
+    fun acquire(keys: Set<String>): Set<String> {
+        for (key in keys) counts[key] = (counts[key] ?: 0) + 1
+        return counts.keys.toSet()
+    }
+
+    @Synchronized
+    fun release(keys: Set<String>): Set<String> {
+        for (key in keys) {
+            val next = (counts[key] ?: 0) - 1
+            if (next <= 0) counts.remove(key) else counts[key] = next
+        }
+        return counts.keys.toSet()
     }
 }
 

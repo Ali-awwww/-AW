@@ -49,7 +49,8 @@ data class FolderNode(
     val directCount: Int get() = directItems.size
 
     /** مدة مقاطع المستوى وحده. */
-    val directDurationMs: Long get() = directItems.sumOf { it.durationMs }
+    val directDurationMs: Long
+        get() = directItems.sumOf { it.durationMs.coerceAtLeast(0L) }
 }
 
 /** نتيجة بناء الشجرة: الجذر + من لا مسار معروف لهم. */
@@ -78,28 +79,35 @@ data class FolderTree(
 fun folderSegmentsForItem(item: MediaItemData): List<String>? {
     val relative = item.folderPath.trim().replace('\\', '/')
     if (relative.isNotEmpty()) {
-        return relative.split('/')
+        val segments = relative.split('/')
             .map { it.trim() }
-            .filter { it.isNotEmpty() && it != "." }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+        // الجولة 24 (حزمة D): مسار مطلق تسلّل إلى
+        // folderPath (نسخة احتياطية/استيراد قديم) كان
+        // يبني شجرة storage/emulated/0 منفصلة عن
+        // مجلدات المسح النسبية للملفات نفسها.
+        return stripStorageRoot(segments)
     }
     val path = extractMediaPath(item.mediaUri)
         ?: item.mediaUri.trim().takeIf { it.startsWith("/") }
         ?: return null
     val segments = percentDecodePath(path).split('/')
         .map { it.trim() }
-        .filter { it.isNotEmpty() && it != "." }
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
     if (segments.isEmpty()) return null
     // آخر جزء اسم الملف — المجلد ما قبله.
-    val dir = segments.dropLast(1)
-    return when {
-        dir.size >= 3 && dir[0] == "storage" &&
-            dir[1] == "emulated" && dir[2].all { it.isDigit() } ->
-            dir.drop(3)
-        dir.size >= 2 && dir[0] == "storage" ->
-            // وحدة أخرى: اسمها جزء أول صريح.
-            listOf(dir[1]) + dir.drop(2)
-        else -> dir
-    }
+    return stripStorageRoot(segments.dropLast(1))
+}
+
+/** قصّ جذر التخزين من أجزاء مجلد (داخلي يُقصّ، وبطاقة تبقى باسمها). */
+private fun stripStorageRoot(dir: List<String>): List<String> = when {
+    dir.size >= 3 && dir[0] == "storage" &&
+        dir[1] == "emulated" && dir[2].all { it.isDigit() } ->
+        dir.drop(3)
+    dir.size >= 2 && dir[0] == "storage" ->
+        // وحدة أخرى: اسمها جزء أول صريح.
+        listOf(dir[1]) + dir.drop(2)
+    else -> dir
 }
 
 /** فكّ ترميز %XX في مسار `file://` (لا `+` — اسم ملف لا نموذج). */
@@ -133,22 +141,36 @@ private class FolderNodeBuilder(
     var totalCount = 0
     var totalDurationMs = 0L
 
-    fun freeze(collator: Collator): FolderNode = FolderNode(
-        name = name,
-        path = path,
-        children = childrenByName.values
-            .map { it.freeze(collator) }
-            .sortedWith { a, b -> compareNames(collator, a.name, b.name) },
-        directItems = directItems.sortedWith { a, b ->
-            compareNames(collator, a.title, b.title)
-        },
-        totalCount = totalCount,
-        totalDurationMs = totalDurationMs
-    )
+    fun freeze(keyOf: (String) -> java.text.CollationKey): FolderNode =
+        FolderNode(
+            name = name,
+            path = path,
+            children = childrenByName.values
+                .map { it.freeze(keyOf) }
+                .sortedWith { a, b ->
+                    compareNames(keyOf, a.name, b.name)
+                },
+            directItems = directItems.sortedWith { a, b ->
+                compareNames(keyOf, a.title, b.title)
+            },
+            totalCount = totalCount,
+            totalDurationMs = totalDurationMs
+        )
 }
 
-private fun compareNames(collator: Collator, a: String, b: String): Int {
-    val byLocale = collator.compare(a, b)
+/**
+ * الجولة 24 (أداء): مقارنة بمفاتيح تجميع مخبّأة لبناء
+ * واحد بدل `collator.compare` الكاملة عند كل مقارنة
+ * من مقارنات الفرز (العناوين تتكرر والمقارنات
+ * n log n). كسر التعادل بنقاط الشفرة كما كان،
+ * فالترتيب حرفياً نفسه.
+ */
+private fun compareNames(
+    keyOf: (String) -> java.text.CollationKey,
+    a: String,
+    b: String
+): Int {
+    val byLocale = keyOf(a).compareTo(keyOf(b))
     return if (byLocale != 0) byLocale else a.compareTo(b)
 }
 
@@ -159,6 +181,11 @@ private fun compareNames(collator: Collator, a: String, b: String): Int {
  */
 fun buildFolderTree(items: List<MediaItemData>): FolderTree {
     val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
+    // ذاكرة مفاتيح لبناء واحد تُرمى بعده.
+    val keyCache = HashMap<String, java.text.CollationKey>()
+    val keyOf: (String) -> java.text.CollationKey = { text ->
+        keyCache.getOrPut(text) { collator.getCollationKey(text) }
+    }
     val root = FolderNodeBuilder("", emptyList())
     val unknown = ArrayList<MediaItemData>()
     for (item in items) {
@@ -167,22 +194,25 @@ fun buildFolderTree(items: List<MediaItemData>): FolderTree {
             unknown.add(item)
             continue
         }
+        // الجولة 24: مدة سالبة (وسم تالف) لا تُنقص
+        // مجموع مجلدها كأنها مدة حقيقية بالسالب.
+        val duration = item.durationMs.coerceAtLeast(0L)
         var node = root
         node.totalCount++
-        node.totalDurationMs += item.durationMs
+        node.totalDurationMs += duration
         for ((depth, segment) in segments.withIndex()) {
             node = node.childrenByName.getOrPut(segment) {
                 FolderNodeBuilder(segment, segments.subList(0, depth + 1))
             }
             node.totalCount++
-            node.totalDurationMs += item.durationMs
+            node.totalDurationMs += duration
         }
         node.directItems.add(item)
     }
     return FolderTree(
-        root = root.freeze(collator),
+        root = root.freeze(keyOf),
         unknownItems = unknown.sortedWith { a, b ->
-            compareNames(collator, a.title, b.title)
+            compareNames(keyOf, a.title, b.title)
         }
     )
 }

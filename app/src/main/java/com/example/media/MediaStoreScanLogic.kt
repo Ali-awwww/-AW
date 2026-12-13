@@ -333,10 +333,12 @@ fun filterExcludedRows(
     exclusions: Set<String>
 ): Pair<List<MediaStoreRow>, List<String>> {
     if (exclusions.isEmpty()) return rows to emptyList()
+    // الجولة 24 (أداء): تحضير مرة واحدة لكل الصفوف.
+    val prepared = PreparedExclusions(exclusions)
     val kept = mutableListOf<MediaStoreRow>()
     val excludedIds = mutableListOf<String>()
     for (row in rows) {
-        if (isExcludedItem(contentUriFor(row.mediaType, row.mediaId), row.relativePath, exclusions)) {
+        if (prepared.isExcluded(contentUriFor(row.mediaType, row.mediaId), row.relativePath)) {
             excludedIds.add(row.toMediaItem().id)
         } else {
             kept.add(row)
@@ -386,11 +388,15 @@ fun mergeScannedTracks(
     val knownKeys = existing.flatMapTo(mutableSetOf()) { dedupeKeys(it) }
     val newItems = mutableListOf<MediaItemData>()
     var alreadyPresent = 0
+    // الجولة 24 (أداء): تحضير الاستبعادات مرة واحدة.
+    val preparedExclusions =
+        if (exclusions.isEmpty()) null
+        else PreparedExclusions(exclusions)
     for (item in scanned) {
-        if (exclusions.isNotEmpty()) {
+        if (preparedExclusions != null) {
             val folder = extractMediaPath(item.mediaUri)
                 ?.let { folderRelativePathOfMediaPath(it) }
-            if (isExcludedItem(item.mediaUri, folder, exclusions)) continue
+            if (preparedExclusions.isExcluded(item.mediaUri, folder)) continue
         }
         val keys = dedupeKeys(item).toMutableSet()
         scannedDataPathByUri[item.mediaUri]?.trim()?.takeIf { it.isNotBlank() }?.let {

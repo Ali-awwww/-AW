@@ -81,25 +81,61 @@ fun collectFolderMediaDocs(
     maxDepth: Int = MAX_FOLDER_SCAN_DEPTH,
     maxFiles: Int = MAX_FOLDER_SCAN_FILES,
     isExcludedDir: (String) -> Boolean = { false },
+    // الجولة 24 (حزمة D): تقدّم صادق وإلغاء متجاوب —
+    // مسح مجلد ضخم كان صامتاً حتى نهايته ولا يتوقف
+    // بإلغاء مهمته الخلفية إلا بعد اكتماله.
+    onProgress: (found: Int) -> Unit = {},
+    shouldStop: () -> Boolean = { false },
     listChildren: (String) -> List<FolderDocEntry>
 ): List<FolderDocEntry> {
     val found = mutableListOf<FolderDocEntry>()
+    // الجولة 24 (حزمة D، صيد أخطاء): مزوّد SAF قد يعيد
+    // المجلد نفسه بمعرّف مكرر (روابط/اختصارات عند بعض
+    // المزوّدين) فيُمسح مرتين وتتكرر ملفاته في القائمة،
+    // أو يشير ابنٌ إلى سلفه فيدور حتى حدّ العمق مكرراً
+    // كل شيء. المجلد المزار والملف المجموع لا يُعادان.
+    val visitedDirs = mutableSetOf<String>()
+    val seenFiles = mutableSetOf<String>()
 
     fun walk(docId: String, depth: Int) {
         if (depth > maxDepth || found.size >= maxFiles) return
+        if (!visitedDirs.add(docId)) return
         val children = runCatching { listChildren(docId) }.getOrDefault(emptyList())
         for (child in children) {
+            if (shouldStop()) {
+                throw kotlin.coroutines.cancellation.CancellationException(
+                    "folder scan cancelled"
+                )
+            }
             if (found.size >= maxFiles) return
             if (child.isDirectory) {
                 if (isHiddenFolderName(child.name)) continue
                 if (isExcludedDir(child.docId)) continue
                 walk(child.docId, depth + 1)
-            } else if (classifyFolderMedia(child.name, child.mimeType) != null) {
+            } else if (classifyFolderMedia(child.name, child.mimeType) != null &&
+                seenFiles.add(child.docId)
+            ) {
                 found.add(child)
+                onProgress(found.size)
             }
         }
     }
 
     walk(rootDocId, 0)
     return found
+}
+
+/**
+ * الجولة 24 (حزمة D) — معرّف ثابت قوي لعنصر/مهمة من
+ * مفتاح نصي (رابط ملف/مجلد): كان `hashCode` ‏32 بت
+ * فتصادم ملفين مختلفين في مجلد كبير وارد فعلاً
+ * (احتمال ملموس عند آلاف الملفات) فيندمجان عنصراً
+ * واحداً ويتشاركان الغلاف. SHA-256 مقصوصاً كما
+ * معرّف حالة واتساب الحتمي.
+ */
+fun stableIdFromKey(prefix: String, key: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(key.toByteArray(Charsets.UTF_8))
+    val hex = digest.take(10).joinToString("") { "%02x".format(it) }
+    return "${prefix}_$hex"
 }
