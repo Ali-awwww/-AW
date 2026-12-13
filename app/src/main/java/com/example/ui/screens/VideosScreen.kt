@@ -528,6 +528,11 @@ fun VideosScreen(
                 onMergeAlbums = { fromId, intoId ->
                     viewModel.mergeSpeakerAlbums(fromId, intoId)
                 },
+                onRejectAlbumMergeSuggestion = { firstId, secondId ->
+                    viewModel.rejectSpeakerAlbumMergeSuggestion(
+                        firstId, secondId
+                    )
+                },
                 onDeleteAlbum = { albumId ->
                     viewModel.deleteSpeakerAlbum(albumId)
                 },

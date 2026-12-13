@@ -79,6 +79,7 @@ import com.example.media.PersonFolderExpansion
 import com.example.media.PersonFolderGroup
 import com.example.media.PersonFolderResult
 import com.example.media.PersonMergeSuggestion
+import com.example.media.SpeakerAlbumMergeSuggestion
 import com.example.media.SpeakerAlbumView
 import com.example.media.SpeakerAlbumsResult
 import com.example.media.VoiceprintScanUiState
@@ -143,6 +144,9 @@ fun PersonFolderScreen(
         { _, _ -> },
     onMergeAlbums: (fromAlbumId: String, intoAlbumId: String) -> Unit =
         { _, _ -> },
+    onRejectAlbumMergeSuggestion: (
+        firstAlbumId: String, secondAlbumId: String
+    ) -> Unit = { _, _ -> },
     onDeleteAlbum: (albumId: String) -> Unit = {},
     onMoveTrackToAlbum: (
         track: MediaItemData, toAlbumId: String, fromAlbumId: String?
@@ -273,6 +277,13 @@ fun PersonFolderScreen(
                 onRejectSuggestion = onRejectAlbumSuggestion,
                 onRenameRequest = { renameAlbum = it },
                 onMergeRequest = { mergeAlbum = it },
+                onAcceptAlbumMergeSuggestion = { suggestion ->
+                    onMergeAlbums(
+                        suggestion.fromAlbumId, suggestion.intoAlbumId
+                    )
+                },
+                onRejectAlbumMergeSuggestion =
+                    onRejectAlbumMergeSuggestion,
                 onDeleteRequest = { deleteAlbum = it },
                 onCreateRequest = { createAlbum = true },
                 onMoveTrackRequest = { moveAssignment = it },
@@ -1225,6 +1236,19 @@ private fun VoiceprintScanCard(
                             "${scanState.total} مقطعاً…"
                     scanState.running ->
                         "جارٍ بدء مسح أصوات المكتبة…"
+                    // الجولة 23: مسح جزئي بلا ألبومات بعد —
+                    // الألبومات تُقترح من مكتبة كاملة،
+                    // فالنص يقول ذلك بصدق لا «مصنّف 0».
+                    diagnostics != null &&
+                        diagnostics.albumCount == 0 &&
+                        diagnostics.voiceprintedTracks > 0 &&
+                        diagnostics.notScannedTracks > 0 ->
+                        "مسح جزئي: بصمات " +
+                            "${diagnostics.voiceprintedTracks} من " +
+                            "${diagnostics.totalTracks} مقطعاً، وبقي " +
+                            "${diagnostics.notScannedTracks} — أكمل " +
+                            "المسح فيُقترح كل شخص ألبوماً من " +
+                            "المكتبة كاملة."
                     diagnostics != null && diagnostics.voiceprintedTracks > 0 ->
                         "مصنّف ${diagnostics.classifiedTracks} من " +
                             "${diagnostics.totalTracks} مقطعاً " +
@@ -1278,12 +1302,20 @@ private fun VoiceprintScanCard(
                             .testTag("voiceprint_scan_start")
                     ) {
                         Text(
-                            if (hasAlbums ||
-                                (diagnostics?.voiceprintedTracks ?: 0) > 0
-                            ) {
-                                "مسح المقاطع الجديدة"
-                            } else {
-                                "مسح المكتبة بصوت المتحدث"
+                            when {
+                                // إعادة محاولة المتعذّر معلنة
+                                // بعددها، لا مفاجأة صامتة.
+                                (diagnostics?.failedTracks ?: 0) > 0 &&
+                                    (diagnostics?.notScannedTracks
+                                        ?: 0) == 0 ->
+                                    "إعادة محاولة المتعذّر " +
+                                        "(${diagnostics?.failedTracks}) " +
+                                        "ومسح الجديد"
+                                hasAlbums ||
+                                    (diagnostics?.voiceprintedTracks
+                                        ?: 0) > 0 ->
+                                    "مسح المقاطع الجديدة"
+                                else -> "مسح المكتبة بصوت المتحدث"
                             }
                         )
                     }
@@ -1320,6 +1352,10 @@ private fun LazyListScope.speakerAlbumsItems(
     onRejectSuggestion: (AlbumTrackAssignment) -> Unit,
     onRenameRequest: (SpeakerAlbumView) -> Unit,
     onMergeRequest: (SpeakerAlbumView) -> Unit,
+    onAcceptAlbumMergeSuggestion: (SpeakerAlbumMergeSuggestion) -> Unit,
+    onRejectAlbumMergeSuggestion: (
+        firstAlbumId: String, secondAlbumId: String
+    ) -> Unit,
     onDeleteRequest: (SpeakerAlbumView) -> Unit,
     onCreateRequest: () -> Unit,
     onMoveTrackRequest: (AlbumTrackAssignment) -> Unit,
@@ -1352,6 +1388,28 @@ private fun LazyListScope.speakerAlbumsItems(
                 ?: "ألبوم",
             onAccept = { onAcceptSuggestion(assignment) },
             onReject = { onRejectSuggestion(assignment) }
+        )
+    }
+
+    // الجولة 23: اقتراحات دمج ألبومين انقسم بهما
+    // شخص واحد — قبول يدمج الأصغر في الأكبر، ورفض
+    // يُحفَظ فلا يتكرر.
+    itemsIndexed(
+        result.mergeSuggestions,
+        key = { _, suggestion ->
+            "album_merge_suggestion_${suggestion.fromAlbumId}_" +
+                suggestion.intoAlbumId
+        },
+        contentType = { _, _ -> "album_merge_suggestion" }
+    ) { _, suggestion ->
+        AlbumMergeSuggestionCard(
+            suggestion = suggestion,
+            onAccept = { onAcceptAlbumMergeSuggestion(suggestion) },
+            onReject = {
+                onRejectAlbumMergeSuggestion(
+                    suggestion.fromAlbumId, suggestion.intoAlbumId
+                )
+            }
         )
     }
 
@@ -1500,6 +1558,85 @@ private fun LazyListScope.speakerAlbumsItems(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text("إنشاء ألبوم جديد")
+        }
+    }
+}
+
+/** بطاقة اقتراح دمج ألبومين: قبول ورفض — الرفض لا يتكرر. */
+@Composable
+private fun AlbumMergeSuggestionCard(
+    suggestion: SpeakerAlbumMergeSuggestion,
+    onAccept: () -> Unit,
+    onReject: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(
+                "album_merge_suggestion_${suggestion.fromAlbumId}_" +
+                    suggestion.intoAlbumId
+            )
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "دمج «${suggestion.fromName}» في " +
+                    "«${suggestion.intoName}»؟",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = suggestion.reason +
+                    " — تأكد بنفسك، ورفضك يُحفَظ فلا يتكرر الاقتراح.",
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onAccept,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "album_merge_suggestion_accept_" +
+                                suggestion.fromAlbumId
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("نعم، ادمج")
+                }
+                OutlinedButton(
+                    onClick = onReject,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "album_merge_suggestion_reject_" +
+                                suggestion.fromAlbumId
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("ليس الشخص نفسه")
+                }
+            }
         }
     }
 }

@@ -158,9 +158,11 @@ class SpeakerAlbumsTest {
         val items = seeds + listOf(close, borderline, far)
         val prints = seedPrints(seeds) + mapOf(
             personTrackKey(close) to voiceprint(close, atAngle(0, 50, 0.8f)),
-            // درجة ~0.33: منطقة اقتراح لا إسناد
+            // درجة ~0.48: منطقة اقتراح عالية الثقة لا إسناد
+            // (0.33 كانت تُقترح قبل أولوية علي 2026-12-13،
+            // وهي في قلب أصوات الغرباء فصارت صامتة)
             personTrackKey(borderline) to
-                voiceprint(borderline, atAngle(0, 51, 0.33f)),
+                voiceprint(borderline, atAngle(0, 51, 0.48f)),
             personTrackKey(far) to voiceprint(far, vec(90 to 1f))
         )
         val result = assignSpeakerAlbums(items, prints, state)
@@ -189,10 +191,11 @@ class SpeakerAlbumsTest {
     }
 
     @Test
-    fun `narrow margin goes to suggestion not auto assign`() {
+    fun `narrow margin stays silent not a coin flip question`() {
         val (state, seeds) = twoAlbumState()
         // مقطع بين المتحدثين بالتساوي تقريباً: درجة عالية
-        // لكن هامش ضيق — اقتراح لا إسناد قسري.
+        // لكن هامش ضيق — لا إسناد قسري ولا سؤال تخمين
+        // (أولوية علي: اقتراح خاطئ أسوأ من غيابه).
         val between = item("between")
         val items = seeds + between
         val prints = seedPrints(seeds) + mapOf(
@@ -204,8 +207,8 @@ class SpeakerAlbumsTest {
         val assignment = result.unclassified
             .firstOrNull { it.track.id == "between" }
         assertNotNull(assignment)
-        assertEquals(AlbumAssignReason.SUGGESTED, assignment!!.reason)
-        assertTrue(assignment.margin < VOICE_ASSIGN_MARGIN)
+        assertEquals(AlbumAssignReason.UNCLASSIFIED, assignment!!.reason)
+        assertTrue(assignment.margin < VOICE_SUGGEST_MARGIN)
     }
 
     @Test

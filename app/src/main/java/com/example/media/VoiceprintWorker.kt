@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -18,9 +19,12 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 /**
  * عامل مسح بصمات الصوت (الجولة 13، حزمة A؛ تصميم §4):
@@ -60,12 +64,130 @@ data class VoiceprintScanUiState(
     val finished: Boolean = false
 )
 
+/**
+ * خطة مسح واحدة (الجولة 23، درز نقي مختبَر):
+ * [pending] بترتيب التنفيذ — الجديد/المتغيّر أولاً،
+ * وإعادة محاولة المتعذّر سابقاً أخيراً — وعدّادات
+ * المنجز قبل هذا التشغيل فالتقدم المعروض تراكمي
+ * على المكتبة كلها لا على بقية هذا التشغيل وحده
+ * (كان الاستئناف يعرض «0 من المتبقي» فيبدو بدءاً
+ * من الصفر). [fingerprintByKey] بصمات ملفات حُسبت
+ * أثناء التخطيط تُعاد عند الحفظ بلا استعلام ثانٍ.
+ */
+data class VoiceprintScanPlan(
+    val pending: List<MediaItemData>,
+    val fingerprintByKey: Map<String, String>,
+    val alreadyDone: Int,
+    val baseEmbedded: Int,
+    val baseFailed: Int,
+    val total: Int
+)
+
+/**
+ * تخطيط المسح: مقطع بلا بصمة مخزَّنة أو بنموذج أقدم
+ * أو بملف متغيّر = جديد يُمسح؛ بصمة ناجحة بملف ثابت
+ * = منجز لا يُعاد؛ فشل سابق بملف ثابت = إعادة
+ * محاولة أخيرة إن [retryFailed] (مسح كامل بطلب
+ * المستخدم — تعذّر عابر كصلاحية ملف عادت لا يبقى
+ * «غير مصنّف» للأبد بلا سبيل إلا حذف كل البصمات).
+ * بصمة ملف بحجم مجهول (-1) ومدة ثابتة لا تُستعلَم
+ * من جديد كل مسح: الاستعلام نفسه سيعيد المجهول.
+ */
+fun planVoiceprintScan(
+    items: List<MediaItemData>,
+    existing: Map<String, VoiceprintEntity>,
+    fingerprintOf: (MediaItemData) -> String,
+    modelVersion: String = VOICEPRINT_MODEL_VERSION,
+    retryFailed: Boolean
+): VoiceprintScanPlan {
+    val fresh = mutableListOf<MediaItemData>()
+    val retries = mutableListOf<MediaItemData>()
+    val fingerprints = mutableMapOf<String, String>()
+    var baseEmbedded = 0
+    var baseFailed = 0
+    for (item in items) {
+        val trackKey = personTrackKey(item)
+        val stored = existing[trackKey]
+        if (stored == null || stored.modelVersion != modelVersion) {
+            fresh.add(item)
+            continue
+        }
+        val unknownSizeUnchanged =
+            stored.fileFingerprint == "-1:${item.durationMs}"
+        val fingerprint = if (unknownSizeUnchanged) {
+            stored.fileFingerprint
+        } else {
+            fingerprintOf(item)
+        }
+        if (fingerprint != stored.fileFingerprint) {
+            fingerprints[trackKey] = fingerprint
+            fresh.add(item)
+        } else if (stored.embedding != null &&
+            stored.embedding.isNotEmpty()
+        ) {
+            baseEmbedded++
+        } else if (retryFailed) {
+            fingerprints[trackKey] = fingerprint
+            retries.add(item)
+        } else {
+            baseFailed++
+        }
+    }
+    return VoiceprintScanPlan(
+        pending = fresh + retries,
+        fingerprintByKey = fingerprints,
+        alreadyDone = baseEmbedded + baseFailed,
+        baseEmbedded = baseEmbedded,
+        baseFailed = baseFailed,
+        total = items.size
+    )
+}
+
+/**
+ * هل يُستأنف المسح تلقائياً بعد إيقافه (الجولة 23 —
+ * عيب مؤكد): إيقاف النظام (حصة/مهلة خدمة أمامية/
+ * ضغط جهاز) كان ينتهي `Result.success` جزئياً فلا
+ * يستأنف أبداً حتى يضغط المستخدم من جديد، خلاف قاعدة
+ * «كل عملية طويلة خلفية مضمونة». أسباب النظام تعيد
+ * المحاولة بتراجع، وإلغاء المستخدم/التطبيق والمجهول
+ * لا يعيدان — لا يُبعث مسح أوقفه صاحبه.
+ */
+fun shouldRetryVoiceprintScan(stopReason: Int): Boolean =
+    stopReason in setOf(
+        WorkInfo.STOP_REASON_PREEMPT,
+        WorkInfo.STOP_REASON_TIMEOUT,
+        WorkInfo.STOP_REASON_DEVICE_STATE,
+        WorkInfo.STOP_REASON_QUOTA,
+        WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION,
+        WorkInfo.STOP_REASON_APP_STANDBY,
+        WorkInfo.STOP_REASON_SYSTEM_PROCESSING,
+        WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT,
+        WorkInfo.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED,
+        WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW,
+        WorkInfo.STOP_REASON_CONSTRAINT_CHARGING,
+        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY,
+        WorkInfo.STOP_REASON_CONSTRAINT_DEVICE_IDLE,
+        WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW
+    )
+
 class VoiceprintWorker(
     context: Context,
     params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        // الجولة 23: مسح كامل وتزايدي لا يعملان معاً —
+        // محركان متنافسان على CPU وذاكرة وحفظ مكرر
+        // للمقطع نفسه. الانتظار قابل للإلغاء، والمسح
+        // الجاري نفسه في NonCancellable أدناه فيقرر
+        // بنفسه (إيقاف مستخدم = انتهاء، إيقاف نظام =
+        // إعادة محاولة) عند حد مقطع.
+        return scanMutex.withLock {
+            withContext(NonCancellable) { doScan() }
+        }
+    }
+
+    private suspend fun doScan(): Result {
         val storage = LibraryPersistence(applicationContext)
         val decoder = AudioWindowDecoder(applicationContext)
         val engine = SherpaSpeakerEngine.create(applicationContext)
@@ -80,69 +202,72 @@ class VoiceprintWorker(
                 .filter { onlyTrackKey == null || personTrackKey(it) == onlyTrackKey }
             val existing = storage.loadVoiceprints()
                 .associateBy { it.trackKey }
-            val pending = items.filter { item ->
-                val stored = existing[personTrackKey(item)]
-                stored == null ||
-                    stored.modelVersion != VOICEPRINT_MODEL_VERSION ||
-                    stored.fileFingerprint != decoder.fileFingerprint(item)
-            }
-            var done = 0
-            var embedded = 0
-            var failed = 0
+            // مسح كامل بطلب المستخدم يعيد محاولة المتعذّر
+            // أخيراً؛ التزايدي لمقطع منزَّل لا يعيد فشلاً
+            // ثابتاً بلا تغيّر ملف.
+            val plan = planVoiceprintScan(
+                items = items,
+                existing = existing,
+                fingerprintOf = { decoder.fileFingerprint(it) },
+                retryFailed = onlyTrackKey == null
+            )
+            var doneThisRun = 0
+            var embeddedThisRun = 0
+            var failedThisRun = 0
+            fun done() = plan.alreadyDone + doneThisRun
+            fun embedded() = plan.baseEmbedded + embeddedThisRun
+            fun failed() = plan.baseFailed + failedThisRun
+            fun progressData() = workDataOf(
+                KEY_DONE to done(),
+                KEY_TOTAL to plan.total,
+                KEY_EMBEDDED to embedded(),
+                KEY_FAILED to failed()
+            )
             // ترقية أمامية قبل الحلقة الطويلة: بلا بها
             // يوقف النظام المسح عند الخروج/إطفاء الشاشة.
             // المسح الكامل وحده بإشعار — التزايدي مقطع
             // واحد قصير لا يستحق إشعاراً.
-            if (onlyTrackKey == null && pending.isNotEmpty()) {
-                promoteToForeground(done = 0, total = pending.size)
+            if (onlyTrackKey == null && plan.pending.isNotEmpty()) {
+                promoteToForeground(done = done(), total = plan.total)
             }
-            setProgress(
-                workDataOf(
-                    KEY_DONE to 0,
-                    KEY_TOTAL to pending.size,
-                    KEY_EMBEDDED to 0,
-                    KEY_FAILED to 0
-                )
-            )
-            for (item in pending) {
-                currentCoroutineContext().ensureActive()
+            setProgress(progressData())
+            for (item in plan.pending) {
                 if (isStopped) break
                 val result = extractor.extract(item)
                 // إلغاء أثناء الاستدلال (إيقاف/حذف البصمات):
                 // لا حفظ بعد الإلغاء، فلا تعود بصمة محذوفة.
-                currentCoroutineContext().ensureActive()
                 if (isStopped) break
                 storage.saveVoiceprint(
                     result.toEntity(
-                        fileFingerprint = decoder.fileFingerprint(item),
+                        fileFingerprint = plan.fingerprintByKey[
+                            personTrackKey(item)
+                        ] ?: decoder.fileFingerprint(item),
                         modelVersion = VOICEPRINT_MODEL_VERSION,
                         nowMs = System.currentTimeMillis()
                     )
                 )
-                done++
-                if (result.embedding != null) embedded++ else failed++
-                if (onlyTrackKey == null &&
-                    shouldUpdateScanNotification(done, pending.size)
-                ) {
-                    promoteToForeground(done, pending.size)
+                doneThisRun++
+                if (result.embedding != null) {
+                    embeddedThisRun++
+                } else {
+                    failedThisRun++
                 }
-                setProgress(
-                    workDataOf(
-                        KEY_DONE to done,
-                        KEY_TOTAL to pending.size,
-                        KEY_EMBEDDED to embedded,
-                        KEY_FAILED to failed
-                    )
-                )
+                if (onlyTrackKey == null &&
+                    shouldUpdateScanNotification(done(), plan.total)
+                ) {
+                    promoteToForeground(done(), plan.total)
+                }
+                setProgress(progressData())
             }
-            return Result.success(
-                workDataOf(
-                    KEY_DONE to done,
-                    KEY_TOTAL to pending.size,
-                    KEY_EMBEDDED to embedded,
-                    KEY_FAILED to failed
-                )
-            )
+            // إيقاف نظام قبل اكتمال الخطة: إعادة محاولة
+            // بتراجع تستأنف من المحفوظ، لا نجاح جزئي
+            // صامت يترك الباقي بلا مسح.
+            if (isStopped && doneThisRun < plan.pending.size &&
+                shouldRetryVoiceprintScan(stopReason)
+            ) {
+                return Result.retry()
+            }
+            return Result.success(progressData())
         } finally {
             engine.close()
         }
@@ -235,6 +360,9 @@ class VoiceprintWorker(
     }
 
     companion object {
+        /** تسلسل المسح الكامل والتزايدي في العملية. */
+        private val scanMutex = Mutex()
+
         const val CHANNEL_ID = "voiceprint_scan_channel"
         const val NOTIFICATION_ID = 1210
 
@@ -267,6 +395,11 @@ class VoiceprintWorker(
                 .setExpedited(
                     OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST
                 )
+                // إيقاف نظام يعيد المحاولة بتراجع متصاعد
+                // فيستأنف المسح وحده من المحفوظ.
+                .setBackoffCriteria(
+                    BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES
+                )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_SCAN_WORK, ExistingWorkPolicy.KEEP, request
@@ -282,6 +415,9 @@ class VoiceprintWorker(
                         .build()
                 )
                 .addTag(UNIQUE_INCREMENTAL_WORK)
+                .setBackoffCriteria(
+                    BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES
+                )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_INCREMENTAL_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE,
