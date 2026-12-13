@@ -88,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AlbumGroup
+import com.example.media.FolderTree
+import com.example.media.buildFolderTree
 import com.example.media.effectiveLibraryCategory
 import com.example.media.queueAddToast
 import com.example.media.MediaItemData
@@ -122,7 +124,11 @@ import kotlinx.coroutines.withContext
  * كانت ستزحم شريطي التنقل في MainActivity).
  */
 private enum class MusicLibraryView {
-    SONGS, ALBUMS, PERSON_FOLDER, PLAYLISTS
+    SONGS, ALBUMS, PERSON_FOLDER, PLAYLISTS,
+    // الجولة 22 (حزمة D): تصفح مجلد هرمي اختياري —
+    // عرض إضافي داخل الاستماع، وتبويب «الأغاني»
+    // باسمه وبنيته كما هو بقرار علي.
+    FOLDERS
 }
 
 /**
@@ -149,7 +155,8 @@ private fun MusicLibraryViewSwitch(
             MusicLibraryView.SONGS to "الأغاني",
             MusicLibraryView.ALBUMS to "الألبومات",
             MusicLibraryView.PERSON_FOLDER to "مجلد الشخص",
-            MusicLibraryView.PLAYLISTS to "القوائم"
+            MusicLibraryView.PLAYLISTS to "القوائم",
+            MusicLibraryView.FOLDERS to "المجلدات"
         ).forEach { (view, label) ->
             val isSelected = view == currentView
             FilterChip(
@@ -184,6 +191,7 @@ private fun MusicLibraryViewSwitch(
                             MusicLibraryView.ALBUMS -> "music_view_albums"
                             MusicLibraryView.PERSON_FOLDER -> "music_view_person_folder"
                             MusicLibraryView.PLAYLISTS -> "music_view_playlists"
+                            MusicLibraryView.FOLDERS -> "music_view_folders"
                         }
                     )
             )
@@ -218,6 +226,14 @@ fun MusicScreen(
     // الجولة 20: توسيع عرض الألبومات من الـViewModel
     // فيبقى عند مغادرة العرض والعودة داخل الجلسة.
     val albumsExpansion by viewModel.albumsExpansion
+        .collectAsState()
+    // الجولة 22 (حزمة D): تنقّل تصفح المجلدات من
+    // الـViewModel فيبقى عند مغادرة العرض والعودة.
+    val folderBrowserPath by viewModel.folderBrowserPath
+        .collectAsState()
+    val folderIncludeSubfolders by viewModel
+        .folderBrowserIncludeSubfolders.collectAsState()
+    val folderShowUnknown by viewModel.folderBrowserShowUnknown
         .collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
@@ -262,6 +278,19 @@ fun MusicScreen(
                 // الجولة 15 (تدقيق 46): «بدون ألبوم» أخيرة
                 // فلا تختفي مقاطع بلا وسم ألبوم من العرض.
                 groupAlbums(allAudios, includeUnknown = true)
+            }
+        }
+    }
+    // الجولة 22 (حزمة D): شجرة المجلدات تُبنى على
+    // Default من المكتبة كلها (لا نتائج بحث خفية في
+    // هذا العرض) والسابق يبقى معروضاً حتى يجهز الجديد
+    // فلا وميض فارغ — نمط الألبومات نفسه. null قبل
+    // أول بناء: الشاشة تقول «جارٍ البناء» بصدق.
+    var folderTree by remember { mutableStateOf<FolderTree?>(null) }
+    LaunchedEffect(allAudios, musicView) {
+        if (musicView == MusicLibraryView.FOLDERS) {
+            folderTree = withContext(Dispatchers.Default) {
+                buildFolderTree(allAudios)
             }
         }
     }
@@ -581,6 +610,52 @@ fun MusicScreen(
                     onExpandedAlbumsChange = { expanded ->
                         viewModel.updateAlbumsExpansion(expanded)
                     },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp)
+                )
+            } else if (musicView == MusicLibraryView.FOLDERS) {
+                // الجولة 22 (حزمة D): تصفح المجلد الهرمي
+                // قائمة كسولة خاصة به خارج قائمة الاستماع
+                // كالألبومات ومجلد الشخص.
+                MusicLibraryViewSwitch(
+                    currentView = musicView,
+                    onViewSelected = { musicView = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                FolderBrowserScreen(
+                    tree = folderTree,
+                    currentPath = folderBrowserPath,
+                    onPathChange = { path ->
+                        viewModel.updateFolderBrowserPath(path)
+                    },
+                    includeSubfolders = folderIncludeSubfolders,
+                    onIncludeSubfoldersChange = { include ->
+                        viewModel
+                            .updateFolderBrowserIncludeSubfolders(include)
+                    },
+                    showUnknown = folderShowUnknown,
+                    onShowUnknownChange = { show ->
+                        viewModel.updateFolderBrowserShowUnknown(show)
+                    },
+                    currentPlayingItem = currentPlayingItem,
+                    isPlaying = isPlaying,
+                    onPlayTrack = playGroupedTrack,
+                    onPlayQueue = { queue ->
+                        viewModel.playAudioList(queue, 0)
+                    },
+                    onShuffleQueue = { queue ->
+                        viewModel.shufflePlayAudioList(queue)
+                    },
+                    onToggleFavorite = toggleGroupedFavorite,
+                    onPlayNext = playGroupedNext,
+                    onAddToQueue = addGroupedToQueue,
+                    onAddToPlaylist = addGroupedToPlaylist,
+                    onShare = shareGrouped,
+                    onPickManualArtwork = pickGroupedCover,
+                    onRemoveManualArtwork = removeGroupedCover,
+                    onExcludeTrack = excludeGroupedTrack,
+                    onExcludeFolder = excludeGroupedFolder,
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 16.dp)
@@ -943,6 +1018,9 @@ fun MusicScreen(
                         // يُعرَض خارج هذه القائمة أعلاه.
                     }
                     MusicLibraryView.PERSON_FOLDER -> {
+                        // يُعرَض خارج هذه القائمة أعلاه.
+                    }
+                    MusicLibraryView.FOLDERS -> {
                         // يُعرَض خارج هذه القائمة أعلاه.
                     }
                 }
