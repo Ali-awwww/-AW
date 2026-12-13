@@ -215,6 +215,26 @@ fun whatsAppStatusLibraryItemId(item: WhatsAppStatusItem): String {
 }
 
 /**
+ * الجولة 23 (حزمة E) — تقليم سجل المحفوظة: كان ينمو
+ * بلا حدّ في التفضيلات ويُقرأ كاملاً عند كل إقلاع.
+ * الحالة تنتهي بعد 24 ساعة، فمفتاح وقت تعديله أقدم
+ * من 90 يوماً لن يقابل حالة ظاهرة أبداً (إعادة
+ * مشاركة الملف نفسه تعطيه وقتاً جديداً) — يُحذف.
+ * مفاتيح `uri|` بلا وقت وغير القابلة للفكّ تبقى:
+ * لا حذف بتخمين.
+ */
+fun pruneWhatsAppSavedKeys(
+    keys: Set<String>,
+    nowMs: Long,
+    maxAgeMs: Long = 90L * 24 * 60 * 60 * 1000
+): Set<String> = keys.filterTo(mutableSetOf()) { key ->
+    if (key.startsWith("uri|")) return@filterTo true
+    val modified = key.substringAfterLast('|')
+        .toLongOrNull() ?: return@filterTo true
+    modified <= 0L || nowMs - modified <= maxAgeMs
+}
+
+/**
  * هل الحالة محفوظة فعلاً؟ سجل المحفوظة (صور/الكل) أو
  * عنصر مكتبة بمعرّفها الحتمي (صوت/فيديو) — علامة صادقة
  * لا تُدّعى بلا دليل.

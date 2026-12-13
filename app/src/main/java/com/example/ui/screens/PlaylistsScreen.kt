@@ -1253,11 +1253,33 @@ private fun AddFromLibrarySheet(
     var visibleItems by remember(availableItems) {
         mutableStateOf(availableItems)
     }
-    androidx.compose.runtime.LaunchedEffect(availableItems, searchQuery) {
-        visibleItems = kotlinx.coroutines.withContext(
+    // الجولة 23 (أداء): فهرس البحث يُبنى مرة واحدة
+    // عند تغيّر القائمة (خلفياً)، لا من جديد مع كل
+    // حرف — كان بناء الفهرس نفسه هو كلفة كل ضغطة.
+    var searchIndex by remember(availableItems) {
+        mutableStateOf<com.example.media.LibrarySearchIndex?>(null)
+    }
+    androidx.compose.runtime.LaunchedEffect(availableItems) {
+        searchIndex = kotlinx.coroutines.withContext(
             kotlinx.coroutines.Dispatchers.Default
         ) {
-            filterAddFromLibraryItems(availableItems, searchQuery)
+            com.example.media.LibrarySearchIndex(availableItems)
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(
+        availableItems, searchQuery, searchIndex
+    ) {
+        val tokens = com.example.media.librarySearchTokens(searchQuery)
+        visibleItems = when {
+            tokens.isEmpty() -> availableItems
+            searchIndex != null -> kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.Default
+            ) {
+                searchIndex!!.filter(tokens)
+            }
+            // الفهرس لم يجهز بعد: السابق يبقى معروضاً،
+            // والأثر يعيد العمل فور جهوزه.
+            else -> visibleItems
         }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

@@ -268,11 +268,29 @@ private fun splitSameNameAlbum(
  * [normalizePersonName]، فبحث «الشيخ» أو «قناة» يبقى
  * بحثاً عنهما فعلاً لا عن فراغ.
  */
-fun normalizeSearchText(text: String): String =
-    normalizeArabicChars(text)
-        .split(WHITESPACE_REGEX)
-        .filter { it.isNotBlank() }
-        .joinToString(" ")
+fun normalizeSearchText(text: String): String {
+    // الجولة 23 (أداء): انهيار المسافات بمرور واحد
+    // بدل split بتعبير منتظم + ترشيح + ضمّ (ثلاث
+    // تخصيصات لكل حقل من حقول كل مقطع عند بناء
+    // فهرس البحث). الناتج حرفياً نفسه: كلمات مفصولة
+    // بمسافة واحدة بلا أطراف فارغة.
+    val normalized = normalizeArabicChars(text)
+    val builder = StringBuilder(normalized.length)
+    var pendingSpace = false
+    for (ch in normalized) {
+        // محارف `\s` نفسها حرفياً لا isWhitespace الأوسع.
+        if (ch == ' ' || ch == '\t' || ch == '\n' ||
+            ch == '\u000B' || ch == '\u000C' || ch == '\r'
+        ) {
+            pendingSpace = builder.isNotEmpty()
+        } else {
+            if (pendingSpace) builder.append(' ')
+            pendingSpace = false
+            builder.append(ch)
+        }
+    }
+    return builder.toString()
+}
 
 /** كلمات استعلام موحَّدة؛ فارغة لاستعلام فارغ/ترقيم فقط. */
 fun librarySearchTokens(query: String): List<String> =
@@ -362,6 +380,35 @@ class LibrarySearchIndex(
     /** صيغة الاستعلام الخام. */
     fun filter(query: String): List<MediaItemData> =
         filter(librarySearchTokens(query))
+}
+
+/**
+ * الجولة 23 (أداء بدء) — ذاكرة فهرس بحث كسولة لقائمة
+ * واحدة: كان الفهرس يُبنى عند كل تغيّر قائمة ولو لم
+ * يبحث المستخدم أبداً (توحيد 7 حقول × آلاف المقاطع
+ * على طريق أول إطار بعد الإقلاع، لقائمتي الصوت
+ * والفيديو معاً). الآن يُبنى عند أول بحث فعلي فقط
+ * ويُعاد استعماله ما دامت القائمة نفسها (بالهوية —
+ * قوائم الحالة تُستبدل لا تُعدَّل)، ويُبنى من جديد
+ * عند أول بحث بعد تغيّرها. النتائج مطابقة حرفياً.
+ */
+class LibrarySearchIndexCache {
+    private var cachedItems: List<MediaItemData>? = null
+    private var cachedIndex: LibrarySearchIndex? = null
+
+    @Synchronized
+    fun filter(
+        items: List<MediaItemData>,
+        tokens: List<String>
+    ): List<MediaItemData> {
+        if (tokens.isEmpty()) return items
+        val index = cachedIndex?.takeIf { cachedItems === items }
+            ?: LibrarySearchIndex(items).also {
+                cachedItems = items
+                cachedIndex = it
+            }
+        return index.filter(tokens)
+    }
 }
 
 /** صيغة الاستعلام الخام؛ للتدفقات استعمل الكلمات الجاهزة. */

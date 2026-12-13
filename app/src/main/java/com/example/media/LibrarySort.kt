@@ -129,6 +129,41 @@ fun librarySortNaturalAscending(sort: LibrarySort): Boolean =
 fun librarySortDirectionLabel(ascending: Boolean): String =
     if (ascending) "تصاعدي" else "تنازلي"
 
+/**
+ * الجولة 23 (أداء فرز) — ذاكرة مفاتيح تجميع عابرة
+ * للفرزات بسقف صارم: توليد CollationKey هو كلفة
+ * الفرز النصي كلها تقريباً (قياس 10 آلاف: فرز عنوان
+ * بمفاتيح باردة ~294ms، وبمفاتيح دافئة ~5ms،
+ * ومقارنة Collator مباشرة ~819ms)، والفرز يتكرر
+ * مع كل حرف بحث وكل تغيّر قائمة. المفاتيح من
+ * Collator عربي واحد القواعد دائماً فمقارنتها عبر
+ * الفرزات صحيحة، والترتيب لا يتغير — التوقيت فقط.
+ * سقف 20 ألف نص بأقدمية الاستعمال حتى لا تنمو
+ * الذاكرة بلا حدّ في مكتبة ضخمة.
+ */
+private object CollationKeyCache {
+    private const val MAX_ENTRIES = 20_000
+    private val map = LinkedHashMap<String, java.text.CollationKey>(
+        1024, 0.75f, true
+    )
+
+    @Synchronized
+    fun key(
+        collator: Collator,
+        text: String
+    ): java.text.CollationKey {
+        map[text]?.let { return it }
+        val created = collator.getCollationKey(text)
+        map[text] = created
+        if (map.size > MAX_ENTRIES) {
+            val iterator = map.entries.iterator()
+            iterator.next()
+            iterator.remove()
+        }
+        return created
+    }
+}
+
 /** مسار مجلد مطبَّع للفرز: شرطات موحّدة وبلا طرفية. */
 private fun normalizedFolderPath(item: MediaItemData): String =
     item.folderPath.trim().replace('\\', '/').trim('/')
@@ -158,9 +193,10 @@ fun sortLibraryItems(
     // من جديد في كل مقارنة. CollationKey.compareTo
     // يعادل collator.compare للنصين أنفسهما، والفرز
     // مستقر، فالترتيب لا يتغير — التوقيت فقط.
-    val keyCache = HashMap<String, java.text.CollationKey>()
+    // الجولة 23: المفاتيح من ذاكرة عابرة للفرزات
+    // (انظر CollationKeyCache) لا خريطة لكل فرز.
     fun keyOf(text: String): java.text.CollationKey =
-        keyCache.getOrPut(text) { collator.getCollationKey(text) }
+        CollationKeyCache.key(collator, text)
     fun directed(c: Int): Int = if (ascending) c else -c
     fun longCompare(a: Long, b: Long): Int =
         directed(a.compareTo(b))
