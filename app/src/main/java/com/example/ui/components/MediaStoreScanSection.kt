@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaStoreScanState
 import com.example.media.hasAnyMediaStorePermission
+import com.example.media.mediaStoreScanResultText
 import com.example.media.mediaStorePermissionsForSdk
 
 /**
@@ -188,34 +189,10 @@ fun MediaStoreScanSection(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // الجولة 16 (15): النص من بانٍ نقي —
+                        // بلوغ حدّ 10,000 يُعلَن بالنوع والعدد.
                         Text(
-                            text = buildString {
-                                if (state.addedAudios + state.addedVideos > 0) {
-                                    append(
-                                        "أُضيف ${state.addedAudios + state.addedVideos} جديداً " +
-                                            "(${state.addedAudios} صوت، ${state.addedVideos} فيديو) " +
-                                            "من أصل ${state.rawScannedTotal} ملفاً ممسوحاً"
-                                    )
-                                } else {
-                                    append(
-                                        "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
-                                            "(${state.rawScannedTotal} ملفاً ممسوحاً)"
-                                    )
-                                }
-                                if (state.removedMissing > 0) {
-                                    append(
-                                        " — وحُذف ${state.removedMissing} " +
-                                            "لم يعد ملفه على الجهاز"
-                                    )
-                                }
-                                if (state.scanTruncated) {
-                                    append(
-                                        " — تنبيه: مكتبتك أكبر من حدّ " +
-                                            "المسح (10,000 لكل نوع) فبقية " +
-                                            "الملفات لم تدخل"
-                                    )
-                                }
-                            },
+                            text = mediaStoreScanResultText(state),
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier

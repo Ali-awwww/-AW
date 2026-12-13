@@ -206,6 +206,7 @@ fun MusicScreen(
     val searchQuery by viewModel.audioSearchQuery.collectAsState()
     val selectedCategory by viewModel.selectedAudioCategory.collectAsState()
     val audioSort by viewModel.audioSort.collectAsState()
+    val audioSortAscending by viewModel.audioSortAscending.collectAsState()
     val personFolders by viewModel.personFoldersAudio.collectAsState()
     val canUndoPersonDecision by viewModel.canUndoPersonDecision.collectAsState()
     val speakerAlbums by viewModel.speakerAlbumsAudio.collectAsState()
@@ -525,6 +526,107 @@ fun MusicScreen(
                     embedded = true,
                     modifier = Modifier.weight(1f)
                 )
+            } else if (musicView == MusicLibraryView.PERSON_FOLDER) {
+                // الجولة 16 (22): مجلد الشخص قائمة كسولة
+                // خاصة به خارج قائمة الاستماع — كان عنصراً
+                // واحداً فيها تُركَّب مقاطعه كلها دفعة واحدة.
+                MusicLibraryViewSwitch(
+                    currentView = musicView,
+                    onViewSelected = { musicView = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    viewModel.ensureCoverHashes()
+                    viewModel.ensureVoiceprintsLoaded()
+                }
+                PersonFolderScreen(
+                    mediaType = MediaType.AUDIO,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp),
+                    result = personFolders,
+                    currentPlayingItem = currentPlayingItem,
+                    isPlaying = isPlaying,
+                    onPlayTrack = { track, tracks ->
+                        viewModel.playPersonFolderTrack(track, tracks)
+                    },
+                    onShufflePlay = { tracks ->
+                        viewModel.shufflePersonFolder(tracks)
+                    },
+                    onToggleFavorite = toggleGroupedFavorite,
+                    onShare = shareGrouped,
+                    onAcceptSuggestion = { suggestion ->
+                        viewModel.acceptPersonMergeSuggestion(suggestion)
+                        Toast.makeText(
+                            context,
+                            "تم الدمج في «${suggestion.intoName}»",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onRejectSuggestion = { suggestion ->
+                        viewModel.rejectPersonMergeSuggestion(suggestion)
+                    },
+                    canUndoDecision = canUndoPersonDecision,
+                    onUndoDecision = { viewModel.undoPersonDecision() },
+                    onMergeGroup = { group, intoName ->
+                        viewModel.mergePersonFolderGroup(group, intoName)
+                        Toast.makeText(
+                            context,
+                            "تم دمج المجلد في «$intoName»",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onMoveTrackToPerson = { track, intoName ->
+                        viewModel.moveTrackToPerson(track, intoName)
+                        Toast.makeText(
+                            context,
+                            "تم نقل المقطع إلى «$intoName»",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    speakerAlbums = speakerAlbums,
+                    scanState = voiceprintScanState,
+                    engineAvailable = voiceprintEngineAvailable,
+                    onStartScan = { viewModel.startVoiceprintScan() },
+                    onStopScan = { viewModel.stopVoiceprintScan() },
+                    onAcceptAlbumSuggestion = { assignment ->
+                        viewModel.acceptSpeakerAlbumSuggestion(
+                            assignment
+                        )
+                    },
+                    onRejectAlbumSuggestion = { assignment ->
+                        viewModel.rejectSpeakerAlbumSuggestion(
+                            assignment
+                        )
+                    },
+                    onRenameAlbum = { albumId, name ->
+                        viewModel.renameSpeakerAlbum(albumId, name)
+                    },
+                    onCreateAlbum = { name, type ->
+                        viewModel.createSpeakerAlbum(name, type)
+                    },
+                    onMergeAlbums = { fromId, intoId ->
+                        viewModel.mergeSpeakerAlbums(fromId, intoId)
+                    },
+                    onDeleteAlbum = { albumId ->
+                        viewModel.deleteSpeakerAlbum(albumId)
+                    },
+                    onMoveTrackToAlbum = { track, toId, fromId ->
+                        viewModel.moveTrackToSpeakerAlbum(
+                            track, toId, fromId
+                        )
+                        Toast.makeText(
+                            context,
+                            "تم النقل — سيتعلّم التطبيق منه",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onRemoveTrackFromAlbum = { track, albumId ->
+                        viewModel.removeTrackFromSpeakerAlbum(
+                            track, albumId
+                        )
+                    }
+                )
             } else {
             LazyColumn(
                 state = listState,
@@ -602,7 +704,11 @@ fun MusicScreen(
                         if (!hasRealCategories) {
                             LibrarySortMenu(
                                 currentSort = audioSort,
-                                onSortSelected = { viewModel.setAudioSort(it) }
+                                onSortSelected = { viewModel.setAudioSort(it) },
+                                ascending = audioSortAscending,
+                                onDirectionSelected = {
+                                    viewModel.setAudioSortAscending(it)
+                                }
                             )
                         }
                         }
@@ -622,7 +728,11 @@ fun MusicScreen(
                             if (musicView == MusicLibraryView.SONGS) {
                                 LibrarySortMenu(
                                     currentSort = audioSort,
-                                    onSortSelected = { viewModel.setAudioSort(it) }
+                                    onSortSelected = { viewModel.setAudioSort(it) },
+                                    ascending = audioSortAscending,
+                                    onDirectionSelected = {
+                                        viewModel.setAudioSortAscending(it)
+                                    }
                                 )
                             }
                             CategoryFilterRow(
@@ -774,100 +884,7 @@ fun MusicScreen(
                         // يُعرَض خارج هذه القائمة أعلاه.
                     }
                     MusicLibraryView.PERSON_FOLDER -> {
-                        item {
-                            // مجلد الشخص: صوت وفيديو معاً من
-                            // القوائم الكاملة (لا المفلترة
-                            // ببحث/فئة) وبالاسم والقناة والصورة.
-                            androidx.compose.runtime.LaunchedEffect(Unit) {
-                                viewModel.ensureCoverHashes()
-                                viewModel.ensureVoiceprintsLoaded()
-                            }
-                            PersonFolderScreen(
-                                mediaType = MediaType.AUDIO,
-                                result = personFolders,
-                                currentPlayingItem = currentPlayingItem,
-                                isPlaying = isPlaying,
-                                onPlayTrack = { track, tracks ->
-                                    viewModel.playPersonFolderTrack(track, tracks)
-                                },
-                                onShufflePlay = { tracks ->
-                                    viewModel.shufflePersonFolder(tracks)
-                                },
-                                onToggleFavorite = toggleGroupedFavorite,
-                                onShare = shareGrouped,
-                                onAcceptSuggestion = { suggestion ->
-                                    viewModel.acceptPersonMergeSuggestion(suggestion)
-                                    Toast.makeText(
-                                        context,
-                                        "تم الدمج في «${suggestion.intoName}»",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                onRejectSuggestion = { suggestion ->
-                                    viewModel.rejectPersonMergeSuggestion(suggestion)
-                                },
-                                canUndoDecision = canUndoPersonDecision,
-                                onUndoDecision = { viewModel.undoPersonDecision() },
-                                onMergeGroup = { group, intoName ->
-                                    viewModel.mergePersonFolderGroup(group, intoName)
-                                    Toast.makeText(
-                                        context,
-                                        "تم دمج المجلد في «$intoName»",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                onMoveTrackToPerson = { track, intoName ->
-                                    viewModel.moveTrackToPerson(track, intoName)
-                                    Toast.makeText(
-                                        context,
-                                        "تم نقل المقطع إلى «$intoName»",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                speakerAlbums = speakerAlbums,
-                                scanState = voiceprintScanState,
-                                engineAvailable = voiceprintEngineAvailable,
-                                onStartScan = { viewModel.startVoiceprintScan() },
-                                onStopScan = { viewModel.stopVoiceprintScan() },
-                                onAcceptAlbumSuggestion = { assignment ->
-                                    viewModel.acceptSpeakerAlbumSuggestion(
-                                        assignment
-                                    )
-                                },
-                                onRejectAlbumSuggestion = { assignment ->
-                                    viewModel.rejectSpeakerAlbumSuggestion(
-                                        assignment
-                                    )
-                                },
-                                onRenameAlbum = { albumId, name ->
-                                    viewModel.renameSpeakerAlbum(albumId, name)
-                                },
-                                onCreateAlbum = { name, type ->
-                                    viewModel.createSpeakerAlbum(name, type)
-                                },
-                                onMergeAlbums = { fromId, intoId ->
-                                    viewModel.mergeSpeakerAlbums(fromId, intoId)
-                                },
-                                onDeleteAlbum = { albumId ->
-                                    viewModel.deleteSpeakerAlbum(albumId)
-                                },
-                                onMoveTrackToAlbum = { track, toId, fromId ->
-                                    viewModel.moveTrackToSpeakerAlbum(
-                                        track, toId, fromId
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        "تم النقل — سيتعلّم التطبيق منه",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                onRemoveTrackFromAlbum = { track, albumId ->
-                                    viewModel.removeTrackFromSpeakerAlbum(
-                                        track, albumId
-                                    )
-                                }
-                            )
-                        }
+                        // يُعرَض خارج هذه القائمة أعلاه.
                     }
                 }
             }

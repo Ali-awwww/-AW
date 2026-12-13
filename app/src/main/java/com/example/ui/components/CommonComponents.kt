@@ -100,7 +100,9 @@ import com.example.media.MediaType
 import com.example.media.OneShotGuard
 import com.example.media.SleepTimerMode
 import com.example.media.addablePlaylists
+import com.example.media.librarySortDirectionLabel
 import com.example.media.librarySortLabel
+import com.example.media.librarySortNaturalAscending
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
 import kotlin.math.PI
@@ -311,7 +313,11 @@ fun LibrarySortMenu(
     currentSort: LibrarySort,
     onSortSelected: (LibrarySort) -> Unit,
     modifier: Modifier = Modifier,
-    options: List<LibrarySort> = LibrarySort.entries
+    options: List<LibrarySort> = LibrarySort.entries,
+    // الجولة 16 (49): اتجاه الفرز الحالي وقلبه. الافتراضي
+    // الطبيعي للخيار، فالمستدعون بلا اتجاه كما كانوا.
+    ascending: Boolean = librarySortNaturalAscending(currentSort),
+    onDirectionSelected: (Boolean) -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -324,7 +330,8 @@ fun LibrarySortMenu(
             Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                "الفرز: ${librarySortLabel(currentSort)}",
+                "الفرز: ${librarySortLabel(currentSort)} " +
+                    if (ascending) "↑" else "↓",
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -351,10 +358,34 @@ fun LibrarySortMenu(
                     modifier = Modifier.testTag("library_sort_option_${sort.name}")
                 )
             }
+            // الجولة 16 (49): قلب الاتجاه — صف أخير يعلن
+            // الاتجاه الحالي وينقله لعكسه، ويبقى الفرز
+            // نفسه. اختيار خيار جديد أعلاه يعود لاتجاهه
+            // الطبيعي (في ViewModel).
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        "الاتجاه: ${librarySortDirectionLabel(ascending)} — اقلب",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Sort,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onDirectionSelected(!ascending)
+                },
+                modifier = Modifier.testTag("library_sort_direction")
+            )
         }
     }
 }
-
 @Composable
 fun AddStreamDialog(
     initialMediaType: MediaType,
