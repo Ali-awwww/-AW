@@ -5,11 +5,13 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 
 /**
  * عامل مسح بصمات الصوت (الجولة 13، حزمة A؛ تصميم §4):
@@ -80,6 +82,10 @@ class VoiceprintWorker(
                 currentCoroutineContext().ensureActive()
                 if (isStopped) break
                 val result = extractor.extract(item)
+                // إلغاء أثناء الاستدلال (إيقاف/حذف البصمات):
+                // لا حفظ بعد الإلغاء، فلا تعود بصمة محذوفة.
+                currentCoroutineContext().ensureActive()
+                if (isStopped) break
                 storage.saveVoiceprint(
                     result.toEntity(
                         fileFingerprint = decoder.fileFingerprint(item),
@@ -161,6 +167,34 @@ class VoiceprintWorker(
         fun cancelScan(context: Context) {
             WorkManager.getInstance(context)
                 .cancelUniqueWork(UNIQUE_SCAN_WORK)
+        }
+
+        /** هل انتهت كل أعمال قائمة (أو لا عمل أصلاً)؟ */
+        fun allWorkFinished(states: List<WorkInfo.State>): Boolean =
+            states.all { it.isFinished }
+
+        /**
+         * إلغاء عملَي البصمة (المسح الكامل والتزايدي) وانتظار
+         * وصولهما فعلاً لحالة منتهية — لا يكفي طلب الإلغاء،
+         * فالحلقة قد تكون في منتصف مقطع وتحفظه بعد الطلب.
+         * يُستخدم قبل مسح الجدول عند حذف البصمات حتى لا
+         * يعود أي حفظ بعد المسح.
+         */
+        suspend fun cancelAllAndAwaitStopped(context: Context) {
+            val wm = WorkManager.getInstance(context)
+            wm.cancelUniqueWork(UNIQUE_SCAN_WORK)
+            wm.cancelUniqueWork(UNIQUE_INCREMENTAL_WORK)
+            awaitUniqueWorkFinished(wm, UNIQUE_SCAN_WORK)
+            awaitUniqueWorkFinished(wm, UNIQUE_INCREMENTAL_WORK)
+        }
+
+        private suspend fun awaitUniqueWorkFinished(
+            wm: WorkManager,
+            uniqueName: String
+        ) {
+            wm.getWorkInfosForUniqueWorkFlow(uniqueName).first { infos ->
+                allWorkFinished(infos.map { it.state })
+            }
         }
     }
 }
