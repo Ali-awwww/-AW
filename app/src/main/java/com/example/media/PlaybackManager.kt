@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,7 +16,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -144,6 +148,149 @@ internal fun resolveSubtitleTextSizeScale(stored: Float?): Float =
 internal fun subtitleFractionalTextSize(scale: Float): Float =
     SUBTITLE_DEFAULT_TEXT_SIZE_FRACTION *
         resolveSubtitleTextSizeScale(scale)
+
+/**
+ * الجولة 18 (حزمة C) — تأخير الترجمة: موجب يؤخّر ظهورها
+ * عن الصوت وسالب يقدّمها، بخطوات ربع ثانية حتى ±10
+ * ثوانٍ. التطبيق بإزاحة موضع العرض الذي يراه عارض
+ * النص وحده (انظر [SubtitleDelayRenderersFactory])،
+ * فلا يتحرك الصوت/الفيديو ولا موضع التشغيل، ويعمل
+ * الاتجاهان معاً لأن العارض يقرأ الجمل من المسار
+ * نفسه ويعرضها بحسب الموضع المزاح.
+ */
+internal const val SUBTITLE_DELAY_STEP_MS: Long = 250L
+
+internal const val SUBTITLE_DELAY_MAX_MS: Long = 10_000L
+
+/** قيمة محفوظة فاسدة/خارج النطاق لا تُستعاد كما هي. */
+internal fun resolveSubtitleDelayMs(stored: Long?): Long =
+    (stored ?: 0L).coerceIn(
+        -SUBTITLE_DELAY_MAX_MS, SUBTITLE_DELAY_MAX_MS
+    )
+
+/** خطوة واحدة من واجهة الضبط، مقيّدة بالنطاق نفسه. */
+internal fun steppedSubtitleDelayMs(
+    currentMs: Long,
+    steps: Int
+): Long = resolveSubtitleDelayMs(
+    currentMs + steps * SUBTITLE_DELAY_STEP_MS
+)
+
+/**
+ * موضع العرض الذي يراه عارض الترجمة: تأخير موجب يعني
+ * أن العارض يظن نفسه أبكر من الموضع الحقيقي فتظهر
+ * الجملة متأخرة، وسالب بالعكس. بلا تقييد عند الصفر:
+ * موضع سالب في أول المقطع مع تأخير موجب يعني «لا
+ * جملة بعد» وهو الصحيح، وتقييده بصفر كان سيُظهر
+ * جملة البداية فوراً خلافاً للتأخير المطلوب.
+ */
+internal fun subtitleRenderPositionUs(
+    positionUs: Long,
+    delayMs: Long
+): Long = positionUs - resolveSubtitleDelayMs(delayMs) * 1000L
+
+/** نص التأخير للمستخدم: صفر يعني بلا تأخير صراحة. */
+internal fun formatSubtitleDelayMs(delayMs: Long): String {
+    val resolved = resolveSubtitleDelayMs(delayMs)
+    if (resolved == 0L) return "بدون تأخير"
+    val sign = if (resolved > 0) "+" else "-"
+    val seconds = kotlin.math.abs(resolved) / 1000.0
+    val trimmed = String.format(
+        java.util.Locale.US, "%.2f", seconds
+    ).trimEnd('0').trimEnd('.')
+    return "$sign$trimmed ث"
+}
+
+/**
+ * الجولة 18 (حزمة C) — لون الترجمة: «افتراضي» يبقي
+ * سلوك Media3 كما كان (ألوان ملف الترجمة المدمجة
+ * تُحترم)، وأي لون آخر يفرض لون المستخدم على
+ * المدمجة والخارجية معاً (CaptionStyleCompat +
+ * إيقاف أنماط الخط المدمجة). الألوان فاتحة مقروءة
+ * على فيديو داكن/فاتح مع حدّ أسود حول الحرف.
+ */
+internal data class SubtitleColorOption(
+    val id: String,
+    val label: String,
+    /** ARGB مفروض، أو null للافتراضي المحترِم للمدمج. */
+    val argb: Int?
+)
+
+internal val SUBTITLE_COLOR_OPTIONS: List<SubtitleColorOption> =
+    listOf(
+        SubtitleColorOption("default", "افتراضي", null),
+        SubtitleColorOption("white", "أبيض", 0xFFFFFFFF.toInt()),
+        SubtitleColorOption("yellow", "أصفر", 0xFFFFEB3B.toInt()),
+        SubtitleColorOption("cyan", "سماوي", 0xFF80DEEA.toInt()),
+        SubtitleColorOption("green", "أخضر", 0xFFA5D6A7.toInt()),
+        SubtitleColorOption("orange", "برتقالي", 0xFFFFCC80.toInt())
+    )
+
+/** معرّف محفوظ مجهول لا يُستعاد كما هو. */
+internal fun resolveSubtitleColorId(stored: String?): String =
+    SUBTITLE_COLOR_OPTIONS.firstOrNull { it.id == stored }?.id
+        ?: SUBTITLE_COLOR_OPTIONS.first().id
+
+internal fun subtitleColorOption(id: String): SubtitleColorOption =
+    SUBTITLE_COLOR_OPTIONS.first {
+        it.id == resolveSubtitleColorId(id)
+    }
+
+/**
+ * عارض نص يزيح موضع العرض بمقدار تأخير الترجمة
+ * المحفوظ ويمرّر كل شيء آخر للعارض الأصلي حرفياً
+ * (تفويض واجهة كامل) — لا مسار ترجمة ثانٍ ولا
+ * إعادة فكّ ترميز.
+ */
+internal class SubtitleDelayTextRenderer(
+    private val delegate: Renderer,
+    private val delayMsProvider: () -> Long
+) : Renderer by delegate {
+    override fun render(
+        positionUs: Long,
+        elapsedRealtimeUs: Long
+    ) {
+        delegate.render(
+            subtitleRenderPositionUs(
+                positionUs, delayMsProvider()
+            ),
+            elapsedRealtimeUs
+        )
+    }
+}
+
+/**
+ * مصنع عارضات الافتراضي نفسه، إلا أن عارض النص
+ * يُغلَّف بإزاحة التأخير. بقية العارضات (فيديو/صوت/
+ * بيانات) كما يبنيها الافتراضي تماماً.
+ */
+internal class SubtitleDelayRenderersFactory(
+    context: Context,
+    private val delayMsProvider: () -> Long
+) : DefaultRenderersFactory(context) {
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>
+    ) {
+        val built = ArrayList<Renderer>()
+        super.buildTextRenderers(
+            context, output, outputLooper,
+            extensionRendererMode, built
+        )
+        built.mapTo(out) { renderer ->
+            if (renderer.trackType == C.TRACK_TYPE_TEXT) {
+                SubtitleDelayTextRenderer(
+                    renderer, delayMsProvider
+                )
+            } else {
+                renderer
+            }
+        }
+    }
+}
 
 /** سرعة/تكرار/خلط محفوظة تُستعاد عند إقلاع التطبيق. */
 internal data class PersistedPlaybackSettings(
@@ -423,6 +570,22 @@ object PlaybackManager {
     val subtitleTextSizeScale: StateFlow<Float> =
         _subtitleTextSizeScale.asStateFlow()
 
+    /**
+     * الجولة 18 (حزمة C): تأخير الترجمة بالميلي ثانية
+     * (موجب = تظهر متأخرة) ولونها، يُحفَظان مع بقية
+     * إعدادات التشغيل ويُطبَّقان فوراً — التأخير عبر
+     * عارض النص المزاح، واللون على SubtitleView في
+     * شاشة الفيديو.
+     */
+    private val _subtitleDelayMs = MutableStateFlow(0L)
+    val subtitleDelayMs: StateFlow<Long> =
+        _subtitleDelayMs.asStateFlow()
+
+    private val _subtitleColorId =
+        MutableStateFlow(SUBTITLE_COLOR_OPTIONS.first().id)
+    val subtitleColorId: StateFlow<String> =
+        _subtitleColorId.asStateFlow()
+
     private val _queue = MutableStateFlow<List<MediaItemData>>(emptyList())
     val queue: StateFlow<List<MediaItemData>> = _queue.asStateFlow()
 
@@ -449,6 +612,8 @@ object PlaybackManager {
     private var shuffleChangedBeforeLoad = false
     private var keepScreenOnChangedBeforeLoad = false
     private var subtitleSizeChangedBeforeLoad = false
+    private var subtitleDelayChangedBeforeLoad = false
+    private var subtitleColorChangedBeforeLoad = false
 
     /**
      * خلط مستعاد من جلسة سابقة ينتظر أول طابور جديد
@@ -497,21 +662,42 @@ object PlaybackManager {
                     }
                 )
         }
+        if (!subtitleDelayChangedBeforeLoad) {
+            _subtitleDelayMs.value =
+                resolveSubtitleDelayMs(
+                    if (prefs.contains("subtitle_delay_ms")) {
+                        prefs.getLong("subtitle_delay_ms", 0L)
+                    } else {
+                        null
+                    }
+                )
+        }
+        if (!subtitleColorChangedBeforeLoad) {
+            _subtitleColorId.value =
+                resolveSubtitleColorId(
+                    prefs.getString("subtitle_color_id", null)
+                )
+        }
         if (speedChangedBeforeLoad || repeatChangedBeforeLoad ||
             shuffleChangedBeforeLoad || keepScreenOnChangedBeforeLoad ||
-            subtitleSizeChangedBeforeLoad
+            subtitleSizeChangedBeforeLoad ||
+            subtitleDelayChangedBeforeLoad ||
+            subtitleColorChangedBeforeLoad
         ) {
             speedChangedBeforeLoad = false
             repeatChangedBeforeLoad = false
             shuffleChangedBeforeLoad = false
             keepScreenOnChangedBeforeLoad = false
             subtitleSizeChangedBeforeLoad = false
+            subtitleDelayChangedBeforeLoad = false
+            subtitleColorChangedBeforeLoad = false
             persistPlaybackSettings()
         }
     }
 
     private enum class PlaybackSetting {
-        SPEED, REPEAT, SHUFFLE, KEEP_SCREEN_ON, SUBTITLE_SIZE
+        SPEED, REPEAT, SHUFFLE, KEEP_SCREEN_ON, SUBTITLE_SIZE,
+        SUBTITLE_DELAY, SUBTITLE_COLOR
     }
 
     private fun persistPlaybackSettings(
@@ -527,12 +713,18 @@ object PlaybackManager {
                     keepScreenOnChangedBeforeLoad = true
                 PlaybackSetting.SUBTITLE_SIZE ->
                     subtitleSizeChangedBeforeLoad = true
+                PlaybackSetting.SUBTITLE_DELAY ->
+                    subtitleDelayChangedBeforeLoad = true
+                PlaybackSetting.SUBTITLE_COLOR ->
+                    subtitleColorChangedBeforeLoad = true
                 null -> {
                     speedChangedBeforeLoad = true
                     repeatChangedBeforeLoad = true
                     shuffleChangedBeforeLoad = true
                     keepScreenOnChangedBeforeLoad = true
                     subtitleSizeChangedBeforeLoad = true
+                    subtitleDelayChangedBeforeLoad = true
+                    subtitleColorChangedBeforeLoad = true
                 }
             }
             return
@@ -546,6 +738,8 @@ object PlaybackManager {
                 "subtitle_text_size_scale",
                 _subtitleTextSizeScale.value
             )
+            .putLong("subtitle_delay_ms", _subtitleDelayMs.value)
+            .putString("subtitle_color_id", _subtitleColorId.value)
             .apply()
     }
 
@@ -611,7 +805,16 @@ object PlaybackManager {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        exoPlayer = ExoPlayer.Builder(application)
+        // الجولة 18 (حزمة C): مصنع العارضات الافتراضي
+        // نفسه مع تغليف عارض النص بإزاحة تأخير الترجمة
+        // المحفوظ — يُقرأ حياً عند كل عرض فلا إعادة
+        // إنشاء مشغّل عند تغيير التأخير.
+        exoPlayer = ExoPlayer.Builder(
+            application,
+            SubtitleDelayRenderersFactory(application) {
+                _subtitleDelayMs.value
+            }
+        )
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1298,6 +1501,41 @@ object PlaybackManager {
         _subtitleTextSizeScale.value =
             resolveSubtitleTextSizeScale(scale)
         persistPlaybackSettings(PlaybackSetting.SUBTITLE_SIZE)
+    }
+
+    /**
+     * تأخير الترجمة — يُحفَظ فوراً ويُطبَّق على الجملة
+     * الجارية نفسها لا التالية فقط: عارض النص يحتفظ
+     * بجملته الحالية حتى موعدها، فبحثٌ عند الموضع
+     * نفسه يعيد قراءة الترجمة بالموضع المزاح الجديد.
+     * بلا مشغّل جاهز لا بحث — التأخير المحفوظ يطبّقه
+     * العارض عند أول عرض.
+     */
+    fun setSubtitleDelayMs(delayMs: Long) {
+        val resolved = resolveSubtitleDelayMs(delayMs)
+        if (resolved == _subtitleDelayMs.value) return
+        _subtitleDelayMs.value = resolved
+        persistPlaybackSettings(PlaybackSetting.SUBTITLE_DELAY)
+        exoPlayer?.let { player ->
+            if (player.playbackState == Player.STATE_READY ||
+                player.playbackState == Player.STATE_BUFFERING
+            ) {
+                player.seekTo(player.currentPosition)
+            }
+        }
+    }
+
+    /** خطوة تأخير واحدة من واجهة الضبط (± ربع ثانية). */
+    fun stepSubtitleDelay(steps: Int) {
+        setSubtitleDelayMs(
+            steppedSubtitleDelayMs(_subtitleDelayMs.value, steps)
+        )
+    }
+
+    /** لون الترجمة — يُحفَظ فوراً ويُطبَّق في شاشة الفيديو. */
+    fun setSubtitleColorId(colorId: String) {
+        _subtitleColorId.value = resolveSubtitleColorId(colorId)
+        persistPlaybackSettings(PlaybackSetting.SUBTITLE_COLOR)
     }
 
     /** كالسرعة: التكرار قبل وجود مشغّل يُحفظ لا يُبتلع. */

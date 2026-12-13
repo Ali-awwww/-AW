@@ -832,4 +832,77 @@ class ScreenshotTest {
             )
         }
     }
+
+    // الجولة 18 (حزمة C): معادل صوتي في مشغّل الفيديو
+    // وتأخير/لون ترجمة في ورقة الترجمة — لقطات قبل/بعد.
+    // زر المعادل غائب قبل الجولة، فالنقر مشروط بوجوده
+    // حتى تعمل اللقطة نفسها على النسختين.
+    @Test
+    fun videoPlayerRound18Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture("video-player-round18") {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun videoEqualizerRound18Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture(
+                "video-equalizer-round18",
+                interact = {
+                    val eqButtons = composeRule.onAllNodes(
+                        androidx.compose.ui.test.hasTestTag(
+                            "video_equalizer_button"
+                        )
+                    ).fetchSemanticsNodes()
+                    if (eqButtons.isNotEmpty()) {
+                        composeRule.onNode(
+                            androidx.compose.ui.test.hasTestTag(
+                                "video_equalizer_button"
+                            )
+                        ).performClick()
+                    }
+                }
+            ) {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun subtitleDialogRound18Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        capture("subtitle-dialog-round18") {
+            com.example.ui.components.TrackAndSubtitleDialog(
+                videoId = "seed_video_1",
+                onAttachSubtitle = { _, _ -> },
+                onDismiss = {}
+            )
+        }
+    }
 }
