@@ -46,25 +46,58 @@ private val RUMBLE_ENTRY_URL = Regex(""""url"\s*:\s*"([^"]+)"""")
 private val RUMBLE_ENTRY_SIZE = Regex(""""size"\s*:\s*(\d+)""")
 
 /**
- * تحليل صفحة تضمين Rumble (درز نقي): خيارات mp4 مرتبة
+ * تحليل صفحة تضمين Rumble (درز نقي): خيارات مرتبة
  * بالارتفاع تنازلياً مع الحجم الفعلي. روابط CDN مهربّة
  * بشرطة مائلة عكسية في الصفحة.
+ *
+ * الجولة 20 (حزمة B) — كسر مثبت حياً (2026-12-13،
+ * gzip فقط بلا كوكيز): شكل التضمين تغيّر؛ خريطة
+ * `ua.mp4` اختفت وصارت الدرجات `ua.tar` بقوائم HLS
+ * (`.tar?r_file=chunklist.m3u8`، مقاطعها صوت وصورة
+ * مدمجة — تحقق ffprobe حياً)، والـmp4 الوحيد الباقي
+ * ملف `timeline` المصغّر (320x180) فكان المحلِّل يعيده
+ * خياراً وحيداً صامتاً بدل الفيديو. الآن درجات tar
+ * خيارات HLS بأبعادها وحجمها المعلن، وملف timeline
+ * مستبعَد صراحة، وشكل mp4 القديم يبقى احتياطاً.
  */
 fun parseRumbleEmbedPage(html: String): PlatformMediaOutcome {
-    data class Candidate(val option: ResolvedMediaOption, val height: Int)
+    data class Candidate(
+        val option: ResolvedMediaOption,
+        val height: Int,
+        val progressive: Boolean
+    )
+    val timelineUrl = Regex(
+        """"timeline"\s*:\s*\{\s*"url"\s*:\s*"([^"]+)""""
+    ).find(html)?.groupValues?.getOrNull(1)
+        ?.replace("\\/", "/")
     val candidates = RUMBLE_MP4_ENTRY.findAll(html).mapNotNull { match ->
         val height = match.groupValues[1].toIntOrNull() ?: 0
         val body = match.groupValues[2]
-        val entryUrl = RUMBLE_ENTRY_URL.find(body)?.groupValues?.getOrNull(1)
-            ?.takeIf { it.contains(".mp4") } ?: return@mapNotNull null
+        val rawUrl = RUMBLE_ENTRY_URL.find(body)?.groupValues?.getOrNull(1)
+            ?: return@mapNotNull null
+        val entryUrl = rawUrl.replace("\\/", "/")
+        val isMp4 = entryUrl.contains(".mp4")
+        val isTarHls = entryUrl.contains(".tar?") &&
+            entryUrl.contains("r_file=chunklist.m3u8")
+        if (!isMp4 && !isTarHls) return@mapNotNull null
+        if (entryUrl == timelineUrl) return@mapNotNull null
+        val width = Regex(""""w"\s*:\s*(\d+)""").find(body)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val measuredHeight = Regex(""""h"\s*:\s*(\d+)""").find(body)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?.takeIf { it > 0 } ?: height
         Candidate(
             option = ResolvedMediaOption(
-                quality = rumbleQualityForHeight(height),
-                url = entryUrl.replace("\\/", "/"),
+                quality = rumbleQualityForHeight(measuredHeight),
+                url = entryUrl,
                 sizeBytes = RUMBLE_ENTRY_SIZE.find(body)
-                    ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
+                    ?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    ?.takeIf { it > 0 } ?: -1L,
+                width = width,
+                height = measuredHeight
             ),
-            height = height
+            height = measuredHeight,
+            progressive = isMp4
         )
     }.toList()
     if (candidates.isEmpty()) {
@@ -83,9 +116,12 @@ fun parseRumbleEmbedPage(html: String): PlatformMediaOutcome {
     val options = candidates
         .sortedWith(
             compareByDescending<Candidate> { it.height }
+                // mp4 تقدمي يدعم Range يُفضَّل على HLS
+                // بالارتفاع نفسه إن اجتمعا.
+                .thenByDescending { it.progressive }
                 .thenByDescending { it.option.sizeBytes }
         )
-        .distinctBy { it.option.quality }
+        .distinctBy { it.height }
         .map { it.option }
     val title = Regex("""<title>([^<]+)</title>""").find(html)
         ?.groupValues?.get(1)

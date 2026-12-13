@@ -251,7 +251,19 @@ fun matchesLibrarySearch(
     tokens: List<String>
 ): Boolean {
     if (tokens.isEmpty()) return true
-    val haystack = normalizeSearchText(
+    val haystack = librarySearchHaystack(item)
+    return tokens.all { it in haystack }
+}
+
+/**
+ * الجولة 20 (حزمة D، أداء) — نص بحث المقطع الموحَّد
+ * وحده، بلا مطابقة. كان يُبنى من جديد لكل مقطع مع كل
+ * ضغطة حرف (ضمّ 7 حقول + توحيد عربي + تقسيم وضمّ).
+ * الفهرس أدناه يبنيه مرة واحدة عند تغيّر
+ * القائمة، والمطابقة بعدها فحص احتواء فقط.
+ */
+fun librarySearchHaystack(item: MediaItemData): String =
+    normalizeSearchText(
         listOf(
             item.title,
             item.artistOrDesc,
@@ -262,7 +274,33 @@ fun matchesLibrarySearch(
             item.category
         ).joinToString(" ")
     )
-    return tokens.all { it in haystack }
+
+/**
+ * فهرس بحث قائمة مكتبة: نص موحَّد لكل مقطع محسوب مرة
+ * واحدة عند بناء الفهرس (تغيّر القائمة)، لا مع كل حرف
+ * بحث. النتيجة مطابقة حرفياً لفلترة
+ * [matchesLibrarySearch] مقطعاً مقطعاً — الكلمات نفسها
+ * والاحتواء نفسه، والتوقيت فقط يختلف. لا يحتفظ بنسخ
+ * من المقاطع بعد الفلترة ولا يعدّل شيئاً.
+ */
+class LibrarySearchIndex(
+    private val items: List<MediaItemData>
+) {
+    private val haystacks: List<String> =
+        items.map { librarySearchHaystack(it) }
+
+    /** المقاطع المطابقة بترتيب القائمة الأصلي. */
+    fun filter(tokens: List<String>): List<MediaItemData> {
+        if (tokens.isEmpty()) return items
+        return items.filterIndexed { index, _ ->
+            val haystack = haystacks[index]
+            tokens.all { it in haystack }
+        }
+    }
+
+    /** صيغة الاستعلام الخام. */
+    fun filter(query: String): List<MediaItemData> =
+        filter(librarySearchTokens(query))
 }
 
 /** صيغة الاستعلام الخام؛ للتدفقات استعمل الكلمات الجاهزة. */

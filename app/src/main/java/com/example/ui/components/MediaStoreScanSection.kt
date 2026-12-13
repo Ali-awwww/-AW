@@ -257,6 +257,40 @@ fun MediaStoreScanSection(
                             }
                         }
                     }
+                    // الجولة 20 (حزمة D): منح بصري جزئي —
+                    // زر يعيد طلب الإذن فيعرض النظام توسيع
+                    // الاختيار أو منح الكل.
+                    if (state.videoPartial) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "الفيديو بمنح جزئي — المختار فقط يُمسح.",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    permissionLauncher.launch(
+                                        mediaStorePermissionsForSdk(
+                                            Build.VERSION.SDK_INT
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag(
+                                    "media_store_expand_selection"
+                                )
+                            ) {
+                                Text(
+                                    "توسيع الاختيار",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
                 MediaStoreScanState.PermissionDenied -> {
                     Spacer(modifier = Modifier.height(8.dp))

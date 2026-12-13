@@ -436,6 +436,11 @@ fun detectExternalPlatform(url: String): String? {
         isHostOrSubdomain(host, "dropbox.com") ||
             host == "dl.dropboxusercontent.com" ||
             host.endsWith(".dl.dropboxusercontent.com") -> "Dropbox"
+        // الجولة 20 (حزمة B): توسعة المنصات — Bluesky.
+        // مضيف الصفحة نفسه حصراً: video.bsky.app مضيف
+        // وسائط مستخرَجة فلا يُصنَّف صفحة منصة فيرفضه
+        // بدء التحميل (درس Imgur/الجولة 12).
+        host == "bsky.app" || host == "www.bsky.app" -> "Bluesky"
         else -> null
     }
 }
@@ -588,6 +593,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Bandcamp" -> isBandcampTrackUrl(url)
         "Google Drive" -> extractGoogleDriveFileId(url) != null
         "Dropbox" -> isDropboxFileUrl(url)
+        "Bluesky" -> isBlueskyPostUrl(url)
         else -> false
     }
 }

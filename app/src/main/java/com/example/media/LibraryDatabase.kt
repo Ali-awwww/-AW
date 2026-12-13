@@ -264,6 +264,19 @@ interface PlayCountDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(entity: PlayCountEntity)
 
+    @Query("DELETE FROM play_counts")
+    fun deleteAll()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(entities: List<PlayCountEntity>)
+
+    /** استبدال كامل بمعاملة — استعادة نسخ احتياطي (جولة 20). */
+    @Transaction
+    fun replaceAll(entities: List<PlayCountEntity>) {
+        deleteAll()
+        insertAll(entities)
+    }
+
     /** زيادة ذرّية بمعاملة: قراءة الصف ثم كتابته +1. */
     @Transaction
     fun increment(

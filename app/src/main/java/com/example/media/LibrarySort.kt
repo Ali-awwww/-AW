@@ -150,9 +150,21 @@ fun sortLibraryItems(
     ascending: Boolean = librarySortNaturalAscending(sort)
 ): List<MediaItemData> {
     val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
+    // الجولة 20 (حزمة D، أداء): مفاتيح تجميع محسوبة مرة
+    // لكل نص مميز في هذا الفرز، لا مقارنة Collator كاملة
+    // عند كل مقارنة (n log n مقارنة × تحليل تجميعي).
+    // CollationKey.compareTo يعادل collator.compare
+    // للنصين أنفسهما، فالترتيب لا يتغير — التوقيت فقط.
+    val keyCache = HashMap<String, java.text.CollationKey>()
+    fun collationCompare(a: String, b: String): Int {
+        if (a === b) return 0
+        val ka = keyCache.getOrPut(a) { collator.getCollationKey(a) }
+        val kb = keyCache.getOrPut(b) { collator.getCollationKey(b) }
+        return ka.compareTo(kb)
+    }
     // مقارنة نصّية باتجاه: القلب على نتيجة المقارنة وحدها.
     fun textCompare(a: String, b: String): Int {
-        val c = collator.compare(a, b)
+        val c = collationCompare(a, b)
         return if (ascending) c else -c
     }
     fun longCompare(a: Long, b: Long): Int {
@@ -228,7 +240,7 @@ fun sortLibraryItems(
                     } else if (!aUnknown && aTrack != bTrack) {
                         aTrack.compareTo(bTrack)
                     } else {
-                        collator.compare(a.title, b.title)
+                        collationCompare(a.title, b.title)
                     }
                 }
             }
@@ -240,7 +252,7 @@ fun sortLibraryItems(
             ) {
                 // داخل المجلد الواحد بالعنوان، ولا يُقلَب
                 // بقلب ترتيب المجلدات.
-                collator.compare(a.title, b.title)
+                collationCompare(a.title, b.title)
             }
         }
     }

@@ -103,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
+import com.example.media.canEditLibraryTags
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
@@ -115,6 +116,7 @@ import com.example.media.canManuallyAddToPlaylist
 import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.media.isSmartPlaylistId
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
@@ -687,6 +689,10 @@ fun PlaylistDetailView(
     // يكفي (نمط حوار حذف التنزيل في DownloaderScreen)؛
     // لا تراجع (Snackbar) معه حتى لا تتعارض آليتان.
     var pendingRemoveItem by remember { mutableStateOf<MediaItemData?>(null) }
+    // الجولة 20 (حزمة D، تدقيق 48): عنصر بانتظار تحرير
+    // وسومه — لغير الممسوح فقط (المسح يعيد وسم الممسوح).
+    var pendingEditItem by remember { mutableStateOf<MediaItemData?>(null) }
+    val editContext = androidx.compose.ui.platform.LocalContext.current
 
     // v1.0.14: حوار الإزالة صار يستخدم الحوار المشترك
     // ConfirmActionDialog (النمط نفسه، بلا تكرار) — السلوك
@@ -702,6 +708,22 @@ fun PlaylistDetailView(
                 pendingRemoveItem = null
             },
             onDismiss = { pendingRemoveItem = null }
+        )
+    }
+
+    pendingEditItem?.let { editItem ->
+        EditLibraryTagsDialog(
+            item = editItem,
+            onDismiss = { pendingEditItem = null },
+            onSave = { edit ->
+                pendingEditItem = null
+                if (viewModel.editLibraryItemTags(editItem, edit)) {
+                    android.widget.Toast.makeText(
+                        editContext, "حُفظ التحرير في المكتبة",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         )
     }
 
@@ -1096,6 +1118,18 @@ fun PlaylistDetailView(
                                         onShare(item)
                                     }
                                 )
+                                if (canEditLibraryTags(item)) {
+                                    DropdownMenuItem(
+                                        text = { Text("تحرير العنوان والوسوم", style = MaterialTheme.typography.bodyMedium) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            pendingEditItem = item
+                                        }
+                                    )
+                                }
                                 if (playlist.id != "fav_playlist" &&
                                     canManuallyRemoveFromPlaylist(playlist)
                                 ) {
@@ -1129,13 +1163,13 @@ internal fun filterAddFromLibraryItems(
     items: List<MediaItemData>,
     query: String
 ): List<MediaItemData> {
-    val clean = query.trim()
-    if (clean.isEmpty()) return items
-    return items.filter {
-        it.title.contains(clean, ignoreCase = true) ||
-            it.artistOrDesc.contains(clean, ignoreCase = true) ||
-            it.artist.contains(clean, ignoreCase = true)
-    }
+    // الجولة 20 (حزمة D): البحث نفسه في شاشتي المكتبة —
+    // توحيد عربي (همزات/تاء) ويشمل الألبوم والقناة
+    // والمجلد؛ كان احتواءً خاماً في العنوان والوصف فقط
+    // فبحث «الايمان» لا يجد «الإيمان» هنا ويجده هناك.
+    val tokens = com.example.media.librarySearchTokens(query)
+    if (tokens.isEmpty()) return items
+    return com.example.media.LibrarySearchIndex(items).filter(tokens)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

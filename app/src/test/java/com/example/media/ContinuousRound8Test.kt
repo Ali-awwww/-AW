@@ -158,7 +158,7 @@ class ContinuousRound8Test {
             null,
             extractKwaiVideoId("https://www.kwai.com/video/5236710577228737003")
         )
-        assertEquals(23, ExtractorSite.values().size)
+        assertEquals(24, ExtractorSite.values().size) // الجولة 20ب: Bluesky
     }
 
     private fun rules(resId: Int): Pair<Set<String>, Set<String>> {

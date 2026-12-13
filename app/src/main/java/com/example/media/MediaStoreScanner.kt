@@ -21,22 +21,36 @@ import androidx.core.content.ContextCompat
  * للفيديو. قبل API 33 إذن واحد واسع يمنحهما معاً أو يمنعهما معاً.
  */
 fun mediaStoreGrantedKinds(context: Context): Pair<Boolean, Boolean> {
-    // أسماء الأذونات نصوص حرفية على نمط mediaStorePermissionsForSdk —
-    // بلا استيراد android.Manifest، فيبقى الملف قابلاً للتجميع مع stubs.
-    return if (Build.VERSION.SDK_INT >= 33) {
-        val audioGranted = ContextCompat.checkSelfPermission(
-            context, "android.permission.READ_MEDIA_AUDIO"
-        ) == PackageManager.PERMISSION_GRANTED
-        val videoGranted = ContextCompat.checkSelfPermission(
-            context, "android.permission.READ_MEDIA_VIDEO"
-        ) == PackageManager.PERMISSION_GRANTED
-        audioGranted to videoGranted
-    } else {
-        val granted = ContextCompat.checkSelfPermission(
-            context, "android.permission.READ_EXTERNAL_STORAGE"
-        ) == PackageManager.PERMISSION_GRANTED
-        granted to granted
-    }
+    val access = mediaStoreAccess(context)
+    return access.audio to access.video
+}
+
+/**
+ * الجولة 20 (حزمة D) — وصول المسح مع تمييز المنح
+ * البصري الجزئي أندرويد 14+: فيديو مختار فقط، يُمسح
+ * ولا يُحذف غائبه. أسماء الأذونات نصوص حرفية على نمط
+ * mediaStorePermissionsForSdk — بلا استيراد
+ * android.Manifest، فيبقى الملف قابلاً للتجميع مع stubs.
+ */
+fun mediaStoreAccess(context: Context): MediaStoreAccess {
+    fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) ==
+            PackageManager.PERMISSION_GRANTED
+    return resolveMediaStoreAccess(
+        sdkInt = Build.VERSION.SDK_INT,
+        audioGranted = granted(
+            "android.permission.READ_MEDIA_AUDIO"
+        ),
+        videoGranted = granted(
+            "android.permission.READ_MEDIA_VIDEO"
+        ),
+        visualSelectedGranted = granted(
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        ),
+        legacyGranted = granted(
+            "android.permission.READ_EXTERNAL_STORAGE"
+        )
+    )
 }
 
 /** هل مُنح إذن وسائط واحد على الأقل (يكفي لمسح جزئي)؟ */

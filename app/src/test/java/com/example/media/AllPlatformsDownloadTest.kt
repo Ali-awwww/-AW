@@ -115,7 +115,8 @@ class AllPlatformsDownloadTest {
         )) {
             assertTrue(platform, hasRegisteredExtractor(platform))
         }
-        assertEquals(23, ExtractorSite.values().size)
+        // الجولة 20 (حزمة B): Bluesky المنصة 24.
+        assertEquals(24, ExtractorSite.values().size)
     }
 
     @Test

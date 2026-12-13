@@ -574,14 +574,58 @@ fun findReusableImportedPlaylist(
  * - ما دون 33: READ_EXTERNAL_STORAGE الواسع (القديم).
  */
 fun mediaStorePermissionsForSdk(sdkInt: Int): Array<String> {
-    return if (sdkInt >= 33) {
-        arrayOf(
+    return when {
+        // الجولة 20 (حزمة D): أندرويد 14+ يضيف المنح
+        // البصري الجزئي إلى الطلب نفسه، فيعرض النظام
+        // خيار «اختيار فيديوهات» بدل الكل أو لا شيء.
+        sdkInt >= 34 -> arrayOf(
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        )
+        sdkInt >= 33 -> arrayOf(
             "android.permission.READ_MEDIA_AUDIO",
             "android.permission.READ_MEDIA_VIDEO"
         )
-    } else {
-        arrayOf("android.permission.READ_EXTERNAL_STORAGE")
+        else -> arrayOf("android.permission.READ_EXTERNAL_STORAGE")
     }
+}
+
+/**
+ * الجولة 20 (حزمة D) — وصول المسح الفعلي لكل نوع.
+ * [videoPartial] = منح بصري جزئي أندرويد 14+
+ * (`READ_MEDIA_VISUAL_USER_SELECTED` دون
+ * `READ_MEDIA_VIDEO`): الاستعلام يعيد المختار فقط،
+ * فالمسح يضيف ويحدّث ولا يحذف غائباً أبداً — غياب
+ * فيديو قد يعني ببساطة أنه غير مختار.
+ */
+data class MediaStoreAccess(
+    val audio: Boolean,
+    val video: Boolean,
+    val videoPartial: Boolean = false
+)
+
+/** يحسم الوصول من حالات الأذونات — نقي قابل للاختبار. */
+fun resolveMediaStoreAccess(
+    sdkInt: Int,
+    audioGranted: Boolean,
+    videoGranted: Boolean,
+    visualSelectedGranted: Boolean,
+    legacyGranted: Boolean = false
+): MediaStoreAccess = when {
+    sdkInt >= 34 -> MediaStoreAccess(
+        audio = audioGranted,
+        video = videoGranted || visualSelectedGranted,
+        videoPartial = !videoGranted && visualSelectedGranted
+    )
+    sdkInt >= 33 -> MediaStoreAccess(
+        audio = audioGranted,
+        video = videoGranted
+    )
+    else -> MediaStoreAccess(
+        audio = legacyGranted,
+        video = legacyGranted
+    )
 }
 
 /**
@@ -632,7 +676,13 @@ sealed interface MediaStoreScanState {
          * عام. 0 = لم يُقتطع النوع.
          */
         val audioOmittedByLimit: Int = 0,
-        val videoOmittedByLimit: Int = 0
+        val videoOmittedByLimit: Int = 0,
+        /**
+         * الجولة 20 (حزمة D): الفيديو مُسح بمنح بصري
+         * جزئي (المختار فقط) — لا حذف غائب، ولا ادّعاء
+         * «كل ما في الجهاز» في نص النتيجة.
+         */
+        val videoPartial: Boolean = false
     ) : MediaStoreScanState
 
     /** رفض المستخدم إذن الوسائط — لا يمكن المسح بدونه. */
@@ -668,10 +718,26 @@ fun mediaStoreScanResultText(
             "لا جديد فيما جُمع " +
                 "(${state.rawScannedTotal} ملفاً على الجهاز)"
         )
+    } else if (!state.audioScanned || !state.videoScanned ||
+        state.videoPartial
+    ) {
+        // الجولة 20 (حزمة D): نوع لم يُمسح أو فيديو جزئي
+        // — «كل ما في الجهاز» ادّعاء كاذب هنا؛ الصادق
+        // «لا جديد فيما مُسح» فقط.
+        append(
+            "لا جديد فيما مُسح " +
+                "(${state.rawScannedTotal} ملفاً ممسوحاً)"
+        )
     } else {
         append(
             "لا جديد — كل ما في الجهاز موجود في مكتبتك " +
                 "(${state.rawScannedTotal} ملفاً ممسوحاً)"
+        )
+    }
+    if (state.videoPartial) {
+        append(
+            " — الفيديو بمنح جزئي: مُسح ما اخترته فقط، " +
+                "وما لم تختره لم يُفحص ولم يُحذف من مكتبتك"
         )
     }
     if (state.removedMissing > 0) {
