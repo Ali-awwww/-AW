@@ -698,6 +698,7 @@ fun MainAppContent(
             onEnterPip = onEnterPip,
             onPlayInBackgroundAudio = { viewModel.moveVideoToBackgroundAudio() },
             onUpdatePipParams = onUpdatePipParams,
+            viewModel = viewModel,
             onAttachSubtitle = { uri, fileName ->
                 val videoId = PlaybackManager.currentMediaItem.value
                     ?.takeIf { it.mediaType == MediaType.VIDEO }?.id

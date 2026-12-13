@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -711,6 +713,91 @@ fun FullScreenAudioPlayer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MonoTextStyle.copy(fontSize = 12.sp)
                         )
+                    }
+                }
+
+                // الجولة 17 (حزمة C، تدقيق P3 بند 48): تخطي
+                // ±10 ثوانٍ في مشغّل الصوت كما في الفيديو.
+                // رقاقتان فوق صف التحكم الرئيسي بدل حشر
+                // زرّين إضافيين فيه (خمسة أزرار بأهداف لمس
+                // 48dp تملأ العرض أصلاً). الترتيب في RTL:
+                // الرجوع يميناً والتقديم يساراً كأزرار
+                // الفيديو المركزية.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = { PlaybackManager.skipBackward(10) },
+                        color = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("audio_rewind10_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = 18.dp, vertical = 12.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay10,
+                                contentDescription = "إرجاع 10 ثوانٍ",
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "-10 ث",
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                style = MonoTextStyle.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { PlaybackManager.skipForward(10) },
+                        color = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("audio_forward10_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = 18.dp, vertical = 12.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement =
+                                Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Forward10,
+                                contentDescription = "تقديم 10 ثوانٍ",
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "+10 ث",
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                style = MonoTextStyle.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
                     }
                 }
 

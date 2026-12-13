@@ -84,6 +84,18 @@ class ScreenshotTest {
         composeRule.waitForIdle()
         interact()
         composeRule.waitForIdle()
+        // الجولة 17 (حزمة C): الحوارات والأوراق السفلية
+        // تعيش في نافذة منفصلة عن نافذة النشاط، فكانت
+        // لقطاتها فارغة. إن وُجد حوار ظاهر نرسم نافذته
+        // هو، بعد تقدّم ساعة الرسوم لإنهاء حركة الورقة.
+        val dialogView = org.robolectric.shadows.ShadowDialog
+            .getLatestDialog()
+            ?.takeIf { it.isShowing }
+            ?.window?.decorView
+        if (dialogView != null) {
+            composeRule.mainClock.advanceTimeBy(1000)
+            composeRule.waitForIdle()
+        }
         // التقاط النافذة لا يعمل تحت Robolectric؛ نرسم
         // AndroidComposeView يدوياً على Canvas.
         val activity = composeRule.activity
@@ -101,12 +113,15 @@ class ScreenshotTest {
                 }
                 find(root) ?: root
             }
-        val width = maxOf(1, composeView.width)
-        val height = maxOf(1, composeView.height)
+        val captureView = dialogView
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?: composeView
+        val width = maxOf(1, captureView.width)
+        val height = maxOf(1, captureView.height)
         val bitmap = android.graphics.Bitmap.createBitmap(
             width, height, android.graphics.Bitmap.Config.ARGB_8888
         )
-        composeView.draw(android.graphics.Canvas(bitmap))
+        captureView.draw(android.graphics.Canvas(bitmap))
         val outDir = File("screenshots-out").apply { mkdirs() }
         FileOutputStream(File(outDir, "$name.png")).use { out ->
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -645,5 +660,107 @@ class ScreenshotTest {
                 composeRule.waitForIdle()
             }
         ) { MusicScreen(viewModel = vm) }
+    }
+
+    // الجولة 17 (حزمة C): مشغّلا الفيديو والصوت وحوار
+    // الترجمة — لقطات قبل/بعد لإضافة تالي/سابق/خلط/
+    // تكرار/طابور/مؤقت نوم للفيديو، وتخطي ±10 للصوت،
+    // وحجم خط الترجمة.
+    @Suppress("UNCHECKED_CAST")
+    private fun playbackFlow(name: String) =
+        com.example.media.PlaybackManager::class.java
+            .getDeclaredField(name)
+            .apply { isAccessible = true }
+            .get(com.example.media.PlaybackManager)
+            as kotlinx.coroutines.flow.MutableStateFlow<Any?>
+
+    private fun withSeededQueue(
+        items: List<com.example.media.MediaItemData>,
+        index: Int,
+        block: () -> Unit
+    ) {
+        val queueFlow = playbackFlow("_queue")
+        val indexFlow = playbackFlow("_queueIndex")
+        val currentFlow = playbackFlow("_currentMediaItem")
+        // موضع/مدة/تخزين من اختبارات سابقة في العملية
+        // نفسها لا يلوّث اللقطة (ظهر 0:10 و«جاري التحميل»).
+        val positionFlow = playbackFlow("_currentPositionMs")
+        val durationFlow = playbackFlow("_durationMs")
+        val bufferingFlow = playbackFlow("_isBuffering")
+        val oldQueue = queueFlow.value
+        val oldIndex = indexFlow.value
+        val oldCurrent = currentFlow.value
+        val oldPosition = positionFlow.value
+        val oldDuration = durationFlow.value
+        val oldBuffering = bufferingFlow.value
+        try {
+            queueFlow.value = items
+            indexFlow.value = index
+            currentFlow.value = items.getOrNull(index)
+            positionFlow.value = 0L
+            durationFlow.value =
+                items.getOrNull(index)?.durationMs ?: 0L
+            bufferingFlow.value = false
+            block()
+        } finally {
+            queueFlow.value = oldQueue
+            indexFlow.value = oldIndex
+            currentFlow.value = oldCurrent
+            positionFlow.value = oldPosition
+            durationFlow.value = oldDuration
+            bufferingFlow.value = oldBuffering
+        }
+    }
+
+    @Test
+    fun videoPlayerRound17Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture("video-player-round17") {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun audioPlayerRound17Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val audios = seededAudios(6)
+        withSeededQueue(audios, 2) {
+            capture("audio-player-round17") {
+                com.example.ui.screens.FullScreenAudioPlayer(
+                    viewModel = vm,
+                    onDismiss = {}
+                )
+            }
+        }
+    }
+
+    @Test
+    fun subtitleDialogRound17Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        capture("subtitle-dialog-round17") {
+            com.example.ui.components.TrackAndSubtitleDialog(
+                videoId = "seed_video_1",
+                onAttachSubtitle = { _, _ -> },
+                onDismiss = {}
+            )
+        }
     }
 }

@@ -47,8 +47,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.media.PlaybackManager
+import com.example.media.SUBTITLE_TEXT_SIZE_OPTIONS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +63,8 @@ fun TrackAndSubtitleDialog(
     val context = LocalContext.current
     val audioTracks by PlaybackManager.audioTracks.collectAsState()
     val subtitleTracks by PlaybackManager.subtitleTracks.collectAsState()
+    val subtitleTextSizeScale by
+        PlaybackManager.subtitleTextSizeScale.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val subtitlePicker = rememberLauncherForActivityResult(
@@ -181,6 +186,93 @@ fun TrackAndSubtitleDialog(
                             onDismiss()
                         }
                     )
+                }
+            }
+
+            // الجولة 17 (حزمة C، بند 51): حجم خط الترجمة —
+            // مضاعفات للحجم الافتراضي، محفوظة وتُطبَّق فوراً
+            // على الترجمة الجارية دون إغلاق الورقة، فيرى
+            // المستخدم أثرها على الفيديو خلفها. معاينة نصية
+            // بالحجم النسبي نفسه داخل كل رقاقة.
+            Text(
+                text = "حجم خط الترجمة",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SUBTITLE_TEXT_SIZE_OPTIONS.forEach { scale ->
+                    val selected = subtitleTextSizeScale == scale
+                    Surface(
+                        onClick = {
+                            PlaybackManager.setSubtitleTextSizeScale(scale)
+                        },
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(72.dp)
+                            .testTag(
+                                "subtitle_text_size_" +
+                                    scale.toString().replace(".", "_")
+                            )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            horizontalAlignment =
+                                Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier.height(34.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                            Text(
+                                text = "أ",
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme
+                                        .onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontSize = (12f * scale).sp,
+                                lineHeight = (14f * scale).sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            }
+                            Text(
+                                text = if (scale == 1.0f) {
+                                    "افتراضي"
+                                } else {
+                                    "${scale}x"
+                                },
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme
+                                        .onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
             }
 
