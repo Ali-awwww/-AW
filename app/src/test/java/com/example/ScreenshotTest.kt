@@ -20,6 +20,7 @@ import com.example.ui.screens.DownloaderScreen
 import com.example.ui.screens.MusicScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideosScreen
+import com.example.ui.screens.WhatsAppStatusScreen
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -1066,5 +1067,79 @@ class ScreenshotTest {
                 ).assertExists()
             }
         ) { VideosScreen(viewModel = vm) }
+    }
+
+    // ---- الجولة 22 (حزمة F): حالات واتساب مبذورة ----
+    // حالة جاهزة بأنواعها الثلاثة وعلامة «محفوظة» واحدة،
+    // وحالة المنح — بذر بانعكاس على تدفقات ViewModel
+    // كما بقية لقطات الأداة.
+    @Test
+    fun whatsAppStatusSeededScreen() {
+        val vm = viewModel()
+        val now = System.currentTimeMillis()
+        val items = listOf(
+            com.example.media.WhatsAppStatusItem(
+                uri = "content://tree/VID-20261213-WA0007.mp4",
+                name = "VID-20261213-WA0007.mp4",
+                kind = com.example.media.WhatsAppStatusKind.VIDEO,
+                sizeBytes = 4_200_000L,
+                modifiedMs = now - 12 * 60_000L,
+                sourceLabel = "واتساب",
+                durationMs = 30_000L
+            ),
+            com.example.media.WhatsAppStatusItem(
+                uri = "content://tree/IMG-20261213-WA0006.jpg",
+                name = "IMG-20261213-WA0006.jpg",
+                kind = com.example.media.WhatsAppStatusKind.IMAGE,
+                sizeBytes = 380_000L,
+                modifiedMs = now - 65 * 60_000L,
+                sourceLabel = "واتساب"
+            ),
+            com.example.media.WhatsAppStatusItem(
+                uri = "content://tree/AUD-20261213-WA0005.opus",
+                name = "AUD-20261213-WA0005.opus",
+                kind = com.example.media.WhatsAppStatusKind.AUDIO,
+                sizeBytes = 96_000L,
+                modifiedMs = now - 3 * 60 * 60_000L,
+                sourceLabel = "واتساب أعمال",
+                durationMs = 45_000L
+            ),
+            com.example.media.WhatsAppStatusItem(
+                uri = "content://tree/VID-20261213-WA0004.mp4",
+                name = "VID-20261213-WA0004.mp4",
+                kind = com.example.media.WhatsAppStatusKind.VIDEO,
+                sizeBytes = 8_900_000L,
+                modifiedMs = now - 5 * 60 * 60_000L,
+                sourceLabel = "واتساب",
+                durationMs = 58_000L
+            )
+        )
+        seed(
+            vm, "_whatsAppStatusState",
+            com.example.media.WhatsAppStatusState.Ready(
+                items, listOf("واتساب", "واتساب أعمال")
+            )
+        )
+        seed(
+            vm, "_whatsAppSavedKeys",
+            setOf(
+                com.example.media.whatsAppStatusIdentityKey(items[3])
+            )
+        )
+        capture("whatsapp-status") {
+            WhatsAppStatusScreen(viewModel = vm, onBack = {})
+        }
+    }
+
+    @Test
+    fun whatsAppStatusGrantScreen() {
+        val vm = viewModel()
+        seed(
+            vm, "_whatsAppStatusState",
+            com.example.media.WhatsAppStatusState.NoGrant
+        )
+        capture("whatsapp-status-grant") {
+            WhatsAppStatusScreen(viewModel = vm, onBack = {})
+        }
     }
 }
