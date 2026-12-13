@@ -16,6 +16,12 @@ import kotlinx.coroutines.launch
  * delay يتراكم انحرافه مع كل تأخير جدولة أو نوم جهاز.
  * سقف الثواني حتى لا يعرض 0 والمؤقّت لم ينتهِ بعد.
  */
+/** موعد الانتهاء بعد تمديد +5: من الأبعد بين الموعد والآن. */
+internal fun sleepTimerExtendedDeadlineMs(
+    deadlineMs: Long,
+    nowMs: Long
+): Long = maxOf(deadlineMs, nowMs) + 300_000L
+
 internal fun sleepTimerRemainingSeconds(
     deadlineMs: Long,
     nowMs: Long
@@ -266,8 +272,13 @@ object SleepTimerManager {
     fun addFiveMinutes() {
         if (_mode.value == SleepTimerMode.DURATION) {
             // التمديد يحرّك موعد الانتهاء نفسه (بند 47)
-            // لا عدّاداً منفصلاً قد يخالفه.
-            deadlineMs = (deadlineMs ?: nowMs()) + 300_000L
+            // لا عدّاداً منفصلاً قد يخالفه. الجولة 20:
+            // موعد تجاوزه نوم الجهاز بأكثر من 5 دقائق
+            // كان التمديد منه يبقى ماضياً فينتهي المؤقّت
+            // فوراً رغم نقرة +5 — التمديد من الآن عندها.
+            deadlineMs = sleepTimerExtendedDeadlineMs(
+                deadlineMs ?: nowMs(), nowMs()
+            )
             _remainingSeconds.value = sleepTimerRemainingSeconds(
                 deadlineMs ?: nowMs(), nowMs()
             )

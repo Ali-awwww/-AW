@@ -467,7 +467,7 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "ملف واحد يحفظ إعداداتك وقوائمك ومكتبتك وأغلفتك اليدوية " +
+                    text = "ملف واحد يحفظ إعداداتك وقوائمك ومكتبتك وعدّادات تشغيلك وأغلفتك اليدوية " +
                         "لتنقلها لهاتف آخر. ملفات الوسائط نفسها لا تُنسخ — بياناتها " +
                         "وروابطها فقط، وعلى الهاتف الجديد أعد مسح الجهاز لربطها.",
                     style = MaterialTheme.typography.bodyMedium

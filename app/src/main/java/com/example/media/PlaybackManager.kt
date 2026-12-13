@@ -1227,6 +1227,14 @@ object PlaybackManager {
     fun playQueueItemAt(index: Int) {
         val q = _queue.value
         if (index !in q.indices) return
+        // الجولة 20 (تدقيق L5): نقر الجاري نفسه كان
+        // يعيده من الصفر بلا دلالة — نقرة عرضية في
+        // محاضرة طويلة تفقد الموضع. الآن يبدّل
+        // التشغيل/الإيقاف كزر التشغيل نفسه.
+        if (queueTapTogglesCurrent(index, _queueIndex.value)) {
+            togglePlayPause()
+            return
+        }
         val player = exoPlayer ?: return
         _queueIndex.value = index
         _currentMediaItem.value = q[index]
@@ -1344,9 +1352,22 @@ object PlaybackManager {
             .build()
     }
 
-    fun attachExternalSubtitle(subtitleUri: String, fileName: String? = null) {
-        val player = exoPlayer ?: return
-        val item = _currentMediaItem.value ?: return
+    /**
+     * يرفق ترجمة خارجية بالجاري ويعيد هل طُبّقت حياً.
+     * [targetItemId] إن مُرّر واختلف عن الجاري (تقدّم
+     * الطابور أثناء اختيار الملف) لا يُلمس الجاري ولا
+     * طابوره — الترجمة محفوظة لهدفها في المكتبة.
+     */
+    fun attachExternalSubtitle(
+        subtitleUri: String,
+        fileName: String? = null,
+        targetItemId: String? = null
+    ): Boolean {
+        val player = exoPlayer ?: return false
+        val item = _currentMediaItem.value ?: return false
+        if (targetItemId != null && item.id != targetItemId) {
+            return false
+        }
         val updatedItem = item.copy(subtitleUri = subtitleUri)
         _currentMediaItem.value = updatedItem
 
@@ -1359,8 +1380,13 @@ object PlaybackManager {
 
         val currentPos = player.currentPosition.coerceAtLeast(0L)
         val wasPlaying = player.isPlaying || player.playWhenReady
+        // الجولة 20: تجاوز مسار ترجمة مدمج مختار سابقاً
+        // كان يبقى مثبّتاً فيحجب الخارجية المرفقة رغم
+        // نجاح الإرفاق ظاهرياً — يُمسح التجاوز فيُختار
+        // الافتراضي (الخارجية) فعلاً.
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .build()
         val mediaItem = toMedia3Item(updatedItem, fileName)
         if (idx in 0 until player.mediaItemCount) {
@@ -1371,6 +1397,7 @@ object PlaybackManager {
         player.seekTo(currentPos)
         player.prepare()
         if (wasPlaying) player.play()
+        return true
     }
 
     private fun toMedia3Item(item: MediaItemData, subtitleLabel: String? = null): MediaItem {
@@ -1854,6 +1881,12 @@ fun shouldCloseVideoScreen(
  * نص Toast إضافة الطابور بصدق: طابور فارغ يعني تشغيلاً
  * فورياً لا «سيتم تشغيله تالياً» (تدقيق P1).
  */
+/** نقر صف الجاري في ورقة الطابور يبدّل التشغيل لا يعيد من الصفر. */
+internal fun queueTapTogglesCurrent(
+    tappedIndex: Int,
+    currentIndex: Int
+): Boolean = tappedIndex >= 0 && tappedIndex == currentIndex
+
 fun queueAddToast(queued: Boolean, playNext: Boolean): String = when {
     !queued -> "يُشغَّل الآن"
     playNext -> "سيتم تشغيله تالياً"

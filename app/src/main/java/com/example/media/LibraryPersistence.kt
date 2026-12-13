@@ -621,6 +621,27 @@ class LibraryPersistence(
         }
 
     /**
+     * الجولة 20 — استبدال عدّادات التشغيل كلها من نسخ
+     * احتياطي مستعاد، بمعاملة واحدة فلا حالة نصفية.
+     */
+    fun savePlayCounts(counts: Collection<PlayCount>) =
+        runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.playCountDao().replaceAll(
+                counts
+                    .filter { it.itemId.isNotBlank() && it.count > 0 }
+                    .map {
+                        PlayCountEntity(
+                            mediaType = it.mediaType.name,
+                            itemId = it.itemId,
+                            count = it.count,
+                            lastPlayedAtMs = it.lastPlayedAtMs
+                        )
+                    }
+            )
+        }
+
+    /**
      * زيادة عدّاد مقطع بدأ تشغيله الآن — يعيد العدّاد
      * الجديد. العدّ يبدأ من هذه الجولة؛ لا تاريخ سابق.
      */

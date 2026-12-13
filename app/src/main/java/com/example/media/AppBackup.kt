@@ -36,6 +36,7 @@ object AppBackup {
     private const val MAX_ITEMS_PER_LIST = 20_000
     private const val MAX_PLAYLISTS = 1_000
     private const val MAX_MANUAL_ARTWORK = 2_000
+    private const val MAX_PLAY_COUNTS = 50_000
     private const val MAX_ARTWORK_BYTES = 5 * 1024 * 1024
 
     /**
@@ -133,7 +134,15 @@ object AppBackup {
          * (قبل الجولة 19) لا يحملها: الاستعادة تترك
          * إعدادات الجهاز الحالية كما هي وتقول ذلك.
          */
-        val hasSubtitleSettings: Boolean = false
+        val hasSubtitleSettings: Boolean = false,
+        /** عدّادات التشغيل (الأكثر تشغيلاً) — جولة 20. */
+        val playCounts: List<PlayCount> = emptyList(),
+        /**
+         * هل حمل الملف عدّادات تشغيل أصلاً؟ نسخ قبل
+         * الجولة 20 لا يحملها: الاستعادة تترك عدّادات
+         * الجهاز الحالية كما هي وتقول ذلك، لا تصفّرها.
+         */
+        val hasPlayCounts: Boolean = false
     )
 
     /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
@@ -148,7 +157,11 @@ object AppBackup {
         val safPlaylists: Int,
         val skippedEntries: Int = 0,
         /** إعدادات الترجمة (تأخير/لون/حجم) ضمن النسخ/الاستعادة. */
-        val subtitleSettings: Boolean = false
+        val subtitleSettings: Boolean = false,
+        /** عدد عدّادات التشغيل المنسوخة/المستعادة. */
+        val playCountEntries: Int = 0,
+        /** هل شمل النسخ عدّادات التشغيل أصلاً (جولة 20+)؟ */
+        val playCountsIncluded: Boolean = false
     ) {
         fun summaryArabic(restored: Boolean): String {
             val verb = if (restored) "استُعيد" else "نُسخ"
@@ -161,9 +174,18 @@ object AppBackup {
                         " منها — فبقيت إعداداتك الحالية كما هي."
                 else -> ""
             }
+            val playCountNote = when {
+                playCountsIncluded ->
+                    " وعدّادات التشغيل ($playCountEntries مقطعاً)."
+                restored ->
+                    " ملف النسخ لا يحمل عدّادات التشغيل" +
+                        " (نسخ أقدم منها) — فبقيت عدّاداتك" +
+                        " الحالية كما هي."
+                else -> ""
+            }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
                 "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
-                subtitleNote
+                subtitleNote + playCountNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
                     "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
@@ -190,7 +212,11 @@ object AppBackup {
         settings: Map<String, Map<String, Any>>,
         manualArtwork: Map<String, ByteArray>,
         appVersion: String,
-        exportedAtMs: Long
+        exportedAtMs: Long,
+        // الجولة 20: عدّادات التشغيل كانت خارج النسخ
+        // (حدّ موثق جولة 17) فتضيع «الأكثر تشغيلاً»
+        // عند تغيير الهاتف.
+        playCounts: List<PlayCount> = emptyList()
     ): String {
         val root = JSONObject()
         root.put("format", FORMAT)
@@ -202,6 +228,7 @@ object AppBackup {
         root.put("downloaded", itemsArray(downloaded))
         root.put("playlists", playlistsArray(playlists))
         root.put("history", historyArray(history))
+        root.put("playCounts", playCountsArray(playCounts))
         val settingsObj = JSONObject()
         for ((file, values) in settings) {
             if (file == PLAYBACK_PREFS) {
@@ -283,6 +310,23 @@ object AppBackup {
                 )
             }
         }
+
+    private fun playCountsArray(
+        playCounts: List<PlayCount>
+    ): JSONArray = JSONArray().apply {
+        playCounts
+            .filter { it.itemId.isNotBlank() && it.count > 0 }
+            .forEach { entry ->
+                put(
+                    JSONObject().apply {
+                        put("itemId", entry.itemId)
+                        put("mediaType", entry.mediaType.name)
+                        put("count", entry.count)
+                        put("lastPlayedAtMs", entry.lastPlayedAtMs)
+                    }
+                )
+            }
+    }
 
     /** قيمة تفضيل ← {t: نوع, v: قيمة} — الأنواع محفوظة تماماً. */
     internal fun encodeSetting(value: Any): JSONObject? = when (value) {
@@ -419,6 +463,51 @@ object AppBackup {
             }
         }
 
+        // عدّادات التشغيل (جولة 20): تحقق صارم لكل
+        // صف، والتكرار (نوع+معرّف) يبقي الأكبر عدّاً،
+        // والفاسد يُتخطى ويُعدّ. غياب الحقل كله نسخ
+        // قديم صالح لا خطأ.
+        val hasPlayCounts = root.has("playCounts")
+        val playCountsByKey = LinkedHashMap<String, PlayCount>()
+        val playCountsArr = root.optJSONArray("playCounts")
+        if (playCountsArr != null) {
+            if (playCountsArr.length() > MAX_PLAY_COUNTS) return null
+            for (i in 0 until playCountsArr.length()) {
+                val obj = playCountsArr.optJSONObject(i)
+                val itemId = obj?.optString("itemId").orEmpty()
+                val type = obj?.optString("mediaType")
+                    ?.let { name ->
+                        MediaType.entries.firstOrNull {
+                            it.name == name
+                        }
+                    }
+                val count = obj?.optLong("count", 0L) ?: 0L
+                val lastPlayed = obj?.optLong(
+                    "lastPlayedAtMs", -1L
+                ) ?: -1L
+                if (obj == null || itemId.isBlank() ||
+                    type == null || count !in 1..Int.MAX_VALUE.toLong() ||
+                    lastPlayed < 0L
+                ) {
+                    skipped++
+                    continue
+                }
+                val entry = PlayCount(
+                    itemId = itemId,
+                    mediaType = type,
+                    count = count.toInt(),
+                    lastPlayedAtMs = lastPlayed
+                )
+                val key = playCountKey(type, itemId)
+                val existing = playCountsByKey[key]
+                if (existing == null ||
+                    entry.count > existing.count
+                ) {
+                    playCountsByKey[key] = entry
+                }
+            }
+        }
+
         val artwork = mutableMapOf<String, ByteArray>()
         val artworkObj = root.optJSONObject("manualArtwork")
         if (artworkObj != null) {
@@ -453,7 +542,9 @@ object AppBackup {
             manualArtwork = artwork,
             skippedEntries = skipped,
             hasSubtitleSettings =
-                settings[PLAYBACK_PREFS]?.isNotEmpty() == true
+                settings[PLAYBACK_PREFS]?.isNotEmpty() == true,
+            playCounts = playCountsByKey.values.toList(),
+            hasPlayCounts = hasPlayCounts
         )
     }
 
@@ -494,7 +585,9 @@ object AppBackup {
         playlists: List<Playlist>,
         manualArtworkCount: Int,
         skippedEntries: Int = 0,
-        subtitleSettings: Boolean = false
+        subtitleSettings: Boolean = false,
+        playCountEntries: Int = 0,
+        playCountsIncluded: Boolean = false
     ): Report {
         val allItems = audios + videos + downloaded +
             playlists.flatMap { it.items }
@@ -508,7 +601,9 @@ object AppBackup {
                 it.sourceTreeUri?.let { uri -> isSafUri(uri) } == true
             },
             skippedEntries = skippedEntries,
-            subtitleSettings = subtitleSettings
+            subtitleSettings = subtitleSettings,
+            playCountEntries = playCountEntries,
+            playCountsIncluded = playCountsIncluded
         )
     }
 

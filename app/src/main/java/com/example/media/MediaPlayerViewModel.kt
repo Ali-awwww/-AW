@@ -3012,7 +3012,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         persistVideos()
         persistPlaylists()
-        playback.attachExternalSubtitle(subtitleUri, fileName)
+        // الجولة 20: الإرفاق الحي للهدف بعينه — إن تقدّم
+        // الطابور لغيره أثناء اختيار الملف لا تُلصق
+        // الترجمة بالجاري خطأً؛ المحفوظ في المكتبة
+        // يُطبَّق عند تشغيل الهدف تالياً.
+        playback.attachExternalSubtitle(
+            subtitleUri, fileName, targetItemId = videoId
+        )
     }
 
     /**
@@ -3602,7 +3608,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     settings = AppBackup.collectSettings(context),
                     manualArtwork = manualArtwork,
                     appVersion = com.example.BuildConfig.VERSION_NAME,
-                    exportedAtMs = System.currentTimeMillis()
+                    exportedAtMs = System.currentTimeMillis(),
+                    playCounts = snapshot.playCounts.values.toList()
                 )
                 val output = context.contentResolver.openOutputStream(uri, "wt")
                     ?: throw IllegalStateException("no output stream")
@@ -3615,7 +3622,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     manualArtworkCount = manualArtwork.size,
                     // collectSettings يحمل مفاتيح الترجمة
                     // دائماً (بافتراضياتها إن لم تُضبط).
-                    subtitleSettings = true
+                    subtitleSettings = true,
+                    playCountEntries = snapshot.playCounts.size,
+                    playCountsIncluded = true
                 )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
@@ -3683,6 +3692,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 storage.saveDownloadedMedia(downloaded)
                 storage.savePlaylists(playlists)
                 storage.saveHistory(history)
+                // الجولة 20: عدّادات التشغيل تُستبدل إن
+                // حملها النسخ؛ نسخ قديم بلا بها يترك
+                // عدّادات الجهاز كما هي (يقولها الملخص).
+                if (parsed.hasPlayCounts) {
+                    storage.savePlayCounts(parsed.playCounts)
+                }
                 AppBackup.applySettings(context, parsed.settings)
                 val report = AppBackup.reportFor(
                     audios = audios,
@@ -3691,7 +3706,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playlists = playlists,
                     manualArtworkCount = writtenArtwork,
                     skippedEntries = parsed.skippedEntries,
-                    subtitleSettings = parsed.hasSubtitleSettings
+                    subtitleSettings = parsed.hasSubtitleSettings,
+                    playCountEntries = parsed.playCounts.size,
+                    playCountsIncluded = parsed.hasPlayCounts
                 )
                 withContext(Dispatchers.Main) {
                     // حالة الواجهة كما بعد إقلاع جديد تماماً.
@@ -3704,6 +3721,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     _allVideos.value = mergedVideos
                     _allAudios.value = mergedAudios
                     _playbackHistory.value = history
+                    if (parsed.hasPlayCounts) {
+                        _playCounts.value = parsed.playCounts
+                            .associateBy {
+                                playCountKey(it.mediaType, it.itemId)
+                            }
+                    }
                     _playlists.value = ensureBuiltinPlaylists(playlists, downloaded)
                     _videoSort.value = LibrarySort.fromName(
                         prefs.getString(KEY_VIDEO_SORT, null)

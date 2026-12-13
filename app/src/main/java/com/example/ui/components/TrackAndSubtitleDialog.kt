@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +61,28 @@ import com.example.media.SUBTITLE_DELAY_MAX_MS
 import com.example.media.SUBTITLE_TEXT_SIZE_OPTIONS
 import com.example.media.formatSubtitleDelayMs
 
+/** امتدادات ملفات الترجمة التي يفهمها المشغّل فعلاً. */
+internal val SUPPORTED_SUBTITLE_EXTENSIONS =
+    setOf("srt", "vtt", "ass", "ssa")
+
+/**
+ * هل الملف المختار ملف ترجمة مدعوم؟ بالاسم المعروض
+ * أولاً ثم رابط الملف. بلا امتداد معروف يُرفض صراحة
+ * بدل إرفاق صامت لا يعرض شيئاً (تدقيق M13).
+ */
+internal fun isSupportedSubtitleFile(
+    fileName: String?,
+    uriString: String?
+): Boolean {
+    fun extensionOf(value: String?): String =
+        value?.substringBefore('?')
+            ?.substringAfterLast('.', "")
+            ?.lowercase()
+            .orEmpty()
+    return extensionOf(fileName) in SUPPORTED_SUBTITLE_EXTENSIONS ||
+        extensionOf(uriString) in SUPPORTED_SUBTITLE_EXTENSIONS
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackAndSubtitleDialog(
@@ -101,7 +124,25 @@ fun TrackAndSubtitleDialog(
                 }
             } catch (_: Exception) {
             }
+            // الجولة 20 (تدقيق M13): أي ملف كان يُرفق
+            // ويُغلق الحوار بلا نجاح/فشل — ملف غير
+            // ترجمة يُرفض برسالة ويبقى الحوار مفتوحاً
+            // لاختيار الصحيح.
+            if (!isSupportedSubtitleFile(fileName, it.toString())) {
+                Toast.makeText(
+                    context,
+                    "هذا الملف ليس ترجمة مدعومة — اختر ملف " +
+                        ".srt أو .vtt أو .ass",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@let
+            }
             onAttachSubtitle(it.toString(), fileName)
+            Toast.makeText(
+                context,
+                "حُفظت الترجمة لهذا الفيديو",
+                Toast.LENGTH_SHORT
+            ).show()
             onDismiss()
         }
     }
@@ -164,7 +205,7 @@ fun TrackAndSubtitleDialog(
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("إضافة ملف ترجمة (.srt / .vtt)", style = MaterialTheme.typography.labelLarge)
+                Text("إضافة ملف ترجمة (.srt / .vtt / .ass)", style = MaterialTheme.typography.labelLarge)
             }
 
             Text(

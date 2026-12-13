@@ -981,4 +981,40 @@ class ScreenshotTest {
             indexFlow.value = oldIndex
         }
     }
+
+    // الجولة 20 (حزمة C): منزلق فيديو بمدة مجهولة
+    // معطّل، وورقة ترجمة تقبل .ass صراحة — قبل/بعد.
+    @Test
+    fun videoPlayerRound20Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture("video-player-round20") {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun subtitleDialogRound20Screen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        capture("subtitle-dialog-round20") {
+            com.example.ui.components.TrackAndSubtitleDialog(
+                videoId = "seed_video_1",
+                onAttachSubtitle = { _, _ -> },
+                onDismiss = {}
+            )
+        }
+    }
 }

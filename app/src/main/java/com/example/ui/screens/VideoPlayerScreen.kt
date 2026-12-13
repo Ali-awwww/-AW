@@ -246,7 +246,12 @@ fun VideoPlayerScreen(
     var seekTargetMs by remember { mutableLongStateOf(0L) }
     var doubleTapFeedback by remember { mutableStateOf<String?>(null) }
     // v1.0.12 (191): سرعة ما قبل الضغط المطوّل، لتُعاد عند الرفع.
-    var speedBeforeLongPress by remember { mutableFloatStateOf(1f) }
+    // الجولة 20: حالتان صريحتان يقرأهما onDispose — مغادرة
+    // الشاشة والإصبع ما زال ضاغطاً (تقدّم الطابور لصوت مثلاً)
+    // كانت تترك السرعة المؤقتة 2x عالقة وتُحفَظ عند أول
+    // ضبط لاحق رغم أنها مؤقتة.
+    val speedBeforeLongPressState = remember { mutableFloatStateOf(1f) }
+    val longPressSpeedActiveState = remember { mutableStateOf(false) }
 
     if (showTracksDialog) {
         TrackAndSubtitleDialog(
@@ -280,7 +285,10 @@ fun VideoPlayerScreen(
             timerMode = sleepTimerMode,
             currentRemainingSeconds = sleepSeconds,
             isFadeOut = isFadeOut,
-            currentTrackTitle = displayedVideo.title,
+            // الجولة 20: عنوان الجاري فعلاً لا المحدد —
+            // بلا جارٍ تتعطّل بطاقة «نهاية المقطع» بدل
+            // تسليحها لمقطع لم يبدأ.
+            currentTrackTitle = currentItem?.title,
             onDismiss = { showSleepDialog = false },
             onSetDuration = { minutes, fadeOut ->
                 SleepTimerManager.start(minutes, fadeOut)
@@ -288,7 +296,6 @@ fun VideoPlayerScreen(
             onSetEndOfTrack = {
                 SleepTimerManager.setEndOfTrack(
                     PlaybackManager.currentMediaItem.value?.id
-                        ?: displayedVideo.id
                 )
             },
             onCancelTimer = { SleepTimerManager.cancel() },
@@ -328,6 +335,15 @@ fun VideoPlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            if (longPressSpeedActiveState.value) {
+                longPressSpeedActiveState.value = false
+                PlaybackManager.setPlaybackSpeed(
+                    restoreSpeedAfterLongPress(
+                        speedBeforeLongPressState.floatValue
+                    ),
+                    persist = false
+                )
+            }
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { win ->
                 val lp = win.attributes
@@ -411,12 +427,17 @@ fun VideoPlayerScreen(
                     }
                     if (held == null) {
                         // ما زال مضغوطاً بعد المهلة: ضغط مطوّل.
-                        speedBeforeLongPress = PlaybackManager.playbackSpeed.value
+                        speedBeforeLongPressState.floatValue =
+                            PlaybackManager.playbackSpeed.value
+                        longPressSpeedActiveState.value = true
                         PlaybackManager.setPlaybackSpeed(LONG_PRESS_TEMP_SPEED, persist = false)
                         doubleTapFeedback = "2x"
                         waitForUpOrCancellation()
+                        longPressSpeedActiveState.value = false
                         PlaybackManager.setPlaybackSpeed(
-                            restoreSpeedAfterLongPress(speedBeforeLongPress),
+                            restoreSpeedAfterLongPress(
+                                speedBeforeLongPressState.floatValue
+                            ),
                             persist = false
                         )
                         doubleTapFeedback = null
@@ -1359,13 +1380,20 @@ fun VideoPlayerScreen(
 
                     Slider(
                         value = progressValue,
+                        // الجولة 20: عيب كونان نفسه في الفيديو —
+                        // مدة مجهولة (0) كانت تحوّل أي سحب إلى
+                        // seekTo(0) فيعيد الفيديو من البداية.
+                        // معطّل بلا مدة، والهدف بالدرز نفسه
+                        // كالصوت.
+                        enabled = durationMs > 0,
                         onValueChange = {
                             isDraggingSlider = true
                             dragSliderValue = it
                         },
                         onValueChangeFinished = {
-                            val targetMs = (dragSliderValue * durationMs).toLong()
-                            PlaybackManager.seekTo(targetMs)
+                            audioSliderSeekTargetMs(
+                                dragSliderValue, durationMs
+                            )?.let { PlaybackManager.seekTo(it) }
                             isDraggingSlider = false
                         },
                         colors = SliderDefaults.colors(
