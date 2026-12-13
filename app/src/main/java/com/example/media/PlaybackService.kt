@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 
 class PlaybackService : MediaSessionService() {
 
@@ -57,6 +59,22 @@ class PlaybackService : MediaSessionService() {
         // مؤقّت النوم يعيش هنا لا في الواجهة (البند 80): العدّاد في نطاق
         // الخدمة، ومؤقّت «نهاية المقطع» يُسمَع هنا أيضاً.
         SleepTimerManager.attach(serviceScope)
+        // الجولة 21 (حزمة E): ويدجت الشاشة الرئيسية
+        // يتبع العنصر الجاري وحالة التشغيل من الخدمة
+        // نفسها — يعمل والواجهة مسحوبة، وآخر عنوان
+        // يُحفَظ ليظهر بصدق بعد موت العملية.
+        serviceScope.launch {
+            combine(
+                PlaybackManager.currentMediaItem,
+                PlaybackManager.isPlaying
+            ) { item, playing -> item to playing }
+                .collect { (item, _) ->
+                    HomeWidgetUpdater.remember(
+                        applicationContext, item
+                    )
+                    HomeWidgetUpdater.updateAll(applicationContext)
+                }
+        }
         PlaybackManager.onTrackEndedListener = {
             if (SleepTimerManager.mode.value == SleepTimerMode.END_OF_TRACK) {
                 SleepTimerManager.cancel()

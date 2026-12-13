@@ -3,4 +3,12 @@
     <string name="media_notification_channel_name">تشغيل الوسائط</string>
     <string name="download_notification_channel_name">التحميلات</string>
     <string name="download_complete_channel_name">اكتمال التحميلات</string>
+    <!-- الجولة 21 (حزمة E): ويدجت واختصارات الشاشة الرئيسية -->
+    <string name="home_widget_description">التحكم بالتشغيل من الشاشة الرئيسية: السابق والتشغيل والتالي</string>
+    <string name="shortcut_downloader_short">تحميل</string>
+    <string name="shortcut_downloader_long">فتح التحميل</string>
+    <string name="shortcut_music_short">استماع</string>
+    <string name="shortcut_music_long">فتح الاستماع</string>
+    <string name="shortcut_videos_short">تشغيل</string>
+    <string name="shortcut_videos_long">فتح تشغيل الفيديو</string>
 </resources>

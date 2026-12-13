@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الجولة 21 (حزمة E): ويدجت تحكّم بالتشغيل من
+     الشاشة الرئيسية. التحديث عند تغيّر الحالة من
+     خدمة التشغيل، ودورياً كل نصف ساعة كحد أدنى
+     للنظام حتى لا يبقى عنوان بالٍ بعد موت العملية. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/home_widget_description"
+    android:initialLayout="@layout/widget_home_player"
+    android:minWidth="250dp"
+    android:minHeight="72dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="72dp"
+    android:previewLayout="@layout/widget_home_player"
+    android:resizeMode="horizontal"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />
