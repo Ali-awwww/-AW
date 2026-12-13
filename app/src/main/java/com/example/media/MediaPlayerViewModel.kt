@@ -2449,21 +2449,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // الجولة 3: البحث/الفرز على Default لا الرئيسي —
     // مكتبة آلاف المقاطع مع Collator عربي لكل ضغطة بحث
     // كانت على خيط الواجهة (نمط إصلاح ANR مجلد الشخص).
+    // الجولة 23 (أداء بدء): فهرس بحث كسول — لا يُبنى
+    // عند الإقلاع/تغيّر القائمة، بل عند أول بحث فعلي.
+    private val videoSearchIndexCache = LibrarySearchIndexCache()
+    private val audioSearchIndexCache = LibrarySearchIndexCache()
+
     val filteredVideos: StateFlow<List<MediaItemData>> = combine(
-        // الجولة 20 (حزمة D، أداء): فهرس بحث يُبنى عند
-        // تغيّر القائمة فقط، لا توحيد لكل مقطع مع كل حرف.
-        _allVideos.map { it to LibrarySearchIndex(it) },
+        _allVideos,
         _videoSearchQuery,
         _selectedVideoCategory,
         _videoSort,
         _videoSortAscending
-    ) { (videos, searchIndex), query, selectedCategory, sort, ascending ->
+    ) { videos, query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, videos)
         // الجولة 15 (تدقيق 36): بحث بتوحيد عربي يشمل
         // الألبوم/الفنان/القناة/المجلد لا العنوان والوصف
         // فقط؛ الكلمات توحَّد مرة لا لكل مقطع.
         val searchTokens = librarySearchTokens(query)
-        val searched = searchIndex.filter(searchTokens)
+        val searched = videoSearchIndexCache.filter(videos, searchTokens)
         val filtered = if (category == "All") {
             searched
         } else {
@@ -2479,15 +2482,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
 
     val filteredAudios: StateFlow<List<MediaItemData>> = combine(
-        _allAudios.map { it to LibrarySearchIndex(it) },
+        _allAudios,
         _audioSearchQuery,
         _selectedAudioCategory,
         _audioSort,
         _audioSortAscending
-    ) { (audios, searchIndex), query, selectedCategory, sort, ascending ->
+    ) { audios, query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, audios)
         val searchTokens = librarySearchTokens(query)
-        val searched = searchIndex.filter(searchTokens)
+        val searched = audioSearchIndexCache.filter(audios, searchTokens)
         val filtered = if (category == "All") {
             searched
         } else {
@@ -4670,7 +4673,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     eqOutputProfiles = hasEqOutputProfileSettings(
                         collectedSettings[AppBackup.EQ_PREFS]
                             ?: emptyMap()
-                    )
+                    ),
+                    // جولة 23: سجل حالات واتساب المحفوظة
+                    // من المجموع فعلاً، وعدد منح مجلداتها
+                    // التي لا تنتقل لهاتف آخر.
+                    whatsAppSavedStatuses = (
+                        collectedSettings[AppBackup.WHATSAPP_PREFS]
+                            ?.get(AppBackup.WHATSAPP_SAVED_KEYS_KEY)
+                            as? Collection<*>
+                        )?.size ?: 0,
+                    whatsAppSavedIncluded = true,
+                    whatsAppTreeGrants = whatsAppPrefs
+                        .getStringSet(KEY_WHATSAPP_TREE_URIS, emptySet())
+                        .orEmpty().size
                 )
                 withContext(Dispatchers.Main) {
                     _backupResultText.value = report.summaryArabic(restored = false) +
@@ -4791,7 +4806,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playCountEntries = parsed.playCounts.size,
                     playCountsIncluded = parsed.hasPlayCounts,
                     externalSubtitleCount = writtenSubtitles.size,
-                    eqOutputProfiles = parsed.hasEqOutputProfiles
+                    eqOutputProfiles = parsed.hasEqOutputProfiles,
+                    whatsAppSavedStatuses =
+                        parsed.whatsAppSavedKeys.size,
+                    whatsAppSavedIncluded =
+                        parsed.hasWhatsAppSavedKeys
                 )
                 withContext(Dispatchers.Main) {
                     // حالة الواجهة كما بعد إقلاع جديد تماماً.
@@ -4865,6 +4884,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // تدخل الحالة الجارية فوراً كالمعادل،
                     // فلا تدهسها قيم الذاكرة القديمة.
                     playback.reloadSubtitleSettingsFromPrefs(context)
+                    // جولة 23: سجل حالات واتساب المحفوظة
+                    // المستعاد (دمج اتحاد) يدخل الحالة
+                    // الجارية فوراً فتظهر علامة «محفوظة»
+                    // بلا إعادة تشغيل.
+                    _whatsAppSavedKeys.value = whatsAppPrefs
+                        .getStringSet(KEY_WHATSAPP_SAVED_KEYS, emptySet())
+                        .orEmpty().toSet()
                     val artworkNote = buildString {
                         if (writtenArtwork < parsed.manualArtwork.size) {
                             append(
@@ -6122,7 +6148,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun recordWhatsAppStatusSaved(item: WhatsAppStatusItem) {
         val key = whatsAppStatusIdentityKey(item)
         synchronized(_whatsAppSavedKeys) {
-            val updated = _whatsAppSavedKeys.value + key
+            // جولة 23: تقليم ما انتهت حالته منذ زمن حتى
+            // لا ينمو السجل بلا حدّ (انظر WhatsAppStatus).
+            val updated = pruneWhatsAppSavedKeys(
+                _whatsAppSavedKeys.value + key,
+                System.currentTimeMillis()
+            )
             _whatsAppSavedKeys.value = updated
             whatsAppPrefs.edit()
                 .putStringSet(KEY_WHATSAPP_SAVED_KEYS, updated)

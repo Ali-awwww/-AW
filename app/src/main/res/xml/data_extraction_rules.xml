@@ -12,6 +12,9 @@
         <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
         <include domain="sharedpref" path="app_update_check.xml"/>
         <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
+    <!-- الجولة 23: سجل حالات واتساب المحفوظة وإعدادات التشغيل/الترجمة -->
+    <include domain="sharedpref" path="whatsapp_status_prefs.xml"/>
+    <include domain="sharedpref" path="vibe_player_playback.xml"/>
         <include domain="database" path="aw_library.db"/>
         <include domain="database" path="aw_library.db-wal"/>
     <!-- الجولة 21: أغلفة يدوية وترجمات خارجية في تخزين دائم -->
@@ -23,6 +26,9 @@
         <include domain="sharedpref" path="aw_player_banners_prefs.xml"/>
         <include domain="sharedpref" path="app_update_check.xml"/>
         <include domain="sharedpref" path="vibe_player_checkpoints.xml"/>
+    <!-- الجولة 23: سجل حالات واتساب المحفوظة وإعدادات التشغيل/الترجمة -->
+    <include domain="sharedpref" path="whatsapp_status_prefs.xml"/>
+    <include domain="sharedpref" path="vibe_player_playback.xml"/>
         <include domain="database" path="aw_library.db"/>
         <include domain="database" path="aw_library.db-wal"/>
     <!-- الجولة 21: أغلفة يدوية وترجمات خارجية في تخزين دائم -->

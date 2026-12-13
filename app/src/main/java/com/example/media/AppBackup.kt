@@ -40,6 +40,14 @@ object AppBackup {
     private const val MAX_SETTING_KEYS_PER_FILE = 10_000
     private const val MAX_PLAY_COUNTS = 50_000
     private const val MAX_ARTWORK_BYTES = 5 * 1024 * 1024
+    /** مجموع عناصر كل القوائم — سقف ضد ملف غريب ضخم. */
+    private const val MAX_TOTAL_PLAYLIST_ITEMS = 200_000
+    /** سقوف قيم الإعدادات: أطول منها ليست من تطبيقنا. */
+    private const val MAX_SETTING_STRING_CHARS = 65_536
+    private const val MAX_SETTING_SET_ENTRIES = 50_000
+    private const val MAX_SETTING_SET_ENTRY_CHARS = 8_192
+    /** مفاتيح حالات واتساب المحفوظة المنسوخة كحد أقصى. */
+    const val MAX_WHATSAPP_SAVED_KEYS = 20_000
 
     /**
      * ملفات تفضيلات الإعدادات المنسوخة حصراً: فرز/استبعاد/
@@ -76,6 +84,65 @@ object AppBackup {
         "subtitle_color_id",
         "subtitle_text_size_scale"
     )
+
+    /**
+     * الجولة 23 (حزمة E) — حالات واتساب المحفوظة
+     * (جولة 22) كانت خارج النسخ الاحتياطي كلياً: علامة
+     * «محفوظة» وسجل منع التكرار — وخصوصاً الصور التي
+     * لا عنصر مكتبة لها — تضيع عند تغيير الهاتف فيُعاد
+     * حفظها مكررة. تدخل الآن مفاتيح المحفوظة حصراً
+     * بتحقق صارم من صيغة الهوية. روابط مجلدات SAF
+     * الممنوحة (`tree_uris`) لا تُصدَّر أبداً: منحتها
+     * لا تنتقل لهاتف آخر، ويُعدّ عددها في ملخص
+     * التصدير ليُعاد منحها هناك بصدق. نسخ قديم بلا
+     * المفاتيح يبقى صالحاً ويترك محفوظة الجهاز كما
+     * هي — ويقول الملخص ذلك صراحة.
+     */
+    const val WHATSAPP_PREFS = "whatsapp_status_prefs"
+    const val WHATSAPP_SAVED_KEYS_KEY = "saved_keys"
+    const val WHATSAPP_TREE_URIS_KEY = "tree_uris"
+
+    /**
+     * تحقق مفتاح هوية حالة محفوظة واحد كما يكتبه
+     * [whatsAppStatusIdentityKey]: ‏`uri|<رابط>` عند
+     * غياب الحجم والوقت، أو `<اسم>|<حجم>|<وقت تعديل>`
+     * (الاسم قد يحوي `|` فيُفكّ من اليمين). غيره
+     * غريب/فاسد يُرفض ويُعدّ، لا يُستعاد بصمت.
+     */
+    internal fun sanitizeWhatsAppSavedKey(key: String): String? {
+        if (key.isBlank() || key.length > MAX_SETTING_SET_ENTRY_CHARS) {
+            return null
+        }
+        if (key.startsWith("uri|")) {
+            return key.takeIf { it.length > 4 }
+        }
+        val modifiedSep = key.lastIndexOf('|')
+        if (modifiedSep <= 0) return null
+        val sizeSep = key.lastIndexOf('|', modifiedSep - 1)
+        if (sizeSep <= 0) return null
+        val name = key.substring(0, sizeSep)
+        val size = key.substring(sizeSep + 1, modifiedSep)
+            .toLongOrNull() ?: return null
+        val modified = key.substring(modifiedSep + 1)
+            .toLongOrNull() ?: return null
+        // 2100-01-01: وقت تعديل أبعد منها ليس حالة حقيقية.
+        if (name.isBlank() || size < -1L ||
+            modified !in 0L..4_102_444_800_000L ||
+            (size <= 0L && modified <= 0L)
+        ) {
+            return null
+        }
+        return key
+    }
+
+    /** مجموعة مفاتيح محفوظة متحقق منها: صالحة فقط، بلا تكرار، بسقف. */
+    internal fun sanitizeWhatsAppSavedKeys(
+        values: Collection<*>
+    ): Set<String> = values.asSequence()
+        .filterIsInstance<String>()
+        .mapNotNull { sanitizeWhatsAppSavedKey(it) }
+        .take(MAX_WHATSAPP_SAVED_KEYS)
+        .toSet()
 
     /** قيم الترجمة الافتراضية عند غيابها من التفضيلات. */
     private val SUBTITLE_SETTING_DEFAULTS: Map<String, Any> = mapOf(
@@ -156,7 +223,15 @@ object AppBackup {
          * ترحّله لملف المخرج الحالي وتقول ذلك، لا
          * تدّعي ملفات مخارج غير موجودة.
          */
-        val hasEqOutputProfiles: Boolean = false
+        val hasEqOutputProfiles: Boolean = false,
+        /** مفاتيح حالات واتساب المحفوظة — جولة 23. */
+        val whatsAppSavedKeys: Set<String> = emptySet(),
+        /**
+         * هل حمل الملف مفاتيح الحالات المحفوظة أصلاً؟
+         * نسخ قبل الجولة 23 لا يحملها: الاستعادة تترك
+         * محفوظة الجهاز الحالية كما هي وتقول ذلك.
+         */
+        val hasWhatsAppSavedKeys: Boolean = false
     )
 
     /** ملخص صادق بعد التصدير أو الاستعادة يُعرض للمستخدم. */
@@ -179,7 +254,17 @@ object AppBackup {
         /** ترجمات خارجية محفوظة ضمن النسخ/الاستعادة — جولة 21. */
         val externalSubtitles: Int = 0,
         /** ملفات معادل لكل مخرج صوت ضمن النسخ/الاستعادة — جولة 22. */
-        val eqOutputProfiles: Boolean = false
+        val eqOutputProfiles: Boolean = false,
+        /** عدد حالات واتساب المحفوظة المنسوخة/المستعادة — جولة 23. */
+        val whatsAppSavedStatuses: Int = 0,
+        /** هل شمل النسخ مفاتيح الحالات المحفوظة أصلاً (جولة 23+)؟ */
+        val whatsAppSavedIncluded: Boolean = false,
+        /**
+         * مجلدات حالات ممنوحة (SAF) عند التصدير: منحتها
+         * لا تنتقل، فيُقال عددها ليُعاد منحها على الهاتف
+         * الجديد بدل اكتشاف غيابها صامتاً.
+         */
+        val whatsAppTreeGrants: Int = 0
     ) {
         fun summaryArabic(restored: Boolean): String {
             val verb = if (restored) "استُعيد" else "نُسخ"
@@ -216,10 +301,29 @@ object AppBackup {
                         " على مخرجك الحالي كما هو."
                 else -> ""
             }
+            val whatsAppNote = when {
+                whatsAppSavedIncluded && whatsAppSavedStatuses > 0 ->
+                    " وسجل $whatsAppSavedStatuses حالة واتساب محفوظة" +
+                        " (علامة «محفوظة» ومنع تكرارها)."
+                whatsAppSavedIncluded -> ""
+                restored ->
+                    " ملف النسخ لا يحمل سجل حالات واتساب المحفوظة" +
+                        " (نسخ أقدم منها) — فبقي سجلّك الحالي كما هو."
+                else -> ""
+            }
+            val whatsAppGrantNote = if (!restored &&
+                whatsAppTreeGrants > 0
+            ) {
+                " تنبيه: منح مجلد حالات واتساب ($whatsAppTreeGrants)" +
+                    " لا ينتقل لهاتف آخر — أعد منحه هناك من قسم" +
+                    " «حالات واتساب»."
+            } else {
+                ""
+            }
             val base = "$verb: $audios مقطع صوت، $videos فيديو، " +
                 "$playlists قائمة تشغيل، $manualArtwork غلاف يدوي، والإعدادات." +
                 subtitleNote + playCountNote + externalSubtitleNote +
-                eqProfileNote
+                eqProfileNote + whatsAppNote + whatsAppGrantNote
             val saf = if (safItems > 0 || safPlaylists > 0) {
                 " تنبيه: $safItems عنصراً و$safPlaylists قائمة مجلد بروابط ملفات ممنوحة (SAF) — " +
                     "منحتها لا تنتقل لهاتف آخر، فأعد منحها/استيرادها هناك إن لم تعمل."
@@ -284,6 +388,20 @@ object AppBackup {
                 if (fileObj.length() > 0) {
                     settingsObj.put(file, fileObj)
                 }
+                continue
+            }
+            if (file == WHATSAPP_PREFS) {
+                // مفاتيح المحفوظة المتحقق منها حصراً —
+                // روابط مجلدات SAF الممنوحة لا تُصدَّر.
+                val saved = sanitizeWhatsAppSavedKeys(
+                    values[WHATSAPP_SAVED_KEYS_KEY]
+                        as? Collection<*> ?: emptyList<Any>()
+                )
+                val fileObj = JSONObject()
+                encodeSetting(saved)?.let {
+                    fileObj.put(WHATSAPP_SAVED_KEYS_KEY, it)
+                }
+                settingsObj.put(file, fileObj)
                 continue
             }
             if (file !in SETTINGS_PREFS) continue
@@ -404,18 +522,57 @@ object AppBackup {
         else -> null
     }
 
-    internal fun decodeSetting(obj: JSONObject): Any? = when (obj.optString("t")) {
-        "s" -> obj.optString("v")
-        "i" -> obj.optInt("v")
-        "l" -> obj.optLong("v")
-        "f" -> obj.optDouble("v").toFloat().takeIf { it.isFinite() }
-        "b" -> obj.optBoolean("v")
-        "ss" -> {
-            val arr = obj.optJSONArray("v") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
-                .toSet()
+    /**
+     * فك قيمة إعداد بتحقق نوع صارم (جولة 23): كان
+     * `optInt/optLong/optBoolean` يحوّل قيمة من نوع
+     * غريب إلى 0/false صامتاً فتُستعاد قيمة لم تكن
+     * في النسخ. الآن النوع الخاطئ أو الحجم فوق
+     * السقف = null يُتخطى ويُعدّ عند المتصل.
+     */
+    internal fun decodeSetting(obj: JSONObject): Any? {
+        val value = obj.opt("v") ?: return null
+        fun integralLong(): Long? = when (value) {
+            is Int -> value.toLong()
+            is Long -> value
+            is Double -> value.takeIf {
+                it.isFinite() && it % 1.0 == 0.0 &&
+                    it >= Long.MIN_VALUE.toDouble() &&
+                    it <= Long.MAX_VALUE.toDouble()
+            }?.toLong()
+            else -> null
         }
-        else -> null
+        return when (obj.optString("t")) {
+            "s" -> (value as? String)?.takeIf {
+                it.length <= MAX_SETTING_STRING_CHARS
+            }
+            "i" -> integralLong()?.takeIf {
+                it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+            }?.toInt()
+            "l" -> integralLong()
+            "f" -> (value as? Number)?.toDouble()
+                ?.takeIf { it.isFinite() }?.toFloat()
+                ?.takeIf { it.isFinite() }
+            "b" -> value as? Boolean
+            "ss" -> {
+                val arr = value as? JSONArray ?: return null
+                if (arr.length() > MAX_SETTING_SET_ENTRIES) {
+                    return null
+                }
+                val entries = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val entry = arr.opt(i) as? String
+                        ?: return null
+                    if (entry.length >
+                        MAX_SETTING_SET_ENTRY_CHARS
+                    ) {
+                        return null
+                    }
+                    if (entry.isNotEmpty()) entries += entry
+                }
+                entries
+            }
+            else -> null
+        }
     }
 
     // --- تحليل ملف النسخ والتحقق منه ---
@@ -452,6 +609,17 @@ object AppBackup {
 
         val playlistsArr = root.optJSONArray("playlists") ?: JSONArray()
         if (playlistsArr.length() > MAX_PLAYLISTS) return null
+        // جولة 23: مجموع عناصر القوائم كان بلا سقف —
+        // ألف قائمة × عناصر ضخمة تُرفض كاملة بدل
+        // استعادة تكتب مئات الآلاف من الصفوف.
+        var totalPlaylistItems = 0
+        for (i in 0 until playlistsArr.length()) {
+            totalPlaylistItems += playlistsArr.optJSONObject(i)
+                ?.optJSONArray("items")?.length() ?: 0
+            if (totalPlaylistItems > MAX_TOTAL_PLAYLIST_ITEMS) {
+                return null
+            }
+        }
         val (parsedPlaylists, badPlaylists) = parsePlaylistJsonArray(playlistsArr.toString())
         skipped += badPlaylists
         val seenPlaylists = HashSet<String>()
@@ -547,6 +715,34 @@ object AppBackup {
                 }
                 if (values.isNotEmpty()) {
                     settings[PLAYBACK_PREFS] = values
+                }
+            }
+            // حالات واتساب المحفوظة (جولة 23): مفتاحها
+            // وحده، وكل هوية تتحقق من صيغتها؛ الغريب
+            // (روابط مجلدات ممنوحة مثلاً) والفاسد
+            // يُتخطى ويُعدّ. غياب الملف كله نسخ قديم
+            // صالح لا خطأ ولا يُعدّ.
+            val whatsAppObj = settingsObj.optJSONObject(WHATSAPP_PREFS)
+            if (whatsAppObj != null) {
+                val keys = whatsAppObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key != WHATSAPP_SAVED_KEYS_KEY) {
+                        skipped++
+                        continue
+                    }
+                    val decoded = whatsAppObj.optJSONObject(key)
+                        ?.let { decodeSetting(it) }
+                    val raw = decoded as? Collection<*>
+                    if (raw == null) {
+                        skipped++
+                        continue
+                    }
+                    val clean = sanitizeWhatsAppSavedKeys(raw)
+                    skipped += raw.size - clean.size
+                    settings[WHATSAPP_PREFS] = mapOf(
+                        WHATSAPP_SAVED_KEYS_KEY to clean
+                    )
                 }
             }
         }
@@ -673,7 +869,16 @@ object AppBackup {
             externalSubtitles = subtitles,
             hasEqOutputProfiles = hasEqOutputProfileSettings(
                 settings[EQ_PREFS] ?: emptyMap()
-            )
+            ),
+            whatsAppSavedKeys = (
+                settings[WHATSAPP_PREFS]
+                    ?.get(WHATSAPP_SAVED_KEYS_KEY)
+                    as? Collection<*>
+                )?.let { sanitizeWhatsAppSavedKeys(it) }
+                ?: emptySet(),
+            hasWhatsAppSavedKeys =
+                settings[WHATSAPP_PREFS]
+                    ?.containsKey(WHATSAPP_SAVED_KEYS_KEY) == true
         )
     }
 
@@ -718,7 +923,10 @@ object AppBackup {
         playCountEntries: Int = 0,
         playCountsIncluded: Boolean = false,
         externalSubtitleCount: Int = 0,
-        eqOutputProfiles: Boolean = false
+        eqOutputProfiles: Boolean = false,
+        whatsAppSavedStatuses: Int = 0,
+        whatsAppSavedIncluded: Boolean = false,
+        whatsAppTreeGrants: Int = 0
     ): Report {
         val allItems = audios + videos + downloaded +
             playlists.flatMap { it.items }
@@ -736,7 +944,10 @@ object AppBackup {
             playCountEntries = playCountEntries,
             playCountsIncluded = playCountsIncluded,
             externalSubtitles = externalSubtitleCount,
-            eqOutputProfiles = eqOutputProfiles
+            eqOutputProfiles = eqOutputProfiles,
+            whatsAppSavedStatuses = whatsAppSavedStatuses,
+            whatsAppSavedIncluded = whatsAppSavedIncluded,
+            whatsAppTreeGrants = whatsAppTreeGrants
         )
     }
 
@@ -843,6 +1054,20 @@ object AppBackup {
             sanitizeSubtitleSetting(key, playback[key])
                 ?: SUBTITLE_SETTING_DEFAULTS.getValue(key)
         }
+        // جولة 23: مفاتيح حالات واتساب المحفوظة دائماً
+        // صراحة (ولو فارغة) فالنسخ الجديد يحملها
+        // ويُميَّز عن القديم؛ روابط المجلدات الممنوحة
+        // لا تُجمع أصلاً.
+        val whatsApp = context.getSharedPreferences(
+            WHATSAPP_PREFS, Context.MODE_PRIVATE
+        )
+        collected[WHATSAPP_PREFS] = mapOf(
+            WHATSAPP_SAVED_KEYS_KEY to sanitizeWhatsAppSavedKeys(
+                whatsApp.getStringSet(
+                    WHATSAPP_SAVED_KEYS_KEY, emptySet()
+                ).orEmpty()
+            )
+        )
         return collected
     }
 
@@ -871,6 +1096,30 @@ object AppBackup {
                     changed = true
                 }
                 if (changed) editor.commit()
+                continue
+            }
+            if (file == WHATSAPP_PREFS) {
+                // دمج اتحاد لا استبدال: علامة «محفوظة»
+                // على هذا الجهاز لا تضيع باستعادة نسخ
+                // أقدم، وروابط المجلدات الممنوحة هنا لا
+                // تُمسّ. نسخ قديم بلا المفتاح لا يصل هنا
+                // أصلاً فيبقى السجل كما هو.
+                val restored = sanitizeWhatsAppSavedKeys(
+                    values[WHATSAPP_SAVED_KEYS_KEY]
+                        as? Collection<*> ?: emptyList<Any>()
+                )
+                if (WHATSAPP_SAVED_KEYS_KEY in values) {
+                    val prefs = context.getSharedPreferences(
+                        file, Context.MODE_PRIVATE
+                    )
+                    val current = prefs.getStringSet(
+                        WHATSAPP_SAVED_KEYS_KEY, emptySet()
+                    ).orEmpty()
+                    prefs.edit().putStringSet(
+                        WHATSAPP_SAVED_KEYS_KEY,
+                        sanitizeWhatsAppSavedKeys(current) + restored
+                    ).commit()
+                }
                 continue
             }
             if (file !in SETTINGS_PREFS) continue

@@ -419,6 +419,8 @@ fun pruneWhatsAppSavedKeys(
     nowMs: Long,
     maxAgeMs: Long = 30L * WHATSAPP_STATUS_LIFETIME_MS
 ): Set<String> = keys.filter { key ->
+    // مفاتيح `uri|` بلا وقت تبقى دائماً (حزمة E).
+    if (key.startsWith("uri|")) return@filter true
     val modifiedMs = key.substringAfterLast('|', "")
         .toLongOrNull() ?: return@filter true
     modifiedMs <= 0 || nowMs - modifiedMs <= maxAgeMs

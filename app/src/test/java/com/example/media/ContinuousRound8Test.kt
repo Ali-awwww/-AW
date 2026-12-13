@@ -204,6 +204,10 @@ class ContinuousRound8Test {
             "sharedpref:aw_player_banners_prefs.xml",
             "sharedpref:app_update_check.xml",
             "sharedpref:vibe_player_checkpoints.xml",
+            // الجولة 23 (حزمة E): سجل حالات واتساب
+            // المحفوظة وإعدادات التشغيل/الترجمة.
+            "sharedpref:whatsapp_status_prefs.xml",
+            "sharedpref:vibe_player_playback.xml",
             "database:aw_library.db",
             "database:aw_library.db-wal",
             // الجولة 21 (حزمة C): أغلفة يدوية وترجمات
