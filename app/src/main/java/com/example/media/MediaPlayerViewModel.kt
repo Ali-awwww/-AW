@@ -5687,7 +5687,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     .build()
 
                 val headResp = client.newCall(
-                    Request.Builder().url(url).head().header("User-Agent", "MediaPlayerAndroid/1.0").build()
+                    Request.Builder().url(url).head().header("User-Agent", BROWSER_DESKTOP_UA).build()
                 ).execute()
 
                 var mime = headResp.header("Content-Type")?.substringBefore(";")?.trim()
@@ -5702,7 +5702,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         Request.Builder()
                             .url(url)
                             .header("Range", "bytes=0-0")
-                            .header("User-Agent", "MediaPlayerAndroid/1.0")
+                            .header("User-Agent", BROWSER_DESKTOP_UA)
                             .build()
                     ).execute()
                     mime = rangeResp.header("Content-Type")?.substringBefore(";")?.trim() ?: mime

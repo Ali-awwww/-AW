@@ -175,8 +175,19 @@ fun instagramContentAllowed(html: String): Boolean {
     return match.groupValues[1] == "true"
 }
 
-/** عنوان المنشور من `og:title` أو `<title>`؛ null عند الغياب. */
-fun instagramTitle(html: String): String? = extractPageTitle(html)
+/**
+ * عنوان المنشور من `og:title` أو `<title>`؛ null عند
+ * الغياب. الجولة 21 (حزمة B): صيغة og الحية
+ * «<حساب> on Instagram: "<نص>"» — البادئة ليست من
+ * العنوان فتُجرَّد وعلامتا الاقتباس حول النص.
+ */
+fun instagramTitle(html: String): String? {
+    val raw = extractPageTitle(html) ?: return null
+    val stripped = raw.replace(
+        Regex("""^.+? on Instagram:\s*"""), ""
+    ).trim().trim('"', '“', '”').trim()
+    return stripped.takeIf { it.isNotBlank() } ?: raw
+}
 
 /**
  * خيارات الوسائط من HTML الصفحة: `video_url` أولاً (فيديو

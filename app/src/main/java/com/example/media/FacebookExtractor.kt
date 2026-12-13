@@ -385,22 +385,67 @@ fun unescapeHtmlEntities(raw: String): String {
 // الاستخراج P1–P3 + العنوان P4
 // ---------------------------------------------------------------------
 
-private val BROWSER_NATIVE_URL_REGEX =
-    Regex("\"browser_native_(hd|sd)_url\":\"((?:[^\"\\\\]|\\\\.)*)\"")
-private val PLAYABLE_URL_REGEX =
-    Regex("\"playable_url\":\"((?:[^\"\\\\]|\\\\.)*)\"")
-private val EMBED_VIDEO_URL_REGEX =
-    Regex("\"(hd_src|sd_src)\":\"((?:[^\"\\\\]|\\\\.)*)\"")
-private val DASH_MANIFEST_REGEX =
-    Regex("\"dash_manifest(?:_xml_string)?\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+// الجولة 21 (حزمة B) — كسر مثبت حياً: نمط
+// `(?:[^"\\]|\\.)*` على بيان DASH الطويل (عشرات
+// الكيلوبايتات مهربّة) يفيض مكدس محرك regex
+// (StackOverflowError على صفحة ريل حقيقية) فينهار
+// الاستخراج بدل فشل مصنَّف. القيم النصية في JSON
+// تُمسح يدوياً بحلقة تكرارية تحترم التهريب، والتعبير
+// النمطي للمفتاح وحده القصير.
+internal data class JsonStringMatch(
+    val range: IntRange,
+    val keyGroup: String?,
+    val value: String
+)
+
+/** مسح قيم حقل نصي في JSON: مفتاح بنمط قصير وقيمة بحلقة. */
+internal fun scanJsonStringField(
+    html: String,
+    keyRegex: Regex
+): List<JsonStringMatch> {
+    val results = mutableListOf<JsonStringMatch>()
+    for (key in keyRegex.findAll(html)) {
+        var i = key.range.last + 1
+        val valueStart = i
+        var closed = false
+        while (i < html.length) {
+            when (html[i]) {
+                '\\' -> i += 2
+                '"' -> {
+                    closed = true
+                    break
+                }
+                else -> i++
+            }
+        }
+        if (!closed || i > html.length) continue
+        results += JsonStringMatch(
+            range = key.range.first..i,
+            keyGroup = key.groupValues.getOrNull(1)
+                ?.takeIf { it.isNotEmpty() },
+            value = html.substring(valueStart, i)
+        )
+    }
+    return results
+}
+
+private val BROWSER_NATIVE_KEY_REGEX =
+    Regex("\"browser_native_(hd|sd)_url\"\\s*:\\s*\"")
+private val PLAYABLE_KEY_REGEX =
+    Regex("\"playable_url\"\\s*:\\s*\"")
+private val EMBED_VIDEO_KEY_REGEX =
+    Regex("\"(hd_src|sd_src)\"\\s*:\\s*\"")
+private val DASH_MANIFEST_KEY_REGEX =
+    Regex("\"dash_manifest(?:_xml_string)?\"\\s*:\\s*\"")
+private val DASH_BASE_URL_KEY_REGEX =
+    Regex("\"baseUrl\"\\s*:\\s*\"")
 private val DASH_XML_REPRESENTATION_REGEX =
     Regex("""<Representation\b([^>]*)>(.*?)</Representation>""", RegexOption.DOT_MATCHES_ALL)
 private val DASH_XML_BASE_URL_REGEX =
     Regex("""<BaseURL>([^<]+)</BaseURL>""")
 private fun dashXmlAttr(attrs: String, name: String): String? =
     Regex("""\b$name="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
-private val DASH_REP_OBJECT_REGEX =
-    Regex("""\{[^{}]*"baseUrl"\s*:\s*"((?:[^"\\]|\\.)*)"[^{}]*\}""")
+
 private val DASH_REP_WIDTH_REGEX = Regex(""""width"\s*:\s*(\d+)""")
 private val DASH_REP_HEIGHT_REGEX = Regex(""""height"\s*:\s*(\d+)""")
 private val DASH_REP_BANDWIDTH_REGEX = Regex(""""bandwidth"\s*:\s*(\d+)""")
@@ -528,8 +573,8 @@ fun parseFacebookDashOptions(
     videoId: String? = null
 ): List<ResolvedMediaOption> {
     val manifestEscaped = selectFacebookMatchesForVideo(
-        html, DASH_MANIFEST_REGEX.findAll(html).toList(), videoId
-    ).firstOrNull()?.groupValues?.getOrNull(1)
+        html, scanJsonStringField(html, DASH_MANIFEST_KEY_REGEX), videoId
+    ).firstOrNull()?.value
         ?: return emptyList()
     val manifest = try {
         unescapeFacebookJsonString(manifestEscaped)
@@ -541,9 +586,12 @@ fun parseFacebookDashOptions(
     } else {
         var jsonAudioUrl: String? = null
         val jsonReps = mutableListOf<DashRep>()
-        for (match in DASH_REP_OBJECT_REGEX.findAll(manifest)) {
-            val obj = match.value
-            val url = unescapeFacebookJsonString(match.groupValues[1])
+        for (match in scanJsonStringField(manifest, DASH_BASE_URL_KEY_REGEX)) {
+            val objStart = manifest.lastIndexOf('{', match.range.first)
+            val objEnd = manifest.indexOf('}', match.range.last)
+            if (objStart < 0 || objEnd < 0) continue
+            val obj = manifest.substring(objStart, objEnd + 1)
+            val url = unescapeFacebookJsonString(match.value)
             if (url.isBlank()) continue
             val height = DASH_REP_HEIGHT_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
             val width = DASH_REP_WIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -585,8 +633,8 @@ fun parseFacebookDashOptions(
  */
 fun facebookDashIsAv1Only(html: String, videoId: String? = null): Boolean {
     val manifestEscaped = selectFacebookMatchesForVideo(
-        html, DASH_MANIFEST_REGEX.findAll(html).toList(), videoId
-    ).firstOrNull()?.groupValues?.getOrNull(1) ?: return false
+        html, scanJsonStringField(html, DASH_MANIFEST_KEY_REGEX), videoId
+    ).firstOrNull()?.value ?: return false
     val manifest = try {
         unescapeFacebookJsonString(manifestEscaped)
     } catch (_: Exception) {
@@ -694,14 +742,14 @@ private val FACEBOOK_VIDEO_ID_MARKER_REGEX =
 
 internal fun selectFacebookMatchesForVideo(
     html: String,
-    matches: List<MatchResult>,
+    matches: List<JsonStringMatch>,
     videoId: String?
-): List<MatchResult> {
+): List<JsonStringMatch> {
     if (videoId.isNullOrBlank() || matches.isEmpty()) return matches
     val markers = FACEBOOK_VIDEO_ID_MARKER_REGEX.findAll(html)
         .map { it.range.first to it.groupValues[1] }.toList()
     if (markers.isEmpty()) return matches
-    fun ownerOf(match: MatchResult): String? {
+    fun ownerOf(match: JsonStringMatch): String? {
         val pos = match.range.first
         // العلامة السابقة أولاً دائماً: معرّف الفيديو يسبق
         // مفاتيح وسائطه في كائنه، وعلامة الفيديو التالي
@@ -748,10 +796,10 @@ fun extractFacebookVideoOptions(
     // سلّم AV1 وحده قد لا يُشغَّل ولا يُدمَج على الجهاز —
     // إن وُجد ملف تدريجي يُفضَّل عليه؛ وبلا تدريجي يبقى السلّم.
     val browserMatches = selectFacebookMatchesForVideo(
-        html, BROWSER_NATIVE_URL_REGEX.findAll(html).toList(), videoId
+        html, scanJsonStringField(html, BROWSER_NATIVE_KEY_REGEX), videoId
     )
     val embedMatches = selectFacebookMatchesForVideo(
-        html, EMBED_VIDEO_URL_REGEX.findAll(html).toList(), videoId
+        html, scanJsonStringField(html, EMBED_VIDEO_KEY_REGEX), videoId
     )
     val hasProgressive = browserMatches.isNotEmpty() ||
         embedMatches.isNotEmpty()
@@ -763,9 +811,9 @@ fun extractFacebookVideoOptions(
     var sdUrl: String? = null
     var hdUrl: String? = null
     for (match in browserMatches) {
-        val url = unescapeFacebookJsonString(match.groupValues[2])
+        val url = unescapeFacebookJsonString(match.value)
         if (!isValidExtractedMediaUrl(url)) continue
-        if (match.groupValues[1] == "sd") {
+        if (match.keyGroup == "sd") {
             if (sdUrl == null) sdUrl = url
         } else {
             if (hdUrl == null) hdUrl = url
@@ -778,8 +826,8 @@ fun extractFacebookVideoOptions(
         )
     }
     val playable = selectFacebookMatchesForVideo(
-        html, PLAYABLE_URL_REGEX.findAll(html).toList(), videoId
-    ).firstOrNull()?.groupValues?.getOrNull(1)
+        html, scanJsonStringField(html, PLAYABLE_KEY_REGEX), videoId
+    ).firstOrNull()?.value
     if (playable != null) {
         val url = unescapeFacebookJsonString(playable)
         if (isValidExtractedMediaUrl(url)) {
@@ -806,9 +854,9 @@ fun extractFacebookVideoOptions(
     var embedSdUrl: String? = null
     var embedHdUrl: String? = null
     for (match in embedMatches) {
-        val url = unescapeFacebookJsonString(match.groupValues[2])
+        val url = unescapeFacebookJsonString(match.value)
         if (!isValidExtractedMediaUrl(url)) continue
-        if (match.groupValues[1] == "sd_src") {
+        if (match.keyGroup == "sd_src") {
             if (embedSdUrl == null) embedSdUrl = url
         } else {
             if (embedHdUrl == null) embedHdUrl = url
@@ -1073,8 +1121,10 @@ internal fun decodeBase64UrlToString(encoded: String): String? {
  */
 private fun efgJsonStringField(json: String, vararg names: String): String? {
     for (name in names) {
-        val match = Regex("\"$name\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(json) ?: continue
-        return match.groupValues[1]
+        val match = scanJsonStringField(
+            json, Regex("\"$name\"\\s*:\\s*\"")
+        ).firstOrNull() ?: continue
+        return match.value
             .replace("\\/", "/")
             .replace("\\\"", "\"")
             .replace("\\\\", "\\")

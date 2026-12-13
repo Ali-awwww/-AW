@@ -129,15 +129,56 @@ fun extractKwaiVideoId(url: String): String? {
     return null
 }
 
+/**
+ * تحليل صفحة Kwai بصيغتها الجديدة (الجولة 21، حزمة B —
+ * كسر مثبت حياً): لم تعد تحمل `<script id="VideoObject">`
+ * بل كائن JS داخل seoData فيه `contentUrl:"https:\\u002F…mp4"`
+ * و`name:"…"`. التثبيت: `photo_id_str` أو og:url يحمل
+ * المعرّف المطلوب، وإلا لا يُؤخذ فيديو غيره. الأبعاد
+ * مراجع متغيرات لا قيماً فالجودة UNKNOWN بصدق.
+ */
+internal fun parseKwaiSeoDataPage(
+    html: String,
+    expectedId: String
+): PlatformMediaOutcome? {
+    val pinned = html.contains("\"photo_id_str\":\"$expectedId\"") ||
+        html.contains("photo-id=\"$expectedId\"") ||
+        metaContent(html, "og:url")?.contains(expectedId) == true
+    if (!pinned) return null
+    val contentUrl = Regex(
+        """contentUrl:"(https:[^"]+\.mp4[^"]*)""""
+    ).find(html)?.groupValues?.get(1)
+        ?.replace("\\u002F", "/")
+        ?.replace("\\/", "/")
+        ?: return null
+    val title = Regex("""seoData:\[\{[^}]*?name:"([^"]+)"""")
+        .find(html)?.groupValues?.get(1)
+        ?.takeIf { it.isNotBlank() }
+        ?: metaContent(html, "og:title")
+    return PlatformMediaOutcome.Resolved(
+        options = listOf(
+            ResolvedMediaOption(
+                quality = FacebookVideoQuality.UNKNOWN,
+                url = contentUrl,
+                sizeBytes = -1L
+            )
+        ),
+        title = title,
+        author = null,
+        thumbnailUrl = metaContent(html, "og:image")
+    )
+}
+
 /** تحليل صفحة Kwai (درز نقي): JSON-LD VideoObject. */
 fun parseKwaiPage(html: String, expectedId: String): PlatformMediaOutcome {
     val jsonText = Regex(
         """<script[^>]+id="VideoObject"[^>]*>(.*?)</script>""",
         RegexOption.DOT_MATCHES_ALL
     ).find(html)?.groupValues?.get(1)
-        ?: return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.NO_VIDEO_FOUND
-        )
+        ?: return parseKwaiSeoDataPage(html, expectedId)
+            ?: PlatformMediaOutcome.Failed(
+                PlatformFailureKind.NO_VIDEO_FOUND
+            )
     val root = try {
         JSONObject(jsonText.trim())
     } catch (_: Exception) {

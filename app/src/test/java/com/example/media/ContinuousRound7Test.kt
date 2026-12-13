@@ -78,7 +78,7 @@ class ContinuousRound7Test {
             "OK.ru",
             detectExternalPlatform("https://ok.ru/video/1385206973937")
         )
-        assertEquals(24, ExtractorSite.values().size) // الجولة 20ب: Bluesky
+        assertEquals(25, ExtractorSite.values().size) // الجولة 21ب: Mastodon
         // عينة بشكل صفحة التضمين الحقيقية (تحقق حي
         // 2026-12-12): data-options مهربّة HTML وmetadata
         // كائن بقائمة videos بالأسماء.
@@ -89,9 +89,9 @@ class ContinuousRound7Test {
             &quot;poster&quot;:&quot;https://iv.example/p.jpg&quot;},
             &quot;author&quot;:{&quot;name&quot;:&quot;قناة&quot;},
             &quot;videos&quot;:[
-            {&quot;name&quot;:&quot;mobile&quot;,&quot;url&quot;:&quot;https://vd.example/m&quot;},
-            {&quot;name&quot;:&quot;low&quot;,&quot;url&quot;:&quot;https://vd.example/l&quot;},
-            {&quot;name&quot;:&quot;hd&quot;,&quot;url&quot;:&quot;https://vd.example/h&quot;}]}}}"></div>
+            {&quot;name&quot;:&quot;mobile&quot;,&quot;url&quot;:&quot;https://vd695.okcdn.ru/m&quot;},
+            {&quot;name&quot;:&quot;low&quot;,&quot;url&quot;:&quot;https://vd695.okcdn.ru/l&quot;},
+            {&quot;name&quot;:&quot;hd&quot;,&quot;url&quot;:&quot;https://vd695.okcdn.ru/h&quot;}]}}}"></div>
             """.trimIndent()
         )
         val resolved = outcome as PlatformMediaOutcome.Resolved

@@ -341,9 +341,9 @@ class ContinuousRound16aTest {
     @Test
     fun `ok ru lowest beats mobile within sd`() {
         val metadata = """{"videos":[
-            {"name":"mobile","url":"https://okcdn.example/mobile.mp4"},
-            {"name":"lowest","url":"https://okcdn.example/lowest.mp4"},
-            {"name":"hd","url":"https://okcdn.example/hd.mp4"}],
+            {"name":"mobile","url":"https://vd695.okcdn.ru/mobile.mp4"},
+            {"name":"lowest","url":"https://vd695.okcdn.ru/lowest.mp4"},
+            {"name":"hd","url":"https://vd695.okcdn.ru/hd.mp4"}],
             "movie":{"title":"t"}}"""
             .replace("\"", "&quot;")
         val html = """<div data-options="{&quot;flashvars&quot;:{&quot;metadata&quot;:$metadata}}"></div>"""
