@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الجولة 21 (حزمة E): اختصارات الضغطة المطوّلة —
+     مهام علي الثلاث مباشرة: تحميل واستماع وتشغيل.
+     القيم يقابلها shortcutTabFor في HomeAccess.kt. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_download"
+        android:shortcutId="downloader"
+        android:shortcutShortLabel="@string/shortcut_downloader_short"
+        android:shortcutLongLabel="@string/shortcut_downloader_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.awplayer.kxmpzq">
+            <extra
+                android:name="aw_shortcut_tab"
+                android:value="downloader" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_listen"
+        android:shortcutId="music"
+        android:shortcutShortLabel="@string/shortcut_music_short"
+        android:shortcutLongLabel="@string/shortcut_music_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.awplayer.kxmpzq">
+            <extra
+                android:name="aw_shortcut_tab"
+                android:value="music" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_watch"
+        android:shortcutId="videos"
+        android:shortcutShortLabel="@string/shortcut_videos_short"
+        android:shortcutLongLabel="@string/shortcut_videos_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.example.MainActivity"
+            android:targetPackage="com.aistudio.awplayer.kxmpzq">
+            <extra
+                android:name="aw_shortcut_tab"
+                android:value="videos" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

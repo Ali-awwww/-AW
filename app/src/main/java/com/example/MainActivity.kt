@@ -88,10 +88,12 @@ import com.example.media.AppTab
 import com.example.media.BackgroundRestrictionManager
 import com.example.media.DownloadStatus
 import com.example.media.DownloadWorker
+import com.example.media.EXTRA_SHORTCUT_TAB
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
+import com.example.media.shortcutTabFor
 import com.example.media.shouldCloseVideoScreen
 import com.example.media.shouldRequestNotificationPermission
 import com.example.media.videoScreenItem
@@ -356,6 +358,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
+        // الجولة 21 (حزمة E): اختصار شاشة رئيسية أو
+        // ويدجت — يفتح تبويب المهمة مباشرة (تحميل/
+        // استماع/تشغيل). قيمة مجهولة تُتجاهَل، والمفتاح
+        // يُزال حتى لا يعيد تدوير الشاشة فتح التبويب.
+        shortcutTabFor(
+            intent.getStringExtra(EXTRA_SHORTCUT_TAB)
+        )?.let { tab -> viewModel.setTab(tab) }
+        intent.removeExtra(EXTRA_SHORTCUT_TAB)
         // v1.0.24 (خطة §8 خطوة 7) — مشاركة رابط إلى التطبيق
         // (`ACTION_SEND` من فيسبوك/إنستغرام/تيك توك/المتصفح،
         // كما في SnapTube): يُستخرَج أول رابط http(s) من
