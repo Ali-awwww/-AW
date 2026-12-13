@@ -434,6 +434,10 @@ data class ScanReconcileResult(
  * - عنصر ممسوح حاضر تُحدَّث وسومه من المسح الجديد
  *   (عنوان/فنان/ألبوم/مدة/مجلد/غلاف ألبوم) مع حفظ
  *   المفضلة ووقت الإضافة والغلاف اليدوي والترجمة.
+ * - الجولة 21 (حزمة D): وسم محرَّر يدوياً
+ *   (`manualTitle` وأخواتها) يغلب وسم المسح الجديد
+ *   حقلاً حقلاً — تحرير المستخدم لا يمحوه مسح،
+ *   وما لم يحرّره يبقى تابعاً للمسح.
  * - [authoritative] false (إذن جزئي لهذا النوع، أو
  *   استعلام فاشل، أو اقتطاع عند حدّ العشرة آلاف، أو
  *   مسح فارغ مريب) = لا حذف إطلاقاً، تحديث فقط.
@@ -458,11 +462,13 @@ fun reconcileScannedLibrary(
         val fresh = scannedById[old.id]
         when {
             fresh != null && old.id.startsWith("mediastore_") -> {
+                // الجولة 21: اليدوي فوق المسح حقلاً حقلاً.
+                val withManual = applyManualTags(fresh, old)
                 val merged = old.copy(
-                    title = fresh.title,
-                    artistOrDesc = fresh.artistOrDesc,
-                    artist = fresh.artist,
-                    album = fresh.album,
+                    title = withManual.title,
+                    artistOrDesc = withManual.artistOrDesc,
+                    artist = withManual.artist,
+                    album = withManual.album,
                     trackNumber = fresh.trackNumber,
                     discNumber = fresh.discNumber,
                     durationMs = fresh.durationMs,
@@ -518,7 +524,9 @@ fun mergeImportedIntoLibrary(
 /**
  * عناصر استيراد بمعرّفات المكتبة القائمة عند تطابق
  * الرابط/المسار — فالقائمة والمكتبة تشيران للعنصر
- * نفسه لا لنسختين بمعرّفين.
+ * نفسه لا لنسختين بمعرّفين. الجولة 21: وسوم العنصر
+ * القائم اليدوية تغلب وسوم الاستيراد، فلا ترجع نسخة
+ * القائمة لوسوم الملف بينما المكتبة محرَّرة.
  */
 fun resolveImportedItems(
     existingLibrary: List<MediaItemData>,
@@ -533,15 +541,19 @@ fun resolveImportedItems(
         if (match == null) {
             item
         } else {
-            item.copy(
-                id = match.id,
-                isFavorite = match.isFavorite,
-                addedAtMs = if (match.addedAtMs != 0L) {
-                    match.addedAtMs
-                } else {
-                    item.addedAtMs
-                },
-                artworkUri = item.artworkUri.ifBlank { match.artworkUri }
+            applyManualTags(
+                item.copy(
+                    id = match.id,
+                    isFavorite = match.isFavorite,
+                    addedAtMs = if (match.addedAtMs != 0L) {
+                        match.addedAtMs
+                    } else {
+                        item.addedAtMs
+                    },
+                    artworkUri = item.artworkUri
+                        .ifBlank { match.artworkUri }
+                ),
+                match
             )
         }
     }

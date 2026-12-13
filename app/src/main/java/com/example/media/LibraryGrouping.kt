@@ -65,13 +65,18 @@ data class AlbumGroup(
      */
     val groupKey: String = ""
 ) {
-    val artists: List<String>
-        get() = tracks.map { it.artist.trim() }
+    // الجولة 21 (أداء): محسوبة مرة ومخبّأة — كانت
+    // تُبنى من جديد عند كل قراءة، وفرز المجموعات
+    // يقرأ artistDisplay عند كل مقارنة.
+    val artists: List<String> by lazy {
+        tracks.map { it.artist.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+    }
 
-    val artistDisplay: String
-        get() = artists.joinToString("، ")
+    val artistDisplay: String by lazy {
+        artists.joinToString("، ")
+    }
 }
 
 /**
@@ -129,6 +134,11 @@ fun groupAlbums(
         }
         byAlbum.getValue(key).add(item)
     }
+    // الجولة 21 (أداء): مفتاح فنان موحَّد مخبّأ باسم
+    // الفنان الخام طوال هذا التجميع — فنان واحد بمئات
+    // المقاطع كان يُوحَّد اسمه (توحيد عربي + تقسيم)
+    // لكل مقطع، ومرتين في فصل الألبوم المتشابه.
+    val artistKeyCache = HashMap<String, String>()
     val groups = mutableListOf<AlbumGroup>()
     for ((key, tracks) in byAlbum) {
         val albumName = displayName.getValue(key)
@@ -142,21 +152,45 @@ fun groupAlbums(
             )
             continue
         }
-        groups.addAll(splitSameNameAlbum(key, albumName, tracks))
+        groups.addAll(splitSameNameAlbum(key, albumName, tracks, artistKeyCache))
     }
-    return groups.sortedWith(
-        compareBy<AlbumGroup> { it.album.isBlank() }
-            .thenBy(collator) { it.album }
-            .thenBy(collator) { it.artistDisplay }
-    )
+    // الجولة 21 (أداء): مفاتيح تجميع محسوبة مرة لكل
+    // مجموعة قبل الفرز، لا مقارنة Collator كاملة
+    // (وإعادة بناء artistDisplay) عند كل مقارنة.
+    return groups
+        .map { group ->
+            Triple(
+                group,
+                collator.getCollationKey(group.album),
+                collator.getCollationKey(group.artistDisplay)
+            )
+        }
+        .sortedWith { a, b ->
+            val aBlank = a.first.album.isBlank()
+            val bBlank = b.first.album.isBlank()
+            when {
+                aBlank != bBlank -> if (aBlank) 1 else -1
+                else -> {
+                    val byAlbum = a.second.compareTo(b.second)
+                    if (byAlbum != 0) byAlbum
+                    else a.third.compareTo(b.third)
+                }
+            }
+        }
+        .map { it.first }
 }
 
 /** مفتاح فنان موحَّد لفصل الألبومات؛ "" لبلا فنان. */
-private fun albumArtistKey(item: MediaItemData): String {
+private fun albumArtistKey(
+    item: MediaItemData,
+    cache: MutableMap<String, String>
+): String {
     val artist = item.artist.trim()
     if (artist.isBlank()) return ""
-    return normalizePersonName(artist).ifBlank {
-        artist.lowercase(Locale.ROOT)
+    return cache.getOrPut(artist) {
+        normalizePersonName(artist).ifBlank {
+            artist.lowercase(Locale.ROOT)
+        }
     }
 }
 
@@ -164,12 +198,14 @@ private fun albumArtistKey(item: MediaItemData): String {
 private fun splitSameNameAlbum(
     albumKey: String,
     albumName: String,
-    tracks: List<MediaItemData>
+    tracks: List<MediaItemData>,
+    artistKeyCache: MutableMap<String, String>
 ): List<AlbumGroup> {
     val byArtist = linkedMapOf<String, MutableList<MediaItemData>>()
     for (track in tracks) {
-        byArtist.getOrPut(albumArtistKey(track)) { mutableListOf() }
-            .add(track)
+        byArtist.getOrPut(albumArtistKey(track, artistKeyCache)) {
+            mutableListOf()
+        }.add(track)
     }
     val namedArtists = byArtist.keys.filter { it.isNotBlank() }
     fun singleGroup(): List<AlbumGroup> = listOf(
@@ -183,13 +219,17 @@ private fun splitSameNameAlbum(
 
     // دليل 1: موضع قرص/رقم معروف مكرر بين فنانين.
     val artistsByPosition = mutableMapOf<Pair<Int, Int>, MutableSet<String>>()
-    for (track in tracks) {
-        val artistKey = albumArtistKey(track)
-        if (artistKey.isBlank() || track.trackNumber <= 0) continue
-        val disc = if (track.discNumber > 0) track.discNumber else 1
-        artistsByPosition.getOrPut(disc to track.trackNumber) {
-            mutableSetOf()
-        }.add(artistKey)
+    // الجولة 21: من byArtist الجاهز — لا إعادة توحيد
+    // اسم كل مقطع مرة ثانية.
+    for ((artistKey, artistTracks) in byArtist) {
+        if (artistKey.isBlank()) continue
+        for (track in artistTracks) {
+            if (track.trackNumber <= 0) continue
+            val disc = if (track.discNumber > 0) track.discNumber else 1
+            artistsByPosition.getOrPut(disc to track.trackNumber) {
+                mutableSetOf()
+            }.add(artistKey)
+        }
     }
     val duplicatedPosition = artistsByPosition.values.any { it.size > 1 }
 
@@ -263,17 +303,34 @@ fun matchesLibrarySearch(
  * القائمة، والمطابقة بعدها فحص احتواء فقط.
  */
 fun librarySearchHaystack(item: MediaItemData): String =
-    normalizeSearchText(
-        listOf(
-            item.title,
-            item.artistOrDesc,
-            item.artist,
-            item.album,
-            item.sourceChannel,
-            item.folderPath,
-            item.category
-        ).joinToString(" ")
-    )
+    librarySearchHaystack(item, null)
+
+/**
+ * الجولة 21 (أداء) — بصيغة ذاكرة حقول: فنان/ألبوم/
+ * قناة/مجلد/فئة تتكرر على آلاف المقاطع، فتوحيدها
+ * العربي يُحسَب مرة لكل قيمة مميزة في بناء الفهرس
+ * لا لكل مقطع. التكافؤ: توحيد الحقول منفصلة وضمّها
+ * بمسافة = توحيد ضمّها بمسافة ثم تقسيمه على
+ * المسافات وضمّه — الكلمات نفسها بالترتيب نفسه.
+ */
+internal fun librarySearchHaystack(
+    item: MediaItemData,
+    fieldCache: MutableMap<String, String>?
+): String {
+    fun norm(field: String): String =
+        if (fieldCache == null) normalizeSearchText(field)
+        else fieldCache.getOrPut(field) { normalizeSearchText(field) }
+    return listOf(
+        item.title,
+        item.artistOrDesc,
+        item.artist,
+        item.album,
+        item.sourceChannel,
+        item.folderPath,
+        item.category
+    ).map { norm(it) }.filter { it.isNotEmpty() }
+        .joinToString(" ")
+}
 
 /**
  * فهرس بحث قائمة مكتبة: نص موحَّد لكل مقطع محسوب مرة
@@ -286,8 +343,12 @@ fun librarySearchHaystack(item: MediaItemData): String =
 class LibrarySearchIndex(
     private val items: List<MediaItemData>
 ) {
-    private val haystacks: List<String> =
-        items.map { librarySearchHaystack(it) }
+    private val haystacks: List<String> = run {
+        // ذاكرة حقول لبناء واحد: تُرمى بعده، فلا نمو
+        // بلا حدّ ولا قِدم عند تغيّر المكتبة.
+        val fieldCache = HashMap<String, String>()
+        items.map { librarySearchHaystack(it, fieldCache) }
+    }
 
     /** المقاطع المطابقة بترتيب القائمة الأصلي. */
     fun filter(tokens: List<String>): List<MediaItemData> {

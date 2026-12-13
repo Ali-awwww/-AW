@@ -40,7 +40,15 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     sourceChannel = optString("sourceChannel", ""),
     folderPath = optString("folderPath", ""),
     // الجولة 13 (حزمة B): JSON قديم بلا المفتاح → "".
-    sourceUrl = optString("sourceUrl", "")
+    sourceUrl = optString("sourceUrl", ""),
+    // الجولة 21 (حزمة D): غياب المفتاح = لم يُحرَّر
+    // (null)، وحضوره ولو فارغاً = تحرير صريح — فالفحص
+    // بـ has لا بـ optString وحده، وإلا ضاع مسح فنان
+    // قصداً عند أول قراءة JSON (قائمة/سجل/نسخ احتياطي).
+    manualTitle = if (has("manualTitle")) optString("manualTitle") else null,
+    manualArtist = if (has("manualArtist")) optString("manualArtist") else null,
+    manualAlbum = if (has("manualAlbum")) optString("manualAlbum") else null,
+    manualDescription = if (has("manualDescription")) optString("manualDescription") else null
 )
 
 internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
@@ -70,6 +78,13 @@ internal fun MediaItemData.toJsonObject(): JSONObject = JSONObject().apply {
     // الجولة 13 (حزمة B): الرابط الأصلي يعبر JSON
     // (قوائم/سجل/نسخ احتياطي) كما يعبر Room.
     put("sourceUrl", sourceUrl)
+    // الجولة 21 (حزمة D): الوسوم اليدوية تعبر JSON
+    // (قوائم/سجل/نسخ احتياطي)؛ null لا يُكتب مفتاحه
+    // أصلاً فيبقى غيابه = لا تحرير عند القراءة.
+    manualTitle?.let { put("manualTitle", it) }
+    manualArtist?.let { put("manualArtist", it) }
+    manualAlbum?.let { put("manualAlbum", it) }
+    manualDescription?.let { put("manualDescription", it) }
 }
 
 /**
@@ -263,7 +278,7 @@ class LibraryPersistence(
             appContext,
             AWLibraryDatabase::class.java,
             DATABASE_NAME
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build()
     }
 
     companion object {
@@ -840,7 +855,11 @@ class LibraryPersistence(
         list = list,
         sourceChannel = sourceChannel,
         folderPath = folderPath,
-        sourceUrl = sourceUrl
+        sourceUrl = sourceUrl,
+        manualTitle = manualTitle,
+        manualArtist = manualArtist,
+        manualAlbum = manualAlbum,
+        manualDescription = manualDescription
     )
 
     private fun MediaItemEntity.toMediaItem() = MediaItemData(
@@ -862,7 +881,11 @@ class LibraryPersistence(
         subtitleUri = subtitleUri,
         sourceChannel = sourceChannel,
         folderPath = folderPath,
-        sourceUrl = sourceUrl
+        sourceUrl = sourceUrl,
+        manualTitle = manualTitle,
+        manualArtist = manualArtist,
+        manualAlbum = manualAlbum,
+        manualDescription = manualDescription
     )
 
     private fun Playlist.toEntity(): PlaylistEntity {

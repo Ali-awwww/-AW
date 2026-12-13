@@ -151,48 +151,31 @@ fun sortLibraryItems(
 ): List<MediaItemData> {
     val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
     // الجولة 20 (حزمة D، أداء): مفاتيح تجميع محسوبة مرة
-    // لكل نص مميز في هذا الفرز، لا مقارنة Collator كاملة
-    // عند كل مقارنة (n log n مقارنة × تحليل تجميعي).
-    // CollationKey.compareTo يعادل collator.compare
-    // للنصين أنفسهما، فالترتيب لا يتغير — التوقيت فقط.
+    // لكل نص مميز. الجولة 21: تُحسَب قبل الفرز لكل
+    // عنصر (تزيين ثم فرز ثم فكّ) فلا بحث HashMap ولا
+    // تطبيع مجلد (قصّ/استبدال/قصّ) عند كل مقارنة من
+    // مقارنات n log n — كان فرز المجلد يطبّع المسارين
+    // من جديد في كل مقارنة. CollationKey.compareTo
+    // يعادل collator.compare للنصين أنفسهما، والفرز
+    // مستقر، فالترتيب لا يتغير — التوقيت فقط.
     val keyCache = HashMap<String, java.text.CollationKey>()
-    fun collationCompare(a: String, b: String): Int {
-        if (a === b) return 0
-        val ka = keyCache.getOrPut(a) { collator.getCollationKey(a) }
-        val kb = keyCache.getOrPut(b) { collator.getCollationKey(b) }
-        return ka.compareTo(kb)
-    }
-    // مقارنة نصّية باتجاه: القلب على نتيجة المقارنة وحدها.
-    fun textCompare(a: String, b: String): Int {
-        val c = collationCompare(a, b)
-        return if (ascending) c else -c
-    }
-    fun longCompare(a: Long, b: Long): Int {
-        val c = a.compareTo(b)
-        return if (ascending) c else -c
-    }
-    // الفارغ أخيراً في الاتجاهين: يُحسم قبل مقارنة النص.
-    fun blankLastText(
-        a: String,
-        b: String,
-        tieBreak: () -> Int = { 0 }
-    ): Int {
-        val aBlank = a.isBlank()
-        val bBlank = b.isBlank()
-        if (aBlank != bBlank) return if (aBlank) 1 else -1
-        if (aBlank) return tieBreak()
-        val c = textCompare(a, b)
-        return if (c != 0) c else tieBreak()
-    }
+    fun keyOf(text: String): java.text.CollationKey =
+        keyCache.getOrPut(text) { collator.getCollationKey(text) }
+    fun directed(c: Int): Int = if (ascending) c else -c
+    fun longCompare(a: Long, b: Long): Int =
+        directed(a.compareTo(b))
 
     return when (sort) {
         LibrarySort.DEFAULT ->
             // الافتراضي تصاعدياً هو الإدخال نفسه؛ تنازلياً
             // عكسه (الأخير إدخالاً أولاً).
             if (ascending) items else items.reversed()
-        LibrarySort.TITLE -> items.sortedWith { a, b ->
-            textCompare(a.title, b.title)
-        }
+        LibrarySort.TITLE -> items
+            .map { it to keyOf(it.title) }
+            .sortedWith { a, b ->
+                directed(a.second.compareTo(b.second))
+            }
+            .map { it.first }
         LibrarySort.DURATION -> items.sortedWith { a, b ->
             val aUnknown = a.durationMs <= 0L
             val bUnknown = b.durationMs <= 0L
@@ -205,10 +188,22 @@ fun sortLibraryItems(
             }
         }
         // الفنان بلا كاسر تعادل: المتساوون بترتيب الإدخال
-        // كما كان قبل الجولة 16 حرفياً.
-        LibrarySort.ARTIST -> items.sortedWith { a, b ->
-            blankLastText(a.artist, b.artist)
-        }
+        // كما كان قبل الجولة 16 حرفياً. الفارغ أخيراً في
+        // الاتجاهين: يُحسم قبل مقارنة المفتاح.
+        LibrarySort.ARTIST -> items
+            .map { it to keyOf(it.artist) }
+            .sortedWith { a, b ->
+                val aBlank = a.first.artist.isBlank()
+                val bBlank = b.first.artist.isBlank()
+                if (aBlank != bBlank) {
+                    if (aBlank) 1 else -1
+                } else if (aBlank) {
+                    0
+                } else {
+                    directed(a.second.compareTo(b.second))
+                }
+            }
+            .map { it.first }
         LibrarySort.NEWEST -> items.sortedWith { a, b ->
             val aUnknown = a.addedAtMs == 0L
             val bUnknown = b.addedAtMs == 0L
@@ -220,40 +215,72 @@ fun sortLibraryItems(
                 longCompare(a.addedAtMs, b.addedAtMs)
             }
         }
-        LibrarySort.ALBUM -> items.sortedWith { a, b ->
-            blankLastText(a.album, b.album) {
-                // داخل الألبوم الواحد: القرص ثم المقطع
-                // (0 مجهول أخيراً) ثم العنوان — ولا يُقلَب
-                // ترتيب المقاطع داخل ألبومه بقلب الاتجاه،
-                // فالقلب لترتيب الألبومات نفسها.
-                val aDisc = if (a.discNumber <= 0) 1 else a.discNumber
-                val bDisc = if (b.discNumber <= 0) 1 else b.discNumber
-                if (aDisc != bDisc) {
-                    aDisc.compareTo(bDisc)
+        LibrarySort.ALBUM -> items
+            .map { Triple(it, keyOf(it.album), keyOf(it.title)) }
+            .sortedWith { a, b ->
+                val aBlank = a.first.album.isBlank()
+                val bBlank = b.first.album.isBlank()
+                if (aBlank != bBlank) {
+                    if (aBlank) 1 else -1
+                } else if (!aBlank) {
+                    val byAlbum = directed(
+                        a.second.compareTo(b.second)
+                    )
+                    if (byAlbum != 0) byAlbum else albumTrackCompare(
+                        a.first, b.first, a.third, b.third
+                    )
                 } else {
-                    val aTrack = a.trackNumber
-                    val bTrack = b.trackNumber
-                    val aUnknown = aTrack <= 0
-                    val bUnknown = bTrack <= 0
-                    if (aUnknown != bUnknown) {
-                        if (aUnknown) 1 else -1
-                    } else if (!aUnknown && aTrack != bTrack) {
-                        aTrack.compareTo(bTrack)
-                    } else {
-                        collationCompare(a.title, b.title)
-                    }
+                    albumTrackCompare(
+                        a.first, b.first, a.third, b.third
+                    )
                 }
             }
-        }
-        LibrarySort.FOLDER -> items.sortedWith { a, b ->
-            blankLastText(
-                normalizedFolderPath(a),
-                normalizedFolderPath(b)
-            ) {
-                // داخل المجلد الواحد بالعنوان، ولا يُقلَب
-                // بقلب ترتيب المجلدات.
-                collationCompare(a.title, b.title)
+            .map { it.first }
+        LibrarySort.FOLDER -> items
+            .map {
+                val folder = normalizedFolderPath(it)
+                Triple(it, folder, keyOf(folder) to keyOf(it.title))
             }
-        }
+            .sortedWith { a, b ->
+                val aBlank = a.second.isBlank()
+                val bBlank = b.second.isBlank()
+                if (aBlank != bBlank) {
+                    if (aBlank) 1 else -1
+                } else if (!aBlank) {
+                    val byFolder = directed(
+                        a.third.first.compareTo(b.third.first)
+                    )
+                    // داخل المجلد الواحد بالعنوان، ولا
+                    // يُقلَب بقلب ترتيب المجلدات.
+                    if (byFolder != 0) byFolder
+                    else a.third.second.compareTo(b.third.second)
+                } else {
+                    a.third.second.compareTo(b.third.second)
+                }
+            }
+            .map { it.first }
     }
+}
+
+/**
+ * داخل الألبوم الواحد: القرص ثم رقم المقطع (0 مجهول
+ * أخيراً) ثم العنوان — ولا يُقلَب ترتيب المقاطع داخل
+ * ألبومه بقلب الاتجاه، فالقلب لترتيب الألبومات نفسها.
+ */
+private fun albumTrackCompare(
+    a: MediaItemData,
+    b: MediaItemData,
+    aTitleKey: java.text.CollationKey,
+    bTitleKey: java.text.CollationKey
+): Int {
+    val aDisc = if (a.discNumber <= 0) 1 else a.discNumber
+    val bDisc = if (b.discNumber <= 0) 1 else b.discNumber
+    if (aDisc != bDisc) return aDisc.compareTo(bDisc)
+    val aUnknown = a.trackNumber <= 0
+    val bUnknown = b.trackNumber <= 0
+    if (aUnknown != bUnknown) return if (aUnknown) 1 else -1
+    if (!aUnknown && a.trackNumber != b.trackNumber) {
+        return a.trackNumber.compareTo(b.trackNumber)
+    }
+    return aTitleKey.compareTo(bTitleKey)
 }

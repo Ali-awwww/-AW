@@ -690,7 +690,7 @@ fun PlaylistDetailView(
     // لا تراجع (Snackbar) معه حتى لا تتعارض آليتان.
     var pendingRemoveItem by remember { mutableStateOf<MediaItemData?>(null) }
     // الجولة 20 (حزمة D، تدقيق 48): عنصر بانتظار تحرير
-    // وسومه — لغير الممسوح فقط (المسح يعيد وسم الممسوح).
+    // وسومه — الجولة 21: الممسوح أيضاً (وسوم يدوية تصمد بعد المسح).
     var pendingEditItem by remember { mutableStateOf<MediaItemData?>(null) }
     val editContext = androidx.compose.ui.platform.LocalContext.current
 
