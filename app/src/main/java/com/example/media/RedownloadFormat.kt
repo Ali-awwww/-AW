@@ -119,7 +119,7 @@ fun redownloadFormatOptions(
                 // فلا تتشابه صيغ وسيطين في الحوار.
                 label = listOfNotNull(
                     option.label?.takeIf { it.isNotBlank() },
-                    "فيديو — ${facebookQualityLabel(option.quality)}"
+                    "فيديو — ${resolvedOptionQualityLabel(option)}"
                 ).joinToString(" — "),
                 mediaType = MediaType.VIDEO,
                 url = option.url,

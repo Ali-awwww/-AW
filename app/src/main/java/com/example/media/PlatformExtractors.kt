@@ -163,6 +163,95 @@ internal fun qualityForMeasuredHeight(height: Int): FacebookVideoQuality =
         else -> FacebookVideoQuality.UNKNOWN
     }
 
+/** أبعاد مقاسة فعلية لوسيط واحد (كلاهما > 0 دائماً). */
+internal data class MeasuredDimensions(val width: Int, val height: Int)
+
+/** درجة الجودة من البعد الأقصر المقاس؛ بلا أبعاد UNKNOWN بصدق. */
+internal fun qualityForMeasuredDimensions(
+    dimensions: MeasuredDimensions?
+): FacebookVideoQuality =
+    if (dimensions == null) {
+        FacebookVideoQuality.UNKNOWN
+    } else {
+        qualityForMeasuredHeight(minOf(dimensions.width, dimensions.height))
+    }
+
+private fun saneDimension(value: Int): Boolean = value in 16..16384
+
+/**
+ * الجولة 18 (حزمة A) — أبعاد الوسيط من بيانات الاستخراج
+ * نفسها لا من og:video وحده (أبعاد الصفحة قد تغيب، وفي
+ * كاروسيل تصف المنشور كله لا كل وسيط): نبحث عن زوج
+ * width/height بصيغ المنصة حول تطابق رابط الوسيط.
+ * بنية إنستغرام/تيك توك تضع الأبعاد قبل رابط الوسيط في
+ * كائنه، فنفضّل أقرب زوج سابق ضمن [beforeWindow] حرفاً
+ * حتى لا نسرق أبعاد وسيط مقترح لاحق، ولا نلجأ لزوج لاحق
+ * ضمن [afterWindow] إلا عند غياب السابق. غياب الزوجين
+ * = null فيسقط الخيار لدرجة UNKNOWN بصدق — لا HD/SD
+ * مدّعاة ولا أبعاد مخترعة. كل نمط مع فهرسَي مجموعتَي
+ * العرض والارتفاع فيه.
+ */
+internal fun measuredDimensionsNear(
+    html: String,
+    anchorStart: Int,
+    anchorEnd: Int,
+    patterns: List<Triple<Regex, Int, Int>>,
+    beforeWindow: Int = 3000,
+    afterWindow: Int = 800,
+    regionStart: Int = 0,
+    regionEnd: Int = Int.MAX_VALUE
+): MeasuredDimensions? {
+    var bestBefore: Pair<Int, MeasuredDimensions>? = null
+    var bestAfter: Pair<Int, MeasuredDimensions>? = null
+    for ((regex, widthGroup, heightGroup) in patterns) {
+        for (match in regex.findAll(html)) {
+            val width = match.groupValues.getOrNull(widthGroup)
+                ?.toIntOrNull() ?: continue
+            val height = match.groupValues.getOrNull(heightGroup)
+                ?.toIntOrNull() ?: continue
+            if (!saneDimension(width) || !saneDimension(height)) continue
+            // حدود المنطقة: لا أبعاد من وسيط سابق/لاحق
+            // (كاروسيل) ولا من فيديو مقترح قبل علامة المالك.
+            if (match.range.first < regionStart ||
+                match.range.last > regionEnd
+            ) continue
+            val dimensions = MeasuredDimensions(width, height)
+            when {
+                match.range.last < anchorStart -> {
+                    val distance = anchorStart - match.range.last
+                    if (distance <= beforeWindow &&
+                        (bestBefore == null || distance < bestBefore.first)
+                    ) {
+                        bestBefore = distance to dimensions
+                    }
+                }
+                match.range.first > anchorEnd -> {
+                    val distance = match.range.first - anchorEnd
+                    if (distance <= afterWindow &&
+                        (bestAfter == null || distance < bestAfter.first)
+                    ) {
+                        bestAfter = distance to dimensions
+                    }
+                }
+                else -> return dimensions
+            }
+        }
+    }
+    return bestBefore?.second ?: bestAfter?.second
+}
+
+/**
+ * أبعاد og:video على مستوى الصفحة — احتياط للوسيط
+ * الوحيد فقط (تصف المنشور/الفيديو الرئيسي، لا كل
+ * وسيط في كاروسيل). ناقصة أو غير سليمة = null.
+ */
+internal fun ogVideoDimensions(html: String): MeasuredDimensions? {
+    val width = extractOgMeta(html, "video:width")?.toIntOrNull() ?: return null
+    val height = extractOgMeta(html, "video:height")?.toIntOrNull() ?: return null
+    if (!saneDimension(width) || !saneDimension(height)) return null
+    return MeasuredDimensions(width, height)
+}
+
 /**
  * نتيجة استخراج منصة عامة: خيارات مع العنوان واسم
  * القناة/الحساب والغلاف (يخدمان «مجلد الشخص»)، أو

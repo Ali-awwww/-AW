@@ -158,6 +158,31 @@ private fun fetchTikTokPage(url: String): TikTokFetch {
  * (`\u002F` وغيرها) — `unescapeFacebookJsonString` يفكّ
  * الطبقتين معاً. بلا أيهما → قائمة فارغة.
  */
+/**
+ * الجولة 18 — صيغ أبعاد الفيديو في بيانات تيك توك:
+ * `width`/`height` متجاورة في كائن `video` (بأي ترتيب)
+ * أو `Width`/`Height` في `bitrateInfo.PlayAddr`.
+ */
+private val TIKTOK_DIMENSION_PATTERNS: List<Triple<Regex, Int, Int>> =
+    listOf(
+        Triple(
+            Regex(""""width"\s*:\s*(\d+)\s*,\s*"height"\s*:\s*(\d+)"""),
+            1, 2
+        ),
+        Triple(
+            Regex(""""height"\s*:\s*(\d+)\s*,\s*"width"\s*:\s*(\d+)"""),
+            2, 1
+        ),
+        Triple(
+            Regex(""""Width"\s*:\s*(\d+)\s*,\s*"Height"\s*:\s*(\d+)"""),
+            1, 2
+        ),
+        Triple(
+            Regex(""""Height"\s*:\s*(\d+)\s*,\s*"Width"\s*:\s*(\d+)"""),
+            2, 1
+        )
+    )
+
 fun extractTikTokVideoOptions(
     html: String,
     videoId: String? = null
@@ -166,42 +191,48 @@ fun extractTikTokVideoOptions(
     // playAddr قد يكون لفيديو مقترح في البيانات نفسها.
     // كائن itemStruct كبير فالنافذة أوسع، وأقرب علامة
     // سابقة تحسم الملكية فلا تسرق مقترحات لاحقة.
+    // الجولة 18: الأبعاد من كائن video نفسه بجانب
+    // playAddr/downloadAddr فتُسمّى كما قِيست، وأبعاد
+    // og:video احتياط عند غيابها، وغياب الكل UNKNOWN
+    // «الملف الأصلي» — لا HD لplayAddr ولا SD
+    // لdownloadAddr ادعاءً أبداً.
     val markers = tikTokOwnerMarkers(html, videoId)
-    val playAddr = pinMatchesToOwner(
-        TIKTOK_PLAY_ADDR_REGEX.findAll(html).toList(),
-        markers, videoId, precedingWindow = 40_000
-    ).firstOrNull()?.groupValues?.getOrNull(1)
-    // الجولة 16: الدرجة من أبعاد og:video المقاسة أو
-    // UNKNOWN — لا HD مدّعاة لplayAddr ولا SD لdownloadAddr.
-    val ogWidth = extractOgMeta(html, "video:width")?.toIntOrNull() ?: 0
-    val ogHeight = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
-    val measuredQuality = qualityForMeasuredHeight(minOf(ogWidth, ogHeight))
-    if (playAddr != null) {
-        val url = unescapeFacebookJsonString(playAddr)
-        if (url.isNotBlank()) {
-            return listOf(
-                ResolvedMediaOption(
-                    measuredQuality, url,
-                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
-                )
-            )
+    fun optionOf(match: MatchResult?): ResolvedMediaOption? {
+        val raw = match?.groupValues?.getOrNull(1) ?: return null
+        val url = unescapeFacebookJsonString(raw)
+        if (url.isBlank()) return null
+        // لا أبعاد من فيديو مقترح قبل علامة مالك المطلوب.
+        val ownerStart = if (videoId.isNullOrBlank()) {
+            0
+        } else {
+            markers.filter {
+                it.second == videoId && it.first <= match.range.first
+            }.maxOfOrNull { it.first } ?: 0
         }
+        val dimensions = measuredDimensionsNear(
+            html, match.range.first, match.range.last,
+            TIKTOK_DIMENSION_PATTERNS,
+            regionStart = ownerStart
+        ) ?: ogVideoDimensions(html)
+        return ResolvedMediaOption(
+            qualityForMeasuredDimensions(dimensions), url,
+            expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L,
+            width = dimensions?.width ?: 0,
+            height = dimensions?.height ?: 0
+        )
     }
-    val downloadAddr = pinMatchesToOwner(
-        TIKTOK_DOWNLOAD_ADDR_REGEX.findAll(html).toList(),
-        markers, videoId, precedingWindow = 40_000
-    ).firstOrNull()?.groupValues?.getOrNull(1)
-    if (downloadAddr != null) {
-        val url = unescapeFacebookJsonString(downloadAddr)
-        if (url.isNotBlank()) {
-            return listOf(
-                ResolvedMediaOption(
-                    measuredQuality, url,
-                    expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L
-                )
-            )
-        }
-    }
+    optionOf(
+        pinMatchesToOwner(
+            TIKTOK_PLAY_ADDR_REGEX.findAll(html).toList(),
+            markers, videoId, precedingWindow = 40_000
+        ).firstOrNull()
+    )?.let { return listOf(it) }
+    optionOf(
+        pinMatchesToOwner(
+            TIKTOK_DOWNLOAD_ADDR_REGEX.findAll(html).toList(),
+            markers, videoId, precedingWindow = 40_000
+        ).firstOrNull()
+    )?.let { return listOf(it) }
     return emptyList()
 }
 
@@ -220,6 +251,17 @@ fun tikTokPageOutcome(
         extractTikTokVideoOptions(html).isNotEmpty()
     ) {
         return TikTokPageOutcome.Failed(TikTokFailureKind.NO_VIDEO_FOUND)
+    }
+    // الجولة 18 (تحقق حي 2026-12-13): حجب منطقة مصرَّح
+    // في webapp.video-detail (statusCode 10231 /
+    // cross_border_violation) بلا أي playAddr — كان
+    // يُصنَّف «غيّر شكل صفحته» كذباً. رفض منصة مؤقت
+    // بصدق مع إعادة فحص.
+    if (Regex(""""statusMsg"\s*:\s*"cross_border_violation"""")
+            .containsMatchIn(html) ||
+        Regex(""""statusCode"\s*:\s*10231\b""").containsMatchIn(html)
+    ) {
+        return TikTokPageOutcome.Failed(TikTokFailureKind.TIKTOK_BLOCKED)
     }
     // فيديو خاص مصرَّح في البيانات (تدقيق P2: نوع جدار
     // الدخول لم يكن يُنتَج أبداً). علامة صريحة فقط.

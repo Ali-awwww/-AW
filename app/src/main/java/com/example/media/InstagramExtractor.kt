@@ -70,6 +70,19 @@ private val INSTAGRAM_VIDEO_URL_REGEX =
     Regex(""""video_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 private val INSTAGRAM_DISPLAY_URL_REGEX =
     Regex(""""display_url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+/**
+ * الجولة 18 (تحقق حي 2026-12-13) — شكل Polaris الحالي
+ * لصفحة المنشور العامة بلا تسجيل: لا `video_url` ولا
+ * `display_url` أصلاً؛ الفيديو في `video_versions`
+ * (إدخالات type/url لدرجات الوسيط نفسه — نأخذ الأول
+ * ولا ندّعي درجة من رقم type) والصورة في `display_uri`.
+ * كان الاستخراج يفشل «غيّرت شكل صفحتها» على منشور عام
+ * سليم. الشكلان القديم والجديد معاً، والقديم أولاً.
+ */
+private val INSTAGRAM_VIDEO_VERSIONS_REGEX =
+    Regex(""""video_versions"\s*:\s*\[\s*\{[^{}]*?"url"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+private val INSTAGRAM_DISPLAY_URI_REGEX =
+    Regex(""""display_uri"\s*:\s*"((?:[^"\\]|\\.)*)"""")
 private val INSTAGRAM_CONTENT_RULING_REGEX =
     Regex(""""content_ruling"\s*:\s*\{\s*"is_allowed_for_public"\s*:\s*(true|false)""")
 
@@ -175,6 +188,47 @@ fun instagramTitle(html: String): String? = extractPageTitle(html)
  * لمنشور مقترح. وسائط مملوكة لغير المطلوب وحدها تُستبعد
  * كلها (قائمة فارغة → فشل صادق) بدل تنزيل منشور آخر.
  */
+/**
+ * الجولة 18 — صيغ أبعاد الوسيط في بيانات إنستغرام:
+ * كائن `dimensions` (بأي ترتيب) أو `original_width`/
+ * `original_height` أو `video_width`/`video_height`.
+ * لا `width`/`height` عارية هنا — تلك في إنستغرام
+ * لمرشحات الصورة المصغرة فقد تسرق أبعاد الغلاف.
+ */
+private val INSTAGRAM_DIMENSION_PATTERNS: List<Triple<Regex, Int, Int>> =
+    listOf(
+        Triple(
+            Regex(
+                """"dimensions"\s*:\s*\{[^{}]*?"height"\s*:\s*(\d+)[^{}]*?"width"\s*:\s*(\d+)"""
+            ), 2, 1
+        ),
+        Triple(
+            Regex(
+                """"dimensions"\s*:\s*\{[^{}]*?"width"\s*:\s*(\d+)[^{}]*?"height"\s*:\s*(\d+)"""
+            ), 1, 2
+        ),
+        Triple(
+            Regex(
+                """"original_width"\s*:\s*(\d+)\s*,\s*"original_height"\s*:\s*(\d+)"""
+            ), 1, 2
+        ),
+        Triple(
+            Regex(
+                """"original_height"\s*:\s*(\d+)\s*,\s*"original_width"\s*:\s*(\d+)"""
+            ), 2, 1
+        ),
+        Triple(
+            Regex(
+                """"video_width"\s*:\s*(\d+)\s*,\s*"video_height"\s*:\s*(\d+)"""
+            ), 1, 2
+        ),
+        Triple(
+            Regex(
+                """"video_height"\s*:\s*(\d+)\s*,\s*"video_width"\s*:\s*(\d+)"""
+            ), 2, 1
+        )
+    )
+
 fun extractInstagramMediaOptions(
     html: String,
     shortcode: String? = null
@@ -183,48 +237,108 @@ fun extractInstagramMediaOptions(
     // الجولة 16: كاروسيل بعدة وسائط مثبَّتة للمنشور نفسه
     // خيارات مميزة بتسمية لا أول وسيط صامتاً؛ بلا تثبيت
     // (لا shortcode/علامات) الأول فقط حتى لا تدخل وسائط
-    // مقترحة. الدرجة من أبعاد og:video المقاسة أو
-    // UNKNOWN — لا HD/SD مدّعاة (حدّ الجولة 15 الصادق).
+    // مقترحة.
+    // الجولة 18: أبعاد كل وسيط من بياناته هو (dimensions/
+    // original_*) فتُسمّى «720×1280» كما قِيست؛ أبعاد
+    // og:video احتياط للفيديو الوحيد فقط لأنها تصف
+    // المنشور لا كل وسيط كاروسيل، وغياب الأبعاد كلها
+    // UNKNOWN «الملف الأصلي» — لا HD/SD مدّعاة أبداً.
     val pinned = !shortcode.isNullOrBlank() && markers.isNotEmpty()
-    fun pinnedUrls(regex: Regex): List<String> {
+    fun pinnedMatches(regex: Regex): List<Pair<MatchResult, String>> {
         val matches = pinMatchesToOwner(
             regex.findAll(html).toList(),
             markers, shortcode, precedingWindow = 20_000
         )
-        val urls = matches.mapNotNull {
-            it.groupValues.getOrNull(1)
+        val seen = mutableSetOf<String>()
+        val pairs = matches.mapNotNull { match ->
+            val url = match.groupValues.getOrNull(1)
                 ?.let { raw -> unescapeFacebookJsonString(raw) }
-                ?.takeIf { url -> url.isNotBlank() }
-        }.distinct()
-        return if (pinned) urls else urls.take(1)
+                ?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (!seen.add(url)) null else match to url
+        }
+        return if (pinned) pairs else pairs.take(1)
     }
-    val ogWidth = extractOgMeta(html, "video:width")?.toIntOrNull() ?: 0
-    val ogHeight = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
-    val videoQuality = qualityForMeasuredHeight(minOf(ogWidth, ogHeight))
-    val videoUrls = pinnedUrls(INSTAGRAM_VIDEO_URL_REGEX)
-    if (videoUrls.isNotEmpty()) {
-        return videoUrls.mapIndexed { index, url ->
+    // حدود المنطقة بين روابط الوسائط نفسها: وسيط
+    // كاروسيل بلا أبعاد لا يسرق أبعاد سابقه.
+    fun dimensionsOf(
+        matches: List<Pair<MatchResult, String>>,
+        index: Int
+    ): MeasuredDimensions? {
+        val match = matches[index].first
+        return measuredDimensionsNear(
+            html, match.range.first, match.range.last,
+            INSTAGRAM_DIMENSION_PATTERNS,
+            regionStart = if (index > 0) {
+                matches[index - 1].first.range.last + 1
+            } else {
+                0
+            },
+            regionEnd = if (index + 1 < matches.size) {
+                matches[index + 1].first.range.first - 1
+            } else {
+                Int.MAX_VALUE
+            }
+        )
+    }
+    val videoMatches = pinnedMatches(INSTAGRAM_VIDEO_URL_REGEX)
+        .ifEmpty { pinnedMatches(INSTAGRAM_VIDEO_VERSIONS_REGEX) }
+    if (videoMatches.isNotEmpty()) {
+        val ogDimensions =
+            if (videoMatches.size == 1) ogVideoDimensions(html) else null
+        // شكل Polaris: original_* بعيدة عن video_versions
+        // (مرشحات صورة ضخمة بينهما) لكنها وحيدة في
+        // الصفحة كلها — للفيديو الوحيد هي أبعاده هو.
+        val uniqueDimensions = if (videoMatches.size == 1) {
+            val all = INSTAGRAM_DIMENSION_PATTERNS.flatMap {
+                (regex, widthGroup, heightGroup) ->
+                regex.findAll(html).mapNotNull { match ->
+                    val width = match.groupValues.getOrNull(widthGroup)
+                        ?.toIntOrNull()
+                    val height = match.groupValues.getOrNull(heightGroup)
+                        ?.toIntOrNull()
+                    if (width != null && height != null &&
+                        width in 16..16384 && height in 16..16384
+                    ) {
+                        MeasuredDimensions(width, height)
+                    } else {
+                        null
+                    }
+                }
+            }.distinct()
+            all.singleOrNull()
+        } else {
+            null
+        }
+        return videoMatches.mapIndexed { index, (match, url) ->
+            val dimensions = dimensionsOf(videoMatches, index)
+                ?: uniqueDimensions ?: ogDimensions
             ResolvedMediaOption(
-                videoQuality, url,
+                qualityForMeasuredDimensions(dimensions), url,
                 expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L,
-                label = if (videoUrls.size > 1) {
+                label = if (videoMatches.size > 1) {
                     "فيديو ${index + 1}"
                 } else {
                     null
-                }
+                },
+                width = dimensions?.width ?: 0,
+                height = dimensions?.height ?: 0
             )
         }
     }
-    val displayUrls = pinnedUrls(INSTAGRAM_DISPLAY_URL_REGEX)
-    return displayUrls.mapIndexed { index, url ->
+    val displayMatches = pinnedMatches(INSTAGRAM_DISPLAY_URL_REGEX)
+        .ifEmpty { pinnedMatches(INSTAGRAM_DISPLAY_URI_REGEX) }
+    return displayMatches.mapIndexed { index, (match, url) ->
+        val dimensions = dimensionsOf(displayMatches, index)
         ResolvedMediaOption(
             FacebookVideoQuality.UNKNOWN, url,
             expiresAtMs = extractMediaUrlExpiryMs(url) ?: 0L,
-            label = if (displayUrls.size > 1) {
+            label = if (displayMatches.size > 1) {
                 "صورة ${index + 1}"
             } else {
                 null
-            }
+            },
+            width = dimensions?.width ?: 0,
+            height = dimensions?.height ?: 0
         )
     }
 }

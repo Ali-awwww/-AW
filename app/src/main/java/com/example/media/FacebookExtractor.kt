@@ -119,7 +119,16 @@ data class ResolvedMediaOption(
      * (ألبوم/حلقات Archive.org: اسم المقطع/الحلقة). null
      * لخيارات الجودة العادية. الواجهة تعرضها متى وُجدت.
      */
-    val label: String? = null
+    val label: String? = null,
+    /**
+     * الجولة 18 (حزمة A) — أبعاد مقاسة فعلية من بيانات
+     * الاستخراج نفسها (`width`/`height` بجانب رابط
+     * الوسيط، إنستغرام/تيك توك)؛ 0 = غير مقاسة. التسمية
+     * تعرضها كما هي بدل ادعاء HD/SD، وغيابها سقوط صادق
+     * لدرجة الجودة وحدها (UNKNOWN = «الملف الأصلي»).
+     */
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 enum class FacebookFailureKind {
@@ -194,8 +203,21 @@ fun facebookQualityLabel(quality: FacebookVideoQuality): String = when (quality)
  * (ألبوم Archive.org — الخيارات أعمال مختلفة)، ثم الجودة
  * والحجم. بلا تسمية يبقى النص القديم حرفياً.
  */
+/**
+ * الجولة 18 — تسمية جودة الخيار: الأبعاد المقاسة كما هي
+ * («720×1280») متى وُجدت، وإلا درجة الجودة وحدها —
+ * فلا HD/SD مدّعاة لفيديو قِيست أبعاده فعلاً، ولا أبعاد
+ * مخترعة لفيديو لم تُقَس.
+ */
+fun resolvedOptionQualityLabel(option: ResolvedMediaOption): String =
+    if (option.width > 0 && option.height > 0) {
+        "${option.width}×${option.height}"
+    } else {
+        facebookQualityLabel(option.quality)
+    }
+
 fun resolvedOptionLabel(option: ResolvedMediaOption, sizeLabel: String): String {
-    val quality = facebookQualityLabel(option.quality)
+    val quality = resolvedOptionQualityLabel(option)
     val name = option.label?.trim().orEmpty()
     return if (name.isEmpty()) "$quality • $sizeLabel"
     else "$name • $quality • $sizeLabel"

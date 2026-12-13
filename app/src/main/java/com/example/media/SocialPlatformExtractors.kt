@@ -203,9 +203,12 @@ fun redditDashOptions(videoId: String, mpdText: String): List<ResolvedMediaOptio
             }
             continue
         }
-        val width = Regex("""width="(\d+)"""").find(attrs)?.groupValues?.getOrNull(1)
+        // الجولة 18: حدّ كلمة إلزامي — `width=` بلا حدّ
+        // تطابق داخل `bandwidth="800000"` فتقرأ البت‌ريت
+        // عرضاً (800000) وترفع الدرجة كذباً.
+        val width = Regex("""\bwidth="(\d+)"""").find(attrs)?.groupValues?.getOrNull(1)
             ?.toIntOrNull() ?: continue
-        val height = Regex("""height="(\d+)"""").find(attrs)?.groupValues?.getOrNull(1)
+        val height = Regex("""\bheight="(\d+)"""").find(attrs)?.groupValues?.getOrNull(1)
             ?.toIntOrNull() ?: continue
         val shortSide = minOf(width, height)
         val quality = when {
@@ -216,7 +219,11 @@ fun redditDashOptions(videoId: String, mpdText: String): List<ResolvedMediaOptio
             else -> FacebookVideoQuality.SD
         }
         if (quality !in byQuality) {
-            byQuality[quality] = ResolvedMediaOption(quality, fileUrl)
+            // الجولة 18: أبعاد التمثيل المقاسة تُحمَل
+            // للتسمية بدل رميها والاكتفاء بدرجة SD/Pxxx.
+            byQuality[quality] = ResolvedMediaOption(
+                quality, fileUrl, width = width, height = height
+            )
         }
     }
     val order = listOf(
