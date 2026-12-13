@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MusicNote
@@ -26,6 +27,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -105,6 +107,18 @@ fun AlbumsScreen(
      */
     expandedAlbums: Set<String>? = null,
     onExpandedAlbumsChange: (Set<String>) -> Unit = {},
+    // الجولة 22 (حزمة C): التحديد المتعدد داخل
+    // الألبوم — حالته عند المضيف (MusicScreen) فتُشارك
+    // مع قائمة الأغاني، وزر رأس الألبوم يحدد مقاطعه
+    // كلها ويدخل وضع التحديد. افتراضيات فارغة
+    // للسياقات بلا تحديد (اختبارات/لقطات).
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelect: (MediaItemData) -> Unit = {},
+    onSelectAlbumTracks: (List<MediaItemData>) -> Unit = {},
+    onEditTags: ((MediaItemData) -> Unit)? = null,
+    onResetTags: ((MediaItemData) -> Unit)? = null,
+    onStartBulkSelect: ((MediaItemData) -> Unit)? = null,
     /** حشوة القائمة الكسولة — المضيفة تحجز أسفلها للمشغّل المصغّر. */
     contentPadding: PaddingValues = PaddingValues(bottom = 148.dp)
 ) {
@@ -188,7 +202,8 @@ fun AlbumsScreen(
                     cardKey = cardKey,
                     expanded = expanded,
                     onToggleExpanded = { toggleExpanded(cardKey) },
-                    onPlayTrack = onPlayTrack
+                    onPlayTrack = onPlayTrack,
+                    onSelectAlbumTracks = onSelectAlbumTracks
                 )
             }
             if (expanded) {
@@ -236,6 +251,21 @@ fun AlbumsScreen(
                             },
                             onExcludeFolder = {
                                 onExcludeFolder(track)
+                            },
+                            onEditTags = onEditTags?.let { edit ->
+                                { edit(track) }
+                            },
+                            onResetTags = onResetTags?.let { reset ->
+                                { reset(track) }
+                            },
+                            onStartBulkSelect =
+                                onStartBulkSelect?.let { start ->
+                                    { start(track) }
+                                },
+                            selectionMode = selectionMode,
+                            isBulkSelected = track.id in selectedIds,
+                            onToggleBulkSelect = {
+                                onToggleSelect(track)
                             }
                         )
                     }
@@ -266,6 +296,7 @@ private fun AlbumCardHeader(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onPlayTrack: (MediaItemData, List<MediaItemData>, Int) -> Unit,
+    onSelectAlbumTracks: (List<MediaItemData>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val firstTrack = album.tracks.firstOrNull()
@@ -333,6 +364,24 @@ private fun AlbumCardHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (album.tracks.isNotEmpty()) {
+                // الجولة 22 (حزمة C): تحديد مقاطع
+                // الألبوم كلها لتحرير وسومها جماعياً.
+                IconButton(
+                    onClick = { onSelectAlbumTracks(album.tracks) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("album_select_$cardKey")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Checklist,
+                        contentDescription = "تحديد مقاطع الألبوم",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             if (firstTrack != null) {

@@ -891,6 +891,8 @@ private const val PENDING_BACKUP_IMPORT = "backup_import"
 private const val PENDING_IMPORT_FOLDER = "import_folder"
 private const val PENDING_IMPORT_LOCAL = "import_local"
 private const val PENDING_IMPORT_FILES = "import_files"
+private const val PENDING_BULK_TAG_EDIT = "bulk_tag_edit"
+private const val PENDING_BULK_TAG_RESET = "bulk_tag_reset"
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -974,9 +976,50 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
                 }
+                // الجولة 22 (حزمة C): عملية وسوم جماعية
+                // ماتت العملية أثناءها — التطبيق والإعادة
+                // idempotent فإعادة تنفيذهما آمنة.
+                PENDING_BULK_TAG_EDIT -> {
+                    val decoded = decodeBulkTagPending(task.params)
+                    val edit = decoded?.third
+                    if (decoded != null && edit != null &&
+                        !edit.isEmpty
+                    ) {
+                        applyBulkLibraryTags(
+                            decoded.first, decoded.second, edit
+                        )
+                    }
+                }
+                PENDING_BULK_TAG_RESET -> {
+                    val decoded = decodeBulkTagPending(task.params)
+                    if (decoded != null) {
+                        resetLibraryTagsToOriginal(
+                            decoded.first, decoded.second
+                        )
+                    }
+                }
             }
         }
     }
+
+    /**
+     * الجولة 22 (حزمة C) — عملية وسوم جماعية جارية
+     * ونتيجة آخر عملية (بأعدادها الصادقة وزر تراجع).
+     * تُعلن قبل `init` لأن استئناف عملية معلقة عند
+     * الإقلاع يلمسها. لقطة التراجع في الذاكرة وحدها:
+     * موت العملية بعد عملية منتهية يفقد التراجع —
+     * العملية نفسها محفوظة ومستأنفة، والتراجع رفاه
+     * جلسة لا وعد دائم.
+     */
+    private val _bulkTagBusy = MutableStateFlow(false)
+    val bulkTagBusy: StateFlow<Boolean> = _bulkTagBusy.asStateFlow()
+    private val _bulkTagOutcome =
+        MutableStateFlow<BulkTagOutcome?>(null)
+    val bulkTagOutcome: StateFlow<BulkTagOutcome?> =
+        _bulkTagOutcome.asStateFlow()
+    private var bulkTagUndoSnapshot:
+        Map<LibraryItemKey, MediaItemData>? = null
+    private var bulkTagUndoType: MediaType? = null
 
     private val _currentTab = MutableStateFlow(AppTab.VIDEOS)
     val currentTab: StateFlow<AppTab> = _currentTab.asStateFlow()
@@ -3459,6 +3502,363 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val saved = storage.loadDownloadedMedia()
             if (saved.any { it.id == item.id }) {
                 storage.saveDownloadedMedia(saved.replaced())
+            }
+        }
+        return true
+    }
+
+    /**
+     * الجولة 22 (حزمة C، خطة التفوق 4) — تطبيق جماعي
+     * للشخص/الألبوم على محدد من المكتبة/الألبوم:
+     * ختم يدوي في أعمدة v11 يصمد بعد المسح، على كل
+     * نسخ العناصر (مكتبة/قوائم/سجل/تحميلات/محدد)
+     * بمفتاح النوع+المعرّف فلا يعبر التحديد النوعين.
+     * عملية خلفية مضمونة دائماً (قاعدة علي: كل عملية
+     * طويلة خلفية) بسجل استئناف بعد موت العملية —
+     * التطبيق idempotent. يعيد false إن لا محدد أو
+     * لا حقل أو عملية وسوم جارية أصلاً.
+     */
+    fun applyBulkLibraryTags(
+        mediaType: MediaType,
+        ids: Collection<String>,
+        edit: BulkLibraryTagEdit
+    ): Boolean {
+        if (edit.isEmpty) return false
+        return runBulkTagOperation(
+            BulkTagOperation.APPLY, mediaType, ids, edit, null
+        )
+    }
+
+    /**
+     * الجولة 22 (حزمة C) — «إعادة للوسوم الأصلية»
+     * لعنصر أو جماعياً: يمسح اليدوي الأربعة فقط
+     * ويعيد العرض لوسوم المصدر المقروءة الآن (مسح
+     * MediaStore موجَّه أو وسوم الملف)؛ من لم يُعثر
+     * على أصله يُمسح تحريره ويبقى عرضه حتى المسح
+     * التالي ويُعدّ في النتيجة بصدق. خلفية مضمونة
+     * ومستأنفة كالتطبيق الجماعي.
+     */
+    fun resetLibraryTagsToOriginal(
+        mediaType: MediaType,
+        ids: Collection<String>
+    ): Boolean = runBulkTagOperation(
+        BulkTagOperation.RESET, mediaType, ids, null, null
+    )
+
+    /**
+     * تراجع آخر عملية وسوم جماعية من لقطتها: حقول
+     * الوسوم وحدها تعود، فلا يلغي التراجع مفضلة أو
+     * غلافاً بدّله المستخدم بعد العملية.
+     */
+    fun undoBulkTagEdit(): Boolean {
+        val snapshot = bulkTagUndoSnapshot ?: return false
+        val mediaType = bulkTagUndoType ?: return false
+        return runBulkTagOperation(
+            BulkTagOperation.UNDO,
+            mediaType,
+            snapshot.keys.map { it.id },
+            null,
+            snapshot
+        )
+    }
+
+    fun dismissBulkTagOutcome() {
+        _bulkTagOutcome.value = null
+    }
+
+    private fun runBulkTagOperation(
+        operation: BulkTagOperation,
+        mediaType: MediaType,
+        ids: Collection<String>,
+        edit: BulkLibraryTagEdit?,
+        undoSnapshot: Map<LibraryItemKey, MediaItemData>?
+    ): Boolean {
+        val keys = ids.distinct()
+            .map { LibraryItemKey(mediaType, it) }.toSet()
+        if (keys.isEmpty() || _bulkTagBusy.value) return false
+        _bulkTagBusy.value = true
+        val pending = when (operation) {
+            BulkTagOperation.APPLY -> PendingBackgroundTask(
+                PENDING_BULK_TAG_EDIT,
+                encodeBulkTagPending(mediaType, ids.distinct(), edit)
+            )
+            BulkTagOperation.RESET -> PendingBackgroundTask(
+                PENDING_BULK_TAG_RESET,
+                encodeBulkTagPending(mediaType, ids.distinct(), null)
+            )
+            // التراجع لقطته في الذاكرة وحدها — لا سجل
+            // استئناف له، وحدّه معلن عند حالة التراجع.
+            BulkTagOperation.UNDO -> null
+        }
+        launchLongTask(
+            id = "bulk_tag_edit",
+            title = when (operation) {
+                BulkTagOperation.APPLY -> "تطبيق وسوم جماعي"
+                BulkTagOperation.RESET -> "إعادة الوسوم الأصلية"
+                BulkTagOperation.UNDO -> "التراجع عن الوسوم"
+            },
+            pending = pending
+        ) { report ->
+            try {
+                val app = getApplication<Application>()
+                // نسخ العنصر تعيش في المكتبة والقوائم
+                // والسجل — العدّ واللقطة من اتحادها
+                // (المكتبة أولاً) فعنصر قائمة فقط لا
+                // يُعدّ غائباً وهو يُحرَّر فعلاً.
+                val library = if (mediaType == MediaType.VIDEO) {
+                    _allVideos.value
+                } else {
+                    _allAudios.value
+                }
+                val union = (library +
+                    _playlists.value.flatMap { it.items } +
+                    _playbackHistory.value.map { it.item })
+                    .distinctBy { it.libraryKey() }
+                val present = union.filter { it.libraryKey() in keys }
+                val snapshot = undoSnapshot
+                    ?: tagSnapshotOf(union, keys)
+                val originals = if (
+                    operation == BulkTagOperation.RESET
+                ) {
+                    fetchOriginalLibraryTags(app, present) { done, total ->
+                        report(done, total)
+                    }
+                } else {
+                    emptyMap()
+                }
+                val transform: (MediaItemData) -> MediaItemData =
+                    when (operation) {
+                        BulkTagOperation.APPLY -> { item ->
+                            bulkEditedLibraryItem(item, edit!!)
+                        }
+                        BulkTagOperation.RESET -> { item ->
+                            resetManualTags(
+                                item,
+                                originals[item.libraryKey()]?.item
+                            )
+                        }
+                        BulkTagOperation.UNDO -> { item ->
+                            snapshot[item.libraryKey()]
+                                ?.let { restoreTagFields(item, it) }
+                                ?: item
+                        }
+                    }
+                var counts = countBulkTagTransform(
+                    union, keys, transform
+                )
+                val notRestored = if (
+                    operation == BulkTagOperation.RESET
+                ) {
+                    present.count { item ->
+                        hasManualTags(item) &&
+                            originals[item.libraryKey()]
+                                ?.complete != true
+                    }
+                } else {
+                    0
+                }
+                // النشر على الرئيسي من القوائم الحالية
+                // لحظتها — لا لقطة قديمة تلغي تغييراً
+                // جرى أثناء قراءة الأصول.
+                lateinit var preAudios: List<MediaItemData>
+                lateinit var preVideos: List<MediaItemData>
+                lateinit var prePlaylists: List<Playlist>
+                lateinit var preHistory:
+                    List<PlaybackHistoryEntry>
+                var preSelected: MediaItemData? = null
+                lateinit var newAudios: List<MediaItemData>
+                lateinit var newVideos: List<MediaItemData>
+                lateinit var newPlaylists: List<Playlist>
+                lateinit var newHistory:
+                    List<PlaybackHistoryEntry>
+                var newSelected: MediaItemData? = null
+                withContext(Dispatchers.Main) {
+                    preAudios = _allAudios.value
+                    preVideos = _allVideos.value
+                    prePlaylists = _playlists.value
+                    preHistory = _playbackHistory.value
+                    preSelected = _selectedVideo.value
+                    newAudios = transformLibraryTagCopies(
+                        preAudios, keys, transform
+                    )
+                    newVideos = transformLibraryTagCopies(
+                        preVideos, keys, transform
+                    )
+                    newPlaylists = prePlaylists.map { pl ->
+                        if (pl.items.any {
+                                it.libraryKey() in keys
+                            }
+                        ) {
+                            pl.copy(
+                                items = transformLibraryTagCopies(
+                                    pl.items, keys, transform
+                                )
+                            )
+                        } else {
+                            pl
+                        }
+                    }
+                    newHistory = preHistory.map { entry ->
+                        if (entry.item.libraryKey() in keys) {
+                            entry.copy(item = transform(entry.item))
+                        } else {
+                            entry
+                        }
+                    }
+                    newSelected = preSelected?.let { selected ->
+                        if (selected.libraryKey() in keys) {
+                            transform(selected)
+                        } else {
+                            selected
+                        }
+                    }
+                    if (newAudios != preAudios) {
+                        _allAudios.value = newAudios
+                    }
+                    if (newVideos != preVideos) {
+                        _allVideos.value = newVideos
+                    }
+                    if (newPlaylists != prePlaylists) {
+                        _playlists.value = newPlaylists
+                    }
+                    if (newHistory != preHistory) {
+                        _playbackHistory.value = newHistory
+                    }
+                    if (newSelected != preSelected) {
+                        _selectedVideo.value = newSelected
+                    }
+                    // العدّ من القوائم المنشورة فعلاً لا
+                    // من لقطة بدء العملية.
+                    val currentUnion = (
+                        (if (mediaType == MediaType.VIDEO) {
+                            preVideos
+                        } else {
+                            preAudios
+                        }) +
+                            prePlaylists.flatMap { it.items } +
+                            preHistory.map { it.item }
+                        ).distinctBy { it.libraryKey() }
+                    counts = countBulkTagTransform(
+                        currentUnion, keys, transform
+                    )
+                }
+                report(keys.size, keys.size)
+                // الحفظ متزامناً قائمة قائمة: فشل قائمة
+                // لا يُدَّعى نجاحه — حالتها المنشورة
+                // تُراجَع أدناه إن لم يمسّها أحد بعدنا،
+                // وبقية القوائم تبقى مطبقة وتُعدّ النتيجة
+                // جزئية بصدق.
+                val failedKinds = mutableSetOf<String>()
+                var persistedChanged = 0
+                fun persist(
+                    kind: String,
+                    changed: Boolean,
+                    block: () -> Unit
+                ) {
+                    if (!changed) return
+                    try {
+                        block()
+                        persistedChanged++
+                    } catch (_: Exception) {
+                        failedKinds.add(kind)
+                    }
+                }
+                persist("audios", newAudios != preAudios) {
+                    storage.saveAudios(newAudios)
+                }
+                persist("videos", newVideos != preVideos) {
+                    storage.saveVideos(newVideos)
+                }
+                persist(
+                    "playlists", newPlaylists != prePlaylists
+                ) {
+                    storage.savePlaylists(newPlaylists)
+                }
+                persist("history", newHistory != preHistory) {
+                    storage.saveHistory(newHistory)
+                }
+                try {
+                    val downloaded = storage.loadDownloadedMedia()
+                    val newDownloaded =
+                        transformLibraryTagCopies(
+                            downloaded, keys, transform
+                        )
+                    if (newDownloaded != downloaded) {
+                        storage.saveDownloadedMedia(newDownloaded)
+                        persistedChanged++
+                    }
+                } catch (_: Exception) {
+                    failedKinds.add("downloaded")
+                }
+                if (failedKinds.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if ("audios" in failedKinds &&
+                            _allAudios.value === newAudios
+                        ) {
+                            _allAudios.value = preAudios
+                        }
+                        if ("videos" in failedKinds &&
+                            _allVideos.value === newVideos
+                        ) {
+                            _allVideos.value = preVideos
+                            if (_selectedVideo.value ===
+                                newSelected
+                            ) {
+                                _selectedVideo.value = preSelected
+                            }
+                        }
+                        if ("playlists" in failedKinds &&
+                            _playlists.value === newPlaylists
+                        ) {
+                            _playlists.value = prePlaylists
+                        }
+                        if ("history" in failedKinds &&
+                            _playbackHistory.value === newHistory
+                        ) {
+                            _playbackHistory.value = preHistory
+                        }
+                    }
+                }
+                val canUndo = when (operation) {
+                    BulkTagOperation.UNDO ->
+                        failedKinds.isNotEmpty()
+                    else -> counts.changed > 0 &&
+                        persistedChanged > 0
+                }
+                if (canUndo) {
+                    bulkTagUndoSnapshot = snapshot
+                    bulkTagUndoType = mediaType
+                } else {
+                    bulkTagUndoSnapshot = null
+                    bulkTagUndoType = null
+                }
+                _bulkTagOutcome.value = BulkTagOutcome(
+                    operation = operation,
+                    mediaType = mediaType,
+                    requested = counts.requested,
+                    changed = counts.changed,
+                    unchanged = counts.unchanged,
+                    missing = counts.missing,
+                    notRestored = notRestored,
+                    failedLists = failedKinds.size,
+                    canUndo = canUndo
+                )
+            } catch (_: Exception) {
+                // فشل غير متوقع قبل اكتمال النشر/الحفظ:
+                // نتيجة فشل صريحة لا صمت، والعملية
+                // idempotent فيعيدها المستخدم أو الاستئناف.
+                _bulkTagOutcome.value = BulkTagOutcome(
+                    operation = operation,
+                    mediaType = mediaType,
+                    requested = keys.size,
+                    changed = 0,
+                    unchanged = 0,
+                    missing = 0,
+                    failedLists = 1,
+                    canUndo = bulkTagUndoSnapshot != null
+                )
+            } finally {
+                _bulkTagBusy.value = false
             }
         }
         return true

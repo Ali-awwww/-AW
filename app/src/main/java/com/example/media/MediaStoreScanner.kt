@@ -394,3 +394,208 @@ fun findMediaStoreItemIdsForRelativePath(context: Context, relativePath: String)
     }
     return ids
 }
+
+/**
+ * الجولة 22 (حزمة C) — وسوم أصلية مقروءة الآن من
+ * مصدرها لـ«إعادة للوسوم الأصلية»: [item] حقول عرضه
+ * هي الأصل، و[complete] false إن بقي حقل محرَّر
+ * يدوياً أصله غير معروف (وصف فيديو محرَّر — لا وصف
+ * في وسوم ملف — أو عنوان محرَّر وملفه بلا وسم عنوان)
+ * فيُقال في النتيجة بدل ادّعاء إعادة كاملة.
+ */
+data class OriginalLibraryTags(
+    val item: MediaItemData,
+    val complete: Boolean
+)
+
+/**
+ * يقرأ الوسوم الأصلية لعناصر محرَّرة يدوياً من
+ * مصدرها، بمفتاح النوع+المعرّف:
+ * - عنصر مسح (`mediastore_<نوع>_<id>` ونوعه مطابق):
+ *   استعلام موجَّه بمعرّفاته (دفعات 400 تحت حدّ
+ *   متغيرات SQLite) وتحويل الصف نفسه الذي يبنيه
+ *   المسح ([MediaStoreRow.toMediaItem]) — فالعودة
+ *   لوسوم المسح حرفياً، بلا فلتر IS_MUSIC: العنصر
+ *   في المكتبة أصلاً ولو تغيّر تصنيفه.
+ * - عنصر محلي آخر (استيراد/تنزيل): وسوم ملفه عبر
+ *   [extractImportMetadata] — غياب وسم الفنان/الألبوم
+ *   أصله فارغ كما بناه الاستيراد.
+ * - بث/رابط بعيد أو ملف غاب أو استعلام فشل: لا
+ *   مدخل له في النتيجة — المتصل يمسح اليدوي وحده
+ *   ويقول إن الأصل لم يُعثر عليه.
+ * يُستدعى خارج الخيط الرئيسي (استعلام وفتح ملفات).
+ */
+fun fetchOriginalLibraryTags(
+    context: Context,
+    items: List<MediaItemData>,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+): Map<LibraryItemKey, OriginalLibraryTags> {
+    val result = mutableMapOf<LibraryItemKey, OriginalLibraryTags>()
+    val scanItems = mutableListOf<Pair<MediaItemData, Long>>()
+    val localItems = mutableListOf<MediaItemData>()
+    for (item in items) {
+        if (!hasManualTags(item)) continue
+        val scanId = parseMediaStoreItemId(item)
+        when {
+            scanId != null -> scanItems.add(item to scanId)
+            item.mediaUri.startsWith("content://") ||
+                item.mediaUri.startsWith("file://") ||
+                item.mediaUri.startsWith("/") -> localItems.add(item)
+            else -> Unit
+        }
+    }
+    val total = scanItems.size + localItems.size
+    var done = 0
+    // استعلام موجَّه لكل نوع على حدة — فصل النوعين:
+    // معرّف صوت لا يُستعلَم في مجموعة الفيديو أبداً.
+    for (mediaType in listOf(MediaType.AUDIO, MediaType.VIDEO)) {
+        val typed = scanItems.filter { it.first.mediaType == mediaType }
+        if (typed.isEmpty()) continue
+        val collection = if (mediaType == MediaType.VIDEO) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        val byScanId = typed.associateBy { it.second }
+        for (chunk in typed.chunked(400)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            try {
+                context.contentResolver.query(
+                    collection,
+                    arrayOf(
+                        MediaStore.MediaColumns._ID,
+                        MediaStore.MediaColumns.TITLE,
+                        MediaStore.MediaColumns.ARTIST,
+                        MediaStore.MediaColumns.ALBUM,
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    ),
+                    "${MediaStore.MediaColumns._ID} IN ($placeholders)",
+                    chunk.map { it.second.toString() }.toTypedArray(),
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(
+                        MediaStore.MediaColumns._ID
+                    )
+                    val titleCol = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.TITLE
+                    )
+                    val artistCol = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.ARTIST
+                    )
+                    val albumCol = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.ALBUM
+                    )
+                    val nameCol = cursor.getColumnIndex(
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    )
+                    while (cursor.moveToNext()) {
+                        if (idCol < 0) continue
+                        val scanId = cursor.getLong(idCol)
+                        val item = byScanId[scanId]?.first ?: continue
+                        val fresh = MediaStoreRow(
+                            mediaId = scanId,
+                            displayName = if (nameCol >= 0) {
+                                cursor.getString(nameCol).orEmpty()
+                            } else {
+                                ""
+                            },
+                            title = if (titleCol >= 0) {
+                                cursor.getString(titleCol)
+                            } else {
+                                null
+                            },
+                            artist = if (artistCol >= 0) {
+                                cursor.getString(artistCol)
+                            } else {
+                                null
+                            },
+                            album = if (albumCol >= 0) {
+                                cursor.getString(albumCol)
+                            } else {
+                                null
+                            },
+                            durationMs = 0L,
+                            sizeBytes = 0L,
+                            dateAddedSecs = 0L,
+                            dataPath = null,
+                            mimeType = "",
+                            mediaType = mediaType
+                        ).toMediaItem()
+                        result[item.libraryKey()] =
+                            OriginalLibraryTags(fresh, complete = true)
+                    }
+                }
+            } catch (_: Exception) {
+                // دفعة فاشلة (إذن سُحب مثلاً) لا تُسقط
+                // الباقي — عناصرها بلا أصل في النتيجة.
+            }
+            done += chunk.size
+            onProgress(done, total)
+        }
+    }
+    for (item in localItems) {
+        val metadata = try {
+            extractImportMetadata(
+                context, android.net.Uri.parse(item.mediaUri)
+            )
+        } catch (_: Exception) {
+            null
+        }
+        if (metadata != null) {
+            val metaTitle = metadata.title?.trim()
+                ?.takeIf { it.isNotBlank() }
+            val isVideo = item.mediaType == MediaType.VIDEO
+            val artist = if (isVideo) {
+                ""
+            } else {
+                metadata.artist?.trim().orEmpty()
+            }
+            val album = if (isVideo) {
+                ""
+            } else {
+                metadata.album?.trim().orEmpty()
+            }
+            // وصف فيديو محرَّر لا أصل له في وسوم ملف،
+            // وعنوان محرَّر وملف بلا وسم عنوان أصله
+            // مجهول — إعادة ناقصة تُقال ولا تُدَّعى.
+            val complete =
+                !(isVideo && item.manualDescription != null) &&
+                    !(item.manualTitle != null && metaTitle == null)
+            val fresh = item.copy(
+                title = metaTitle ?: item.title,
+                artist = artist,
+                album = album,
+                artistOrDesc = if (isVideo) {
+                    item.artistOrDesc
+                } else {
+                    formatArtistAlbumDesc(
+                        artist, album, isVideo = false
+                    )
+                }
+            )
+            result[item.libraryKey()] =
+                OriginalLibraryTags(fresh, complete)
+        }
+        done++
+        onProgress(done, total)
+    }
+    return result
+}
+
+/**
+ * معرّف MediaStore الرقمي لعنصر مسح، أو null لغيره
+ * أو لنوع لا يطابق بادئة معرّفه (فصل النوعين: عنصر
+ * فيديو بمعرّف `mediastore_audio_…` تالف لا يُستعلَم
+ * في الصوت).
+ */
+internal fun parseMediaStoreItemId(item: MediaItemData): Long? {
+    val kind = if (item.mediaType == MediaType.VIDEO) {
+        "video"
+    } else {
+        "audio"
+    }
+    val prefix = "mediastore_${kind}_"
+    if (!item.id.startsWith(prefix)) return null
+    return item.id.removePrefix(prefix).toLongOrNull()
+        ?.takeIf { it > 0L }
+}

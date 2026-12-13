@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -46,12 +47,14 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -101,12 +104,16 @@ import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.canEditLibraryTags
+import com.example.media.hasManualTags
 import com.example.media.isDownloadedLibraryItem
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
 import com.example.media.PlaybackHistoryEntry
 import com.example.media.PlaybackManager
 import com.example.ui.components.AddStreamDialog
+import com.example.ui.components.BulkSelectionBar
+import com.example.ui.components.BulkTagEditDialog
+import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
@@ -142,6 +149,10 @@ fun VideosScreen(
     // عند مغادرة العرض والعودة داخل الجلسة.
     val personExpansion by viewModel.personFolderExpansion
         .collectAsState()
+    // الجولة 22 (حزمة C): عملية الوسوم الجماعية
+    // ونتيجتها بشريط تراجع.
+    val bulkTagBusy by viewModel.bulkTagBusy.collectAsState()
+    val bulkTagOutcome by viewModel.bulkTagOutcome.collectAsState()
     val voiceprintScanState by viewModel.voiceprintScanState.collectAsState()
     val voiceprintEngineAvailable by
         viewModel.voiceprintEngineAvailable.collectAsState()
@@ -152,6 +163,22 @@ fun VideosScreen(
     // من التطبيق (تدقيق P1).
     BackHandler(enabled = showPersonFolder) {
         showPersonFolder = false
+    }
+    // الجولة 22 (حزمة C): التحديد المتعدد للوسوم
+    // الجماعية في قائمة الفيديوهات وحدها — مجلد
+    // الشخص منفصل بالنوع ولا يدخله تحديد الصوت.
+    var bulkSelectionMode by remember { mutableStateOf(false) }
+    var bulkSelectedIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    var showBulkTagEdit by remember { mutableStateOf(false) }
+    var showBulkResetConfirm by remember { mutableStateOf(false) }
+    fun exitBulkSelection() {
+        bulkSelectionMode = false
+        bulkSelectedIds = emptySet()
+    }
+    BackHandler(enabled = bulkSelectionMode) {
+        exitBulkSelection()
     }
 
     val recentVideos = remember(history) {
@@ -245,6 +272,52 @@ fun VideosScreen(
         )
     }
 
+    // الجولة 22 (حزمة C): حوارا الوسوم الجماعية
+    // بعدّادهما قبل التنفيذ.
+    if (showBulkTagEdit) {
+        BulkTagEditDialog(
+            count = bulkSelectedIds.size,
+            mediaType = MediaType.VIDEO,
+            onDismiss = { showBulkTagEdit = false },
+            onApply = { edit ->
+                showBulkTagEdit = false
+                if (viewModel.applyBulkLibraryTags(
+                        MediaType.VIDEO, bulkSelectedIds, edit
+                    )
+                ) {
+                    exitBulkSelection()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "عملية وسوم جارية — انتظر انتهاءها",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
+    }
+    if (showBulkResetConfirm) {
+        ConfirmActionDialog(
+            title = "إعادة للوسوم الأصلية؟",
+            text = "سيُمسح التحرير اليدوي من " +
+                "${bulkSelectedIds.size} فيديو وتعود وسومه " +
+                "الأصلية من المسح/الملف. العناصر بلا تحرير " +
+                "يدوي لا تتغير.",
+            confirmLabel = "إعادة ${bulkSelectedIds.size}",
+            onConfirm = {
+                showBulkResetConfirm = false
+                if (viewModel.resetLibraryTagsToOriginal(
+                        MediaType.VIDEO, bulkSelectedIds
+                    )
+                ) {
+                    exitBulkSelection()
+                }
+            },
+            onDismiss = { showBulkResetConfirm = false },
+            confirmTestTag = "bulk_reset_confirm"
+        )
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
@@ -330,6 +403,40 @@ fun VideosScreen(
             )
 
             headerNotice?.invoke()
+
+            // الجولة 22 (حزمة C): شريطا التحديد
+            // ونتيجة الوسوم الجماعية فوق المحتوى.
+            bulkTagOutcome?.takeIf {
+                it.mediaType == MediaType.VIDEO
+            }?.let { outcome ->
+                BulkTagOutcomeBar(
+                    outcome = outcome,
+                    busy = bulkTagBusy,
+                    onUndo = { viewModel.undoBulkTagEdit() },
+                    onDismiss = { viewModel.dismissBulkTagOutcome() },
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 6.dp
+                    )
+                )
+            }
+            if (bulkSelectionMode && !showPersonFolder) {
+                BulkSelectionBar(
+                    selectedCount = bulkSelectedIds.size,
+                    busy = bulkTagBusy,
+                    onSelectAll = {
+                        bulkSelectedIds = bulkSelectedIds +
+                            videos.map { it.id }
+                    },
+                    onBulkEdit = { showBulkTagEdit = true },
+                    onResetOriginal = {
+                        showBulkResetConfirm = true
+                    },
+                    onCancel = { exitBulkSelection() },
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp, vertical = 6.dp
+                    )
+                )
+            }
 
             if (showPersonFolder) {
                 // الجولة 16 (22): مجلد الشخص قائمة كسولة
@@ -460,6 +567,36 @@ fun VideosScreen(
                             showPersonFolder = showPersonFolder,
                             onSelect = { showPersonFolder = it }
                         )
+                        if (!bulkSelectionMode) {
+                            // الجولة 22 (حزمة C): دخول
+                            // التحديد المتعدد للوسوم
+                            // الجماعية من قائمة الفيديوهات.
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        bulkSelectionMode = true
+                                    },
+                                    modifier = Modifier
+                                        .testTag(
+                                            "videos_bulk_select_button"
+                                        )
+                                ) {
+                                    Icon(
+                                        Icons.Default.Checklist,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(
+                                        modifier = Modifier.width(6.dp)
+                                    )
+                                    Text("تحديد متعدد")
+                                }
+                            }
+                        }
                         // توحيد الهدف: أدوات القائمة (بحث/فرز/
                         // فئات/متابعة) لعرض الفيديوهات وحده —
                         // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
@@ -676,6 +813,21 @@ fun VideosScreen(
                             } else {
                                 Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
                             }
+                        },
+                        selectionMode = bulkSelectionMode,
+                        isBulkSelected = video.id in bulkSelectedIds,
+                        onToggleBulkSelect = {
+                            bulkSelectedIds =
+                                if (video.id in bulkSelectedIds) {
+                                    bulkSelectedIds - video.id
+                                } else {
+                                    bulkSelectedIds + video.id
+                                }
+                        },
+                        onStartBulkSelect = {
+                            bulkSelectionMode = true
+                            bulkSelectedIds =
+                                bulkSelectedIds + video.id
                         }
                     )
                 }
@@ -880,11 +1032,19 @@ fun VideoCardItem(
     // v1.0.18 (527): استبعاد المقطع / مجلده من المكتبة.
     onExcludeTrack: () -> Unit,
     onExcludeFolder: () -> Unit,
+    // الجولة 22 (حزمة C): وضع التحديد المتعدد —
+    // النقرة تبدّل التحديد لا التشغيل.
+    selectionMode: Boolean = false,
+    isBulkSelected: Boolean = false,
+    onToggleBulkSelect: (() -> Unit)? = null,
+    onStartBulkSelect: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     // الجولة 20 (حزمة D): حوار تحرير الوسوم؛ الجولة 21 للممسوح أيضاً.
     var showEditTags by remember { mutableStateOf(false) }
+    // الجولة 22 (حزمة C): تأكيد إعادة الوسوم الأصلية.
+    var showResetConfirm by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     // v1.0.16 (P2 الشريحة 2): توليد مصغّر الفيديو كسول عند
@@ -908,9 +1068,19 @@ fun VideoCardItem(
     }
 
     ElevatedCard(
-        onClick = onClick,
+        onClick = {
+            if (selectionMode) {
+                onToggleBulkSelect?.invoke()
+            } else {
+                onClick()
+            }
+        },
         colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = if (selectionMode && isBulkSelected) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            }
         ),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
         shape = RoundedCornerShape(18.dp),
@@ -988,6 +1158,26 @@ fun VideoCardItem(
                             color = Color.White,
                             style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                if (selectionMode) {
+                    Surface(
+                        color = MaterialTheme.colorScheme
+                            .surfaceContainerHigh.copy(alpha = 0.9f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = isBulkSelected,
+                            onCheckedChange = {
+                                onToggleBulkSelect?.invoke()
+                            },
+                            modifier = Modifier
+                                .testTag("video_bulk_check_${video.id}")
                         )
                     }
                 }
@@ -1166,6 +1356,34 @@ fun VideoCardItem(
                                 modifier = Modifier.testTag("video_edit_tags_${video.id}")
                             )
                         }
+                        if (hasManualTags(video)) {
+                            DropdownMenuItem(
+                                // الجولة 22 (حزمة C): مسح
+                                // اليدوي فقط والعودة للممسوح.
+                                text = { Text("إعادة للوسوم الأصلية", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showResetConfirm = true
+                                },
+                                modifier = Modifier.testTag("video_reset_tags_${video.id}")
+                            )
+                        }
+                        if (onStartBulkSelect != null && !selectionMode) {
+                            DropdownMenuItem(
+                                text = { Text("تحديد متعدد", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Checklist, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onStartBulkSelect()
+                                },
+                                modifier = Modifier.testTag("video_bulk_start_${video.id}")
+                            )
+                        }
                         DropdownMenuItem(
                             // v1.0.18 (527): استبعاد الفيديو من المكتبة.
                             text = { Text("استبعاد من المكتبة", style = MaterialTheme.typography.bodyMedium) },
@@ -1206,7 +1424,28 @@ fun VideoCardItem(
                         Toast.LENGTH_SHORT
                     ).show()
                 }
+            },
+            onResetOriginal = {
+                showEditTags = false
+                showResetConfirm = true
             }
+        )
+    }
+
+    if (showResetConfirm) {
+        ConfirmActionDialog(
+            title = "إعادة للوسوم الأصلية؟",
+            text = "سيُمسح التحرير اليدوي من «${video.title}» " +
+                "وتعود وسومه الأصلية من المسح/الملف.",
+            confirmLabel = "إعادة",
+            onConfirm = {
+                showResetConfirm = false
+                viewModel.resetLibraryTagsToOriginal(
+                    MediaType.VIDEO, listOf(video.id)
+                )
+            },
+            onDismiss = { showResetConfirm = false },
+            confirmTestTag = "video_reset_confirm"
         )
     }
 }

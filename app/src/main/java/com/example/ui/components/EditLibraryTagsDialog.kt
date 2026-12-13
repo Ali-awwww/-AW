@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.media.LibraryTagEdit
+import com.example.media.hasManualTags
 import com.example.media.MediaItemData
 import com.example.media.MediaType
 
@@ -34,7 +35,13 @@ import com.example.media.MediaType
 fun EditLibraryTagsDialog(
     item: MediaItemData,
     onDismiss: () -> Unit,
-    onSave: (LibraryTagEdit) -> Unit
+    onSave: (LibraryTagEdit) -> Unit,
+    /**
+     * الجولة 22 (حزمة C): «إعادة للوسوم الأصلية» —
+     * يظهر فقط لعنصر محرَّر يدوياً فعلاً؛ المتصل
+     * يؤكد وينفذ ويغلق.
+     */
+    onResetOriginal: (() -> Unit)? = null
 ) {
     var title by remember(item.id) { mutableStateOf(item.title) }
     var artist by remember(item.id) { mutableStateOf(item.artist) }
@@ -101,6 +108,16 @@ fun EditLibraryTagsDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (onResetOriginal != null && hasManualTags(item)) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = onResetOriginal,
+                        modifier = Modifier
+                            .testTag("edit_tags_reset_original")
+                    ) {
+                        Text("إعادة للوسوم الأصلية")
+                    }
+                }
             }
         },
         confirmButton = {

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -104,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.MediaItemData
 import com.example.media.canEditLibraryTags
+import com.example.media.hasManualTags
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
@@ -115,6 +117,7 @@ import com.example.media.SMART_MOST_PLAYED_ID
 import com.example.media.canManuallyAddToPlaylist
 import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.media.isSmartPlaylistId
+import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.MediaArtworkThumb
@@ -138,6 +141,10 @@ fun PlaylistsScreen(
     val smartPlaylists by viewModel.smartPlaylists.collectAsState()
     val allVideos by viewModel.allVideos.collectAsState()
     val allAudios by viewModel.allAudios.collectAsState()
+    // الجولة 22 (حزمة C): نتيجة إعادة الوسوم من
+    // تفاصيل قائمة وتراجعها.
+    val bulkTagBusy by viewModel.bulkTagBusy.collectAsState()
+    val bulkTagOutcome by viewModel.bulkTagOutcome.collectAsState()
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     // الجولة 3: زر «قائمة جديدة» ينكمش عند التمرير للأسفل.
     val listState = rememberLazyListState()
@@ -210,6 +217,23 @@ fun PlaylistsScreen(
         // الشاشة؛ تشغيلها بلا نقطة استئناف، وإضافتها/
         // إزالتها اليدوية محجوبتان بالبوابة فلا زرّ لهما.
         val isSmart = isSmartPlaylistId(selectedPlaylist.id)
+        Column(modifier = modifier) {
+        // داخل الاستماع شريط الصوت فوق المحتوى أصلاً
+        // في MusicScreen — هنا الفيديو فقط، أو الكل
+        // عند الاستقلال، فلا شريطان مكرران.
+        bulkTagOutcome?.takeIf {
+            !embedded || it.mediaType == MediaType.VIDEO
+        }?.let { outcome ->
+            BulkTagOutcomeBar(
+                outcome = outcome,
+                busy = bulkTagBusy,
+                onUndo = { viewModel.undoBulkTagEdit() },
+                onDismiss = { viewModel.dismissBulkTagOutcome() },
+                modifier = Modifier.padding(
+                    horizontal = 16.dp, vertical = 6.dp
+                )
+            )
+        }
         PlaylistDetailView(
             playlist = selectedPlaylist,
             viewModel = viewModel,
@@ -253,8 +277,9 @@ fun PlaylistsScreen(
             // v1.0.14 (206 — بقية): مشاركة المقطع من صف تفاصيل
             // القائمة — الآلية المشتركة shareMediaItem نفسها.
             onShare = { item -> shareMediaItem(context, item) },
-            modifier = modifier
+            modifier = Modifier.weight(1f)
         )
+        }
     } else {
         Box(modifier = modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -692,6 +717,9 @@ fun PlaylistDetailView(
     // الجولة 20 (حزمة D، تدقيق 48): عنصر بانتظار تحرير
     // وسومه — الجولة 21: الممسوح أيضاً (وسوم يدوية تصمد بعد المسح).
     var pendingEditItem by remember { mutableStateOf<MediaItemData?>(null) }
+    // الجولة 22 (حزمة C): عنصر بانتظار تأكيد إعادة
+    // وسومه الأصلية.
+    var pendingResetItem by remember { mutableStateOf<MediaItemData?>(null) }
     val editContext = androidx.compose.ui.platform.LocalContext.current
 
     // v1.0.14: حوار الإزالة صار يستخدم الحوار المشترك
@@ -723,7 +751,28 @@ fun PlaylistDetailView(
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }
+            },
+            onResetOriginal = {
+                pendingEditItem = null
+                pendingResetItem = editItem
             }
+        )
+    }
+
+    pendingResetItem?.let { resetItem ->
+        ConfirmActionDialog(
+            title = "إعادة للوسوم الأصلية؟",
+            text = "سيُمسح التحرير اليدوي من «${resetItem.title}» " +
+                "وتعود وسومه الأصلية من المسح/الملف.",
+            confirmLabel = "إعادة",
+            onConfirm = {
+                pendingResetItem = null
+                viewModel.resetLibraryTagsToOriginal(
+                    resetItem.mediaType, listOf(resetItem.id)
+                )
+            },
+            onDismiss = { pendingResetItem = null },
+            confirmTestTag = "playlist_reset_confirm"
         )
     }
 
@@ -1127,6 +1176,21 @@ fun PlaylistDetailView(
                                         onClick = {
                                             menuExpanded = false
                                             pendingEditItem = item
+                                        }
+                                    )
+                                }
+                                if (hasManualTags(item)) {
+                                    DropdownMenuItem(
+                                        // الجولة 22 (حزمة C):
+                                        // مسح اليدوي فقط
+                                        // والعودة للممسوح.
+                                        text = { Text("إعادة للوسوم الأصلية", style = MaterialTheme.typography.bodyMedium) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            pendingResetItem = item
                                         }
                                     )
                                 }

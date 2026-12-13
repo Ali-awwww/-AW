@@ -151,3 +151,314 @@ fun preserveManualTags(
         if (old != null) applyManualTags(newItem, old) else newItem
     }
 }
+
+/**
+ * الجولة 22 (حزمة C، خطة التفوق 4 + باقي 21) — تحرير
+ * وسوم جماعي وإعادة للوسوم الأصلية.
+ *
+ * التحديد المتعدد في المكتبة/الألبوم يطبّق الشخص
+ * و/أو الألبوم على المحدد كله دفعة واحدة، ختماً
+ * يدوياً في أعمدة Room v11 الأربعة نفسها
+ * (`manualArtist`/`manualAlbum` هنا) فيصمد بعد إعادة
+ * المسح كتحرير العنصر الواحد. العنوان لا يمسّه
+ * التطبيق الجماعي أبداً — عنوان واحد لعشرات المقاطع
+ * إتلاف لا تحرير.
+ */
+
+/**
+ * قيم التطبيق الجماعي: null = لا تمسّ الحقل، وقيمة
+ * (ولو فارغة) = تعيين صريح لكل محدد — الفارغة مسح
+ * صريح يُختم يدوياً فيبقى ممسوحاً بعد المسح.
+ */
+/** يبني التحرير من حقول الحوار: غير المفعَّل null لا يُمسّ. */
+fun bulkEditFromFields(
+    setArtist: Boolean,
+    artist: String,
+    setAlbum: Boolean,
+    album: String,
+    mediaType: MediaType
+): BulkLibraryTagEdit = BulkLibraryTagEdit(
+    artist = if (setArtist) artist else null,
+    album = if (mediaType != MediaType.VIDEO && setAlbum) {
+        album
+    } else {
+        null
+    }
+)
+
+data class BulkLibraryTagEdit(
+    /** الشخص/الفنان؛ للفيديو يُختم في `manualArtist` فيجمعه مجلد الشخص. */
+    val artist: String? = null,
+    /** الألبوم/السلسلة؛ صوتي فقط — يُتجاهَل للفيديو. */
+    val album: String? = null
+) {
+    val isEmpty: Boolean get() = artist == null && album == null
+}
+
+/**
+ * يطبّق التحرير الجماعي على نسخة من العنصر. التعيين
+ * الصريح يُختم يدوياً ولو ساوى المعروض الحالي —
+ * بخلاف حفظ حوار العنصر الواحد بلا تغيير: هنا قرار
+ * جماعي مقصود «هؤلاء لهذا الشخص»، فلا يفرّقهم مسح
+ * لاحق بوسم ملف مختلف. فصل النوعين صارم: ألبوم
+ * الفيديو يبقى "" ولا يُختم له `manualAlbum`، ووصف
+ * الفيديو لا يمسّه تعيين الشخص. بقية الحقول
+ * (عنوان، مفضلة، غلاف، قناة، مجلد) كما هي حرفياً.
+ */
+fun bulkEditedLibraryItem(
+    item: MediaItemData,
+    edit: BulkLibraryTagEdit
+): MediaItemData {
+    val artist = edit.artist?.trim()
+    if (item.mediaType == MediaType.VIDEO) {
+        if (artist == null) return item
+        return item.copy(
+            artist = artist,
+            manualArtist = artist
+        )
+    }
+    val album = edit.album?.trim()
+    if (artist == null && album == null) return item
+    val newArtist = artist ?: item.artist
+    val newAlbum = album ?: item.album
+    return item.copy(
+        artist = newArtist,
+        album = newAlbum,
+        artistOrDesc = formatArtistAlbumDesc(
+            newArtist, newAlbum, isVideo = false
+        ),
+        manualArtist = artist ?: item.manualArtist,
+        manualAlbum = album ?: item.manualAlbum
+    )
+}
+
+/**
+ * «إعادة للوسوم الأصلية»: يمسح اليدوي الأربعة فقط،
+ * ومع [fresh] (وسوم المصدر كما قُرئت الآن — مسح
+ * MediaStore أو وسوم الملف) تعود حقول العرض إليها
+ * فوراً. بلا [fresh] يبقى العرض كما هو حتى المسح
+ * التالي فيعود للممسوح وحده — لا أصل يُخترع. عنصر
+ * بلا يدوي أصلاً لا يُمسّ ولو وُجد [fresh]: الإعادة
+ * تمسح اليدوي فقط، لا تحدّث وسوماً تتبع مصدرها.
+ * [fresh] بمعرّف أو نوع مختلف يُتجاهَل عرضه (فصل
+ * الصوت/الفيديو) ويُمسح اليدوي وحده.
+ */
+fun resetManualTags(
+    item: MediaItemData,
+    fresh: MediaItemData?
+): MediaItemData {
+    if (!hasManualTags(item)) return item
+    val cleared = item.copy(
+        manualTitle = null,
+        manualArtist = null,
+        manualAlbum = null,
+        manualDescription = null
+    )
+    if (fresh == null || fresh.id != item.id ||
+        fresh.mediaType != item.mediaType
+    ) {
+        return cleared
+    }
+    return cleared.copy(
+        title = fresh.title,
+        artist = fresh.artist,
+        album = fresh.album,
+        artistOrDesc = fresh.artistOrDesc
+    )
+}
+
+/**
+ * مفتاح عنصر مكتبة بنوعه ومعرّفه معاً — المعرّف وحده
+ * قد يتكرر بين صوت وفيديو، والتحديد الجماعي لا يعبر
+ * النوعين أبداً (فصل مجلد الشخص الصارم).
+ */
+data class LibraryItemKey(
+    val mediaType: MediaType,
+    val id: String
+)
+
+fun MediaItemData.libraryKey(): LibraryItemKey =
+    LibraryItemKey(mediaType, id)
+
+/**
+ * يطبّق [transform] على نسخ العناصر المحددة في قائمة
+ * واحدة (مكتبة/قائمة تشغيل/سجل/تحميلات): كل نسخة
+ * تُبنى من حالتها هي فتبقى مفضلتها وغلافها كما هما،
+ * وغير المحدد — ومنه عنصر النوع الآخر بالمعرّف نفسه —
+ * يمرّ كما هو حرفياً. بلا محدد تعود القائمة نفسها.
+ */
+fun transformLibraryTagCopies(
+    items: List<MediaItemData>,
+    keys: Set<LibraryItemKey>,
+    transform: (MediaItemData) -> MediaItemData
+): List<MediaItemData> {
+    if (keys.isEmpty()) return items
+    return items.map { item ->
+        if (item.libraryKey() in keys) transform(item) else item
+    }
+}
+
+/** لقطة وسوم المحدد قبل عملية جماعية — أساس التراجع. */
+fun tagSnapshotOf(
+    items: List<MediaItemData>,
+    keys: Set<LibraryItemKey>
+): Map<LibraryItemKey, MediaItemData> {
+    val snapshot = LinkedHashMap<LibraryItemKey, MediaItemData>()
+    for (item in items) {
+        val key = item.libraryKey()
+        if (key in keys && key !in snapshot) snapshot[key] = item
+    }
+    return snapshot
+}
+
+/**
+ * تراجع عملية جماعية: حقول الوسوم وحدها تعود من
+ * اللقطة (عرضاً ويدوياً)، وبقية النسخة الحالية —
+ * مفضلة بدّلها المستخدم بعد العملية، غلاف، مدة —
+ * تبقى كما هي، فلا يلغي التراجع عملاً آخر.
+ */
+fun restoreTagFields(
+    current: MediaItemData,
+    snapshot: MediaItemData
+): MediaItemData = current.copy(
+    title = snapshot.title,
+    artist = snapshot.artist,
+    album = snapshot.album,
+    artistOrDesc = snapshot.artistOrDesc,
+    manualTitle = snapshot.manualTitle,
+    manualArtist = snapshot.manualArtist,
+    manualAlbum = snapshot.manualAlbum,
+    manualDescription = snapshot.manualDescription
+)
+
+/** عدّ عملية جماعية على قائمة مكتبة نوعها واحد. */
+data class BulkTagCounts(
+    val requested: Int,
+    val changed: Int,
+    val unchanged: Int,
+    val missing: Int
+)
+
+/**
+ * يحسب أثر [transform] على المحدد في [items] دون
+ * تعديلها: تغيّر فعلي، أو بقي كما هو (قيمته أصلاً)،
+ * أو غائب من المكتبة (حُذف منذ التحديد) — الصدق في
+ * رسالة النتيجة بدل «تم» عامة.
+ */
+fun countBulkTagTransform(
+    items: List<MediaItemData>,
+    keys: Set<LibraryItemKey>,
+    transform: (MediaItemData) -> MediaItemData
+): BulkTagCounts {
+    var changed = 0
+    var unchanged = 0
+    val present = HashSet<LibraryItemKey>()
+    for (item in items) {
+        val key = item.libraryKey()
+        if (key !in keys || !present.add(key)) continue
+        if (transform(item) != item) changed++ else unchanged++
+    }
+    return BulkTagCounts(
+        requested = keys.size,
+        changed = changed,
+        unchanged = unchanged,
+        missing = keys.size - present.size
+    )
+}
+
+/** نوع عملية الوسوم الجماعية لرسالة نتيجتها. */
+enum class BulkTagOperation { APPLY, RESET, UNDO }
+
+/**
+ * نتيجة عملية وسوم جماعية كما تُقال للمستخدم:
+ * أعدادها كاملة لا «تم» وحدها عند أي نقص.
+ * [notRestored] للإعادة: مُسح يدويه ولم يُعثر على
+ * أصله فبقي عرضه حتى المسح التالي. [failedLists]
+ * قوائم تعذّر حفظها فلم تُنشر حالتها الجديدة.
+ */
+data class BulkTagOutcome(
+    val operation: BulkTagOperation,
+    val mediaType: MediaType,
+    val requested: Int,
+    val changed: Int,
+    val unchanged: Int,
+    val missing: Int,
+    val notRestored: Int = 0,
+    val failedLists: Int = 0,
+    val canUndo: Boolean = false
+)
+
+/** رسالة نتيجة عملية جماعية بأعدادها الصادقة. */
+fun bulkTagOutcomeMessage(outcome: BulkTagOutcome): String {
+    val head = when (outcome.operation) {
+        BulkTagOperation.APPLY ->
+            "طُبّقت الوسوم على ${outcome.changed} من ${outcome.requested}"
+        BulkTagOperation.RESET ->
+            "أُعيدت الوسوم الأصلية لـ ${outcome.changed} من ${outcome.requested}"
+        BulkTagOperation.UNDO ->
+            "تُراجع عن وسوم ${outcome.changed} من ${outcome.requested}"
+    }
+    val notes = mutableListOf<String>()
+    if (outcome.unchanged > 0) {
+        notes.add("${outcome.unchanged} بلا تغيير")
+    }
+    if (outcome.missing > 0) {
+        notes.add("${outcome.missing} لم يعد في المكتبة")
+    }
+    if (outcome.notRestored > 0) {
+        notes.add(
+            "${outcome.notRestored} مُسح تحريره ولم يُعثر على أصله" +
+                " — يعود عند المسح التالي"
+        )
+    }
+    if (outcome.failedLists > 0) {
+        notes.add("تعذّر حفظ ${outcome.failedLists} قائمة فبقيت كما كانت")
+    }
+    return if (notes.isEmpty()) head else
+        head + " (" + notes.joinToString("، ") + ")"
+}
+
+/**
+ * ترميز عملية جماعية لسجل الاستئناف بعد موت
+ * العملية ([PendingBackgroundTask]): النوع، حقلا
+ * التحرير بعلامة «لا تمسّ/عيّن» (فالمسح الفارغ
+ * يختلف عن عدم اللمس)، ثم المعرّفات. التطبيق
+ * والإعادة idempotent فإعادة تنفيذهما آمنة.
+ */
+fun encodeBulkTagPending(
+    mediaType: MediaType,
+    ids: Collection<String>,
+    edit: BulkLibraryTagEdit?
+): List<String> {
+    fun field(value: String?): String =
+        if (value == null) "0" else "1" + value.replace("\u0001", " ")
+    return listOf(
+        mediaType.name,
+        field(edit?.artist),
+        field(edit?.album)
+    ) + ids.map { it.replace("\u0001", " ") }
+}
+
+/** فكّ ترميز [encodeBulkTagPending]؛ null لوصف تالف. */
+fun decodeBulkTagPending(
+    params: List<String>
+): Triple<MediaType, List<String>, BulkLibraryTagEdit?>? {
+    if (params.size < 4) return null
+    val mediaType = runCatching {
+        MediaType.valueOf(params[0])
+    }.getOrNull() ?: return null
+    fun field(raw: String): Pair<Boolean, String?> = when {
+        raw == "0" -> true to null
+        raw.startsWith("1") -> true to raw.drop(1)
+        else -> false to null
+    }
+    val (artistOk, artist) = field(params[1])
+    val (albumOk, album) = field(params[2])
+    if (!artistOk || !albumOk) return null
+    val edit = if (artist == null && album == null) {
+        null
+    } else {
+        BulkLibraryTagEdit(artist = artist, album = album)
+    }
+    return Triple(mediaType, params.drop(3), edit)
+}
