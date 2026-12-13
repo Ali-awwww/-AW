@@ -16,6 +16,10 @@
              والواسع القديم قبلها. -->
         <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
         <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+        <!-- الجولة 20 (حزمة D): منح بصري جزئي أندرويد 14+ —
+             المستخدم يختار فيديوهات بعينها للمسح بدل الكل
+             أو لا شيء؛ المسح الجزئي لا يحذف غائباً أبداً. -->
+        <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
         <uses-permission
                     android:name="android.permission.READ_EXTERNAL_STORAGE"
                     android:maxSdkVersion="32" />

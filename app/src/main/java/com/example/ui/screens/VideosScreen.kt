@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
@@ -99,6 +100,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.artworkCacheFileMissing
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.canEditLibraryTags
 import com.example.media.isDownloadedLibraryItem
 import com.example.media.isManualArtworkUri
 import com.example.media.shareMediaItem
@@ -108,6 +110,7 @@ import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
@@ -880,6 +883,9 @@ fun VideoCardItem(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    // الجولة 20 (حزمة D): حوار تحرير الوسوم لغير الممسوح.
+    var showEditTags by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     // v1.0.16 (P2 الشريحة 2): توليد مصغّر الفيديو كسول عند
     // أول عرض للبطاقة — لا عند مسح MediaStore (قد يحوي حتى
@@ -1143,6 +1149,23 @@ fun VideoCardItem(
                                 modifier = Modifier.testTag("video_redownload_${video.id}")
                             )
                         }
+                        if (canEditLibraryTags(video)) {
+                            DropdownMenuItem(
+                                // الجولة 20 (حزمة D، تدقيق 48):
+                                // تحرير العنوان والوصف في
+                                // المكتبة — الممسوح لا زر له
+                                // لأن المسح يعيد وسمه.
+                                text = { Text("تحرير العنوان والوسوم", style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showEditTags = true
+                                },
+                                modifier = Modifier.testTag("video_edit_tags_${video.id}")
+                            )
+                        }
                         DropdownMenuItem(
                             // v1.0.18 (527): استبعاد الفيديو من المكتبة.
                             text = { Text("استبعاد من المكتبة", style = MaterialTheme.typography.bodyMedium) },
@@ -1169,5 +1192,21 @@ fun VideoCardItem(
                 }
             }
         }
+    }
+
+    if (showEditTags) {
+        EditLibraryTagsDialog(
+            item = video,
+            onDismiss = { showEditTags = false },
+            onSave = { edit ->
+                showEditTags = false
+                if (viewModel.editLibraryItemTags(video, edit)) {
+                    Toast.makeText(
+                        context, "حُفظ التحرير في المكتبة",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
     }
 }

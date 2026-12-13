@@ -2073,20 +2073,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // مكتبة آلاف المقاطع مع Collator عربي لكل ضغطة بحث
     // كانت على خيط الواجهة (نمط إصلاح ANR مجلد الشخص).
     val filteredVideos: StateFlow<List<MediaItemData>> = combine(
-        _allVideos,
+        // الجولة 20 (حزمة D، أداء): فهرس بحث يُبنى عند
+        // تغيّر القائمة فقط، لا توحيد لكل مقطع مع كل حرف.
+        _allVideos.map { it to LibrarySearchIndex(it) },
         _videoSearchQuery,
         _selectedVideoCategory,
         _videoSort,
         _videoSortAscending
-    ) { videos, query, selectedCategory, sort, ascending ->
+    ) { (videos, searchIndex), query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, videos)
         // الجولة 15 (تدقيق 36): بحث بتوحيد عربي يشمل
         // الألبوم/الفنان/القناة/المجلد لا العنوان والوصف
         // فقط؛ الكلمات توحَّد مرة لا لكل مقطع.
         val searchTokens = librarySearchTokens(query)
-        val filtered = videos.filter { video ->
-            val matchesCategory = category == "All" || video.category.equals(category, ignoreCase = true)
-            matchesCategory && matchesLibrarySearch(video, searchTokens)
+        val searched = searchIndex.filter(searchTokens)
+        val filtered = if (category == "All") {
+            searched
+        } else {
+            searched.filter { video ->
+                video.category.equals(category, ignoreCase = true)
+            }
         }
         // v1.0.18 (528): الفرز على النسخة المعروضة بعد
         // البحث والفئة — لا على القائمة المخزّنة.
@@ -2096,17 +2102,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _allVideos.value)
 
     val filteredAudios: StateFlow<List<MediaItemData>> = combine(
-        _allAudios,
+        _allAudios.map { it to LibrarySearchIndex(it) },
         _audioSearchQuery,
         _selectedAudioCategory,
         _audioSort,
         _audioSortAscending
-    ) { audios, query, selectedCategory, sort, ascending ->
+    ) { (audios, searchIndex), query, selectedCategory, sort, ascending ->
         val category = effectiveLibraryCategory(selectedCategory, audios)
         val searchTokens = librarySearchTokens(query)
-        val filtered = audios.filter { audio ->
-            val matchesCategory = category == "All" || audio.category.equals(category, ignoreCase = true)
-            matchesCategory && matchesLibrarySearch(audio, searchTokens)
+        val searched = searchIndex.filter(searchTokens)
+        val filtered = if (category == "All") {
+            searched
+        } else {
+            searched.filter { audio ->
+                audio.category.equals(category, ignoreCase = true)
+            }
         }
         // v1.0.18 (528): كما في الفيديوهات — عرضي فقط.
         sortLibraryItems(filtered, sort, ascending)
@@ -3081,6 +3091,100 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistVideos()
         persistAudios()
         persistPlaylists()
+    }
+
+    /**
+     * الجولة 20 (حزمة D، تدقيق 48) — تحرير وسوم عنصر
+     * غير ممسوح وتطبيقه على كل نسخه: قائمتا المكتبة،
+     * قوائم التشغيل (منها المفضلة والتحميلات المدمجة)،
+     * سجل التشغيل، الفيديو المحدد، وملف التحميلات
+     * المحفوظ. يعيد false إن رفضه المنطق النقي (عنوان
+     * فارغ أو عنصر مسح تعيد المصالحة وسمه). نسخة
+     * الطابور الجارية لا تُبدَّل وسط التشغيل — التحرير
+     * يظهر من التشغيل التالي.
+     */
+    fun editLibraryItemTags(
+        item: MediaItemData,
+        edit: LibraryTagEdit
+    ): Boolean {
+        // رفض المنطق النقي (عنوان فارغ/ممسوح) قبل أي لمس.
+        editedLibraryItem(item, edit) ?: return false
+        fun List<MediaItemData>.replaced(): List<MediaItemData> =
+            map { existing ->
+                if (existing.id == item.id &&
+                    existing.mediaType == item.mediaType
+                ) {
+                    // التحرير يُبنى على نسخة كل قائمة
+                    // الحالية لا على لقطة القائمة، فلا
+                    // يرجع حقل حُدّث منذ فتح الحوار
+                    // (غلاف/مدة) إلى قيمته القديمة،
+                    // ومفضلة كل نسخة تبقى كما هي.
+                    editedLibraryItem(existing, edit)
+                        ?.copy(isFavorite = existing.isFavorite)
+                        ?: existing
+                } else {
+                    existing
+                }
+            }
+        val newVideos = _allVideos.value.replaced()
+        if (newVideos != _allVideos.value) {
+            _allVideos.value = newVideos
+            persistVideos()
+        }
+        val newAudios = _allAudios.value.replaced()
+        if (newAudios != _allAudios.value) {
+            _allAudios.value = newAudios
+            persistAudios()
+        }
+        val newPlaylists = _playlists.value.map { pl ->
+            if (pl.items.any { it.id == item.id }) {
+                pl.copy(items = pl.items.replaced())
+            } else {
+                pl
+            }
+        }
+        if (newPlaylists != _playlists.value) {
+            _playlists.value = newPlaylists
+            persistPlaylists()
+        }
+        val newHistory = _playbackHistory.value.map { entry ->
+            if (entry.item.id == item.id &&
+                entry.item.mediaType == item.mediaType
+            ) {
+                entry.copy(
+                    item = editedLibraryItem(entry.item, edit)
+                        ?.copy(
+                            isFavorite = entry.item.isFavorite
+                        )
+                        ?: entry.item
+                )
+            } else {
+                entry
+            }
+        }
+        if (newHistory != _playbackHistory.value) {
+            _playbackHistory.value = newHistory
+            viewModelScope.launch(Dispatchers.IO) {
+                storage.saveHistory(newHistory)
+            }
+        }
+        _selectedVideo.value?.let { selected ->
+            if (selected.id == item.id &&
+                selected.mediaType == item.mediaType
+            ) {
+                _selectedVideo.value =
+                    editedLibraryItem(selected, edit)?.copy(
+                        isFavorite = selected.isFavorite
+                    ) ?: selected
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = storage.loadDownloadedMedia()
+            if (saved.any { it.id == item.id }) {
+                storage.saveDownloadedMedia(saved.replaced())
+            }
+        }
+        return true
     }
 
     fun addCustomMedia(
@@ -4205,7 +4309,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun runMediaStoreScan(context: Context) {
         if (_mediaStoreScanState.value == MediaStoreScanState.Scanning) return
-        val (audioGranted, videoGranted) = mediaStoreGrantedKinds(context)
+        // الجولة 20 (حزمة D): وصول يميّز المنح البصري
+        // الجزئي — فيديو مختار فقط يُمسح ولا يُحذف غائبه.
+        val access = mediaStoreAccess(context)
+        val audioGranted = access.audio
+        val videoGranted = access.video
         if (!audioGranted && !videoGranted) {
             _mediaStoreScanState.value = MediaStoreScanState.PermissionDenied
             return
@@ -4337,7 +4445,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     val videoReconcile = reconcileScannedLibrary(
                         _allVideos.value, videos,
                         authoritative(
-                            videoGranted, outcome.videoQueryOk,
+                            // منح جزئي: الغائب قد يكون غير
+                            // مختار فقط — لا حذف أبداً.
+                            videoGranted && !access.videoPartial,
+                            outcome.videoQueryOk,
                             outcome.videoTruncated, videos.size,
                             _allVideos.value
                         ),
@@ -4372,7 +4483,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         audioOmittedByLimit =
                             outcome.audioOmittedByLimit,
                         videoOmittedByLimit =
-                            outcome.videoOmittedByLimit
+                            outcome.videoOmittedByLimit,
+                        videoPartial = access.videoPartial
                     )
                 }
             } catch (e: Exception) {

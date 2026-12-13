@@ -326,10 +326,13 @@ class MediaStoreScannerTest {
             ),
             mediaStorePermissionsForSdk(33).toList()
         )
+        // الجولة 20 (حزمة D): أندرويد 14+ يضيف المنح
+        // البصري الجزئي إلى الطلب نفسه.
         assertEquals(
             listOf(
                 "android.permission.READ_MEDIA_AUDIO",
-                "android.permission.READ_MEDIA_VIDEO"
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
             ),
             mediaStorePermissionsForSdk(35).toList()
         )
