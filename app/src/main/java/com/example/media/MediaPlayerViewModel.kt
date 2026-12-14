@@ -1609,11 +1609,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val (rawName, _) = resolveArtistName(item)
             return if (rawName.isBlank()) "" else normalizePersonName(rawName)
         }
-        fun channelKey(trackKey: String): String {
-            val channel = itemByKey[trackKey]?.sourceChannel?.trim()
-                ?: return ""
-            return if (channel.isBlank()) "" else normalizePersonName(channel)
-        }
+        fun channelKey(trackKey: String): String =
+            // الجولة 29 (حزمة D): «حالات واتساب» قناة
+            // عامة — أزواجها ليست «نفس الشخص» للمعايرة.
+            personChannelKey(
+                itemByKey[trackKey]?.sourceChannel ?: ""
+            )
         // الجولة 21: مفتاح بنسختين لا نوع واحد له —
         // تصنيفه صوتاً (أول نسخة) كان يستبعد أزواج
         // معايرة صالحة لنسخته الفيديو؛ مجهول النوع هنا

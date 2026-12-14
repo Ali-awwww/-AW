@@ -233,9 +233,11 @@ class PersonFolderTest {
         )
         val result = groupPersonFolders(items)
         assertEquals(2, result.groups.size)
-        // اقتراح بضغطة واحدة بدل الدمج الصامت.
-        assertEquals(1, result.suggestions.size)
-        assertTrue(result.suggestions.single().reason.contains("نفس القناة"))
+        // الجولة 29 (حزمة D): قناة واحدة واسم مختلف
+        // وحدهما لا سؤال — قناة تنشر لعدة أشخاص هي
+        // التفسير الغالب، واقتراح خاطئ أسوأ من غيابه
+        // (قاعدة علي). السؤال يحتاج غلافاً مؤكداً أيضاً.
+        assertTrue(result.suggestions.isEmpty())
     }
 
     // ---- إشارة الصورة ----
@@ -324,8 +326,10 @@ class PersonFolderTest {
         val hashes = items.associate { personTrackKey(it) to hash }
         val result = groupPersonFolders(items, coverHashes = hashes)
         assertEquals(2, result.groups.size)
-        assertEquals(1, result.suggestions.size)
-        assertTrue(result.suggestions.single().reason.contains("الغلاف"))
+        // الجولة 29 (حزمة D): غلاف واحد واسم مختلف
+        // وحدهما لا سؤال (غلاف سلسلة/قناة غالباً) —
+        // السؤال يحتاج قناة مؤكدة أيضاً.
+        assertTrue(result.suggestions.isEmpty())
     }
 
     @Test

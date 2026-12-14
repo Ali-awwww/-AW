@@ -387,8 +387,15 @@ fun groupPersonFolders(
         val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
             ?.let { manualMergeTarget(overrides, rawNameKey) }
         val manualTargetKey = manualTarget?.let { normalizePersonName(it) }
-        val channel = item.sourceChannel.trim()
-        val channelKey = if (channel.isBlank()) "" else normalizePersonName(channel)
+        // الجولة 29 (حزمة D): قناة عامة («حالات
+        // واتساب») ليست إشارة شخص — مفتاحها فارغ
+        // فلا تجمع ولا تؤكد ولا تُقترح.
+        val channelKey = personChannelKey(item.sourceChannel)
+        val channel = if (channelKey.isBlank()) {
+            ""
+        } else {
+            item.sourceChannel.trim()
+        }
         val cluster = when {
             // مفتاح الهدف اليدوي هو مفتاح اسمه نفسه، فيجتمع
             // مع مقاطع الشخص المسمّاة أصلاً في عنقود واحد.
@@ -875,14 +882,37 @@ fun groupPersonFolders(
         }
     }
 
+    // الجولة 29 (حزمة D، قاعدة علي الصارمة: لا
+    // اقتراح إلا بثقة عالية واقتراح خاطئ أسوأ من
+    // غيابه): تعارض إشارة واحدة مع اسم مختلف ليس
+    // شكاً يستحق سؤالاً — قناة تنشر لسمير وصالح
+    // معاً، أو غلاف سلسلة واحد لشخصين، هو التفسير
+    // الغالب لا أنهما شخص واحد باسمين. كان كل زوج
+    // متعارض يولّد سؤالاً (قناة بخمسة أشخاص =
+    // 10 أسئلة غريبة). السؤال يبقى فقط إن أكّدت
+    // إشارة ثانية الأولى: نفس القناة ونفس الغلاف
+    // معاً والاسم وحده مختلف — عندها الاسم المستعار
+    // تفسير معقول فعلاً. الدمج اليدوي من الواجهة
+    // يبقى متاحاً دائماً لمن عرف أنهما واحد.
+    fun coverNear(a: FolderCluster, b: FolderCluster): Boolean =
+        a.coverHashes.any { ha ->
+            b.coverHashes.any { hb ->
+                coverHashDistance(ha, hb) <=
+                    COVER_HASH_MAX_DISTANCE
+            }
+        }
     for ((a, b) in channelConflicts) {
+        if (!coverNear(a, b)) continue
         // الأصغر يُقترح دمجه في الأكبر — قرار المستخدم.
         val (small, big) = if (a.tracks.size <= b.tracks.size) a to b else b to a
-        addSuggestion(small, big, "نفس القناة لكن الاسم مختلف — قد تكون القناة تنشر لأشخاص عدة")
+        addSuggestion(small, big, "نفس القناة ونفس صورة الغلاف لكن الاسم مختلف — قد يكون الاسم مستعاراً")
     }
     for ((a, b) in coverConflicts) {
+        val sameChannel = a.allChannelKeys()
+            .intersect(b.allChannelKeys()).isNotEmpty()
+        if (!sameChannel) continue
         val (small, big) = if (a.tracks.size <= b.tracks.size) a to b else b to a
-        addSuggestion(small, big, "نفس صورة الغلاف لكن الاسم أو القناة مختلف")
+        addSuggestion(small, big, "نفس صورة الغلاف ونفس القناة لكن الاسم مختلف — قد يكون الاسم مستعاراً")
     }
     // اسم جزئي: «العفاسي» وحده و«مشاري العفاسي» — أو اسم
     // داخل اسم أطول. مرشح وحيد فقط، واقتراح لا دمج.
@@ -916,38 +946,13 @@ fun groupPersonFolders(
                 "الاسم جزء من اسم أطول — قد يكون الشخص نفسه"
             )
         }
-        // تقريبي غير وحيد: لم يُدمج، يُقترح أوضح مرشح.
-        // الجولة 4: جيران من أزواج مرشحة مفهرسة بدل مسح
-        // كل المسمّين لكل اسم؛ الجيران بترتيب القائمة
-        // الأصلي فيبقى اختيار الأكبر كما كان عند التعادل.
-        val namedIndex = named.withIndex().associate { it.value to it.index }
-        val fuzzyNeighbors =
-            mutableMapOf<FolderCluster, MutableList<FolderCluster>>()
-        for ((a, b) in fuzzyNameCandidatePairs(named) {
-            tokensByCluster.getValue(it)
-        }) {
-            if (isFuzzyPersonNameMatchTokens(
-                    tokensByCluster.getValue(a), tokensByCluster.getValue(b)
-                )
-            ) {
-                fuzzyNeighbors.getOrPut(a) { mutableListOf() }.add(b)
-                fuzzyNeighbors.getOrPut(b) { mutableListOf() }.add(a)
-            }
-        }
-        for (cluster in named) {
-            val fuzzy = fuzzyNeighbors[cluster]
-                ?.sortedBy { namedIndex.getValue(it) }
-                ?: emptyList()
-            if (fuzzy.size >= 2) {
-                val biggest = fuzzy.maxByOrNull { it.tracks.size } ?: continue
-                if (cluster.tracks.size <= biggest.tracks.size) {
-                    addSuggestion(
-                        cluster, biggest,
-                        "اسم مشابه بحرف واحد لعدة أشخاص — تأكد قبل الدمج"
-                    )
-                }
-            }
-        }
+        // الجولة 29 (حزمة D): تقريبي غير وحيد لا
+        // يُقترح أبداً — كان يُقترح «أكبر» مرشحيه
+        // وسببه نفسه يقول إنه يشبه عدة أشخاص، فسؤال
+        // تخمين بعملة خلاف قاعدة علي (لا اقتراح إلا
+        // بثقة عالية). الوحيد للطرفين يُدمج تلقائياً
+        // في مرحلة التقريبي أعلاه، وغير الوحيد يبقى
+        // منفصلاً صامتاً حتى يدمجه المستخدم بيده.
     }
 
     return PersonFolderResult(groups = groups, suggestions = suggestions)

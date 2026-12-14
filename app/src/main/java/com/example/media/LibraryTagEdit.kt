@@ -143,16 +143,24 @@ fun preserveManualTags(
     newItems: List<MediaItemData>
 ): List<MediaItemData> {
     val manual = oldItems.filter { hasManualTags(it) }
-    val oldManual = manual.associateBy { it.id }
+    // الجولة 29 (حزمة D): المعرّف مع النوع — معرّف
+    // واحد لنسختي صوت وفيديو لا يخلط وسومهما/غلافهما.
+    val oldManual = manual.associateBy { it.id to it.mediaType }
     // الجولة 24 (حزمة D): مطابقة احتياطية برابط
     // الوسائط عند تغيّر معرّف العنصر (ترقية معرّف
     // مجلد الشجرة) فلا تضيع الوسوم اليدوية.
+    // الجولة 29 (حزمة D): الرابط مع النوع معاً —
+    // نسختا ملف واحد صوتاً وفيديو بالرابط نفسه
+    // كانت آخراهما في القائمة تغطي وسوم أختها
+    // فتعبر وسوم الصوت إلى الفيديو عند تغيّر
+    // المعرّفات (فصل النوعين صارم).
     val oldByUri = manual
         .filter { it.mediaUri.isNotBlank() }
-        .associateBy { it.mediaUri }
+        .associateBy { it.mediaUri to it.mediaType }
     if (oldManual.isEmpty()) return newItems
     return newItems.map { newItem ->
-        val old = oldManual[newItem.id] ?: oldByUri[newItem.mediaUri]
+        val old = oldManual[newItem.id to newItem.mediaType]
+            ?: oldByUri[newItem.mediaUri to newItem.mediaType]
         if (old != null) applyManualTags(newItem, old) else newItem
     }
 }
