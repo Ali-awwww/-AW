@@ -299,8 +299,8 @@ class Round32eTest {
                 (minOf(lf, lb) + 0.05)
         }
         for (base in listOf(0x2A, 0x0A)) {
-            val bg = 0xE0 * HighlightContainerAlpha +
-                base * (1 - HighlightContainerAlpha)
+            val bg = (0xE0 * HighlightContainerAlpha +
+                base * (1 - HighlightContainerAlpha)).toDouble()
             assertTrue(
                 "secondary on $base: ${contrast(0xB0, bg)}",
                 contrast(0xB0, bg) >= 4.5
