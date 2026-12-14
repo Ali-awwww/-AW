@@ -399,6 +399,15 @@ object BackgroundTasks {
      * يبقي سجل القديمة إن اختلف.
      */
     private val pendingById = mutableMapOf<String, String>()
+
+    /**
+     * رمز إطلاق كل مهمة جارية (الجولة 31) — يُقرأ/
+     * يُكتب تحت قفل [jobs]: إبلاغ تقدم متأخر من
+     * طفل مهمة انتهت كان يلوّث تقدم مهمة أحدث
+     * بالمعرّف نفسه وعلامة مائها، لأن الإبلاغ
+     * كان يعرف المعرّف وحده لا إطلاقه.
+     */
+    private val launchTokens = mutableMapOf<String, Any>()
     private val _tasks = MutableStateFlow<List<BackgroundTaskInfo>>(emptyList())
     val tasks: StateFlow<List<BackgroundTaskInfo>> = _tasks.asStateFlow()
 
@@ -500,6 +509,10 @@ object BackgroundTasks {
             updateTasks { it.filterNot { task -> task.id == id } +
                 BackgroundTaskInfo(id, title) }
             startService(app)
+            // رمز هذا الإطلاق قبل بدء العمل: إبلاغ
+            // تقدمه وحده يُقبل ما دام الرمز رمزه.
+            val launchToken = Any()
+            launchTokens[id] = launchToken
             lateinit var job: Job
             job = scope.launch(dispatcher) {
                 // الجولة 24 (حزمة D): سجل الاستئناف يُمحى
@@ -514,6 +527,13 @@ object BackgroundTasks {
                 var clearRecord = false
                 try {
                     block { done, total ->
+                        // الجولة 31: إبلاغ متأخر بعد انتهاء
+                        // هذا الإطلاق أو حلول أحدث محله
+                        // لا يلوّث تقدم الأحدث ولا علامته.
+                        val stillOurs = synchronized(jobs) {
+                            launchTokens[id] === launchToken
+                        }
+                        if (!stillOurs) return@block
                         // الجولة 26: علامة ماء التقدم تُحفظ
                         // عند كل نسبة جديدة (≤100 كتابة
                         // للمهمة) فتنجو من موت عملية
@@ -587,6 +607,9 @@ object BackgroundTasks {
                     synchronized(jobs) {
                         val superseded = jobs[id] != null &&
                             jobs[id] !== job
+                        if (launchTokens[id] === launchToken) {
+                            launchTokens.remove(id)
+                        }
                         if (jobs[id] === job) {
                             jobs.remove(id)
                             pendingById.remove(id)
@@ -959,9 +982,34 @@ object BackgroundTasks {
      */
     fun pendingTasks(context: Context): List<PendingBackgroundTask> =
         synchronized(pendingLock) {
-            prefs(context).getStringSet(KEY_PENDING, emptySet())
-                .orEmpty()
-                .mapNotNull { PendingBackgroundTask.decode(it) }
+            val raw = prefs(context)
+                .getStringSet(KEY_PENDING, emptySet()).orEmpty()
+            val decoded = raw.mapNotNull {
+                PendingBackgroundTask.decode(it)
+            }
+            // الجولة 31: مدخل لا يُفكّ ترميزه أصلاً
+            // (نوع فارغ) كان يبقى في السجل للأبد
+            // يُفحص عند كل إقلاع ولا يصل المستدعي
+            // ليمحوه — يُقلم هنا مع عدّاده وعلامته.
+            val corrupt = raw.filter {
+                PendingBackgroundTask.decode(it) == null
+            }.toSet()
+            if (corrupt.isNotEmpty()) {
+                val prefs = prefs(context)
+                fun pruned(key: String): Set<String> =
+                    prefs.getStringSet(key, emptySet()).orEmpty()
+                        .filterNot {
+                            it.substringAfter(
+                                ATTEMPT_SEPARATOR, ""
+                            ) in corrupt
+                        }.toSet()
+                prefs.edit()
+                    .putStringSet(KEY_PENDING, raw - corrupt)
+                    .putStringSet(KEY_ATTEMPTS, pruned(KEY_ATTEMPTS))
+                    .putStringSet(KEY_PROGRESS, pruned(KEY_PROGRESS))
+                    .commit()
+            }
+            decoded
         }
 
     /**
@@ -992,6 +1040,15 @@ class BackgroundTaskService : Service() {
         CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var observeJob: Job? = null
 
+    /**
+     * أحدث رقم بدء وصل الخدمة (الجولة 31): إيقاف
+     * الخدمة عند فراغ السجل برقمه وحده — إيقاف
+     * مطلق كان قد يهدم خدمة بدأتها مهمة أحدث
+     * وصل بدؤها بعد فراغ لحظي.
+     */
+    @Volatile
+    private var latestStartId: Int = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(
@@ -999,6 +1056,7 @@ class BackgroundTaskService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+        latestStartId = startId
         createChannel()
         val notification = buildNotification(BackgroundTasks.tasks.value)
         try {
@@ -1022,7 +1080,7 @@ class BackgroundTaskService : Service() {
                 BackgroundTasks.tasks.collect { tasks ->
                     if (tasks.isEmpty()) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        stopSelf(latestStartId)
                     } else {
                         val manager = getSystemService(
                             Context.NOTIFICATION_SERVICE
