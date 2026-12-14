@@ -637,6 +637,13 @@ fun detectExternalPlatform(url: String): String? {
         host == "vocaroo.com" || host == "www.vocaroo.com" ||
             host == "voca.ro" || host == "www.voca.ro" -> "Vocaroo"
         host == "ifunny.co" || host == "www.ifunny.co" -> "iFunny"
+        // الجولة 28 (حزمة B): توسعة المنصات — Tenor
+        // وAparat، مضيفاتها نفسها حصراً
+        // (TenorAparatExtractors). نطاقات وسائطهما
+        // (media*.tenor.com و*.asset.aparat.com)
+        // ملفات مستخرَجة لا صفحات فلا تُصنَّف.
+        host == "tenor.com" || host == "www.tenor.com" -> "Tenor"
+        host == "aparat.com" || host == "www.aparat.com" -> "Aparat"
         else -> null
     }
 }
@@ -800,6 +807,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "VK Video" -> isVkVideoUrl(url)
         "Vocaroo" -> isVocarooRecordingUrl(url)
         "iFunny" -> isIFunnyPostUrl(url)
+        "Tenor" -> isTenorGifUrl(url)
+        "Aparat" -> isAparatVideoUrl(url)
         else -> false
     }
 }

@@ -50,7 +50,9 @@ enum class ExtractorSite {
     DTUBE,
     VK_VIDEO,
     VOCAROO,
-    IFUNNY
+    IFUNNY,
+    TENOR,
+    APARAT
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -89,6 +91,8 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "VK Video" -> ExtractorSite.VK_VIDEO
     "Vocaroo" -> ExtractorSite.VOCAROO
     "iFunny" -> ExtractorSite.IFUNNY
+    "Tenor" -> ExtractorSite.TENOR
+    "Aparat" -> ExtractorSite.APARAT
     else -> null
 }
 
