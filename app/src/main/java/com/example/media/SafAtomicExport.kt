@@ -218,7 +218,24 @@ fun atomicSafWrite(
                     }
                 }
             }.isSuccess
-            if (restored) {
+            // الجولة 30 (حزمة D، صيد أخطاء): نجاح كتابة
+            // الاستعادة بلا استثناء كان يُعلَن «السابق
+            // بقي كما كان» — والمزوّد الذي قصّ الكتابة
+            // الأولى صامتاً يقصّ كتابة الاستعادة صامتاً
+            // أيضاً فيبقى السابق ناقصاً متنكراً بنجاح.
+            // الاستعادة تُتحقق بقراءة راجعة وبصمة
+            // السابق المحفوظ كالكتابة الجديدة تماماً؛
+            // تعذّر القراءة/عدم التطابق = خطر معلن لا
+            // اطمئنان كاذب (القراءة نجحت قبل الكتابة
+            // فهي متاحة عند هذا المزوّد أصلاً).
+            val previousHash = FileInputStream(stagedPrevious)
+                .use { sha256AndLength(it) }
+            val restoredVerified = restored && runCatching {
+                val input = openInput()
+                    ?: return@runCatching false
+                input.use { sha256AndLength(it) } == previousHash
+            }.getOrDefault(false)
+            if (restoredVerified) {
                 return SafExportResult(
                     SafExportOutcome.FAILED_PREVIOUS_RESTORED
                 )

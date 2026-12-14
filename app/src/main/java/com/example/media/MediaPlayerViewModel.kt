@@ -139,7 +139,13 @@ internal fun clearArtworkUpdates(items: List<MediaItemData>): Map<String, String
 internal fun findSingleFileReimportTarget(
     existing: List<MediaItemData>,
     mediaUri: String,
-    resolvedMediaStoreUri: String? = null
+    resolvedMediaStoreUri: String? = null,
+    // الجولة 30 (حزمة D، فصل صارم): نوع الاستيراد
+    // الحالي — ملف موجود صوتاً يُستورد فيديو كان
+    // يطابق عنصر الصوت فيُكتب فوقه ويُشغَّل صوتاً
+    // خلاف ما اختاره المستخدم. null = أي نوع
+    // (المستدعون القدامى/الاختبارات).
+    mediaType: MediaType? = null
 ): MediaItemData? {
     val uri = mediaUri.trim()
     if (uri.isBlank()) return null
@@ -149,7 +155,8 @@ internal fun findSingleFileReimportTarget(
         ?.takeIf { it.isNotBlank() }
         ?.let { keys += dedupeKeysForUri(it) }
     return existing.firstOrNull { item ->
-        dedupeKeys(item).any { it in keys }
+        (mediaType == null || item.mediaType == mediaType) &&
+            dedupeKeys(item).any { it in keys }
     }
 }
 
@@ -342,8 +349,10 @@ internal fun resolveDownloadPlayTarget(
  * وموضعها كما هي، واسمها يتبع اسم المجلد الحالي — فلا تُصنَع قائمة مكررة أبداً
  * (Musicolet 6.14: دمج/استبدال عند الاسم المكرر؛ وهنا
  * المزامنة هي السلوك الواحد المختار: تحديث الموجود).
- * مسح فارغ لقائمة فيها عناصر يُبقي عناصرها (المجلد قد
- * يكون غير مقروء لحظياً — الحارس نفسه في syncFolderPlaylist)؛
+ * مسح فارغ غير مكتمل لقائمة فيها عناصر يُبقي عناصرها
+ * (المجلد قد يكون غير مقروء لحظياً)؛ أما المكتمل
+ * الفارغ فالمجلد أُفرغ فعلاً فتُفرَّغ القائمة معه
+ * (الجولة 30 — الحارس نفسه في syncFolderPlaylist)؛
  * أما أول استيراد لمجلد فارغ فيُنشئ قائمة فارغة كما كان.
  */
 internal sealed interface FolderPlaylistImport {
@@ -501,7 +510,17 @@ internal fun resolveFolderPlaylistImport(
     playlists: List<Playlist>,
     treeUriString: String,
     folderName: String,
-    items: List<MediaItemData>
+    items: List<MediaItemData>,
+    // الجولة 30 (حزمة D، صيد أخطاء): اكتمال المسح
+    // صريح — الحارس القديم «مسح فارغ يُبقي العناصر»
+    // وُلد قبل علم الاكتمال (الجولات 24/25/29)، فصار
+    // حذف كل ملفات المجلد وحده لا يُزامَن أبداً:
+    // حذف 99 من 100 يزيلها وحذف المئة كلها يُبقي
+    // المئة الميتة في القائمة للأبد. مسح مكتمل فارغ
+    // يعني المجلد أُفرغ فعلاً (فشل القراءة/سحب المنح
+    // مسح جزئي لا مكتمل) فيُفرَّغ كأي حذف آخر؛
+    // ومسح غير مكتمل/مجهول الاكتمال يُبقي الحارس.
+    scanComplete: Boolean = false
 ): FolderPlaylistImport {
     val existing = playlists.find { it.sourceTreeUri == treeUriString }
     if (existing != null) {
@@ -512,7 +531,9 @@ internal fun resolveFolderPlaylistImport(
         // v1.0.19 (528): كما الأغلفة — وقت الإضافة الأول
         // يُحفَظ هو الآخر (المسح الجديد يختم عناصره كلها
         // بـ «الآن» فيصير كل شيء «الأحدث» لولا هذا).
-        val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items
+        val syncedItems = if (items.isEmpty() &&
+            existing.items.isNotEmpty() && !scanComplete
+        ) existing.items
         else preserveManualTags(existing.items, preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items)))
         return FolderPlaylistImport.Reused(
             existing.copy(
@@ -6213,7 +6234,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val existing = withContext(Dispatchers.Main) {
                     findSingleFileReimportTarget(
                         _allAudios.value + _allVideos.value, uri.toString(),
-                        resolvedMediaStoreUri = mediaStoreUri
+                        resolvedMediaStoreUri = mediaStoreUri,
+                        mediaType = if (isVideo) {
+                            MediaType.VIDEO
+                        } else {
+                            MediaType.AUDIO
+                        }
                     )
                 }
                 val metadata = extractImportMetadata(context, uri)
@@ -6603,7 +6629,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             playlists = _playlists.value,
                             treeUriString = treeUri.toString(),
                             folderName = folderName,
-                            items = items
+                            items = items,
+                            scanComplete = complete
                         )) {
                             is FolderPlaylistImport.Reused -> {
                                 _playlists.value = _playlists.value.map {
@@ -6661,7 +6688,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val (_, scanned, complete) = scanTreeFolderItems(
                     Uri.parse(currentTreeStr), getApplication(), report
                 )
-                if (scanned.isEmpty() && current.items.isNotEmpty()) {
+                // الجولة 30 (حزمة D): الفراغ المكتمل
+                // إفراغ حقيقي للمجلد يُزامَن (تُفرَّغ
+                // القائمة أدناه)؛ الحارس للجزئي وحده
+                // فلا يمسح فشلُ قراءةٍ قائمةً قائمة.
+                if (!complete && scanned.isEmpty() &&
+                    current.items.isNotEmpty()
+                ) {
                     if (restoreGate.isStale(restoreGeneration)) {
                         continue
                     }
@@ -7261,13 +7294,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // المجلدات الممنوحة (إذن سُحب) كان يظهر «لا
         // حالات» كاذباً؛ الآن يُقال فشلاً باسمه.
         var failedTrees = 0
+        var partialFailedTrees = 0
         for ((treeIndex, treeUri) in trees.withIndex()) {
-            val (found, treeLabels, allFailed) =
+            val (found, treeLabels, allFailed, partialFailed) =
                 readWhatsAppStatusesFromTree(app, treeUri)
             if (allFailed) {
                 failedTrees++
             } else {
                 labels.addAll(treeLabels)
+                if (partialFailed) partialFailedTrees++
             }
             items.addAll(found)
             report(
@@ -7368,7 +7403,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             grantedTreeCount = trees.size,
             failedTreeCount = failedTrees,
             grantedLabels = labels,
-            items = withDurations
+            items = withDurations,
+            partialFailedTreeCount = partialFailedTrees
         )
     }
 
@@ -7383,22 +7419,36 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun readWhatsAppStatusesFromTree(
         context: Context,
         treeUri: Uri
-    ): Triple<List<WhatsAppStatusItem>, List<String>, Boolean> {
+    ): WhatsAppTreeRead {
         val treeDocId = runCatching {
             DocumentsContract.getTreeDocumentId(treeUri)
-        }.getOrNull() ?: return Triple(
-            emptyList(), listOf("مجلد ممنوح"), true
+        }.getOrNull() ?: return WhatsAppTreeRead(
+            emptyList(), listOf("مجلد ممنوح"), true, false
         )
         val volume = treeDocId.substringBefore(':', "primary")
         val relativePath = relativePathFromStatusDocId(treeDocId)
         val candidates = whatsAppStatusCandidatePaths(relativePath)
         val items = mutableListOf<WhatsAppStatusItem>()
         var anyCandidateRead = false
-        for ((candidatePath, label) in candidates) {
+        var partialFailed = false
+        for ((candidateIndex, candidate) in
+            candidates.withIndex()
+        ) {
+            val (candidatePath, label) = candidate
             val (found, failed) = queryWhatsAppStatusChildren(
                 context, treeUri, "$volume:$candidatePath", label
             )
-            if (!failed) anyCandidateRead = true
+            if (!failed) {
+                anyCandidateRead = true
+            } else if (!(label == "مجلد ممنوح" &&
+                    candidates.size > 1 && candidateIndex == 0)
+            ) {
+                // الجولة 30: فشل مرشح حقيقي (واتساب أو
+                // أعمال) جزئي معلن إن نجح غيره؛ فشل
+                // مجسّ .Statuses تحت مجلد مخصص متوقع
+                // بالتصميم فلا يُعلَن.
+                partialFailed = true
+            }
             items.addAll(found)
             // مجلد مخصص: أول مرشح يعطي وسائط يفوز،
             // فلا تختلط وسائط المجلد بحالات تحته.
@@ -7412,10 +7462,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // فشل كل المرشحين = إذن/مجلد ميت، لا «فارغ».
         // مرشح واحد فاشل طبيعي (‏.Statuses غير موجود
         // تحت مجلد مخصص) ما دام غيره قُرئ.
-        return Triple(
+        return WhatsAppTreeRead(
             items,
             candidates.map { it.second }.distinct(),
-            !anyCandidateRead
+            !anyCandidateRead,
+            partialFailed && anyCandidateRead
         )
     }
 
@@ -7509,7 +7560,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         } catch (_: Exception) {
             // مجلد غير موجود/إذن مسحوب: مرشح فاشل
             // يُعلَّم، والحالة العامة تُحسم بصدق.
-            return emptyList<WhatsAppStatusItem>() to true
+            // الجولة 30: ما قُرئ قبل الاستثناء يبقى —
+            // رميه كان يخفي حالات مقروءة فعلاً خلف
+            // فشل منتصف القراءة.
+            return items to true
         }
         return items to !queried
     }
@@ -7667,10 +7721,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } else {
                 saved++
-                recordWhatsAppStatusSaved(item)
+                // الجولة 30 (حزمة D): المكتبة قبل سجل
+                // المحفوظة — موت العملية بينهما كان
+                // يترك علامة «محفوظة» بلا عنصر مكتبة
+                // فلا يدخلها أبداً (الخطة تستبعده).
+                // بالعكس: عنصر المكتبة نفسه علامة منع
+                // تكرار، والسجل يلحقه فوراً.
                 if (addWhatsAppStatusToLibrary(item, savedUri)) {
                     savedToLibrary++
                 }
+                recordWhatsAppStatusSaved(item)
             }
         }
         report(100, 100)
@@ -7737,22 +7797,61 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             folderPath = "Download/MediaPlayer/حالات واتساب/"
         )
         val added = withContext(Dispatchers.Main) {
+            // الجولة 30 (حزمة D، صيد أخطاء): حفظ قسري
+            // مجدداً بعد حذف المستخدم نسخته كان ينسخ
+            // ملفاً جديداً ويترك عنصر المكتبة برابطه
+            // الميت القديم — «حُفظت» والمكتبة مكسورة.
+            // الموجود يُحدَّث رابطه للنسخة الجديدة.
+            // ونفس المعرّف في قائمة النوع الآخر (انقلب
+            // تصنيف الحالة) يُزال منها: فصل صوت/فيديو
+            // صارم فلا يعيش المعرّف في القائمتين.
+            fun upsert(
+                current: List<MediaItemData>
+            ): Pair<List<MediaItemData>, Boolean> {
+                val existing = current.find { it.id == itemId }
+                    ?: return (listOf(mediaItem) + current) to true
+                if (existing.mediaUri == savedUri) {
+                    return current to false
+                }
+                return current.map {
+                    if (it.id == itemId) {
+                        it.copy(
+                            mediaUri = savedUri,
+                            durationMs = if (item.durationMs > 0) {
+                                item.durationMs
+                            } else {
+                                it.durationMs
+                            }
+                        )
+                    } else {
+                        it
+                    }
+                } to true
+            }
             if (mediaType == MediaType.VIDEO) {
-                if (_allVideos.value.any { it.id == itemId }) {
-                    false
-                } else {
-                    _allVideos.value = listOf(mediaItem) + _allVideos.value
-                    persistVideos()
-                    true
-                }
-            } else {
                 if (_allAudios.value.any { it.id == itemId }) {
-                    false
-                } else {
-                    _allAudios.value = listOf(mediaItem) + _allAudios.value
+                    _allAudios.value = _allAudios.value
+                        .filterNot { it.id == itemId }
                     persistAudios()
-                    true
                 }
+                val (updated, changed) = upsert(_allVideos.value)
+                if (changed) {
+                    _allVideos.value = updated
+                    persistVideos()
+                }
+                changed
+            } else {
+                if (_allVideos.value.any { it.id == itemId }) {
+                    _allVideos.value = _allVideos.value
+                        .filterNot { it.id == itemId }
+                    persistVideos()
+                }
+                val (updated, changed) = upsert(_allAudios.value)
+                if (changed) {
+                    _allAudios.value = updated
+                    persistAudios()
+                }
+                changed
             }
         }
         if (added && mediaType == MediaType.VIDEO) {
@@ -7876,16 +7975,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         )
                         suffix++
                     }
-                    val copied = dest.outputStream().use { output ->
-                        copyWhatsAppStreamWithProgress(
-                            source, output, onCopiedBytes
-                        )
-                    }
-                    if (!whatsAppCopySizeAcceptable(
-                            copied, item.sizeBytes
+                    // الجولة 30: الدرز النقي يحذف الناقص
+                    // عند الاستثناء أيضاً لا عند نقص
+                    // الحجم وحده.
+                    if (!copyWhatsAppStatusToFile(
+                            dest, source, item.sizeBytes,
+                            onCopiedBytes
                         )
                     ) {
-                        runCatching { dest.delete() }
                         null to WhatsAppCopyFailure.OTHER
                     } else {
                         Uri.fromFile(dest).toString() to

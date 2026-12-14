@@ -401,6 +401,24 @@ class LibrarySearchIndex(
         map.mapValues { (_, indices) -> indices.toIntArray() }
     }
 
+    /**
+     * الجولة 30 (أداء بحث): دلاء محارف — كلمة تحوي
+     * كلمة الاستعلام تحوي كل محارفها حتماً، فمسح
+     * كلمات دلو أندر محرف في الاستعلام يكفي بدل
+     * مسح كل الكلمات المميزة عند كل حرف بحث
+     * (عشرات الآلاف في مكتبة كبيرة). المرشحون
+     * أنفسهم حرفياً: التحقق الاحتوائي بعده كما هو.
+     */
+    private val wordsByChar: Map<Char, List<String>> = run {
+        val map = HashMap<Char, MutableList<String>>()
+        for (word in wordPostings.keys) {
+            for (ch in word.toSet()) {
+                map.getOrPut(ch) { mutableListOf() }.add(word)
+            }
+        }
+        map
+    }
+
     /** المقاطع المطابقة بترتيب القائمة الأصلي. */
     fun filter(rawTokens: List<String>): List<MediaItemData> {
         // الجولة 25: كلمة فارغة تطابق الكل دلالياً
@@ -424,10 +442,16 @@ class LibrarySearchIndex(
         for (token in tokens) {
             stamp++
             var anyCandidate = false
-            for ((word, indices) in wordPostings) {
+            // أندر محرف في الكلمة يضيّق المسح؛ محرف
+            // غائب من كل الكلمات = لا مرشح أصلاً.
+            val bucket = token.toSet()
+                .map { wordsByChar[it] }
+                .minByOrNull { it?.size ?: 0 }
+                ?: emptyList()
+            for (word in bucket) {
                 if (token !in word) continue
                 anyCandidate = true
-                for (index in indices) {
+                for (index in wordPostings.getValue(word)) {
                     if (seenStamp[index] != stamp) {
                         seenStamp[index] = stamp
                         matchCounts[index]++
