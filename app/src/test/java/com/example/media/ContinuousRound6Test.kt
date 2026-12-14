@@ -35,7 +35,7 @@ class ContinuousRound6Test {
             detectExternalPlatform("https://streamable.com/7d2df")
         )
         assertTrue(isCanonicalVideoUrl("Streamable", "https://streamable.com/7d2df"))
-        assertEquals(34, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
+        assertEquals(36, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
         // عينة بشكل واجهة البيانات الحقيقية (تحقق حي
         // 2026-12-12): mp4 ‏720 + mp4-mobile ‏360 بأحجام
         // فعلية، وoriginal بلا رابط يُستبعد.

@@ -490,6 +490,8 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "VK Video" -> extractVkVideo(url)
         "Vocaroo" -> extractVocarooAudio(url)
         "iFunny" -> extractIFunnyVideo(url)
+        "Tenor" -> extractTenorVideo(url)
+        "Aparat" -> extractAparatVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 
