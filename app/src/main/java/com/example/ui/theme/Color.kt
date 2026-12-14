@@ -16,7 +16,10 @@ val OnSecondaryGray = Color(0xFF000000)
 val SecondaryContainer = Color(0xFF262626)
 val OnSecondaryContainer = Color(0xFFF2F2F2)
 
-val TertiarySubtle = Color(0xFF9E9E9E)
+// الجولة 29 (حزمة E): كان #9E9E9E — تباينه على أعلى
+// سطح (#383838) 4.377 دون WCAG AA 4.5 للنصوص؛ #A8A8A8
+// يعطي 4.931 ويبقى رمادياً أحادياً.
+val TertiarySubtle = Color(0xFFA8A8A8)
 val OnTertiarySubtle = Color(0xFF000000)
 val TertiaryContainer = Color(0xFF333333)
 val OnTertiaryContainer = Color(0xFFFFFFFF)
@@ -35,7 +38,10 @@ val OnSurfacePrimary = Color(0xFFFAFAFA)
 val OnSurfaceSecondary = Color(0xFFB0B0B0)
 val OnSurfaceMuted = Color(0xFF808080)
 
-val ErrorMonochrome = Color(0xFFFF5252)
+// الجولة 29 (حزمة E): كان #FF5252 — نص خطأ bodySmall
+// على بطاقات surfaceVariant (#2A2A2A) بتباين 4.498 دون
+// 4.5، وعلى أعلى سطح 3.675؛ #FF7A7A يعطي 5.685 و4.644.
+val ErrorMonochrome = Color(0xFFFF7A7A)
 val OnErrorMonochrome = Color(0xFF000000)
 val ErrorContainerMono = Color(0xFF3D1515)
 val OnErrorContainerMono = Color(0xFFFFD9D9)

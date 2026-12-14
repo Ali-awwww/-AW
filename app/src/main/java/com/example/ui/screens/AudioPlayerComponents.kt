@@ -531,7 +531,7 @@ fun FullScreenAudioPlayer(
                                     Text(
                                         text = MediaTimeFormatter.formatMs(sleepSeconds * 1000L),
                                         color = secondaryColor,
-                                        style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     )
                                 } else if (sleepTimerMode == SleepTimerMode.END_OF_TRACK) {
                                     Text(
@@ -839,7 +839,7 @@ fun FullScreenAudioPlayer(
                                     Text(
                                         text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
                                         color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MonoTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     )
                                 }
                             }
@@ -860,7 +860,7 @@ fun FullScreenAudioPlayer(
                                     Text(
                                         text = if (abLoop.isActive && abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "نقطة B",
                                         color = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MonoTextStyle.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     )
                                 }
                             }

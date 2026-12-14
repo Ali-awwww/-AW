@@ -715,8 +715,9 @@ fun WhatsAppStatusScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { confirmRevoke = false }
-                ) { Text("تراجع") }
+                    onClick = { confirmRevoke = false },
+modifier = Modifier.heightIn(min = 48.dp)
+) { Text("تراجع") }
             }
         )
     }

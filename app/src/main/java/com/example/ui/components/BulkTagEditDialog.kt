@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.media.BulkLibraryTagEdit
@@ -88,13 +92,15 @@ fun BulkTagEditDialog(
                     )
                 },
                 enabled = canApply,
-                modifier = Modifier.testTag("bulk_tags_apply")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_tags_apply")
             ) {
                 Text("تطبيق على $count")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss,
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("إلغاء")
             }
         }
@@ -127,10 +133,22 @@ internal fun BulkTagEditFields(
             modifier = Modifier.testTag("bulk_tags_count")
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // الجولة 29 (حزمة E): الصف كله يبدّل لا مربع
+        // الاختيار وحده — نقر النص كان بلا أثر.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .toggleable(
+                    value = setArtist,
+                    role = Role.Checkbox,
+                    onValueChange = onSetArtist
+                )
+        ) {
             Checkbox(
                 checked = setArtist,
-                onCheckedChange = onSetArtist,
+                onCheckedChange = null,
                 modifier = Modifier.testTag("bulk_tags_set_artist")
             )
             Text(
@@ -153,10 +171,20 @@ internal fun BulkTagEditFields(
         )
         if (!isVideo) {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = setAlbum,
+                        role = Role.Checkbox,
+                        onValueChange = onSetAlbum
+                    )
+            ) {
                 Checkbox(
                     checked = setAlbum,
-                    onCheckedChange = onSetAlbum,
+                    onCheckedChange = null,
                     modifier = Modifier.testTag("bulk_tags_set_album")
                 )
                 Text(
@@ -230,30 +258,39 @@ fun BulkSelectionBar(
                     rememberScrollState()
                 )
             ) {
+                // الجولة 29 (حزمة E): لون الحاوية الافتراضي
+                // secondaryContainer يذوب في سطح الشريط
+                // نفسه فلا يبدو زراً (لقطة «بعد»).
                 FilledTonalButton(
                     onClick = onBulkEdit,
                     enabled = !busy && selectedCount > 0,
-                    modifier = Modifier.testTag("bulk_selection_edit")
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme
+                            .onSurface
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_selection_edit")
                 ) {
                     Text("تحرير الوسوم")
                 }
                 OutlinedButton(
                     onClick = onResetOriginal,
                     enabled = !busy && selectedCount > 0,
-                    modifier = Modifier.testTag("bulk_selection_reset")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_selection_reset")
                 ) {
                     Text("إعادة للوسوم الأصلية")
                 }
                 OutlinedButton(
                     onClick = onSelectAll,
                     enabled = !busy,
-                    modifier = Modifier.testTag("bulk_selection_all")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_selection_all")
                 ) {
                     Text("تحديد الكل")
                 }
                 TextButton(
                     onClick = onCancel,
-                    modifier = Modifier.testTag("bulk_selection_cancel")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_selection_cancel")
                 ) {
                     Text("إلغاء التحديد")
                 }
@@ -299,14 +336,14 @@ fun BulkTagOutcomeBar(
                 TextButton(
                     onClick = onUndo,
                     enabled = !busy,
-                    modifier = Modifier.testTag("bulk_tag_undo")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_tag_undo")
                 ) {
                     Text("تراجع")
                 }
             }
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("bulk_tag_outcome_dismiss")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_tag_outcome_dismiss")
             ) {
                 Text("إغلاق")
             }

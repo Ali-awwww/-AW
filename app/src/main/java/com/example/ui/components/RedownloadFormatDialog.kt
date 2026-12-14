@@ -142,7 +142,7 @@ fun RedownloadFormatHost(viewModel: MediaPlayerViewModel) {
                                     viewModel.retryRedownloadInspection()
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
+                                modifier = Modifier.heightIn(min = 48.dp)
                                     .fillMaxWidth()
                                     .testTag("redownload_retry_button")
                             ) {
@@ -213,7 +213,9 @@ fun RedownloadFormatHost(viewModel: MediaPlayerViewModel) {
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = { viewModel.dismissRedownload() }) {
+            TextButton(onClick = { viewModel.dismissRedownload() },
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("إغلاق")
             }
         }

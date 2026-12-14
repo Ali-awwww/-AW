@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -112,7 +113,7 @@ fun EditLibraryTagsDialog(
                     Spacer(modifier = Modifier.height(6.dp))
                     TextButton(
                         onClick = onResetOriginal,
-                        modifier = Modifier
+                        modifier = Modifier.heightIn(min = 48.dp)
                             .testTag("edit_tags_reset_original")
                     ) {
                         Text("إعادة للوسوم الأصلية")
@@ -133,13 +134,15 @@ fun EditLibraryTagsDialog(
                     )
                 },
                 enabled = title.isNotBlank(),
-                modifier = Modifier.testTag("edit_tags_save")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("edit_tags_save")
             ) {
                 Text("حفظ")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss,
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("إلغاء")
             }
         }

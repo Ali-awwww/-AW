@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -158,7 +159,7 @@ fun BackgroundShieldDialog(
                         BackgroundRestrictionManager.requestIgnoreBatteryOptimization(context)
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
+                    modifier = Modifier.heightIn(min = 48.dp)
                         .fillMaxWidth()
                         .testTag("request_battery_exemption_button")
                 ) {
@@ -174,7 +175,7 @@ fun BackgroundShieldDialog(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.tertiary),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.heightIn(min = 48.dp).fillMaxWidth()
                 ) {
                     Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
@@ -221,7 +222,7 @@ fun BackgroundShieldDialog(
                             BackgroundRestrictionManager.openOemBackgroundSettings(context, state.deviceOem)
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
+                        modifier = Modifier.heightIn(min = 48.dp)
                             .fillMaxWidth()
                             .testTag("open_oem_battery_settings_button")
                     ) {
@@ -237,7 +238,7 @@ fun BackgroundShieldDialog(
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.heightIn(min = 48.dp).fillMaxWidth()
                     ) {
                         Text("صفحة معلومات التطبيق (App Info)", style = MaterialTheme.typography.labelMedium)
                     }

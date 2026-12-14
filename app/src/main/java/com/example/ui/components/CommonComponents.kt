@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -645,7 +646,9 @@ fun SleepTimerDialog(
                                 FilledTonalButton(
                                     onClick = onAddFiveMinutes,
                                     shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+modifier = Modifier.heightIn(min = 48.dp)
+                                        .testTag("sleep_add_five_button")
                                 ) {
                                     Text("+5 دقائق", style = MaterialTheme.typography.labelMedium)
                                 }
@@ -664,7 +667,7 @@ fun SleepTimerDialog(
                             ),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
+                            modifier = Modifier.heightIn(min = 48.dp)
                                 .fillMaxWidth()
                                 .testTag("cancel_sleep_timer_button")
                         ) {
@@ -755,7 +758,7 @@ fun SleepTimerDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.heightIn(min = 48.dp).weight(1f)
                     ) {
                         Text("$min د", style = MaterialTheme.typography.labelLarge)
                     }
@@ -773,7 +776,7 @@ fun SleepTimerDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.heightIn(min = 48.dp).weight(1f)
                     ) {
                         Text("$min د", style = MaterialTheme.typography.labelLarge)
                     }
@@ -823,7 +826,7 @@ fun SleepTimerDialog(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.heightIn(min = 48.dp).fillMaxWidth()
                     ) {
                         Text(
                             text = "تفعيل",
@@ -970,7 +973,9 @@ fun SelectPlaylistDialog(
                             contentColor = MaterialTheme.colorScheme.onTertiary
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+modifier = Modifier.heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "إنشاء", modifier = Modifier.size(20.dp))
                     }
@@ -1028,7 +1033,9 @@ fun SelectPlaylistDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss,
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("إغلاق", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
