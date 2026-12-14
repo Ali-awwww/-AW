@@ -271,12 +271,24 @@ fun dedupeWhatsAppStatuses(
         (if (item.sizeBytes > 0) 1 else 0) +
             (if (item.modifiedMs > 0) 1 else 0) +
             (if (item.durationMs > 0) 1 else 0)
+    // الجولة 30 (أداء): التجميع بالاسم أولاً —
+    // المطابقة المتسامحة تشترط الاسم نفسه فلا
+    // مقارنة عبر أسماء مختلفة أصلاً؛ بلا تجميع
+    // كانت المقارنات تربيعية مع تخفيض حالة الاسم
+    // عند كل مقارنة (قياس 500 حالة في ملف القياس).
     val kept = mutableListOf<WhatsAppStatusItem>()
+    val keptIndexByName =
+        HashMap<String, MutableList<Int>>()
     for (item in items) {
-        val index = kept.indexOfFirst {
-            whatsAppStatusSameIdentity(it, item)
+        val nameKey = item.name.lowercase()
+        val candidates = keptIndexByName[nameKey].orEmpty()
+        val index = candidates.firstOrNull {
+            whatsAppStatusSameIdentity(kept[it], item)
         }
-        if (index < 0) {
+        if (index == null) {
+            keptIndexByName.getOrPut(nameKey) {
+                mutableListOf()
+            }.add(kept.size)
             kept.add(item)
         } else if (richness(item) > richness(kept[index])) {
             kept[index] = item
