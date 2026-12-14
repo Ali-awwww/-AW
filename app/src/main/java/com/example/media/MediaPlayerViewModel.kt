@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -993,6 +994,15 @@ private const val WHATSAPP_STATUS_SAVE_ID = "whatsapp_status_save_task"
 private const val WHATSAPP_FORCE_SAVE_MARKER = "force_save"
 
 class MediaPlayerViewModel(application: Application) : AndroidViewModel(application) {
+
+    // الجولة 28 (حزمة D): حسم سجلّ استعادة ماتت
+    // عمليتها في المنتصف قبل قراءة أي تفضيلات أو
+    // مكتبة — «staged» يُرمى فتبقى الحالة القديمة
+    // كاملة، و«committed» يُنهى (ملفات + إعدادات)
+    // فتصل الحالة المستعادة كاملة. انظر AppBackup.
+    private val restoreJournalRecovered = runCatching {
+        AppBackup.recoverRestoreJournal(application)
+    }.isSuccess
 
     val playback = PlaybackManager
     private val prefs = application.getSharedPreferences("vibe_player_checkpoints", Context.MODE_PRIVATE)
@@ -2532,13 +2542,31 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun observePlayStartsForCounts() {
         viewModelScope.launch {
             playback.playStarted.collect { item ->
+                // الجولة 28 (حزمة D): عدّاد التشغيل كان
+                // خارج بوابة الاستعادة — زيادة أثناءها
+                // تُمسح بمعاملتها أو تهبط فوق المستعاد
+                // بلا ترتيب، ودمجها في الذاكرة بعد تبديل
+                // الاستعادة لعدّاداتها كان يدهس العدّاد
+                // المستعاد بقيمة ما قبلها زائد واحد.
+                // الآن ينتظر انتهاء استعادة جارية (مخزن
+                // البث 64 فلا يضيع بدء تشغيل)، وإن بدأت
+                // استعادة أثناء الزيادة لا يُدمج في
+                // الذاكرة: الزيادة إما مُسحت بالمعاملة أو
+                // هبطت بعدها في القاعدة، ودمج قيمة ما
+                // قبلها هو الدهس الوحيد المؤكد.
+                val generation = restoreGate.captureGeneration()
                 val updated = withContext(Dispatchers.IO) {
                     runCatching {
                         storage.incrementPlayCount(item)
                     }.getOrNull()
                 } ?: return@collect
-                _playCounts.value = _playCounts.value +
-                    (playCountKey(item.mediaType, item.id) to updated)
+                if (!restoreGate.isStale(generation)) {
+                    _playCounts.update { current ->
+                        current + (playCountKey(
+                            item.mediaType, item.id
+                        ) to updated)
+                    }
+                }
             }
         }
     }
@@ -4720,7 +4748,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * v1.0.16 (P2 الشريحة 2) — يحدّث `artworkUri` لعنصر في
      * كل مكان يعيش فيه (قائمتا المكتبة + أي قائمة تشغيل تحويه
      * + ملف التنزيلات + سجل التشغيل) ويحفظ القوائم المتغيرة.
-     * يُستدعى على Main فقط. يعيد true إن وُجد العنصر في مكان
+     * يعيد true إن وُجد العنصر في مكان
      * واحد على الأقل.
      *
      * v1.0.17 (NB-5/O4): الدالة `suspend` الآن — قراءة ملف
@@ -4745,77 +4773,142 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * اكتمال التنزيل يعتمد عليه.
      */
     private suspend fun updateItemArtwork(itemId: String, artworkUri: String): Boolean {
-        var found = false
-        val newVideos = _allVideos.value.map {
-            if (it.id == itemId) {
-                found = true
-                it.copy(artworkUri = artworkUri)
-            } else it
-        }
-        if (newVideos != _allVideos.value) {
-            _allVideos.value = newVideos
-        }
-        // UPDATE موجَّه دائماً — حتى لو غاب العنصر عن الذاكرة
-        // (ذاكرة قديمة) فالصف في القاعدة يُحدَّث ويُحتسَب.
-        val videoRows = withContext(Dispatchers.IO) {
-            storage.updateMediaItemArtwork(LibraryPersistence.LIST_VIDEOS, itemId, artworkUri)
-        }
-        if (videoRows > 0) found = true
-        val newAudios = _allAudios.value.map {
-            if (it.id == itemId) {
-                found = true
-                it.copy(artworkUri = artworkUri)
-            } else it
-        }
-        if (newAudios != _allAudios.value) {
-            _allAudios.value = newAudios
-        }
-        val audioRows = withContext(Dispatchers.IO) {
-            storage.updateMediaItemArtwork(LibraryPersistence.LIST_AUDIOS, itemId, artworkUri)
-        }
-        if (audioRows > 0) found = true
-        val newPlaylists = _playlists.value.map { pl ->
-            if (pl.items.any { it.id == itemId }) {
-                found = true
-                pl.copy(items = pl.items.map {
-                    if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
-                })
-            } else pl
-        }
-        if (newPlaylists != _playlists.value) {
-            _playlists.value = newPlaylists
-            // صف القائمة الحاوية وحده يُعاد كتابته (JSON الصف).
-            for (pl in newPlaylists) {
-                if (pl.items.any { it.id == itemId }) {
-                    withContext(Dispatchers.IO) {
-                        storage.updatePlaylistItemArtwork(pl.id, itemId, artworkUri)
+        // الجولة 28 (حزمة D) — تحديث الغلاف الصفّي كان
+        // آخر كاتب خارج بوابة الاستعادة، وتبيّن أنه ليس
+        // صغيراً كما ظُنّ: يشتقّ قائمة من الذاكرة ثم يعلّق
+        // على IO لكتابة صف، فاستعادة تبدأ أثناء التعليق
+        // وتبدّل الذاكرة بالمستعاد ثم تعود الدالة فتكتب
+        // قائمتها المشتقة من ما قبل الاستعادة فوق
+        // المستعاد كاملاً في الذاكرة، وكتابات صفوفها
+        // اللاحقة تلمس صفوفاً مستعادة برابط ما قبلها.
+        // ومستدعيان (غلاف يدوي/إزالته) يعملان منفصلين
+        // خارج Main أصلاً رغم توثيق «Main فقط» أعلاه.
+        // الآن: جيل بوابة كالكتّاب الخلفيين — انتظار
+        // استعادة جارية، تحديث ذاكرة ذري بـ`update`
+        // يعيد الاشتقاق على القائمة الحالية دائماً فلا
+        // يدهس تبديلاً متزامناً (استعادة أو مسح)، وكتابات
+        // الصفوف بتصريح `runIfNotStale`؛ إن بدأت استعادة
+        // أثناءه أُعيد التحديث كله بعدها على الحالة
+        // المستعادة، و`found` من التمريرة الأخيرة وحدها
+        // فيحذف المستدعي ملف غلاف عنصر لم يعد موجوداً.
+        while (true) {
+            val generation = restoreGate.captureGeneration()
+            var found = false
+            var foundInVideos = false
+            _allVideos.update { current ->
+                foundInVideos = current.any { it.id == itemId }
+                if (foundInVideos) {
+                    current.map {
+                        if (it.id == itemId) {
+                            it.copy(artworkUri = artworkUri)
+                        } else it
+                    }
+                } else {
+                    current
+                }
+            }
+            if (foundInVideos) found = true
+            var foundInAudios = false
+            _allAudios.update { current ->
+                foundInAudios = current.any { it.id == itemId }
+                if (foundInAudios) {
+                    current.map {
+                        if (it.id == itemId) {
+                            it.copy(artworkUri = artworkUri)
+                        } else it
+                    }
+                } else {
+                    current
+                }
+            }
+            if (foundInAudios) found = true
+            var containingPlaylistIds: List<String> = emptyList()
+            _playlists.update { current ->
+                containingPlaylistIds = current
+                    .filter { pl -> pl.items.any { it.id == itemId } }
+                    .map { it.id }
+                if (containingPlaylistIds.isEmpty()) {
+                    current
+                } else {
+                    current.map { pl ->
+                        if (pl.id in containingPlaylistIds) {
+                            pl.copy(items = pl.items.map {
+                                if (it.id == itemId) {
+                                    it.copy(artworkUri = artworkUri)
+                                } else it
+                            })
+                        } else pl
                     }
                 }
             }
+            if (containingPlaylistIds.isNotEmpty()) found = true
+            var foundInHistory = false
+            _playbackHistory.update { current ->
+                foundInHistory =
+                    current.any { it.item.id == itemId }
+                if (foundInHistory) {
+                    current.map { entry ->
+                        if (entry.item.id == itemId) {
+                            entry.copy(
+                                item = entry.item.copy(
+                                    artworkUri = artworkUri
+                                )
+                            )
+                        } else entry
+                    }
+                } else {
+                    current
+                }
+            }
+            if (foundInHistory) found = true
+            // كتابات الصفوف: UPDATE موجَّه دائماً — حتى لو
+            // غاب العنصر عن الذاكرة (ذاكرة قديمة) فالصف في
+            // القاعدة يُحدَّث ويُحتسَب — لكن بتصريح جيل
+            // ذري فلا تبدأ استعادة بين الفحص والكتابة.
+            var stale = false
+            suspend fun rowWrite(block: () -> Int) {
+                var rows = 0
+                val applied = withContext(Dispatchers.IO) {
+                    restoreGate.runIfNotStale(generation) {
+                        rows = block()
+                    }
+                }
+                if (!applied) stale = true
+                if (rows > 0) found = true
+            }
+            rowWrite {
+                storage.updateMediaItemArtwork(
+                    LibraryPersistence.LIST_VIDEOS, itemId, artworkUri
+                )
+            }
+            rowWrite {
+                storage.updateMediaItemArtwork(
+                    LibraryPersistence.LIST_AUDIOS, itemId, artworkUri
+                )
+            }
+            for (playlistId in containingPlaylistIds) {
+                rowWrite {
+                    if (storage.updatePlaylistItemArtwork(
+                            playlistId, itemId, artworkUri
+                        )
+                    ) 1 else 0
+                }
+            }
+            rowWrite {
+                storage.updateHistoryItemArtwork(itemId, artworkUri)
+            }
+            rowWrite {
+                storage.updateMediaItemArtwork(
+                    LibraryPersistence.LIST_DOWNLOADED,
+                    itemId,
+                    artworkUri
+                )
+            }
+            if (!stale) return found
+            // بدأت استعادة أثناء التحديث: ذاكرة ما قبلها
+            // التي لمسناها ستبدّلها الاستعادة، والصفوف
+            // التي لم تُكتب تُعاد بعدها على المستعاد.
         }
-        // v1.0.18 (O1): سجل التشغيل — نسخة العنصر فيه تُحدَّث
-        // كما في المكتبة، وإلا بقي الشريط الأخير على الرابط
-        // القديم.
-        val newHistory = _playbackHistory.value.map { entry ->
-            if (entry.item.id == itemId) {
-                found = true
-                entry.copy(item = entry.item.copy(artworkUri = artworkUri))
-            } else entry
-        }
-        if (newHistory != _playbackHistory.value) {
-            _playbackHistory.value = newHistory
-        }
-        val historyRows = withContext(Dispatchers.IO) {
-            storage.updateHistoryItemArtwork(itemId, artworkUri)
-        }
-        if (historyRows > 0) found = true
-        // التنزيلات: UPDATE موجَّه بلا جولة تحميل/حفظ كاملة —
-        // عدد الصفوف المتأثرة يقول وحده إن كان العنصر منزَّلاً.
-        val downloadedRows = withContext(Dispatchers.IO) {
-            storage.updateMediaItemArtwork(LibraryPersistence.LIST_DOWNLOADED, itemId, artworkUri)
-        }
-        if (downloadedRows > 0) found = true
-        return found
     }
 
     /**
@@ -4843,8 +4936,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Exception) {
                 null
             }
-            val uri = bytes?.let {
-                writeArtworkBytes(context, ArtworkKind.MANUAL, item.id, it, 512)
+            if (bytes == null) {
+                withContext(Dispatchers.Main) { onResult(false) }
+                return@launchDetached
+            }
+            // الجولة 28 (حزمة D): كتابة ملف الغلاف اليدوي
+            // نفسها بجيل البوابة — كتابة أثناء استعادة
+            // كان يدهسها ملف النسخ بالاسم نفسه صامتاً
+            // (اختيار المستخدم يضيع والرابط لا يتغير
+            // فيبدو ناجحاً)، أو تدهس هي المستعاد بلا
+            // ترتيب. انتظار الاستعادة ثم كتابة، وإعادة
+            // إن بدأت استعادة أثناء الكتابة.
+            var uri: String? = null
+            while (true) {
+                val generation = restoreGate.captureGeneration()
+                uri = writeArtworkBytes(
+                    context, ArtworkKind.MANUAL, item.id, bytes, 512
+                )
+                // null = صورة تالفة/غير قابلة للفكّ: فشل
+                // يُقال لا إعادة لا نهائية. الإعادة فقط
+                // إن بدأت استعادة أثناء كتابة ناجحة.
+                if (uri == null || !restoreGate.isStale(generation)) {
+                    break
+                }
             }
             if (uri == null) {
                 withContext(Dispatchers.Main) { onResult(false) }
@@ -4869,14 +4983,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         onResult: (Boolean) -> Unit
     ) {
         BackgroundTasks.launchDetached {
-            deleteArtworkFile(context, ArtworkKind.MANUAL, item.id)
-            val reverted = if (item.mediaType == MediaType.AUDIO) {
-                artworkFileUriIfExists(context, ArtworkKind.EMBEDDED, item.id)
-                    ?: cacheAudioArtwork(context, item.id, null, item.mediaUri)
-            } else {
-                artworkFileUriIfExists(context, ArtworkKind.VIDEO_THUMB, item.id) ?: ""
+            // الجولة 28 (حزمة D): حذف الملف اليدوي بجيل
+            // البوابة ككتابته — حذف أثناء استعادة كان
+            // يعيد ملف النسخ إحياءه بإعادة التسمية فيبقى
+            // يتيماً، أو يحذف هو ملفاً مستعاداً للتو
+            // فيبقى رابط العنصر المستعاد معلّقاً.
+            while (true) {
+                val generation = restoreGate.captureGeneration()
+                deleteArtworkFile(context, ArtworkKind.MANUAL, item.id)
+                val reverted = if (item.mediaType == MediaType.AUDIO) {
+                    artworkFileUriIfExists(context, ArtworkKind.EMBEDDED, item.id)
+                        ?: cacheAudioArtwork(context, item.id, null, item.mediaUri)
+                } else {
+                    artworkFileUriIfExists(context, ArtworkKind.VIDEO_THUMB, item.id) ?: ""
+                }
+                if (restoreGate.isStale(generation)) continue
+                updateItemArtwork(item.id, reverted)
+                break
             }
-            updateItemArtwork(item.id, reverted)
             withContext(Dispatchers.Main) { onResult(true) }
         }
     }
@@ -5508,6 +5632,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // الجولة 26: NonCancellable كما في
                 // الاستعادة — إلغاء التصدير لا يعلّق
                 // _backupBusy فيُرفض كل نسخ لاحق صامتاً.
+                // الجولة 28: تجهيز لم يلتزم يُرمى فوراً
+                // (مؤقتات وسجلّ)؛ ملتزم لم يُنهَ يُنهى —
+                // discardStagedRestore يميّز بنفسه.
+                runCatching {
+                    AppBackup.discardStagedRestore(context)
+                }
                 withContext(NonCancellable + Dispatchers.Main) {
                     _backupBusy.value = false
                     _backupProgress.value = null
@@ -5602,6 +5732,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // فشل بعد بدء الكتابة ليس «تعذّرت القراءة»
             // ولا «لم يتغير شيء».
             var restoreWritesStarted = false
+            // الجولة 28: الالتزام هو الحدّ الصادق لرسائل
+            // الفشل — قبله التجهيز مؤقتات فقط فلا شيء
+            // تغيّر فعلاً، وبعده الإنهاء يُكمل ولو ماتت
+            // العملية (سجلّ الاستعادة).
+            var restoreCommitted = false
             var settingsCommitted = true
             try {
                 progress(5)
@@ -5630,16 +5765,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 progress(30)
                 restoreWritesStarted = true
-                // الأغلفة والترجمات أولاً، ثم إعادة توجيه
-                // الروابط إليها بصدق (جولة 21): رابط يدوي/
-                // ترجمة بلا ملف على هذا الجهاز يُمسح ويُعدّ
+                // الجولة 28 (حزمة D): الأغلفة والترجمات
+                // والإعدادات تُجهَّز في سجلّ الاستعادة
+                // (مؤقتات متزامنة بلا إعادة تسمية) قبل
+                // معاملة المكتبة، وتُنهى بعد التزامها —
+                // موت العملية قبل الالتزام يرمي التجهيز
+                // عند الإقلاع فتبقى الحالة القديمة
+                // كاملة، وبعده يكمله الإقلاع. إعادة
+                // توجيه الروابط بصدق كما هي (جولة 21):
+                // رابط ترجمة بلا ملف مجهّز يُمسح ويُعدّ
                 // بدل رابط ميت.
-                val writtenArtwork = AppBackup.writeManualArtwork(
-                    context, parsed.manualArtwork
+                val staged = AppBackup.stageRestore(
+                    context,
+                    parsed.manualArtwork,
+                    parsed.externalSubtitles,
+                    parsed.settings
                 )
-                val writtenSubtitles = AppBackup.writeExternalSubtitles(
-                    context, parsed.externalSubtitles
-                )
+                val stagedSubtitles = staged.subtitleNames
                 val cacheDirPath = artworkDir(context).absolutePath
                 val manualDirPath = manualArtworkDir(context).absolutePath
                 val subtitleDirPath =
@@ -5655,7 +5797,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             subtitleDirPath = subtitleDirPath,
                             availableManualArtwork =
                                 parsed.manualArtwork.keys,
-                            availableSubtitles = writtenSubtitles
+                            availableSubtitles = stagedSubtitles
                         )
                         if (result.droppedManualArtwork) droppedManual++
                         if (result.droppedSubtitle) droppedSubtitles++
@@ -5691,9 +5833,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         null
                     }
                 )
+                // الجولة 28: تعليم السجلّ ملتزماً فور
+                // التزام المعاملة ثم الإنهاء (إعادة
+                // تسمية الملفات + الإعدادات) — موت بين
+                // التعليم والإنهاء يكمله الإقلاع.
+                restoreCommitted = true
+                AppBackup.markRestoreCommitted(context)
+                val finished =
+                    AppBackup.finishStagedRestore(context)
+                val writtenArtwork = finished.artworkWritten
+                val writtenSubtitles = finished.subtitleNames
                 progress(80)
-                settingsCommitted =
-                    AppBackup.applySettings(context, parsed.settings)
+                settingsCommitted = finished.settingsCommitted
                 val report = AppBackup.reportFor(
                     audios = audios,
                     videos = videos,
@@ -5884,11 +6035,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (e: kotlinx.coroutines.CancellationException) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        if (restoreWritesStarted) {
-                            "أُلغيت الاستعادة في المنتصف — قد" +
-                                " تكون مكتبتك وإعداداتك تغيرت" +
-                                " جزئياً. أعد الاستعادة من" +
-                                " الملف نفسه لإكمالها."
+                        if (restoreCommitted) {
+                            "أُلغيت الاستعادة بعد اعتمادها —" +
+                                " مكتبتك مستعادة وإنهاؤها" +
+                                " يكتمل تلقائياً. تحقق من" +
+                                " مكتبتك وإعداداتك."
                         } else {
                             "أُلغيت الاستعادة — لم يتغير شيء" +
                                 " في مكتبتك."
@@ -5898,12 +6049,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        if (restoreWritesStarted) {
-                            "توقفت الاستعادة في المنتصف — قد" +
-                                " تكون مكتبتك وإعداداتك تغيرت" +
-                                " جزئياً. أعد الاستعادة من" +
-                                " الملف نفسه لإكمالها، أو" +
-                                " تحقق من مكتبتك أولاً."
+                        if (restoreCommitted) {
+                            "توقفت الاستعادة بعد اعتمادها —" +
+                                " مكتبتك مستعادة وإنهاؤها" +
+                                " يكتمل تلقائياً عند إعادة" +
+                                " فتح التطبيق. تحقق من" +
+                                " مكتبتك وإعداداتك."
+                        } else if (restoreWritesStarted) {
+                            // جولة 28: فشل قبل الالتزام —
+                            // التجهيز مؤقتات تُرمى فلا شيء
+                            // تغيّر فعلاً، ويُقال ذلك بصدق
+                            // بدل «قد تكون تغيرت جزئياً».
+                            "توقفت الاستعادة قبل اعتمادها —" +
+                                " لم يتغير شيء في مكتبتك" +
+                                " وإعداداتك. حاول مجدداً."
                         } else {
                             "تعذّرت قراءة ملف النسخ الاحتياطي — تأكد من الملف وحاول مجدداً. لم يتغير شيء في مكتبتك."
                         }
