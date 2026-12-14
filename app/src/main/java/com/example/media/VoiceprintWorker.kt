@@ -60,6 +60,12 @@ data class VoiceprintScanUiState(
     val failed: Int = 0,
     /** محرك البصمة غير متاح على هذا الجهاز (معمارية). */
     val engineUnavailable: Boolean = false,
+    /**
+     * الجولة 25: أوقف النظام المسح مراراً حتى استُنفدت
+     * إعادة المحاولة التلقائية — ما حُسب محفوظ، وبدء
+     * المسح يدوياً يستأنف من حيث وقف.
+     */
+    val retriesExhausted: Boolean = false,
     /** انتهى مسح في هذه الجلسة (لعرض ملخصه). */
     val finished: Boolean = false
 )
@@ -183,6 +189,15 @@ fun shouldRetryVoiceprintScan(stopReason: Int): Boolean =
         WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW
     )
 
+/**
+ * هل استُنفدت بدءات المسح (الجولة 25، درز نقي):
+ * [runAttemptCount] بدءات سابقة لهذا العمل نفسه
+ * (0 عند أول بدء) — عند بلوغ السقف فشل معلن بدل
+ * إعادة محاولة أبدية صامتة.
+ */
+fun voiceprintScanRetriesExhausted(runAttemptCount: Int): Boolean =
+    runAttemptCount + 1 >= VoiceprintWorker.MAX_SCAN_ATTEMPTS
+
 class VoiceprintWorker(
     context: Context,
     params: WorkerParameters
@@ -275,10 +290,31 @@ class VoiceprintWorker(
             // إيقاف نظام قبل اكتمال الخطة: إعادة محاولة
             // بتراجع تستأنف من المحفوظ، لا نجاح جزئي
             // صامت يترك الباقي بلا مسح.
+            // الجولة 25: إعادة المحاولة بلا سقف كانت
+            // تبعث مسحاً يوقفه النظام دائماً (حصة/قيود
+            // جهاز) للأبد بتراجع متصاعد صامت. بعد
+            // MAX_SCAN_ATTEMPTS بدءات فشل صادق معلن
+            // بعدّاداته — ما حُسب محفوظ وبدء يدوي
+            // يستأنف من حيث وقف بعدّ جديد.
             if (isStopped && doneThisRun < plan.pending.size &&
                 shouldRetryVoiceprintScan(stopReason)
             ) {
-                return Result.retry()
+                return if (voiceprintScanRetriesExhausted(
+                        runAttemptCount
+                    )
+                ) {
+                    Result.failure(
+                        workDataOf(
+                            KEY_ERROR to ERROR_RETRIES_EXHAUSTED,
+                            KEY_DONE to done(),
+                            KEY_TOTAL to plan.total,
+                            KEY_EMBEDDED to embedded(),
+                            KEY_FAILED to failed()
+                        )
+                    )
+                } else {
+                    Result.retry()
+                }
             }
             return Result.success(progressData())
         } finally {
@@ -393,6 +429,15 @@ class VoiceprintWorker(
         const val KEY_ERROR = "error"
 
         const val ERROR_ENGINE_UNAVAILABLE = "engine_unavailable"
+        const val ERROR_RETRIES_EXHAUSTED = "retries_exhausted"
+
+        /**
+         * سقف بدءات المسح الواحد قبل توقف معلن
+         * (الجولة 25): تراجع أسي من دقيقة يعني ثماني
+         * بدءات موزعة على ساعات — عطل عابر يزول
+         * ضمنها، وقيد دائم لا يُبعث للأبد.
+         */
+        const val MAX_SCAN_ATTEMPTS = 8
 
         /**
          * بدء/استئناف مسح المكتبة: عمل فريد، طلب جديد

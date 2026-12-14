@@ -55,6 +55,17 @@ import java.util.concurrent.ConcurrentHashMap
  * فالإعادة آمنة. ما له نقطة استئناف حقيقية يبقى على
  * عامله الخاص: التحميل (.part + Range) ومسح البصمة
  * (كل مقطع محفوظ فوراً) وتنزيل التحديث (.part + Range).
+ *
+ * الجولة 25 (حزمة A، حدّ الجولة 24 الموثّق): مهمة
+ * تفشل دائماً كانت تُعاد عند كل إقلاع بلا نهاية ولا
+ * إعلان. الآن عدّاد محاولات محفوظ مع السجل: بدء
+ * جديد بطلب المستخدم يصفّره، وكل استئناف عند إقلاع
+ * يزيده، وعند [BackgroundTasks.MAX_PENDING_ATTEMPTS]
+ * بدءات بلا اكتمال يتوقف الاستئناف التلقائي ويُمحى
+ * السجل ويُعلَن بإشعار صادق — تشغيلها يدوياً من جديد
+ * يبدأ عدّاً جديداً. فشل المهمة نفسه يُعلَن بإشعار
+ * (ستُعاد/توقفت) ولا يُسقط العملية باستثناء غير
+ * ملتقط كما كان ممكناً.
  */
 
 /** مهمة طويلة جارية كما يعرضها إشعار التقدم. */
@@ -126,14 +137,64 @@ data class PendingBackgroundTask(
     }
 }
 
+/**
+ * قرار عدّاد محاولات مهمة معلقة (الجولة 25، درز نقي):
+ * بدء جديد بطلب المستخدم يبدأ من 1 دائماً (طلبه
+ * الصريح يغلب فشلاً سابقاً)، واستئناف عند إقلاع
+ * يزيد العدّاد، وبلوغ السقف بلا اكتمال يعني توقفاً
+ * معلناً لا إعادة أبدية. [attempts] بدءات سابقة بلا
+ * اكتمال (0 لسجل قديم بلا عدّاد يُعامل كبدء واحد
+ * سابق عند أول استئناف).
+ */
+internal sealed interface PendingAttemptDecision {
+    /** شغّل المهمة واختم عدّادها [attempts]. */
+    data class Run(val attempts: Int) : PendingAttemptDecision
+
+    /** لا تشغّل: استُنفدت المحاولات، امحُ السجل وأعلن. */
+    data object Exhausted : PendingAttemptDecision
+}
+
+internal fun pendingAttemptDecision(
+    attempts: Int,
+    resumed: Boolean,
+    maxAttempts: Int = BackgroundTasks.MAX_PENDING_ATTEMPTS
+): PendingAttemptDecision = when {
+    !resumed -> PendingAttemptDecision.Run(1)
+    attempts >= maxAttempts -> PendingAttemptDecision.Exhausted
+    else -> PendingAttemptDecision.Run(attempts.coerceAtLeast(1) + 1)
+}
+
+/** نص إعلان فشل/توقف مهمة خلفية بصدق (درز نقي). */
+internal fun backgroundTaskFailureText(
+    title: String,
+    attempts: Int,
+    maxAttempts: Int = BackgroundTasks.MAX_PENDING_ATTEMPTS
+): String = if (attempts >= maxAttempts) {
+    "توقفت إعادة محاولة «$title» تلقائياً بعد $maxAttempts " +
+        "محاولات لم تكتمل — لن تُعاد عند كل إقلاع. " +
+        "شغّلها يدوياً متى أردت."
+} else {
+    "لم تكتمل «$title» (محاولة $attempts من $maxAttempts) — " +
+        "ستُعاد تلقائياً عند فتح التطبيق التالي."
+}
+
 object BackgroundTasks {
 
     /** قناة إشعار تقدم العمليات الخلفية. */
     const val CHANNEL_ID = "background_tasks_channel"
     const val NOTIFICATION_ID = 1200
 
+    /**
+     * سقف بدءات مهمة معلقة بلا اكتمال (جديد + استئنافات
+     * إقلاع) قبل توقف معلن: ثلاث بدءات تكفي لعطل عابر
+     * (منحة عادت/قرص امتلأ ثم فرغ) ولا تتحول لحلقة
+     * أبدية عند كل إقلاع.
+     */
+    const val MAX_PENDING_ATTEMPTS = 3
+
     private const val PREFS_NAME = "background_tasks_prefs"
     private const val KEY_PENDING = "pending_tasks"
+    private const val KEY_ATTEMPTS = "pending_attempts"
 
     /**
      * نطاق التطبيق: يعيش بعمر العملية لا بعمر شاشة أو
@@ -170,7 +231,27 @@ object BackgroundTasks {
         // بالمعرّف نفسه لا يبدآن مهمتين.
         synchronized(jobs) {
             jobs[id]?.takeIf { it.isActive }?.let { return it }
-            if (pending != null) recordPending(app, pending)
+            if (pending != null) {
+                // الجولة 25: عدّاد المحاولات — استئناف
+                // إقلاع مستنفد لا يُشغَّل أصلاً: يُمحى
+                // سجله ويُعلَن توقفه، وعمل منتهٍ يعاد
+                // حتى لا ينتظر المستدعي مهمة لن تجري.
+                val resumed = resumedMarks.remove(pending.encode())
+                when (val decision = pendingAttemptDecision(
+                    attempts = storedAttempts(app, pending),
+                    resumed = resumed
+                )) {
+                    is PendingAttemptDecision.Run ->
+                        recordPending(app, pending, decision.attempts)
+                    PendingAttemptDecision.Exhausted -> {
+                        clearPending(app, pending)
+                        notifyTaskFailure(
+                            app, pending, title, MAX_PENDING_ATTEMPTS
+                        )
+                        return Job().apply { complete() }
+                    }
+                }
+            }
             updateTasks { it.filterNot { task -> task.id == id } +
                 BackgroundTaskInfo(id, title) }
             startService(app)
@@ -181,9 +262,10 @@ object BackgroundTasks {
                 // غير متوقع كان يمحوه فيضيع الاستئناف
                 // نهائياً رغم أن العملية idempotent
                 // وإعادتها عند الإقلاع التالي آمنة.
-                // حدّ صادق: مهمة تفشل دائماً تُعاد عند
-                // كل إقلاع حتى تنجح أو يلغيها المستخدم
-                // من إشعارها/شاشتها — لا عدّاد محاولات.
+                // الجولة 25: الفشل محكوم بعدّاد المحاولات
+                // ويُعلَن بإشعار، ولا يخرج استثناء غير
+                // ملتقط قد يسقط العملية كلها (كان ممكناً
+                // متى لم تلتقط المهمة نفسها فشلها).
                 var clearRecord = false
                 try {
                     block { done, total ->
@@ -201,6 +283,16 @@ object BackgroundTasks {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     clearRecord = true
                     throw e
+                } catch (_: Exception) {
+                    if (pending != null) {
+                        val attempts = storedAttempts(app, pending)
+                        if (attempts >= MAX_PENDING_ATTEMPTS) {
+                            // آخر محاولة فشلت: لا سجل يبعثها
+                            // عند الإقلاع التالي، وإعلان توقف.
+                            clearRecord = true
+                        }
+                        notifyTaskFailure(app, pending, title, attempts)
+                    }
                 } finally {
                     // إزالة عملنا نحن فقط — مهمة أحدث
                     // بالمعرّف نفسه لا تُمحى بخروجنا.
@@ -277,26 +369,152 @@ object BackgroundTasks {
      */
     private val pendingLock = Any()
 
-    private fun recordPending(context: Context, task: PendingBackgroundTask) {
+    /**
+     * علامات «هذا الإطلاق استئناف إقلاع» بمفتاح ترميز
+     * المهمة (الجولة 25): يضعها [takePendingForResume]
+     * عند قراءة السجل في الإقلاع ويستهلكها أول إطلاق
+     * مطابق، فطلب المستخدم الصريح للمهمة نفسها لا
+     * يُحسب استئنافاً ولا يرث عدّاد فشل سابق. ذاكرة
+     * عملية فقط — موت العملية قبل الإطلاق يبقي السجل
+     * والعدّاد كما هما للإقلاع التالي.
+     */
+    private val resumedMarks = ConcurrentHashMap.newKeySet<String>()
+
+    /** فاصل عدّاد المحاولات عن ترميز المهمة في التخزين. */
+    private const val ATTEMPT_SEPARATOR = "\u0002"
+
+    private fun attemptEntry(attempts: Int, task: PendingBackgroundTask) =
+        "$attempts$ATTEMPT_SEPARATOR${task.encode()}"
+
+    private fun recordPending(
+        context: Context,
+        task: PendingBackgroundTask,
+        attempts: Int
+    ) {
         synchronized(pendingLock) {
             val prefs = prefs(context)
             val current = prefs.getStringSet(KEY_PENDING, emptySet())
                 ?.toMutableSet() ?: mutableSetOf()
             current.add(task.encode())
+            // عدّاد المهمة يُستبدل لا يُراكم: مدخل واحد
+            // لكل مهمة بعدّادها الحالي.
+            val counters = prefs.getStringSet(KEY_ATTEMPTS, emptySet())
+                ?.filterNot {
+                    it.substringAfter(ATTEMPT_SEPARATOR, "") ==
+                        task.encode()
+                }?.toMutableSet() ?: mutableSetOf()
+            counters.add(attemptEntry(attempts, task))
             // commit لا apply: السجل يجب أن ينجو من موت
             // عملية فوري بعد بدء المهمة، وإلا ضاع الاستئناف.
-            prefs.edit().putStringSet(KEY_PENDING, current).commit()
+            prefs.edit()
+                .putStringSet(KEY_PENDING, current)
+                .putStringSet(KEY_ATTEMPTS, counters)
+                .commit()
         }
+    }
+
+    /** بدءات المهمة بلا اكتمال؛ 0 لسجل قديم بلا عدّاد. */
+    private fun storedAttempts(
+        context: Context,
+        task: PendingBackgroundTask
+    ): Int = synchronized(pendingLock) {
+        prefs(context).getStringSet(KEY_ATTEMPTS, emptySet())
+            .orEmpty()
+            .firstOrNull {
+                it.substringAfter(ATTEMPT_SEPARATOR, "") == task.encode()
+            }
+            ?.substringBefore(ATTEMPT_SEPARATOR)
+            ?.toIntOrNull()
+            ?.coerceAtLeast(0)
+            ?: 0
     }
 
     private fun clearPending(context: Context, task: PendingBackgroundTask) {
         synchronized(pendingLock) {
             val prefs = prefs(context)
             val current = prefs.getStringSet(KEY_PENDING, emptySet())
-                ?.toMutableSet() ?: return
-            if (current.remove(task.encode())) {
-                prefs.edit().putStringSet(KEY_PENDING, current).commit()
+                ?.toMutableSet() ?: mutableSetOf()
+            val removed = current.remove(task.encode())
+            val counters = prefs.getStringSet(KEY_ATTEMPTS, emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            val counterRemoved = counters.removeAll {
+                it.substringAfter(ATTEMPT_SEPARATOR, "") == task.encode()
             }
+            if (removed || counterRemoved) {
+                prefs.edit()
+                    .putStringSet(KEY_PENDING, current)
+                    .putStringSet(KEY_ATTEMPTS, counters)
+                    .commit()
+            }
+        }
+    }
+
+    /**
+     * إعلان فشل/توقف مهمة خلفية بإشعار (الجولة 25):
+     * الفشل الصامت كان يترك المستخدم يظن العملية
+     * اكتملت، والتوقف بعد استنفاد المحاولات بلا إعلان
+     * يبدو نسياناً. إشعار واحد لكل مهمة يُستبدل عند
+     * كل محاولة، قابل للإغلاق، يفتح التطبيق.
+     */
+    private fun notifyTaskFailure(
+        context: Context,
+        task: PendingBackgroundTask,
+        title: String,
+        attempts: Int
+    ) {
+        try {
+            val manager = context.getSystemService(
+                Context.NOTIFICATION_SERVICE
+            ) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                manager.getNotificationChannel(CHANNEL_ID) == null
+            ) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        "العمليات في الخلفية",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description =
+                            "تقدم المسح والاستيراد والمزامنة والنسخ الاحتياطي"
+                    }
+                )
+            }
+            val openIntent = Intent(
+                context, com.example.MainActivity::class.java
+            ).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val text = backgroundTaskFailureText(title, attempts)
+            val notification = NotificationCompat.Builder(
+                context, CHANNEL_ID
+            )
+                .setContentTitle("مشغل AW — عملية في الخلفية")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(com.example.R.drawable.ic_stat_download)
+                .setAutoCancel(true)
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        context,
+                        NOTIFICATION_ID + 100 +
+                            (task.encode().hashCode() and 0xFF),
+                        openIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or
+                            PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            manager.notify(
+                NOTIFICATION_ID + 100 +
+                    (task.encode().hashCode() and 0xFF),
+                notification
+            )
+        } catch (_: Exception) {
+            // إذن إشعارات مرفوض/نظام غريب: العدّاد والسجل
+            // يعملان على أي حال، والإعلان وحده يتعذر.
         }
     }
 
@@ -321,6 +539,21 @@ object BackgroundTasks {
                 .orEmpty()
                 .mapNotNull { PendingBackgroundTask.decode(it) }
         }
+
+    /**
+     * قراءة سجل الاستئناف عند الإقلاع (الجولة 25):
+     * كـ[pendingTasks] وتعلّم كل مهمة «مستأنفة» فيُحسب
+     * إطلاقها التالي على عدّاد محاولاتها لا بدءاً
+     * جديداً بطلب المستخدم. تُستدعى مرة عند الإقلاع
+     * قبل إعادة إطلاق المهام.
+     */
+    fun takePendingForResume(
+        context: Context
+    ): List<PendingBackgroundTask> {
+        val tasks = pendingTasks(context)
+        for (task in tasks) resumedMarks.add(task.encode())
+        return tasks
+    }
 }
 
 /**

@@ -425,6 +425,20 @@ data class VoiceThresholds(
  * بهامش. الدقة قبل التغطية. أقل من 20 زوجاً في أي
  * طرف = الافتراضيتان العاليتان كما هما. تبديل
  * النموذج يعيد المعايرة حتماً لأن البصمات تُعاد.
+ *
+ * الجولة 25 (عيب مقاس): أرضيتا الجولة 23
+ * (تلقائي 0.48/سؤال 0.41) دون الافتراضيتين
+ * (0.52/0.45)، ودرجات أزواج مقطع×مقطع أخفض
+ * بنيوياً من درجة مقطع×ألبوم (مركز+أعلى أمثلة)
+ * فالمعايرة تهبط للأرضيتين في مكتبة عادية وتُلغي
+ * رفع الجولتين 23/24. محاكاة قبل/بعد (3000 نفس
+ * الشخص + 3000 غريب، إعداد الجولة 24): أسئلة
+ * خاطئة 16 عند الأرضيتين القديمتين مقابل 3 عند
+ * الافتراضيتين، وإسناد خاطئ 0 في الحالتين،
+ * وتغطية نفس الشخص 2478 مقابل 2316 — ثمن مقصود
+ * بقاعدة علي «لا اقتراح إلا بثقة عالية». المعايرة
+ * الآن ترفع العتبتين فقط متى تقاربت أصوات
+ * المكتبة، ولا تنزل بهما تحت الافتراضيتين أبداً.
  */
 fun calibrateVoiceThresholds(
     sameSpeakerScores: List<Float>,
@@ -440,13 +454,16 @@ fun calibrateVoiceThresholds(
     }
     val sameLow = percentile(sameSpeakerScores.sorted(), 0.10f)
     val diffHigh = percentile(differentSpeakerScores.sorted(), 0.95f)
-    val auto = ((sameLow + diffHigh) / 2f).coerceIn(0.48f, 0.62f)
+    // الجولة 25: الأرضيتان هما الافتراضيتان نفسهما —
+    // المعايرة ترفع فقط (انظر قياس رأس الدالة).
+    val auto = ((sameLow + diffHigh) / 2f)
+        .coerceIn(VOICE_AUTO_THRESHOLD, 0.62f)
     // السؤال فوق ذيل أصوات الغرباء بهامش، ودون
-    // التلقائي دائماً، ولا ينزل عن أرضيته أبداً.
+    // التلقائي دائماً، ولا ينزل عن الافتراضية أبداً.
     val suggest = minOf(
         maxOf(auto - 0.07f, diffHigh + 0.08f),
         auto - 0.03f
-    ).coerceAtLeast(0.41f)
+    ).coerceAtLeast(VOICE_SUGGEST_THRESHOLD)
     return VoiceThresholds(auto = auto, suggest = suggest, calibrated = true)
 }
 
@@ -656,7 +673,15 @@ fun calibrationPairScores(
     typeOfKey: (String) -> MediaType? = { null }
 ): Pair<List<Float>, List<Float>> {
     if (maxPairsPerSide <= 0) return emptyList<Float>() to emptyList()
-    val usable = voiceprints.filter { it.embedding != null }
+    // الجولة 25: بصمة منخفضة الجودة (نوافذ مختلفة
+    // الأصوات، متوسطها لا يخص أحداً) لا تدخل أزواج
+    // المعايرة كما لا تبذر عنقوداً ولا ملف ألبوم —
+    // كانت تخفض ذيل «نفس الشخص» وترفع ذيل «مختلف»
+    // عشوائياً فتفسد العتبة المعايَرة. أزواج قرارات
+    // المستخدم تبقى كما هي: يقينه فوق الجودة.
+    val usable = voiceprints.filter {
+        it.embedding != null && it.quality >= VOICE_SEED_MIN_QUALITY
+    }
     return if (usable.size <= CALIBRATION_SAMPLE_ITEMS) {
         calibrationPairScoresExact(
             usable, nameKeyOf, channelKeyOf, maxPairsPerSide, typeOfKey

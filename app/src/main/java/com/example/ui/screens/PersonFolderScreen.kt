@@ -1231,6 +1231,16 @@ private fun VoiceprintScanCard(
                     engineAvailable == false || scanState.engineUnavailable ->
                         "غير متاح على هذا الجهاز — الفرز بالاسم والقناة " +
                             "والصورة يعمل كالمعتاد."
+                    // الجولة 25: توقف معلن بعد استنفاد
+                    // إعادة المحاولة — ما حُسب محفوظ
+                    // والبدء اليدوي يستأنف من حيث وقف.
+                    scanState.retriesExhausted ->
+                        "أوقف النظام المسح مراراً فتوقفت إعادة " +
+                            "المحاولة التلقائية عند " +
+                            "${scanState.done} من " +
+                            "${scanState.total} مقطعاً — ما حُسب " +
+                            "محفوظ، وابدأ المسح من جديد ليستأنف " +
+                            "من حيث وقف."
                     scanState.running && scanState.total > 0 ->
                         "جارٍ مسح أصوات المكتبة: ${scanState.done} من " +
                             "${scanState.total} مقطعاً…"

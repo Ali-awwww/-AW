@@ -401,7 +401,11 @@ class SpeakerAlbumsTest {
     @Test
     fun `calibration pair scores split same and different`() {
         val prints = (0 until 6).map { i ->
-            TrackVoiceprint("k$i", atAngle(i % 2, 40 + i, 0.9f))
+            // جودة حقيقية: منخفضة الجودة تُستبعد من
+            // أزواج المعايرة منذ الجولة 25.
+            TrackVoiceprint(
+                "k$i", atAngle(i % 2, 40 + i, 0.9f), quality = 0.9f
+            )
         }
         val (same, different) = calibrationPairScores(
             prints,

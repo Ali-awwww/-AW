@@ -979,7 +979,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private fun resumePendingLongTasks() {
         val app = getApplication<Application>()
-        for (task in BackgroundTasks.pendingTasks(app)) {
+        // الجولة 25: قراءة الإقلاع تعلّم المهام مستأنفة
+        // فيُحسب إطلاقها على عدّاد محاولاتها — مهمة
+        // تفشل دائماً تتوقف معلنة بعد السقف لا تُعاد
+        // عند كل إقلاع بلا نهاية.
+        for (task in BackgroundTasks.takePendingForResume(app)) {
             // الجولة 24 (حزمة D): سجل تالف المعاملات أو
             // نوع مجهول يُمحى بدل البقاء للأبد يُفحص
             // عند كل إقلاع ولا يُنفَّذ أبداً.
@@ -3121,11 +3125,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             if (wasRunning) refreshVoiceprints()
                         }
                         WorkInfo.State.FAILED -> {
+                            // الجولة 25: عدّادات الفشل
+                            // تُعرض كما هي (استنفاد إعادة
+                            // المحاولة يحملها) لا صفراً
+                            // يوحي أن شيئاً لم يُمسح.
                             _voiceprintScanState.value = VoiceprintScanUiState(
                                 running = false,
+                                done = intOf(VoiceprintWorker.KEY_DONE),
+                                total = intOf(VoiceprintWorker.KEY_TOTAL),
+                                embedded = intOf(
+                                    VoiceprintWorker.KEY_EMBEDDED
+                                ),
+                                failed = intOf(
+                                    VoiceprintWorker.KEY_FAILED
+                                ),
                                 engineUnavailable = output.getString(
                                     VoiceprintWorker.KEY_ERROR
                                 ) == VoiceprintWorker.ERROR_ENGINE_UNAVAILABLE,
+                                retriesExhausted = output.getString(
+                                    VoiceprintWorker.KEY_ERROR
+                                ) == VoiceprintWorker.ERROR_RETRIES_EXHAUSTED,
                                 finished = true
                             )
                             refreshVoiceprints()
