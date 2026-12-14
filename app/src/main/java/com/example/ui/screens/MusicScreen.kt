@@ -1070,7 +1070,7 @@ fun MusicScreen(
                                     // يُقتطع «ابحث ف...» بجانب زر الفرز
                                     // حتى بخط عادي — قصير يفي بالسياق
                                     // (عنوان الشاشة «الاستماع»).
-                                    text = "ابحث عن مقطع...",
+                                    text = "ابحث...",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

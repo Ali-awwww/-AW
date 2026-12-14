@@ -644,7 +644,7 @@ fun VideosScreen(
                                 Text(
                                     // الجولة 31 (حزمة E): كما في الاستماع —
                                     // قصير لا يُقتطع بجانب زر الفرز.
-                                    text = "ابحث عن فيديو...",
+                                    text = "ابحث...",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

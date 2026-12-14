@@ -1603,6 +1603,16 @@ fun CreatePlaylistDialog(
     )
 }
 
+/**
+ * الجولة 31 (حزمة E): حفظ إعادة التسمية باسم فارغ
+ * كان زراً حياً لا يفعل شيئاً — معطَّل بصدق كحوار
+ * إنشاء القائمة. درز نقي (حوار AlertDialog بحقل نص
+ * لا يهدأ تحت Robolectric فلا اختبار واجهة له).
+ */
+internal fun renamePlaylistConfirmEnabled(
+    name: String
+): Boolean = name.isNotBlank()
+
 @Composable
 internal fun RenamePlaylistDialog(
     initialName: String,
@@ -1642,11 +1652,8 @@ internal fun RenamePlaylistDialog(
         },
         confirmButton = {
             Button(
-                // الجولة 31 (حزمة E): اسم فارغ كان زراً
-                // حياً لا يفعل شيئاً — معطَّل بصدق كحوار
-                // إنشاء القائمة.
-                onClick = { onRename(name.trim()) },
-                enabled = name.isNotBlank(),
+onClick = { onRename(name.trim()) },
+                enabled = renamePlaylistConfirmEnabled(name),
                 shape = RoundedCornerShape(14.dp),
 modifier = Modifier
                     .heightIn(min = 48.dp)
