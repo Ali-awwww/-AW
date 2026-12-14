@@ -27,6 +27,7 @@ import com.example.media.MediaType
 import com.example.media.TrackVoiceprint
 import com.example.ui.components.UPDATE_CHECK_FAILED_TEXT
 import com.example.ui.screens.DownloadCard
+import com.example.ui.screens.formatSize
 import com.example.ui.screens.unclassifiedHeaderText
 import com.example.ui.screens.voiceprintSectionText
 import com.example.ui.theme.HighlightContainerAlpha
@@ -59,6 +60,18 @@ class Round32eTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @org.junit.Before
+    fun stubPlaybackServiceBind() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val component = android.content.ComponentName(
+            app, com.example.media.PlaybackService::class.java
+        )
+        org.robolectric.Shadows.shadowOf(app)
+            .setComponentNameAndServiceForBindService(
+                component, android.os.Binder()
+            )
+    }
 
     private fun setContent(
         content: @androidx.compose.runtime.Composable () -> Unit
@@ -310,5 +323,15 @@ class Round32eTest {
                 contrast(0xFF, bg) >= 4.5
             )
         }
+    }
+
+    // الحجم معزول ثنائي الاتجاه فلا يُعرض «B 0».
+    @Test
+    fun formatSizeIsBidiIsolated() {
+        assertEquals("\u20660 B\u2069", formatSize(0))
+        assertEquals(
+            "\u20661.50 MB\u2069",
+            formatSize(1_572_864)
+        )
     }
 }
