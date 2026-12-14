@@ -231,4 +231,125 @@ class ContinuousRound29dTest {
         )
         assertTrue(halfPrints.mergeSuggestions.isEmpty())
     }
+
+    // ---- قصّ مسح المجلد معلن لا صامت ----
+
+    @Test
+    fun `folder scan depth and cap truncation are announced`() {
+        fun dir(id: String) = FolderDocEntry(
+            id, id, "vnd.android.document/directory", true
+        )
+        fun file(id: String) = FolderDocEntry(
+            id, "$id.mp3", "audio/mpeg", false
+        )
+        // عمق: جذر/أ/ب/ج بحد عمق 1 — ب وراء الحد.
+        val tree = mapOf(
+            "root" to listOf(dir("a")),
+            "a" to listOf(dir("b"), file("f1")),
+            "b" to listOf(file("f2"))
+        )
+        var truncated = false
+        val found = collectFolderMediaDocs(
+            "root", maxDepth = 1,
+            onTruncated = { truncated = true }
+        ) { tree[it].orEmpty() }
+        assertEquals(listOf("f1"), found.map { it.docId })
+        assertTrue(truncated)
+
+        // عدد: سقف 2 وثلاثة ملفات — قصّ.
+        truncated = false
+        val capped = collectFolderMediaDocs(
+            "root", maxFiles = 2,
+            onTruncated = { truncated = true }
+        ) { listOf(file("x1"), file("x2"), file("x3")) }
+        assertEquals(2, capped.size)
+        assertTrue(truncated)
+
+        // بلوغ السقف تماماً عند آخر ملف: كامل لا قصّ.
+        truncated = false
+        val exact = collectFolderMediaDocs(
+            "root", maxFiles = 2,
+            onTruncated = { truncated = true }
+        ) { listOf(file("y1"), file("y2")) }
+        assertEquals(2, exact.size)
+        assertTrue(!truncated)
+    }
+
+    // ---- تقدم حفظ/قراءة حالات واتساب ----
+
+    @Test
+    fun `whatsapp save percent moves inside one large status`() {
+        // حالة واحدة: 0 ثم نصف البايتات ثم كاملة.
+        assertEquals(0, whatsAppSavePercent(0, 1, 0L, 1000L))
+        assertEquals(50, whatsAppSavePercent(0, 1, 500L, 1000L))
+        assertEquals(99, whatsAppSavePercent(0, 1, 999L, 1000L))
+        assertEquals(100, whatsAppSavePercent(1, 1, 0L, 1000L))
+        // دفعة 4: ثانية في منتصفها = 37.
+        assertEquals(37, whatsAppSavePercent(1, 4, 500L, 1000L))
+        // حجم مجهول: لا تقدم مخترع داخل الحالة.
+        assertEquals(25, whatsAppSavePercent(1, 4, 500L, -1L))
+        // منسوخ أكبر من المعروف يُقصّ عند حصة الحالة.
+        assertEquals(49, whatsAppSavePercent(1, 4, 5000L, 1000L))
+    }
+
+    @Test
+    fun `whatsapp stream copy reports copied bytes`() {
+        val data = ByteArray(200_000) { (it % 251).toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        val reports = mutableListOf<Long>()
+        val copied = copyWhatsAppStreamWithProgress(
+            java.io.ByteArrayInputStream(data), out
+        ) { reports.add(it) }
+        assertEquals(data.size.toLong(), copied)
+        assertTrue(out.toByteArray().contentEquals(data))
+        assertTrue(reports.size > 1)
+        assertEquals(data.size.toLong(), reports.last())
+        assertTrue(reports.zipWithNext().all { (a, b) -> b > a })
+    }
+
+    @Test
+    fun `whatsapp scan percent covers folders then durations`() {
+        assertEquals(0, whatsAppScanPercent(0, 2, 0, 1))
+        assertEquals(25, whatsAppScanPercent(1, 2, 0, 1))
+        assertEquals(50, whatsAppScanPercent(2, 2, 0, 10))
+        assertEquals(75, whatsAppScanPercent(2, 2, 5, 10))
+        assertEquals(100, whatsAppScanPercent(2, 2, 10, 10))
+        assertEquals(100, whatsAppScanPercent(0, 0, 0, 0))
+    }
+
+    // ---- وسوم/غلاف يدوي لا يعبر النوعين ----
+
+    @Test
+    fun `manual tags and artwork stay with their media type`() {
+        val uri = "content://media/same"
+        val oldAudio = item(
+            id = "same", mediaType = MediaType.AUDIO
+        ).copy(
+            mediaUri = uri, manualArtist = "سمير مصطفى",
+            artworkUri = "file:///cache/manual_same.jpg"
+        )
+        val oldVideo = item(
+            id = "same", mediaType = MediaType.VIDEO
+        ).copy(
+            mediaUri = uri, manualArtist = "صالح الفوزان",
+            artworkUri = "file:///cache/manual_same.jpg"
+        )
+        // معرّفات جديدة بعد مزامنة: المطابقة بالرابط+النوع.
+        val newAudio = item(
+            id = "new-a", mediaType = MediaType.AUDIO
+        ).copy(mediaUri = uri)
+        val newVideo = item(
+            id = "new-v", mediaType = MediaType.VIDEO
+        ).copy(mediaUri = uri)
+        val tagged = preserveManualTags(
+            listOf(oldAudio, oldVideo), listOf(newVideo, newAudio)
+        )
+        assertEquals("صالح الفوزان", tagged[0].manualArtist)
+        assertEquals("سمير مصطفى", tagged[1].manualArtist)
+        val covered = preserveManualArtwork(
+            listOf(oldAudio), listOf(newVideo)
+        )
+        // غلاف الصوت اليدوي لا يعبر إلى نسخة الفيديو.
+        assertEquals("", covered.single().artworkUri)
+    }
 }

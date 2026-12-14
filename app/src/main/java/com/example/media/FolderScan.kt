@@ -106,6 +106,12 @@ fun collectFolderMediaDocs(
     // وتحذف مقاطع المجلد الفاشل من القائمة. الفشل
     // يُعلَن الآن فيعرف المستدعي أن المسح جزئي.
     onFolderFailure: (String) -> Unit = {},
+    // الجولة 29 (حزمة D، صيد أخطاء): قصّ العمق/العدد
+    // كان صامتاً — مجلد أعمق من الحد أو أكبر من سقف
+    // الملفات يبدو مسحاً كاملاً فتستبدل المزامنة قائمة
+    // المجلد بنسخة مقصوصة وتحذف ما وراء القصّ منها.
+    // القصّ يُعلَن الآن فيُعامَل المسح جزئياً كفشل مجلد.
+    onTruncated: () -> Unit = {},
     listChildren: (String) -> List<FolderDocEntry>
 ): List<FolderDocEntry> {
     val found = mutableListOf<FolderDocEntry>()
@@ -118,7 +124,16 @@ fun collectFolderMediaDocs(
     val seenFiles = mutableSetOf<String>()
 
     fun walk(docId: String, depth: Int) {
-        if (depth > maxDepth || found.size >= maxFiles) return
+        if (depth > maxDepth) {
+            // مجلد حقيقي وراء حد العمق لم يُقرأ: قصّ
+            // معلن لا مسح كامل (الجولة 29).
+            onTruncated()
+            return
+        }
+        if (found.size >= maxFiles) {
+            onTruncated()
+            return
+        }
         if (!visitedDirs.add(docId)) return
         val children = try {
             listChildren(docId)
@@ -128,13 +143,35 @@ fun collectFolderMediaDocs(
             onFolderFailure(docId)
             emptyList()
         }
-        for (child in children) {
+        for ((childIndex, child) in children.withIndex()) {
             if (shouldStop()) {
                 throw kotlin.coroutines.cancellation.CancellationException(
                     "folder scan cancelled"
                 )
             }
-            if (found.size >= maxFiles) return
+            if (found.size >= maxFiles) {
+                // قصّ عدد معلن إن بقي ما كان سيُجمع
+                // فعلاً (مجلد غير مخفي/مستبعَد أو ملف
+                // وسائط جديد) — بلوغ السقف تماماً عند
+                // آخر ملف مسح كامل لا قصّ.
+                val remainingMatters = children
+                    .subList(childIndex, children.size)
+                    .any { rest ->
+                        if (rest.isDirectory) {
+                            !isHiddenFolderName(rest.name) &&
+                                !isExcludedDir(rest.docId) &&
+                                rest.docId !in visitedDirs
+                        } else {
+                            !isSystemTrashOrPendingFileName(rest.name) &&
+                                classifyFolderMedia(
+                                    rest.name, rest.mimeType
+                                ) != null &&
+                                rest.docId !in seenFiles
+                        }
+                    }
+                if (remainingMatters) onTruncated()
+                return
+            }
             if (child.isDirectory) {
                 if (isHiddenFolderName(child.name)) continue
                 if (isExcludedDir(child.docId)) continue
