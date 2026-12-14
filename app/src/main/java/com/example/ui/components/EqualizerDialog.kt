@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -290,7 +291,10 @@ fun EqualizerDialog(
                                 selectedBorderColor = MaterialTheme.colorScheme.primary
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("preset_chip_${preset.id}")
+                            // الجولة 28: هدف لمس ≥48dp.
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("preset_chip_${preset.id}")
                         )
                     }
                 }
@@ -421,6 +425,7 @@ fun EqualizerDialog(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("equalizer_done_button")
             ) {
                 Text("تم", style = MaterialTheme.typography.labelLarge)

@@ -311,6 +311,7 @@ fun WhatsAppStatusScreen(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("whatsapp_status_saving")
                 )
             }
@@ -408,6 +409,7 @@ fun WhatsAppStatusScreen(
                         onClick = { viewModel.refreshWhatsAppStatuses() },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("whatsapp_status_retry")
                     ) {
                         Icon(
@@ -422,6 +424,7 @@ fun WhatsAppStatusScreen(
                         onClick = { launchGrant() },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("whatsapp_status_grant_more")
                     ) {
                         Icon(
@@ -442,6 +445,7 @@ fun WhatsAppStatusScreen(
                         onClick = { confirmRevoke = true },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("whatsapp_status_revoke")
                     ) {
                         Text("إلغاء منح مجلد الحالات")
@@ -479,13 +483,17 @@ fun WhatsAppStatusScreen(
                     }
                     Button(
                         onClick = { viewModel.refreshWhatsAppStatuses() },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
                         Text("إعادة المحاولة")
                     }
                     OutlinedButton(
                         onClick = { launchGrant() },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
                         Text("منح مجلد الحالات من جديد")
                     }
@@ -541,6 +549,7 @@ fun WhatsAppStatusScreen(
                                 savingKeys.isEmpty(),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("whatsapp_status_save_all")
                         ) {
                             Icon(
@@ -561,9 +570,11 @@ fun WhatsAppStatusScreen(
                         }
                         OutlinedButton(
                             onClick = { launchGrant() },
-                            modifier = Modifier.testTag(
-                                "whatsapp_status_grant_more"
-                            )
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(
+                                    "whatsapp_status_grant_more"
+                                )
                         ) {
                             Icon(
                                 imageVector = Icons.Default.FolderOpen,
@@ -592,9 +603,11 @@ fun WhatsAppStatusScreen(
                         )
                         TextButton(
                             onClick = { confirmRevoke = true },
-                            modifier = Modifier.testTag(
-                                "whatsapp_status_revoke"
-                            )
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(
+                                    "whatsapp_status_revoke"
+                                )
                         ) {
                             Text("إلغاء المنح")
                         }
@@ -693,9 +706,11 @@ fun WhatsAppStatusScreen(
                         confirmRevoke = false
                         viewModel.revokeWhatsAppStatusGrants(context)
                     },
-                    modifier = Modifier.testTag(
-                        "whatsapp_status_revoke_confirm"
-                    )
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "whatsapp_status_revoke_confirm"
+                        )
                 ) { Text("إلغاء المنح") }
             },
             dismissButton = {
@@ -773,6 +788,7 @@ fun WhatsAppStatusScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("whatsapp_status_preview_save")
                     ) {
                         Icon(
@@ -859,6 +875,7 @@ private fun WhatsAppStatusGrantCard(
                 onClick = onGrant,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("whatsapp_status_grant")
             ) {
                 Icon(
@@ -874,7 +891,7 @@ private fun WhatsAppStatusGrantCard(
 }
 
 @Composable
-private fun WhatsAppStatusFilterChip(
+internal fun WhatsAppStatusFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit
@@ -882,7 +899,9 @@ private fun WhatsAppStatusFilterChip(
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, maxLines = 1) }
+        label = { Text(label, maxLines = 1) },
+        modifier = Modifier.heightIn(min = 48.dp)
+            .testTag("whatsapp_status_filter_chip")
     )
 }
 
@@ -1131,9 +1150,11 @@ private fun WhatsAppStatusCard(
                         contentPadding = PaddingValues(
                             horizontal = 8.dp, vertical = 2.dp
                         ),
-                        modifier = Modifier.testTag(
-                            "whatsapp_status_save_again_${item.name}"
-                        )
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(
+                                "whatsapp_status_save_again_${item.name}"
+                            )
                     ) {
                         Text(
                             "حفظ مجدداً",
@@ -1147,9 +1168,11 @@ private fun WhatsAppStatusCard(
                     contentPadding = PaddingValues(
                         horizontal = 14.dp, vertical = 8.dp
                     ),
-                    modifier = Modifier.testTag(
-                        "whatsapp_status_save_${item.name}"
-                    )
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(
+                            "whatsapp_status_save_${item.name}"
+                        )
                 ) {
                     Icon(
                         imageVector = Icons.Default.Download,

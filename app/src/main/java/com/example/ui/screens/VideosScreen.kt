@@ -859,7 +859,7 @@ fun VideosScreen(
 
 /** رقاقتا عرض الفيديو: القائمة أو مجلد الشخص. */
 @Composable
-private fun VideosViewChips(
+internal fun VideosViewChips(
     showPersonFolder: Boolean,
     onSelect: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -904,6 +904,7 @@ private fun VideosViewChips(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .testTag(
                         if (personFolder) {
                             "videos_view_person_folder"

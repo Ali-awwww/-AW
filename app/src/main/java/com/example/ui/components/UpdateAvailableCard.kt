@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.util.UpdateChecker
 
@@ -41,6 +44,72 @@ import com.example.util.UpdateChecker
  * بطاقة «يوجد تحديث جديد X» عند توفر إصدار أحدث — ما لم يكن المستخدم
  * قد ضغط «لا تذكرني اليوم» لهذا الإصدار اليوم (isDismissedToday).
  */
+/**
+ * الجولة 28 (حزمة E): بطاقة التحديث فاتحة
+ * (primaryContainer #E0E0E0) بينما primary أبيض —
+ * نص الزر المحدد («لا تذكرني اليوم»/«إيقاف التنزيل»)
+ * كان أبيض على رمادي فاتح (تباين ~1.3، شبه مخفي)،
+ * والزر الممتلئ أبيض يذوب في البطاقة. على الحاوية
+ * الفاتحة: محدد بنص/حد داكنين، وممتلئ داكن بنص فاتح.
+ * على سطح الإعدادات الداكن تبقى ألوان الثيم كما هي.
+ * درزان نقيان للاختبار.
+ */
+internal fun updateOutlinedColorsOnLight(
+    onLightContainer: Boolean,
+    primary: Color,
+    onPrimaryContainer: Color
+): ButtonColors = if (onLightContainer) {
+    ButtonColors(
+        containerColor = Color.Transparent,
+        contentColor = onPrimaryContainer,
+        disabledContainerColor = Color.Transparent,
+        disabledContentColor = onPrimaryContainer.copy(alpha = 0.38f)
+    )
+} else {
+    ButtonColors(
+        containerColor = Color.Transparent,
+        contentColor = primary,
+        disabledContainerColor = Color.Transparent,
+        disabledContentColor = primary.copy(alpha = 0.38f)
+    )
+}
+
+internal fun updateButtonColorsOnLight(
+    onLightContainer: Boolean,
+    primary: Color,
+    onPrimary: Color,
+    primaryContainer: Color,
+    onPrimaryContainer: Color
+): ButtonColors = if (onLightContainer) {
+    ButtonColors(
+        containerColor = onPrimaryContainer,
+        contentColor = primaryContainer,
+        disabledContainerColor =
+            onPrimaryContainer.copy(alpha = 0.38f),
+        disabledContentColor = primaryContainer.copy(alpha = 0.38f)
+    )
+} else {
+    ButtonColors(
+        containerColor = primary,
+        contentColor = onPrimary,
+        disabledContainerColor = primary.copy(alpha = 0.38f),
+        disabledContentColor = onPrimary.copy(alpha = 0.38f)
+    )
+}
+
+internal fun updateOutlinedBorderOnLight(
+    onLightContainer: Boolean,
+    primary: Color,
+    onPrimaryContainer: Color
+): BorderStroke = BorderStroke(
+    1.dp,
+    if (onLightContainer) {
+        onPrimaryContainer.copy(alpha = 0.6f)
+    } else {
+        primary.copy(alpha = 0.6f)
+    }
+)
+
 @Composable
 fun UpdateCheckHost() {
     val context = LocalContext.current
@@ -117,7 +186,11 @@ fun UpdateAvailableCard(
             .padding(12.dp)
             .testTag("update_available_card"),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            // الجولة 28: محتوى البطاقة الفاتحة داكن صراحة
+            // (كان يرث لوناً فاتحاً من الثيم الداكن).
+            contentColor =
+                MaterialTheme.colorScheme.onPrimaryContainer
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -154,7 +227,8 @@ fun UpdateAvailableCard(
                 UpdateDownloadButton(
                     update = update,
                     modifier = Modifier.weight(1f),
-                    testTag = "update_card_update_button"
+                    testTag = "update_card_update_button",
+                    onLightContainer = true
                 )
                 if (shouldShowUpdateDismiss(
                         downloadState, update.version
@@ -162,6 +236,20 @@ fun UpdateAvailableCard(
                 ) {
                     OutlinedButton(
                         onClick = onDismissToday,
+                        colors = updateOutlinedColorsOnLight(
+                            onLightContainer = true,
+                            primary =
+                                MaterialTheme.colorScheme.primary,
+                            onPrimaryContainer = MaterialTheme
+                                .colorScheme.onPrimaryContainer
+                        ),
+                        border = updateOutlinedBorderOnLight(
+                            onLightContainer = true,
+                            primary =
+                                MaterialTheme.colorScheme.primary,
+                            onPrimaryContainer = MaterialTheme
+                                .colorScheme.onPrimaryContainer
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -185,11 +273,32 @@ fun UpdateAvailableCard(
 fun UpdateDownloadButton(
     update: UpdateChecker.UpdateInfo,
     modifier: Modifier = Modifier,
-    testTag: String = "update_download_button"
+    testTag: String = "update_download_button",
+    // الجولة 28: true على بطاقة التحديث الفاتحة فقط؛
+    // قسم الإعدادات الداكن يبقى بألوان الثيم.
+    onLightContainer: Boolean = false
 ) {
     val context = LocalContext.current
     val state by com.example.util.UpdateDownloader.state
         .collectAsState()
+    val scheme = MaterialTheme.colorScheme
+    val outlinedColors = updateOutlinedColorsOnLight(
+        onLightContainer, scheme.primary,
+        scheme.onPrimaryContainer
+    )
+    val outlinedBorder = updateOutlinedBorderOnLight(
+        onLightContainer, scheme.primary,
+        scheme.onPrimaryContainer
+    )
+    val filledColors = updateButtonColorsOnLight(
+        onLightContainer, scheme.primary, scheme.onPrimary,
+        scheme.primaryContainer, scheme.onPrimaryContainer
+    )
+    val bodyColor = if (onLightContainer) {
+        scheme.onPrimaryContainer
+    } else {
+        scheme.onSurface
+    }
     // الجولة 26 (حزمة E): العودة من إعدادات إذن التثبيت
     // لا تغيّر حالة التنزيل فلا إعادة تركيب — كان نص الزر
     // يبقى «السماح بالتثبيت…» بعد منح الإذن. نبضة عند
@@ -224,12 +333,14 @@ fun UpdateDownloadButton(
                 .isStateForVersion(current, update.version)
         ) {
             androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                color = bodyColor
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "جارٍ تنزيل تحديث ${current.version} في الخلفية…",
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = bodyColor
             )
             // الجولة 27 (حزمة E): إيقاف السابق لبدء
             // الأحدث — كان طريقاً مسدوداً بلا أي زر.
@@ -239,6 +350,8 @@ fun UpdateDownloadButton(
                     com.example.util.UpdateDownloader
                         .cancelDownload(context)
                 },
+                colors = outlinedColors,
+                border = outlinedBorder,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -258,11 +371,13 @@ fun UpdateDownloadButton(
                 if (fraction != null) {
                     androidx.compose.material3.LinearProgressIndicator(
                         progress = { fraction },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        color = bodyColor
                     )
                 } else {
                     androidx.compose.material3.LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        color = bodyColor
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -272,7 +387,8 @@ fun UpdateDownloadButton(
                     } else {
                         "جارٍ تنزيل التحديث…"
                     },
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor
                 )
                 // الجولة 27 (حزمة E): إيقاف التنزيل الجاري
                 // متاح دائماً؛ الجزئي يبقى للاستئناف.
@@ -282,6 +398,8 @@ fun UpdateDownloadButton(
                         com.example.util.UpdateDownloader
                             .cancelDownload(context)
                     },
+                    colors = outlinedColors,
+                    border = outlinedBorder,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -304,6 +422,7 @@ fun UpdateDownloadButton(
                                 .requestInstallPermission(context)
                         }
                     },
+                    colors = filledColors,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -324,7 +443,13 @@ fun UpdateDownloadButton(
                 Text(
                     text = current.message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error
+                    // أحمر الخطأ الفاتح لا يتباين على
+                    // البطاقة الفاتحة — أحمر داكن هناك.
+                    color = if (onLightContainer) {
+                        Color(0xFFB71C1C)
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
@@ -334,6 +459,7 @@ fun UpdateDownloadButton(
                         com.example.util.UpdateDownloader
                             .enqueueDownload(context, update)
                     },
+                    colors = filledColors,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -350,6 +476,7 @@ fun UpdateDownloadButton(
                         com.example.util.UpdateDownloader
                             .enqueueDownload(context, update)
                     },
+                    colors = filledColors,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)

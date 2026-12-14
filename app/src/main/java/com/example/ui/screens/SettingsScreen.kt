@@ -55,6 +55,7 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.PlaybackManager
 import com.example.media.describeExclusion
+import com.example.media.folderExclusionKey
 import com.example.media.relativePathFromDocId
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaStoreScanSection
@@ -241,6 +242,19 @@ internal fun artworkFetchDoneText(
         "تم جلب $fetched غلافاً من أصل $examined."
     else ->
         "لا أغلفة مفقودة — كل المقاطع الصوتية بغلاف أو بلا مصدر غلاف."
+}
+
+/**
+ * الجولة 28 (حزمة E): استبعاد مجلد مستبعَد أصلاً كان
+ * يقول «تم استبعاد المجلد» رغم أن الاستبعاد يعود بلا
+ * فعل — الرسالة تقول الحقيقة. درز نقي للاختبار.
+ */
+internal fun excludeFolderToastText(
+    alreadyExcluded: Boolean
+): String = if (alreadyExcluded) {
+    "هذا المجلد مستبعَد أصلاً"
+} else {
+    "تم استبعاد المجلد من المكتبة"
 }
 
 /** عنوان مجموعة إعدادات. */
@@ -444,8 +458,17 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
         treeUri?.let {
             val relativePath = relativePathFromDocId(DocumentsContract.getTreeDocumentId(it))
             if (relativePath != null) {
-                viewModel.excludeFolder(relativePath, context)
-                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                // الجولة 28: مستبعَد أصلاً لا يُقال «تم».
+                val already = folderExclusionKey(relativePath) in
+                    exclusions
+                if (!already) {
+                    viewModel.excludeFolder(relativePath, context)
+                }
+                Toast.makeText(
+                    context,
+                    excludeFolderToastText(already),
+                    Toast.LENGTH_SHORT
+                ).show()
             } else {
                 Toast.makeText(context, "تعذّر تحديد هذا المجلد", Toast.LENGTH_SHORT).show()
             }
