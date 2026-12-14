@@ -125,7 +125,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import com.example.media.LONG_PRESS_TEMP_SPEED
+import com.example.media.longPressTempSpeed
 import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.MediaItemData
 import com.example.media.MediaPlayerViewModel
@@ -435,8 +435,18 @@ fun VideoPlayerScreen(
                         speedBeforeLongPressState.floatValue =
                             PlaybackManager.playbackSpeed.value
                         longPressSpeedActiveState.value = true
-                        PlaybackManager.setPlaybackSpeed(LONG_PRESS_TEMP_SPEED, persist = false)
-                        doubleTapFeedback = "2x"
+                        // الجولة 26: المؤقتة 2x على الأقل —
+                        // من هو فوقها أصلاً لا يُبطأ بالضغط.
+                        val tempSpeed = longPressTempSpeed(
+                            speedBeforeLongPressState.floatValue
+                        )
+                        PlaybackManager.setPlaybackSpeed(tempSpeed, persist = false)
+                        doubleTapFeedback =
+                            if (tempSpeed == tempSpeed.toInt().toFloat()) {
+                                "${tempSpeed.toInt()}x"
+                            } else {
+                                "${tempSpeed}x"
+                            }
                         waitForUpOrCancellation()
                         longPressSpeedActiveState.value = false
                         PlaybackManager.setPlaybackSpeed(

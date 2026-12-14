@@ -20,9 +20,9 @@ class LongPressSpeedTest {
 
     @Test
     fun `long press target is within the existing speed cap`() {
-        // قائمة السرعة الحالية: 0.5x–2.0x — 2x ضمنها فلا حدّ جديد.
-        assertTrue(LONG_PRESS_TEMP_SPEED <= 2.0f)
-        assertTrue(LONG_PRESS_TEMP_SPEED >= 0.5f)
+        // الجولة 26: قائمة السرعة 0.25x–3.0x — 2x ضمنها.
+        assertTrue(LONG_PRESS_TEMP_SPEED <= MAX_PLAYBACK_SPEED)
+        assertTrue(LONG_PRESS_TEMP_SPEED >= MIN_PLAYBACK_SPEED)
     }
 
     @Test
@@ -35,7 +35,11 @@ class LongPressSpeedTest {
 
     @Test
     fun `release clamps a previous speed outside the cap`() {
-        assertEquals(2.0f, restoreSpeedAfterLongPress(3.0f))
-        assertEquals(0.5f, restoreSpeedAfterLongPress(0.25f))
+        // الجولة 26: 3.0x و0.25x داخل المدى فيعودان كما هما،
+        // وما خرج عنه يُقصّ إلى حدّيه.
+        assertEquals(3.0f, restoreSpeedAfterLongPress(3.0f))
+        assertEquals(0.25f, restoreSpeedAfterLongPress(0.25f))
+        assertEquals(3.0f, restoreSpeedAfterLongPress(4.0f))
+        assertEquals(0.25f, restoreSpeedAfterLongPress(0.1f))
     }
 }

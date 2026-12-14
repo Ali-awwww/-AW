@@ -153,8 +153,9 @@ class ContinuousRound15bTest {
     @Test
     fun `audio speed options include half speed`() {
         assertTrue(0.5f in PLAYBACK_SPEED_OPTIONS)
-        assertEquals(0.5f, PLAYBACK_SPEED_OPTIONS.first())
-        assertEquals(2.0f, PLAYBACK_SPEED_OPTIONS.last())
+        // الجولة 26: المدى 0.25x–3.0x.
+        assertEquals(0.25f, PLAYBACK_SPEED_OPTIONS.first())
+        assertEquals(3.0f, PLAYBACK_SPEED_OPTIONS.last())
     }
 
     @Test
@@ -172,7 +173,7 @@ class ContinuousRound15bTest {
         val corrupt = resolvePersistedPlaybackSettings(
             speed = 9.0f, repeatName = "bogus", shuffle = false
         )
-        assertEquals(2.0f, corrupt.speed)
+        assertEquals(3.0f, corrupt.speed)
         assertEquals(RepeatState.OFF, corrupt.repeat)
         assertFalse(corrupt.shuffle)
 
@@ -185,7 +186,7 @@ class ContinuousRound15bTest {
         val tooSlow = resolvePersistedPlaybackSettings(
             speed = 0.1f, repeatName = "ONE", shuffle = true
         )
-        assertEquals(0.5f, tooSlow.speed)
+        assertEquals(0.25f, tooSlow.speed)
         assertEquals(RepeatState.ONE, tooSlow.repeat)
     }
 

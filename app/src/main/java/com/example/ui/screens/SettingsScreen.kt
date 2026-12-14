@@ -774,6 +774,12 @@ private fun PlaybackSettingsSection() {
                                     .testTag("playback_speed_$option")
                             )
                         }
+                        // الجولة 26: عشرة خيارات — آخر صف
+                        // ناقص يُستكمل بفراغات فلا يتمدد
+                        // زر وحيد على عرض الصف كله.
+                        repeat(3 - rowSpeeds.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                 }
