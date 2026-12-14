@@ -56,7 +56,8 @@ enum class ExtractorSite {
     BILIBILI,
     KICK,
     APPLE_PODCASTS,
-    SPREAKER
+    SPREAKER,
+    PODBEAN
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -101,6 +102,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Kick" -> ExtractorSite.KICK
     "Apple Podcasts" -> ExtractorSite.APPLE_PODCASTS
     "Spreaker" -> ExtractorSite.SPREAKER
+    "Podbean" -> ExtractorSite.PODBEAN
     else -> null
 }
 

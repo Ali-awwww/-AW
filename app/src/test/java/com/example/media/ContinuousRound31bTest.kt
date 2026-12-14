@@ -57,7 +57,7 @@ class ContinuousRound31bTest {
             extractorSiteForPlatform("Apple Podcasts")
         )
         assertTrue(hasRegisteredExtractor("Apple Podcasts"))
-        assertEquals(40, ExtractorSite.values().size)
+        assertEquals(41, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("Apple Podcasts", episodeUrl))
         assertTrue(
             isCanonicalVideoUrl("Apple Podcasts", arabicEpisodeUrl)

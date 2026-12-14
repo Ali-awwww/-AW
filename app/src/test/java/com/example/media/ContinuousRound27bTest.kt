@@ -32,7 +32,7 @@ class ContinuousRound27bTest {
             extractorSiteForPlatform("VK Video")
         )
         assertTrue(hasRegisteredExtractor("VK Video"))
-        assertEquals(40, ExtractorSite.values().size)
+        assertEquals(41, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("VK Video", vkUrl))
         assertTrue(shouldSkipRedirectResolve("VK Video", vkUrl))
         assertEquals(vkRef, extractVkVideoRef(vkUrl))

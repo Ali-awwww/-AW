@@ -670,6 +670,12 @@ fun detectExternalPlatform(url: String): String? {
         // (api.spreaker.com) ووسائطها ملفات مستخرَجة
         // لا صفحات فلا تُصنَّف (SpreakerExtractor).
         isSpreakerPageHost(host) -> "Spreaker"
+        // الجولة 33 (حزمة B): توسعة المنصات — Podbean.
+        // مضيف برنامجها الفرعي وwww حصراً؛ وسائطها
+        // (mcdn وs<رقم>) وfeed/ms/admin ملفات/خدمات
+        // مستخرَجة لا صفحات فلا تُصنَّف
+        // (PodbeanExtractor).
+        isPodbeanPageHost(host) -> "Podbean"
         else -> null
     }
 }
@@ -839,6 +845,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Kick" -> isKickClipUrl(url)
         "Apple Podcasts" -> isApplePodcastsEpisodeUrl(url)
         "Spreaker" -> isSpreakerEpisodeUrl(url)
+        "Podbean" -> isPodbeanEpisodeUrl(url)
         else -> false
     }
 }
