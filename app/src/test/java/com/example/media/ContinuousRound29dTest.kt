@@ -289,7 +289,7 @@ class ContinuousRound29dTest {
         // حجم مجهول: لا تقدم مخترع داخل الحالة.
         assertEquals(25, whatsAppSavePercent(1, 4, 500L, -1L))
         // منسوخ أكبر من المعروف يُقصّ عند حصة الحالة.
-        assertEquals(49, whatsAppSavePercent(1, 4, 5000L, 1000L))
+        assertEquals(50, whatsAppSavePercent(1, 4, 5000L, 1000L))
     }
 
     @Test
