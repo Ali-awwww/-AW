@@ -463,8 +463,25 @@ fun calibrateVoiceThresholds(
     val diffHigh = percentile(differentScores.sorted(), 0.95f)
     // الجولة 25: الأرضيتان هما الافتراضيتان نفسهما —
     // المعايرة ترفع فقط (انظر قياس رأس الدالة).
-    val auto = ((sameLow + diffHigh) / 2f)
-        .coerceIn(VOICE_AUTO_THRESHOLD, 0.62f)
+    // الجولة 30 (عيب مقاس): سقف التلقائي 0.62 وقيد
+    // السؤال «دون التلقائي بـ0.03» كانا يهزمان
+    // المعايرة متى تقاربت الأصوات فعلاً — توزيع
+    // متداخل (نفس الشخص 0.55 والغريب 0.50) كان
+    // يعطي تلقائياً 0.525 وسؤالاً 0.495، أي سؤالاً
+    // تحت ذيل الغرباء نفسه وإسناداً صامتاً فوقه
+    // بقليل، وتوزيع منزاح عالياً (0.90/0.80) كان
+    // يُخنق عند 0.62/0.59 فيُسند غريبٌ درجته 0.80
+    // صامتاً. الآن التلقائي فوق ذيل الغرباء بهامش
+    // دائماً والسؤال فوق الذيل بهامشه، والسقف 0.95
+    // لا يمسّ مكتبة عادية (منتصفها دون 0.62 أصلاً)
+    // ويحمي المتقاربة — تغطية أقل وسؤال أصدق،
+    // بقاعدة علي. قياس قبل/بعد: متداخل 0.525/0.495
+    // ← 0.61/0.58، منزاح 0.62/0.59 ← 0.85/0.82،
+    // عادي (0.55/0.05) ثابت 0.52/0.45.
+    val auto = maxOf(
+        (sameLow + diffHigh) / 2f,
+        diffHigh + 0.11f
+    ).coerceIn(VOICE_AUTO_THRESHOLD, 0.95f)
     // السؤال فوق ذيل أصوات الغرباء بهامش، ودون
     // التلقائي دائماً، ولا ينزل عن الافتراضية أبداً.
     val suggest = minOf(
@@ -492,8 +509,12 @@ fun decisionPairScores(
     maxPairsPerSide: Int = 200
 ): Pair<List<Float>, List<Float>> {
     if (maxPairsPerSide <= 0) return emptyList<Float>() to emptyList()
+    // الجولة 30: بصمة تالفة القيم لا تحجز خانة من
+    // سقف أزواج قرارات المعايرة بدرجة NaN.
     fun embeddingOf(key: AlbumDecisionKey): FloatArray? =
-        voiceprints[key.trackKey]?.embedding
+        voiceprints[key.trackKey]?.embedding?.takeIf { vector ->
+            vector.all { it.isFinite() } && vector.any { it != 0f }
+        }
     // مؤكدات كل (ألبوم، نوع) بمفاتيح مرتبة حتمياً.
     val confirmedByAlbumType =
         mutableMapOf<Pair<String, MediaType>, MutableList<FloatArray>>()
@@ -686,8 +707,14 @@ fun calibrationPairScores(
     // كانت تخفض ذيل «نفس الشخص» وترفع ذيل «مختلف»
     // عشوائياً فتفسد العتبة المعايَرة. أزواج قرارات
     // المستخدم تبقى كما هي: يقينه فوق الجودة.
-    val usable = voiceprints.filter {
-        it.embedding != null && it.quality >= VOICE_SEED_MIN_QUALITY
+    // الجولة 30: بصمة تالفة القيم لا تحجز خانة من
+    // سقف أزواج المعايرة بدرجة NaN تُصفّى لاحقاً.
+    val usable = voiceprints.filter { print ->
+        val embedding = print.embedding
+        embedding != null &&
+            embedding.all { it.isFinite() } &&
+            embedding.any { it != 0f } &&
+            print.quality >= VOICE_SEED_MIN_QUALITY
     }
     return if (usable.size <= CALIBRATION_SAMPLE_ITEMS) {
         calibrationPairScoresExact(
@@ -881,7 +908,15 @@ fun clusterVoiceprints(
     voiceprints: List<TrackVoiceprint>,
     linkageThreshold: Float = VOICE_CLUSTER_LINKAGE
 ): List<List<String>> {
-    val usable = voiceprints.filter { it.embedding != null }
+    // الجولة 30: بصمة تالفة (قيم غير منتهية/صفرية)
+    // لا تدخل التجميع — في المسار التدريجي كانت
+    // تحجز مركزاً من سقف المراكز بمركز NaN لا يطابق
+    // أحداً وتزاحم متحدثاً حقيقياً في مكتبة كبيرة.
+    val usable = voiceprints.filter { print ->
+        val embedding = print.embedding
+        embedding != null && embedding.all { it.isFinite() } &&
+            embedding.any { it != 0f }
+    }
     return if (usable.size <= EXACT_CLUSTER_LIMIT) {
         clusterVoiceprintsExact(usable, linkageThreshold)
     } else {
@@ -1242,8 +1277,12 @@ fun proposeSpeakerAlbumsByType(
             // مختلفة الأصوات) لا تبذر عنقوداً ولا
             // تُلوّث مركزه؛ تبقى «غير مصنّف» تُقترح
             // لاحقاً إن اقتربت من ألبوم راسخ.
+            // الجولة 30: جودة NaN كانت تمرّ لأن
+            // مقارنتها بـ«أصغر من» كاذبة دائماً —
+            // الصيغة المنفية تستبعدها كما تستبعد
+            // المنخفضة.
             if (print.embedding == null ||
-                print.quality < VOICE_SEED_MIN_QUALITY
+                !(print.quality >= VOICE_SEED_MIN_QUALITY)
             ) {
                 return@filter false
             }
@@ -1582,8 +1621,17 @@ fun assignSpeakerAlbums(
         // وحده، بلا إعادة حساب معايير كل مثال لكل مقطع.
         // المفاتيح محاذية للأمثلة الباقية فعلاً حتى
         // يعمل استبعاد الذات بمفتاح المقطع نفسه.
+        // الجولة 30: مثال تالف واحد (قيم غير منتهية)
+        // كان يسمّم مركز الألبوم كله بـNaN فيختفي
+        // الألبوم من الإسناد الصوتي رغم بذوره
+        // السليمة — التالف يُستبعَد وحده.
         val exemplarPairs = exemplarKeys.mapNotNull { key ->
-            voiceprints[key]?.embedding?.let { key to l2Normalize(it) }
+            voiceprints[key]?.embedding
+                ?.takeIf { vector ->
+                    vector.all { it.isFinite() } &&
+                        vector.any { it != 0f }
+                }
+                ?.let { key to l2Normalize(it) }
         }
         val exemplars = exemplarPairs.map { it.second }
         val exemplarSum = exemplars.firstOrNull()?.let { first ->

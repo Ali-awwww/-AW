@@ -769,6 +769,16 @@ private val COMMON_FIRST_NAMES = setOf(
     "عائشه", "حفصه", "زينب", "رقيه", "امينه", "ساره", "هاجر"
 )
 
+/**
+ * هل الكلمة الموحَّدة اسم أول شائع وحده (الجولة 30)؟
+ * «محمد» وحده داخل «محمد أيوب» الوحيد في المكتبة
+ * ليس ثقة عالية أنه هو — أسماء أولى شائعة يحملها
+ * أشخاص كثيرون خارج المكتبة، فسؤال الدمج عنها
+ * تخمين. لقب مميِّز وحده («عفاسي») يبقى سؤالاً.
+ */
+internal fun isCommonFirstNameToken(normalizedToken: String): Boolean =
+    normalizedToken in COMMON_FIRST_NAMES
+
 /** هل يختلف النصان بعملية واحدة: إبدال/إدخال/حذف/قلب جارين؟ */
 private fun differsByOneEdit(a: String, b: String): Boolean {
     if (a == b) return false

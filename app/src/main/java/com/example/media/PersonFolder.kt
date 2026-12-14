@@ -934,6 +934,17 @@ fun groupPersonFolders(
         }
         for (small in named) {
             val smallTokens = tokensByCluster.getValue(small)
+            // الجولة 30 (قاعدة علي: لا سؤال إلا بثقة
+            // عالية): اسم أول شائع وحده («محمد») داخل
+            // اسم أطول وحيد في المكتبة سؤال تخمين —
+            // حاملوه خارجها كثيرون. لقب مميِّز وحده
+            // («عفاسي» في «مشاري العفاسي») يبقى سؤالاً،
+            // والدمج اليدوي متاح دائماً.
+            if (smallTokens.size == 1 &&
+                isCommonFirstNameToken(smallTokens.single())
+            ) {
+                continue
+            }
             val containers = (smallTokens.firstOrNull()
                 ?.let { byAnyToken[it] } ?: emptyList()).filter { big ->
                 big !== small &&
