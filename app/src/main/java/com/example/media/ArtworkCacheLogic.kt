@@ -150,6 +150,24 @@ fun artworkCacheFileMissing(artworkUri: String): Boolean {
 }
 
 /**
+ * الجولة 27 (حزمة D) — هل يُطبَّق تحديث غلاف من خريطة
+ * معرّفات على نسخة العنصر الحالية؟ الخريطة قد تكون
+ * حُسبت قبل استعادة (جلب أغلفة استخراجي) ثم طُبّقت
+ * بعدها على مكتبة مستعادة: غلاف يدوي قائم وملفه موجود
+ * لا يدهسه مستخرَج أقدم منه، أما مسح الرابط ("") أو
+ * غلاف فارغ/مفقود الملف فيُطبَّق كالمعتاد.
+ */
+internal fun artworkUpdateApplies(
+    currentUri: String,
+    updateUri: String,
+    currentMissing: Boolean
+): Boolean =
+    updateUri.isBlank() ||
+        currentUri.isBlank() ||
+        currentMissing ||
+        !isManualArtworkUri(currentUri)
+
+/**
  * v1.0.17 (255) — درز نقي: أي ملف غلاف مجاور في قائمة
  * ملفات مجلد؟ `folder.jpg` أولاً، ثم `cover.jpg` — بلا
  * حساسية لحالة الأحرف، ويعيد الاسم الفعلي كما في القائمة

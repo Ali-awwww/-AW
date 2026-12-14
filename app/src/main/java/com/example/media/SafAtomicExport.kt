@@ -122,6 +122,20 @@ fun atomicSafWrite(
     openOutput: () -> OutputStream?,
     deleteTarget: () -> Boolean = { false }
 ): SafExportResult {
+    // الجولة 27 (حزمة D): موت العملية منتصف تصدير
+    // سابق يترك ملفي تجميع يتيمين في الذاكرة المؤقتة
+    // (أحدهما نسخة من النسخ الاحتياطي السابق كاملة) —
+    // يُكنسان عند بدء التصدير التالي؛ تصدير واحد فقط
+    // يجري في أي وقت (حارسا _backupBusy والمهمة
+    // الخلفية) فلا ملف تجميع حي يُحذف.
+    stagingDir.listFiles()?.forEach { orphan ->
+        if (orphan.isFile &&
+            orphan.name.startsWith("saf-export-") &&
+            orphan.name.endsWith(".tmp")
+        ) {
+            runCatching { orphan.delete() }
+        }
+    }
     val stamp = System.nanoTime().toString()
     val stagedNew = File(stagingDir, "saf-export-new-$stamp.tmp")
     val stagedPrevious = File(stagingDir, "saf-export-prev-$stamp.tmp")

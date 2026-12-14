@@ -266,6 +266,34 @@ internal fun shouldRecordProgressDone(done: Int, bestDone: Int): Boolean =
     done > bestDone &&
         (bestDone == 0 || done - bestDone >= maxOf(32, bestDone / 8))
 
+
+/**
+ * الجولة 27 (حزمة D) — هل هذه المهمة الخلفية كاتبة
+ * لما يدخل النسخ الاحتياطي (مكتبة/قوائم/سجل/أغلفة/
+ * إعدادات فرز)؟ تصدير النسخ ينتظر انتهاءها داخل
+ * مهمته قبل لقطته، فلا يلقط نصف كتابة مسح/استيراد/
+ * وسوم جماعية (باقي الجولة 26: «تصدير أثناء مسح قد
+ * يلقط حالة غير متسقة»). مهام لا تكتب ما في النسخ
+ * (استخراج استئناف، مسح بصمة صوت — بصماتها محلية
+ * مستثناة أصلاً) لا تعطّل التصدير.
+ */
+internal fun isLibraryWriterTask(id: String): Boolean =
+    id in setOf(
+        "mediastore_scan",
+        "bulk_tag_edit",
+        "artwork_fetch",
+        "artwork_clear",
+        "cover_hashes",
+        "person_grouping",
+        "voiceprint_delete",
+        "whatsapp_status_scan"
+    ) || id.startsWith("whatsapp_status_save_task") ||
+        id.startsWith("import_local_") ||
+        id.startsWith("import_folder") ||
+        id.startsWith("import_files") ||
+        id.startsWith("sync_folder_") ||
+        id.startsWith("download_process_")
+
 object BackgroundTasks {
 
     /** قناة إشعار تقدم العمليات الخلفية. */
@@ -299,6 +327,11 @@ object BackgroundTasks {
 
     /** هل مهمة بهذا المعرّف جارية الآن؟ */
     fun isRunning(id: String): Boolean = jobs[id]?.isActive == true
+
+    /** معرّفات المهام الجارية الآن (لقطة). */
+    fun runningTaskIds(): Set<String> =
+        jobs.entries.filter { it.value.isActive }
+            .mapTo(HashSet()) { it.key }
 
     /**
      * إطلاق مهمة طويلة في الخلفية: خدمة أمامية بإشعار
