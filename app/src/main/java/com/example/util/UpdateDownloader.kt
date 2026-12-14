@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -506,7 +507,17 @@ object UpdateDownloader {
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+            // الجولة 26 (حزمة E): غياب شاشة الإعدادات
+            // (بعض الرومات) كان ينهار بالتطبيق.
+            runCatching { context.startActivity(intent) }
+                .onFailure {
+                    Toast.makeText(
+                        context,
+                        "افتح إعدادات التطبيق واسمح بتثبيت " +
+                            "التطبيقات منه",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
         }
     }
 
@@ -541,6 +552,16 @@ object UpdateDownloader {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        // الجولة 26 (حزمة E): بلا مثبّت حزم كان الزر
+        // ينهار؛ الملف يبقى جاهزاً لإعادة المحاولة.
+        runCatching { context.startActivity(intent) }
+            .onFailure {
+                Toast.makeText(
+                    context,
+                    "تعذّر فتح مثبّت النظام — التحديث " +
+                        "المنزَّل ما زال جاهزاً، حاول مجدداً",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
     }
 }

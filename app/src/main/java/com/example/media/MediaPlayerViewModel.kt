@@ -1220,6 +1220,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val artworkCacheClearing: StateFlow<Boolean> =
         _artworkCacheClearing.asStateFlow()
 
+    // الجولة 26 (حزمة E): فشل مسح ذاكرة الغلاف يُقال
+    // صراحة — كان الاستثناء يُبتلع فيبقى عدد مسح سابق
+    // معروضاً كأنه نتيجة هذه المحاولة.
+    private val _artworkCacheClearFailed =
+        MutableStateFlow(false)
+    val artworkCacheClearFailed: StateFlow<Boolean> =
+        _artworkCacheClearFailed.asStateFlow()
+
     /**
      * الجولة 12 (P0-9) — حالة النسخ الاحتياطي داخل
      * التطبيق: نص نتيجة آخر تصدير/استعادة (ملخص صادق
@@ -1238,6 +1246,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _backupProgress = MutableStateFlow<Float?>(null)
     val backupProgress: StateFlow<Float?> =
         _backupProgress.asStateFlow()
+
+    // الجولة 26 (حزمة E): إخفاء ملخص النسخ الاحتياطي
+    // بعد قراءته — كان يبقى معروضاً طوال الجلسة فيُقرأ
+    // كأنه نتيجة عملية جديدة.
+    fun clearBackupResultText() {
+        _backupResultText.value = null
+    }
 
     private val downloadFinalizationGate =
         DownloadFinalizationGate()
@@ -1457,6 +1472,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // بصمات الصوت المحمّلة من Room (مفتاح مقطع ← بصمة)؛
     // تُحمَّل عند فتح القسم وبعد كل مسح، لا عند بدء
     // التطبيق. null = لم تُحمَّل بعد في هذه الجلسة.
+    // الجولة 26 (حزمة E): فشل حذف بصمات الصوت يُقال
+    // في الإعدادات — كان يُبتلع وتُعرض القائمة فارغة
+    // كأن الحذف نجح ثم تعود البصمات عند الإقلاع.
+    private val _voiceprintDeleteFailed =
+        MutableStateFlow(false)
+    val voiceprintDeleteFailed: StateFlow<Boolean> =
+        _voiceprintDeleteFailed.asStateFlow()
+
     private val _voiceprints =
         MutableStateFlow<Map<String, TrackVoiceprint>?>(null)
     val voiceprints: StateFlow<Map<String, TrackVoiceprint>?> =
@@ -3384,8 +3407,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     getApplication<Application>()
                 )
             }
-            runCatching { storage.clearVoiceprints() }
+            val cleared = runCatching {
+                storage.clearVoiceprints()
+            }.isSuccess
             withContext(Dispatchers.Main) {
+                _voiceprintDeleteFailed.value = !cleared
+                if (!cleared) {
+                    // لم يُحذف شيء فعلاً: أعد قراءة الواقع
+                    // بدل عرض قائمة فارغة كاذبة.
+                    refreshVoiceprints()
+                    return@withContext
+                }
                 _voiceprints.value = emptyMap()
                 calibrationCacheKeyValue = Int.MIN_VALUE
                 val state = _speakerAlbumState.value
@@ -4736,6 +4768,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (_artworkFetchState.value == ArtworkFetchState.Running) return
         // لا جلب أثناء مسح الذاكرة (جولة 25 حزمة E).
         if (_artworkCacheClearing.value) return
+        // الجولة 26 (حزمة E): نتيجة مسح سابقة لا تبقى
+        // بجانب نتيجة الجلب كأنهما عملية واحدة.
+        _artworkCacheClearedCount.value = null
+        _artworkCacheClearFailed.value = false
         _artworkFetchState.value = ArtworkFetchState.Running
         // حزمة F: جلب أغلفة مكتبة كبيرة عملية طويلة —
         // خلفية بإشعار تقدم واستئناف بعد موت العملية.
@@ -4825,6 +4861,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         if (!artworkClearGuard.tryAcquire()) return
+        _artworkCacheClearedCount.value = null
+        _artworkCacheClearFailed.value = false
         _artworkCacheClearing.value = true
         launchLongTask(
             id = "artwork_clear",
@@ -4846,6 +4884,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 withContext(Dispatchers.Main) {
                     applyArtworkUpdates(updates)
                     _artworkCacheClearedCount.value = deleted
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) {
+                    throw e
+                }
+                withContext(Dispatchers.Main) {
+                    _artworkCacheClearFailed.value = true
                 }
             } finally {
                 artworkClearGuard.release()

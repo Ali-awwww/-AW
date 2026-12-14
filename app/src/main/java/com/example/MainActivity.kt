@@ -28,6 +28,7 @@ import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -965,10 +966,10 @@ fun MainAppContent(
                                                 )
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                TextButton(onClick = { showBackgroundShieldDialog = true }) {
+                                                TextButton(onClick = { showBackgroundShieldDialog = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                                                     Text("ضبط", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 }
-                                                TextButton(onClick = { dismissRestrictionBanner() }) {
+                                                TextButton(onClick = { dismissRestrictionBanner() }, modifier = Modifier.heightIn(min = 48.dp)) {
                                                     Text("لاحقاً", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                                 }
                                             }
@@ -1011,10 +1012,10 @@ fun MainAppContent(
                                                 )
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                TextButton(onClick = { requestNotificationsIfNeeded() }) {
+                                                TextButton(onClick = { requestNotificationsIfNeeded() }, modifier = Modifier.heightIn(min = 48.dp)) {
                                                     Text("تفعيل", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 }
-                                                TextButton(onClick = { dismissNotificationBanner() }) {
+                                                TextButton(onClick = { dismissNotificationBanner() }, modifier = Modifier.heightIn(min = 48.dp)) {
                                                     Text("لاحقاً", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                                 }
                                             }

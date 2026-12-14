@@ -161,12 +161,30 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://apps-showcase.pages.dev")
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        )
+                        // الجولة 26 (حزمة E): بلا متصفح كان
+                        // الزر ينهار بالتطبيق — رسالة صادقة
+                        // بالرابط بدل الانهيار.
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(
+                                        "https://apps-showcase.pages.dev"
+                                    )
+                                ).apply {
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK
+                                    )
+                                }
+                            )
+                        }.onFailure {
+                            Toast.makeText(
+                                context,
+                                "تعذّر فتح المتصفح — المعرض على " +
+                                    "apps-showcase.pages.dev",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -220,6 +238,8 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
     val clearedCount by viewModel.artworkCacheClearedCount.collectAsState()
     // جولة 25 (حزمة E): جلب/مسح الأغلفة لا يعملان معاً.
     val clearing by viewModel.artworkCacheClearing.collectAsState()
+    val clearFailed by viewModel.artworkCacheClearFailed
+        .collectAsState()
     var showClearConfirm by remember { mutableStateOf(false) }
 
     if (showClearConfirm) {
@@ -332,6 +352,17 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                         text = "جارٍ مسح ذاكرة الغلاف في الخلفية…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (clearFailed && !clearing) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "تعذّر مسح ذاكرة الغلاف — حاول مجدداً.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag(
+                            "artwork_clear_failed_text"
+                        )
                     )
                 }
                 if (clearedCount != null && !clearing) {
@@ -593,7 +624,10 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                resultText?.let { text ->
+                // الجولة 26 (حزمة E): ملخص عملية سابقة لا
+                // يُعرض تحت تقدم عملية جديدة كأنه نتيجتها،
+                // ويُخفى بعد قراءته بزر صريح.
+                if (!busy) resultText?.let { text ->
                     Spacer(modifier = Modifier.height(8.dp))
                     // ملخص طويل مهم: قابل للتحديد والنسخ.
                     SelectionContainer {
@@ -603,6 +637,14 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("backup_result_text")
                         )
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearBackupResultText() },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("backup_result_dismiss_button")
+                    ) {
+                        Text("إخفاء الملخص")
                     }
                 }
             }
@@ -620,6 +662,8 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
 private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
     val voiceprints by viewModel.voiceprints.collectAsState()
     val engineAvailable by viewModel.voiceprintEngineAvailable.collectAsState()
+    val deleteFailed by viewModel.voiceprintDeleteFailed
+        .collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.ensureVoiceprintsLoaded() }
@@ -676,6 +720,17 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (deleteFailed) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "تعذّر حذف بصمات الصوت — لم يُحذف شيء، حاول مجدداً.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag(
+                            "voiceprint_delete_failed_text"
+                        )
+                    )
+                }
                 if ((embedded ?: 0) > 0) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
