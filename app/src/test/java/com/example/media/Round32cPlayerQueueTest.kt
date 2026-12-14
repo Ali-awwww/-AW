@@ -144,9 +144,13 @@ class Round32cPlayerQueueTest {
         val item = MediaItem.fromUri("file:///x.mp3")
         sessionPlayer.setMediaItem(item)
         sessionPlayer.setMediaItem(item, 0L)
+        sessionPlayer.setMediaItem(item, true)
         sessionPlayer.setMediaItems(mutableListOf(item))
         sessionPlayer.setMediaItems(
             mutableListOf(item), 0, 0L
+        )
+        sessionPlayer.setMediaItems(
+            mutableListOf(item), true
         )
         sessionPlayer.addMediaItem(item)
         sessionPlayer.addMediaItem(0, item)
@@ -158,6 +162,7 @@ class Round32cPlayerQueueTest {
         sessionPlayer.removeMediaItems(0, 1)
         sessionPlayer.clearMediaItems()
         sessionPlayer.moveMediaItem(0, 1)
+        sessionPlayer.moveMediaItems(0, 1, 1)
         sessionPlayer.replaceMediaItem(0, item)
         sessionPlayer.replaceMediaItems(
             0, 1, mutableListOf(item)

@@ -328,6 +328,11 @@ internal class SessionPlayer(
         startPositionMs: Long
     ) = Unit
 
+    override fun setMediaItem(
+        mediaItem: MediaItem,
+        resetPosition: Boolean
+    ) = Unit
+
     override fun setMediaItems(
         mediaItems: MutableList<MediaItem>
     ) = Unit
@@ -336,6 +341,11 @@ internal class SessionPlayer(
         mediaItems: MutableList<MediaItem>,
         startIndex: Int,
         startPositionMs: Long
+    ) = Unit
+
+    override fun setMediaItems(
+        mediaItems: MutableList<MediaItem>,
+        resetPosition: Boolean
     ) = Unit
 
     override fun addMediaItem(mediaItem: MediaItem) = Unit
@@ -365,6 +375,12 @@ internal class SessionPlayer(
 
     override fun moveMediaItem(
         currentIndex: Int,
+        newIndex: Int
+    ) = Unit
+
+    override fun moveMediaItems(
+        fromIndex: Int,
+        toIndex: Int,
         newIndex: Int
     ) = Unit
 
