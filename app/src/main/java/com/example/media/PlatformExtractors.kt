@@ -501,6 +501,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Aparat" -> extractAparatVideo(url)
         "Bilibili" -> extractBilibiliVideo(url)
         "Kick" -> extractKickVideo(url)
+        "Apple Podcasts" -> extractApplePodcastsEpisode(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

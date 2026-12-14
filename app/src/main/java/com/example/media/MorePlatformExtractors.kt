@@ -328,8 +328,14 @@ fun snapchatPageOutcome(html: String): PlatformMediaOutcome {
     val height = extractOgMeta(html, "video:height")?.toIntOrNull() ?: 0
     val ogTitle = extractOgMeta(html, "title")
     val titleParts = ogTitle?.split(" | ")?.map { it.trim() }.orEmpty()
+    // الجولة 31 (حزمة B): صيغة og:title حية جديدة
+    // «<الاسم> on Snapchat» بلا (@user) كانت تُضيع
+    // المؤلف — تُقرأ احتياطاً بعد الصيغة القديمة.
     val author = titleParts.firstOrNull { it.contains("(@") }
         ?.substringBefore(" (@")?.takeIf { it.isNotBlank() }
+        ?: ogTitle?.substringBefore(" on Snapchat")
+            ?.takeIf { it != ogTitle && it.isNotBlank() }
+            ?.let { cleanChannelName(it) }
     val title = extractOgMeta(html, "description")
         ?: titleParts.getOrNull(1)?.takeIf { it.isNotBlank() }
         ?: ogTitle

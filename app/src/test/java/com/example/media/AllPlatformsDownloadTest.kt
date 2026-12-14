@@ -117,7 +117,7 @@ class AllPlatformsDownloadTest {
         }
         // الجولة 20 (حزمة B): Bluesky المنصة 24،
         // والجولة 21 (حزمة B): Mastodon المنصة 25.
-        assertEquals(38, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
+        assertEquals(39, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
     }
 
     @Test

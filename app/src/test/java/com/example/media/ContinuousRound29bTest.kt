@@ -66,7 +66,7 @@ class ContinuousRound29bTest {
             extractorSiteForPlatform("Bilibili")
         )
         assertTrue(hasRegisteredExtractor("Bilibili"))
-        assertEquals(38, ExtractorSite.values().size)
+        assertEquals(39, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("Bilibili", url))
         assertTrue(shouldSkipRedirectResolve("Bilibili", url))
         // المختصر يُحلّ توجيهه أولاً لا يُستخرج مباشرة.

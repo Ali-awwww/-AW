@@ -50,7 +50,7 @@ class ContinuousRound30bTest {
             ExtractorSite.KICK, extractorSiteForPlatform("Kick")
         )
         assertTrue(hasRegisteredExtractor("Kick"))
-        assertEquals(38, ExtractorSite.values().size)
+        assertEquals(39, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("Kick", clipUrl))
         assertTrue(shouldSkipRedirectResolve("Kick", clipUrl))
         // صفحة قناة وبث وتسجيل VOD ليست مقطعاً واحداً.

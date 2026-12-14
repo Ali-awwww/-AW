@@ -138,10 +138,17 @@ fun parseLinkedInPage(
     val title = ogTitle?.take(120)
     // الجولة 14 (تدقيق P1): مؤلف المنشور من صيغة og:title
     // «الاسم on LinkedIn: …» — بلا الصيغة لا اسم مخترعاً.
-    val author = ogTitle
-        ?.substringBefore(" on LinkedIn")
-        ?.takeIf { it != ogTitle }
-        ?.let { cleanChannelName(it) }
+    // الجولة 31 (حزمة B): صيغة حية جديدة مثبتة
+    // «<عنوان> | <الاسم> posted on the topic | LinkedIn»
+    // كانت تُضيع المؤلف (مجلد الشخص) — تُقرأ أيضاً.
+    val author = ogTitle?.let { title ->
+        val onLinkedIn = title.substringBefore(" on LinkedIn")
+            .takeIf { it != title }
+        val postedOnTopic = Regex(
+            """\|\s*(.+?)\s+posted on the topic\s*\|"""
+        ).find(title)?.groupValues?.getOrNull(1)
+        (onLinkedIn ?: postedOnTopic)?.let { cleanChannelName(it) }
+    }
     return PlatformMediaOutcome.Resolved(
         options = sorted,
         title = title,

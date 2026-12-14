@@ -656,6 +656,15 @@ fun detectExternalPlatform(url: String): String? {
         // (clips.kick.com) ملفات مستخرَجة لا صفحات
         // فلا يُصنَّف (KickExtractor).
         host == "kick.com" || host == "www.kick.com" -> "Kick"
+        // الجولة 31 (حزمة B): توسعة المنصات — Apple
+        // Podcasts. مضيفها نفسه حصراً (وitunes القديم
+        // بصيغة podcast)؛ مضيفات الناشرين التي تحمل
+        // ملفات الحلقات ملفات مستخرَجة لا صفحات فلا
+        // تُصنَّف (ApplePodcastsExtractor).
+        host == "podcasts.apple.com" ||
+            (host == "itunes.apple.com" &&
+                extractUrlPath(url).contains("/podcast/")) ->
+            "Apple Podcasts"
         else -> null
     }
 }
@@ -823,6 +832,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Aparat" -> isAparatVideoUrl(url)
         "Bilibili" -> isBilibiliVideoUrl(url)
         "Kick" -> isKickClipUrl(url)
+        "Apple Podcasts" -> isApplePodcastsEpisodeUrl(url)
         else -> false
     }
 }

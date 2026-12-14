@@ -54,7 +54,8 @@ enum class ExtractorSite {
     TENOR,
     APARAT,
     BILIBILI,
-    KICK
+    KICK,
+    APPLE_PODCASTS
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -97,6 +98,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "Aparat" -> ExtractorSite.APARAT
     "Bilibili" -> ExtractorSite.BILIBILI
     "Kick" -> ExtractorSite.KICK
+    "Apple Podcasts" -> ExtractorSite.APPLE_PODCASTS
     else -> null
 }
 
