@@ -204,6 +204,45 @@ fun SettingsScreen(
     }
 }
 
+
+/**
+ * الجولة 27 (حزمة E): نص تأكيد الاستعادة بصدق كامل —
+ * كان يعد «إن كان الملف غير صالح لن يتغير شيء إطلاقاً»
+ * بينما فشل منتصف الكتابة قد يغيّر جزئياً (جولة 25).
+ * الملف غير الصالح يُرفض قبل أي كتابة، وفشل أثناء
+ * الاستعادة يُقال في الملخص بما تغيّر فعلاً.
+ */
+internal const val BACKUP_RESTORE_CONFIRM_TEXT: String =
+    "ستُستبدل مكتبتك وقوائمك وإعداداتك الحالية بما في ملف النسخ. " +
+        "ملف غير صالح يُرفض قبل أي تغيير، وإن فشلت الاستعادة " +
+        "في منتصفها فقد تتغير بياناتك جزئياً ويقول الملخص ما حدث. " +
+        "سجل حالات واتساب المحفوظة يُدمج مع سجلّك الحالي لا يُستبدل، " +
+        "ونسخ أقدم بلا بعض الإعدادات يترك قيمك الحالية لها كما هي " +
+        "ويقول الملخص ذلك. روابط الملفات الممنوحة (SAF) " +
+        "قد تحتاج إعادة منح على هذا الهاتف."
+
+/**
+ * الجولة 27 (حزمة E): ملخص جلب الأغلفة بصدق — بلا أي
+ * مرشح (مكتبة فارغة أو لا صوت) كان يدّعي «كل المقاطع
+ * الصوتية بغلاف» وهو لا يعرف. درز نقي للاختبار.
+ */
+internal fun artworkFetchDoneText(
+    fetched: Int,
+    examined: Int,
+    remaining: Int
+): String = when {
+    examined == 0 ->
+        "لا مقاطع صوتية مرشحة لجلب غلاف — امسح جهازك أولاً " +
+            "أو لا صوت في مكتبتك بعد."
+    remaining > 0 ->
+        "تم جلب $fetched غلافاً من أصل $examined — وبقي " +
+            "$remaining مرشحاً، أعد المحاولة لجلب الباقي."
+    fetched > 0 ->
+        "تم جلب $fetched غلافاً من أصل $examined."
+    else ->
+        "لا أغلفة مفقودة — كل المقاطع الصوتية بغلاف أو بلا مصدر غلاف."
+}
+
 /** عنوان مجموعة إعدادات. */
 @Composable
 private fun SettingsGroupTitle(title: String) {
@@ -303,13 +342,11 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                     is ArtworkFetchState.Done -> {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = if (state.remaining > 0) {
-                                "تم جلب ${state.fetched} غلافاً من أصل ${state.examined} — وبقي ${state.remaining} مرشحاً، أعد المحاولة لجلب الباقي."
-                            } else if (state.fetched > 0) {
-                                "تم جلب ${state.fetched} غلافاً من أصل ${state.examined}."
-                            } else {
-                                "لا أغلفة مفقودة — كل المقاطع الصوتية بغلاف أو بلا مصدر غلاف."
-                            },
+                            text = artworkFetchDoneText(
+                                fetched = state.fetched,
+                                examined = state.examined,
+                                remaining = state.remaining
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -474,7 +511,7 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                             TextButton(
                                 onClick = {
                                     viewModel.removeExclusion(entry)
-                                    Toast.makeText(context, "تم رفع الاستبعاد", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "تم رفع الاستبعاد — يعود العنصر في المسح التالي", Toast.LENGTH_LONG).show()
                                 },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -521,12 +558,7 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
     pendingImportUri?.let { uri ->
         ConfirmActionDialog(
             title = "استعادة النسخ الاحتياطي؟",
-            text = "ستُستبدل مكتبتك وقوائمك وإعداداتك الحالية بما في ملف النسخ. " +
-                "إن كان الملف غير صالح لن يتغير شيء إطلاقاً. " +
-                "سجل حالات واتساب المحفوظة يُدمج مع سجلّك الحالي لا يُستبدل، " +
-                "ونسخ أقدم بلا بعض الإعدادات يترك قيمك الحالية لها كما هي " +
-                "ويقول الملخص ذلك. روابط الملفات الممنوحة (SAF) " +
-                "قد تحتاج إعادة منح على هذا الهاتف.",
+            text = BACKUP_RESTORE_CONFIRM_TEXT,
             confirmLabel = "استعادة",
             onConfirm = {
                 viewModel.importBackup(uri, context)
