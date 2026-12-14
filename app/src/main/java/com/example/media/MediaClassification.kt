@@ -651,6 +651,11 @@ fun detectExternalPlatform(url: String): String? {
         // لا صفحات فلا تُصنَّف (BilibiliExtractor).
         host == "bilibili.com" || host == "www.bilibili.com" ||
             host == "m.bilibili.com" || host == "b23.tv" -> "Bilibili"
+        // الجولة 30 (حزمة B): توسعة المنصات — Kick.
+        // مضيفه نفسه حصراً؛ نطاق وسائطه
+        // (clips.kick.com) ملفات مستخرَجة لا صفحات
+        // فلا يُصنَّف (KickExtractor).
+        host == "kick.com" || host == "www.kick.com" -> "Kick"
         else -> null
     }
 }
@@ -817,6 +822,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Tenor" -> isTenorGifUrl(url)
         "Aparat" -> isAparatVideoUrl(url)
         "Bilibili" -> isBilibiliVideoUrl(url)
+        "Kick" -> isKickClipUrl(url)
         else -> false
     }
 }
