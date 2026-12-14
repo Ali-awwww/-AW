@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -125,8 +126,26 @@ class PlaybackService : MediaSessionService() {
                     .add(forwardCommand)
                     .build()
 
+                // الجولة 32: أوامر استبدال/تعديل عناصر
+                // الطابور لا تُعلَن لمتحكم خارجي —
+                // الطابور ملك التطبيق (انظر
+                // SessionPlayer) وإعلانها كان يعد
+                // المتحكم بقدرة تفصل المشغّل عن
+                // المعروض. بقية الأوامر كما هي.
+                val availablePlayerCommands =
+                    session.player.availableCommands
+                        .buildUpon()
+                        .remove(Player.COMMAND_SET_MEDIA_ITEM)
+                        .remove(
+                            Player.COMMAND_CHANGE_MEDIA_ITEMS
+                        )
+                        .build()
+
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailableSessionCommands(availableSessionCommands)
+                    .setAvailablePlayerCommands(
+                        availablePlayerCommands
+                    )
                     .build()
             }
 
@@ -270,4 +289,93 @@ internal class SessionPlayer(
             playbackParameters.pitch
         )
     }
+
+    /**
+     * الجولة 32 (حزمة C): ضبط السرعة وحده من متحكم
+     * خارجي يصل setPlaybackSpeed لا
+     * setPlaybackParameters، وتفويض ForwardingPlayer
+     * كان يمرّره للمشغّل الخام متجاوزاً حالة السرعة
+     * المعروضة والمحفوظة (باقي الجولة 31). يُوجَّه
+     * للمعالج نفسه مع حدّة الصوت الجارية كما هي.
+     */
+    override fun setPlaybackSpeed(speed: Float) {
+        externalPlaybackParameters(
+            speed, playbackParameters.pitch
+        )
+    }
+
+    /**
+     * الجولة 32: تعديل عناصر الطابور من متحكم
+     * خارجي (استبدال/إضافة/حذف/مسح/نقل) كان يصل
+     * المشغّل الخام فينفصل عن طابور التطبيق
+     * المعروض ومؤشره ومجلداته — الجاري المعروض
+     * غير المسموع. الطابور ملك التطبيق (لا تصفح
+     * خارجي مُنفَّذ أصلاً)، فتُتجاهل هذه الأوامر
+     * هنا وتُسحب من الأوامر المتاحة في onConnect
+     * فلا تُعلَن للمتحكمات أصلاً. التشغيل/الإيقاف/
+     * القفز/البحث كما كانت حرفياً.
+     */
+    override fun getAvailableCommands(): Player.Commands =
+        super.getAvailableCommands().buildUpon()
+            .remove(Player.COMMAND_SET_MEDIA_ITEM)
+            .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+            .build()
+
+    override fun setMediaItem(mediaItem: MediaItem) = Unit
+
+    override fun setMediaItem(
+        mediaItem: MediaItem,
+        startPositionMs: Long
+    ) = Unit
+
+    override fun setMediaItems(
+        mediaItems: MutableList<MediaItem>
+    ) = Unit
+
+    override fun setMediaItems(
+        mediaItems: MutableList<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long
+    ) = Unit
+
+    override fun addMediaItem(mediaItem: MediaItem) = Unit
+
+    override fun addMediaItem(
+        index: Int,
+        mediaItem: MediaItem
+    ) = Unit
+
+    override fun addMediaItems(
+        mediaItems: MutableList<MediaItem>
+    ) = Unit
+
+    override fun addMediaItems(
+        index: Int,
+        mediaItems: MutableList<MediaItem>
+    ) = Unit
+
+    override fun removeMediaItem(index: Int) = Unit
+
+    override fun removeMediaItems(
+        fromIndex: Int,
+        toIndex: Int
+    ) = Unit
+
+    override fun clearMediaItems() = Unit
+
+    override fun moveMediaItem(
+        currentIndex: Int,
+        newIndex: Int
+    ) = Unit
+
+    override fun replaceMediaItem(
+        index: Int,
+        mediaItem: MediaItem
+    ) = Unit
+
+    override fun replaceMediaItems(
+        fromIndex: Int,
+        toIndex: Int,
+        mediaItems: MutableList<MediaItem>
+    ) = Unit
 }

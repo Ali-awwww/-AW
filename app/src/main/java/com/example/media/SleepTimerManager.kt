@@ -157,11 +157,17 @@ object SleepTimerManager {
      */
     fun detach() {
         countdownScope = null
+        // الجولة 32: فك الربط وسط تلاشي كان ينسى
+        // مستوى ما قبل التلاشي بلا إعادة، فيبقى
+        // صوت المشغّل (الحي بعد موت الخدمة) منخفضاً
+        // عند كل تشغيل تالٍ. يُعاد قبل تصفير الردّين
+        // — الإلغاء والتمديد والانتهاء يعيدونه أصلاً،
+        // وبقي فك الربط وحده يبتلعه.
+        restoreSavedVolume()
         onExpire = { defaultOnExpire() }
         onExpirePause = { PlaybackManager.getPlayer()?.pause() }
         onFadeVolume = { PlaybackManager.setVolume(it) }
         getCurrentVolume = { PlaybackManager.getVolume() }
-        volumeBeforeFade = null
         endOfTrackArmedTrackId = null
         deadlineMs = null
         nowMs = { System.currentTimeMillis() }
