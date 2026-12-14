@@ -546,7 +546,12 @@ class LibraryPersistence(
     fun saveHistory(entries: List<PlaybackHistoryEntry>) = runBlocking(Dispatchers.IO) {
         ensureMigrated()
         cancelPendingSave("history")
-        db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
+        // الجولة 26: تحت قفل الكتابة نفسه كتحديث غلاف
+        // السجل الصفّي — قراءة/تعديل/كتابة صف لا تتخللها
+        // إعادة كتابة كاملة فتدهسها أو تدهسها هي.
+        synchronized(saveWriteLock) {
+            db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
+        }
     }
 
     fun loadDownloadedMedia(): List<MediaItemData> = loadMediaList(LIST_DOWNLOADED)
@@ -569,7 +574,11 @@ class LibraryPersistence(
     fun savePlaylists(playlists: List<Playlist>) = runBlocking(Dispatchers.IO) {
         ensureMigrated()
         cancelPendingSave("playlists")
-        db.playlistDao().replaceAll(playlists.map { it.toEntity() })
+        // الجولة 26: كالسجل — قفل واحد مع تحديث غلاف
+        // عضو القائمة الصفّي (قراءة JSON الصف وتعديله).
+        synchronized(saveWriteLock) {
+            db.playlistDao().replaceAll(playlists.map { it.toEntity() })
+        }
     }
 
     fun loadDownloads(): List<DownloadItem> = runBlocking(Dispatchers.IO) {
@@ -701,7 +710,12 @@ class LibraryPersistence(
     private val saveExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "aw-library-save").apply { isDaemon = true }
     }
-    private val pendingSaves = mutableMapOf<String, () -> Unit>()
+    // الجولة 26: المعلّق بيانات لا لامبدا مغلقة — حتى
+    // يرقّعه تحديث غلاف صفّي أحدث منه بدل أن تدهسه
+    // كتابة القائمة الكاملة عند تنفيذها (انظر
+    // updateMediaItemArtwork).
+    private val pendingSaves =
+        mutableMapOf<String, List<MediaItemData>>()
     private val saveGenerations = mutableMapOf<String, Long>()
     private val saveWriteLock = Any()
     private var saveScheduled = false
@@ -715,17 +729,10 @@ class LibraryPersistence(
     }
 
     @Synchronized
-    private fun scheduleSave(key: String, write: () -> Unit) {
+    private fun scheduleSave(key: String, items: List<MediaItemData>) {
         val generation = (saveGenerations[key] ?: 0L) + 1L
         saveGenerations[key] = generation
-        pendingSaves[key] = {
-            // قفل الكتابة: فحص الجيل والكتابة ذرّيان، فلا
-            // تنتهي كتابة قديمة بعد حفظ متزامن أحدث.
-            synchronized(saveWriteLock) {
-                val current = synchronized(this) { saveGenerations[key] }
-                if (current == generation) write()
-            }
-        }
+        pendingSaves[key] = items
         if (saveScheduled) return
         saveScheduled = true
         saveExecutor.execute {
@@ -735,11 +742,34 @@ class LibraryPersistence(
                         saveScheduled = false
                         return@execute
                     }
-                    val copy = pendingSaves.values.toList()
+                    val copy = pendingSaves.entries.map {
+                        Triple(
+                            it.key, it.value,
+                            saveGenerations[it.key] ?: 0L
+                        )
+                    }
                     pendingSaves.clear()
                     copy
                 }
-                batch.forEach { runCatching { it() } }
+                batch.forEach { (key, items, generation) ->
+                    runCatching {
+                        // قفل الكتابة: فحص الجيل والكتابة
+                        // ذرّيان، فلا تنتهي كتابة قديمة
+                        // بعد حفظ متزامن أحدث.
+                        synchronized(saveWriteLock) {
+                            val current = synchronized(this) {
+                                saveGenerations[key]
+                            }
+                            if (current == generation) {
+                                ensureMigrated()
+                                db.mediaItemDao().replaceList(
+                                    key,
+                                    items.map { it.toEntity(key) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -752,16 +782,10 @@ class LibraryPersistence(
     }
 
     fun saveVideosAsync(items: List<MediaItemData>) =
-        scheduleSave(LIST_VIDEOS) {
-            ensureMigrated()
-            db.mediaItemDao().replaceList(LIST_VIDEOS, items.map { it.toEntity(LIST_VIDEOS) })
-        }
+        scheduleSave(LIST_VIDEOS, items)
 
     fun saveAudiosAsync(items: List<MediaItemData>) =
-        scheduleSave(LIST_AUDIOS) {
-            ensureMigrated()
-            db.mediaItemDao().replaceList(LIST_AUDIOS, items.map { it.toEntity(LIST_AUDIOS) })
-        }
+        scheduleSave(LIST_AUDIOS, items)
 
     /**
      * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
@@ -777,7 +801,31 @@ class LibraryPersistence(
     fun updateMediaItemArtwork(list: String, id: String, artworkUri: String): Int =
         runBlocking(Dispatchers.IO) {
             ensureMigrated()
-            db.mediaItemDao().updateArtworkUri(list, id, artworkUri)
+            // الجولة 26 (حزمة D، سباق تزامن): حفظ قائمة
+            // كاملة معلّق التقط حالة قبل هذا الغلاف كان
+            // ينفَّذ بعده فيدهس الصف المحدَّث ويرجع الغلاف
+            // القديم على القرص (الذاكرة بالجديد حتى
+            // الإقلاع التالي). الآن تحت قفل الكتابة:
+            // المعلّق يُرقَّع بالغلاف الجديد إن حمل
+            // العنصر، والتحديث الصفّي ينتظر كتابة جارية
+            // فيقع فوقها لا تحتها. عنصر غائب عن المعلّق
+            // لا يُبعث — حذفه في القائمة الأحدث يغلب.
+            synchronized(saveWriteLock) {
+                synchronized(this@LibraryPersistence) {
+                    pendingSaves[list]?.let { pending ->
+                        if (pending.any { it.id == id }) {
+                            pendingSaves[list] = pending.map {
+                                if (it.id == id) {
+                                    it.copy(artworkUri = artworkUri)
+                                } else {
+                                    it
+                                }
+                            }
+                        }
+                    }
+                }
+                db.mediaItemDao().updateArtworkUri(list, id, artworkUri)
+            }
         }
 
     /**
@@ -790,15 +838,27 @@ class LibraryPersistence(
     fun updatePlaylistItemArtwork(playlistId: String, itemId: String, artworkUri: String): Boolean =
         runBlocking(Dispatchers.IO) {
             ensureMigrated()
-            val row = db.playlistDao().getById(playlistId) ?: return@runBlocking false
-            val (items, _) = parseMediaItemJsonArray(row.itemsJson)
-            if (items.none { it.id == itemId }) return@runBlocking false
-            val updated = items.map {
-                if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+            // الجولة 26: قراءة الصف وتعديله وكتابته تحت
+            // قفل الكتابة — حفظ قوائم كامل متزامن بين
+            // القراءة والكتابة كان يُدهس بJSON أقدم.
+            synchronized(saveWriteLock) {
+                val row = db.playlistDao().getById(playlistId)
+                    ?: return@runBlocking false
+                val (items, _) = parseMediaItemJsonArray(row.itemsJson)
+                if (items.none { it.id == itemId }) {
+                    return@runBlocking false
+                }
+                val updated = items.map {
+                    if (it.id == itemId) it.copy(artworkUri = artworkUri) else it
+                }
+                val itemsArr = JSONArray().apply {
+                    updated.forEach { put(it.toJsonObject()) }
+                }
+                db.playlistDao().updateItemsJson(
+                    playlistId, itemsArr.toString()
+                )
+                true
             }
-            val itemsArr = JSONArray().apply { updated.forEach { put(it.toJsonObject()) } }
-            db.playlistDao().updateItemsJson(playlistId, itemsArr.toString())
-            true
         }
 
     /**
@@ -820,6 +880,9 @@ class LibraryPersistence(
         runBlocking(Dispatchers.IO) {
             ensureMigrated()
             if (updates.isEmpty()) return@runBlocking 0
+            // الجولة 26: كالقوائم — قراءة/تعديل/كتابة
+            // صفوف السجل تحت قفل الكتابة ضد حفظ كامل.
+            synchronized(saveWriteLock) {
             var changed = 0
             for (entity in db.historyDao().getAll()) {
                 val item = runCatching {
@@ -831,6 +894,7 @@ class LibraryPersistence(
                 changed += db.historyDao().updateItemJson(entity.rowId, newJson)
             }
             changed
+            }
         }
 
     // --- تحويلات كيان ↔ نموذج ---
