@@ -221,6 +221,29 @@ fun isGenericCoverHash(hash: Long): Boolean {
 }
 
 /**
+ * مقاطع تحتاج حساب بصمة غلاف (الجولة 33، حزمة A،
+ * درز نقي): غلاف موجود وبصمته غير معروفة ولم
+ * تُحاوَل في هذه الجلسة. غلاف عام (شبه موحّد) أو
+ * متعذّر الفك كان يُعاد فكّه وحسابه عند كل فتح
+ * لقسم مجلد الشخص — مهمة خلفية بإشعار تقدم تتكرر
+ * بلا نتيجة جديدة في مكتبة أغلفة سوداء/افتراضية
+ * كثيرة. المحاولة تُذكَر للجلسة وحدها لا محفوظة:
+ * غلاف تغيّر أو صلاحية عادت يُلتقط عند إقلاع
+ * تالٍ. نسختا صوت وفيديو لمفتاح واحد تُحسبان مرة.
+ */
+fun missingCoverHashItems(
+    items: List<MediaItemData>,
+    knownKeys: Set<String>,
+    attemptedKeys: Set<String> = emptySet()
+): List<MediaItemData> = items
+    .filter { it.artworkUri.isNotBlank() }
+    .distinctBy { personTrackKey(it) }
+    .filter {
+        val key = personTrackKey(it)
+        key !in knownKeys && key !in attemptedKeys
+    }
+
+/**
  * الجولة 4 — مفاتيح كتل بصمة الغلاف: تقسيم 64 بتاً سبع
  * كتل، فمسافة هامينغ ≤6 ([COVER_HASH_MAX_DISTANCE])
  * تعني كتلة متطابقة واحدة على الأقل حتماً (مبدأ درج
@@ -268,6 +291,11 @@ private class FolderCluster {
      * فأكثر. يُعدّ عند البذر حيث المفتاح موحَّد أصلاً
      * ويُدمج في [absorb]، فلا إعادة توحيد لكل مقطع
      * عند بناء المجموعات (أداء التجميع مقاس باختبار).
+     * الجولة 33 (حزمة A): العدّ لمقاطع تحمل اسماً
+     * فقط — قناة متكررة على مجهولين انضموا بها أو
+     * بالصورة لا تؤكد اسماً لم تحمله مقاطعها، فكانت
+     * ترفع الثقة وتُعرض شريكة الاسم بلا مقطع ثانٍ
+     * يجمع الاسم والقناة معاً.
      */
     val channelKeyCounts = mutableMapOf<String, Int>()
 
@@ -440,8 +468,13 @@ fun groupPersonFolders(
             cluster.channelVariants.add(channel)
             if (cluster.channelKey.isBlank()) cluster.channelKey = channelKey
             cluster.channelKeys.add(channelKey)
-            cluster.channelKeyCounts[channelKey] =
-                (cluster.channelKeyCounts[channelKey] ?: 0) + 1
+            // الجولة 33: تأكيد التكرار لمقطع يحمل
+            // الاسم والقناة معاً وحده (انظر
+            // channelKeyCounts).
+            if (rawNameKey.isNotBlank()) {
+                cluster.channelKeyCounts[channelKey] =
+                    (cluster.channelKeyCounts[channelKey] ?: 0) + 1
+            }
             cluster.signals.add(PersonSignal.CHANNEL)
         }
         if (manualTarget != null) {
@@ -477,6 +510,15 @@ fun groupPersonFolders(
     // الأسماء — شخص واحد بأربعة أسماء مستعارة مدموجة
     // يدوياً كان غلافه يُحسب عاماً فتُسقَط إشارته
     // ولا ينضم مجهول بنفس غلافه إلى مجلده.
+    // الجولة 33 (حزمة A): الانتشار بالتقارب لا
+    // بالتطابق الحرفي — شعار منصة أُعيد ضغطه لكل
+    // مقطع بصماته متقاربة (مسافة ≤6، عتبة «الغلاف
+    // نفسه» نفسها) لا متطابقة، فعدّ التطابق وحده
+    // لم يره عاماً وانضم مجهول بنفس الشعار صامتاً
+    // لأول شخص مسمّى بلا تعارض قناة. بصمة عامة إن
+    // حملت بصمةً ضمن مسافة الغلاف نفسه أربعةُ
+    // عناقيد مسمّاة فأكثر؛ مرشحو الكتل فقط فلا
+    // مسح تربيعي، والمسافة الأصلية تحكم وحدها.
     val namedClustersByHash =
         mutableMapOf<Long, MutableSet<FolderCluster>>()
     for (cluster in clusters) {
@@ -486,8 +528,48 @@ fun groupPersonFolders(
                 .add(cluster)
         }
     }
+    val nearNamedClustersByHash = namedClustersByHash
+        .mapValues { it.value.toMutableSet() }
+    run {
+        val distinctHashes = namedClustersByHash.keys.toList()
+        val byBlock = mutableMapOf<Long, MutableList<Int>>()
+        distinctHashes.forEachIndexed { index, hash ->
+            for (key in coverBlockKeys(hash)) {
+                byBlock.getOrPut(key) { mutableListOf() }.add(index)
+            }
+        }
+        val packedPairs = mutableSetOf<Long>()
+        for (bucket in byBlock.values) {
+            if (bucket.size < 2) continue
+            val distinct = bucket.distinct()
+            for (i in distinct.indices) {
+                for (j in i + 1 until distinct.size) {
+                    val (a, b) = if (distinct[i] < distinct[j]) {
+                        distinct[i] to distinct[j]
+                    } else {
+                        distinct[j] to distinct[i]
+                    }
+                    packedPairs.add((a.toLong() shl 32) or b.toLong())
+                }
+            }
+        }
+        for (packed in packedPairs) {
+            val hashA = distinctHashes[(packed shr 32).toInt()]
+            val hashB = distinctHashes[packed.toInt()]
+            val nearA = nearNamedClustersByHash.getValue(hashA)
+            val nearB = nearNamedClustersByHash.getValue(hashB)
+            if (nearA.size >= 4 && nearB.size >= 4) continue
+            if (coverHashDistance(hashA, hashB) >
+                COVER_HASH_MAX_DISTANCE
+            ) {
+                continue
+            }
+            nearA.addAll(namedClustersByHash.getValue(hashB))
+            nearB.addAll(namedClustersByHash.getValue(hashA))
+        }
+    }
     val genericHashes =
-        namedClustersByHash.filterValues { it.size >= 4 }.keys
+        nearNamedClustersByHash.filterValues { it.size >= 4 }.keys
     if (genericHashes.isNotEmpty()) {
         // الجولة 4: مرشحو الكتل فقط بدل كل بصمة × كل عامة.
         val genericByBlock = mutableMapOf<Long, MutableList<Long>>()
