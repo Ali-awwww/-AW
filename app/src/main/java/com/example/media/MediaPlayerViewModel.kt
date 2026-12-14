@@ -6721,7 +6721,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         false
                     } else {
                         // ملفات جديدة في المجلد تدخل المكتبة أيضاً.
-                        mergeImportedToLibrary(scanned)
+                        // الجولة 32 (حزمة D، صيد أخطاء):
+                        // القائمة تأخذ العناصر المحلولة
+                        // لمعرّفات المكتبة كما مسار
+                        // الاستيراد — الخام بمعرّف `tree_`
+                        // كان يعيش في القائمة بينما
+                        // المكتبة تحمل الملف نفسه بمعرّف
+                        // مسح/استيراد آخر، فالمفضلة
+                        // والغلاف والسجل بمعرّف المكتبة
+                        // لا تطابق نسخة القائمة.
+                        val resolvedScanned =
+                            mergeImportedToLibrary(scanned)
                         // الجولة 6: مزامنة بلا تغيير فعلي لا تكتب
                         // جدول القوائم كله runBlocking عند كل إقلاع.
                         var changed = false
@@ -6735,10 +6745,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                         it.items,
                                         preserveAddedAtMs(
                                             it.items,
-                                            preserveManualArtwork(it.items, scanned)
+                                            preserveManualArtwork(it.items, resolvedScanned)
                                         )
                                     ),
-                                    description = "${scanned.size} ملفات وسائط متزامنة"
+                                    description = "${resolvedScanned.size} ملفات وسائط متزامنة"
                                 )
                                 if (synced != it) changed = true
                                 synced

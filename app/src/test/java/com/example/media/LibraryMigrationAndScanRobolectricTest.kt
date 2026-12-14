@@ -137,10 +137,13 @@ class LibraryMigrationAndScanRobolectricTest {
         val audios = storage.loadAudios()
         assertEquals(listOf("Good One", "Good Two"), audios.map { it.title })
         assertTrue(prefs().getBoolean("room_migrated_v1", false))
-        // الجولة 17 (بند 54): التالف تُخطّي وحده
-        // والسليم تأكد في Room، فحُذف القديم ونسخته.
-        assertNull(prefs().getString("library_audios_json", null))
-        assertNull(prefs().getString("library_audios_json.bak_v1", null))
+        // الجولة 17 (بند 54) حذفت القديم ونسخته هنا؛
+        // الجولة 32 (حزمة D): التالف تُخطّي وحده
+        // والسليم في Room والعلم مرفوع، لكن الخام
+        // ونسخته يبقيان — هما النسخة الوحيدة من
+        // العنصر الساقط، وحذفهما فقدان صامت.
+        assertNotNull(prefs().getString("library_audios_json", null))
+        assertNotNull(prefs().getString("library_audios_json.bak_v1", null))
     }
 
     @Test
