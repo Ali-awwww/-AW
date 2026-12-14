@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -198,7 +199,7 @@ fun FolderBrowserScreen(
                 onClick = { onPlayQueue(currentQueue()) },
                 enabled = queueCount > 0,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("folder_play_all")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("folder_play_all")
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
@@ -487,7 +488,7 @@ private fun FolderCrumb(
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
         ),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag(testTag)
+        modifier = Modifier.heightIn(min = 48.dp).testTag(testTag)
     )
 }
 
@@ -530,7 +531,7 @@ private fun FolderScopeChip(
                 MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
         ),
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.testTag(testTag)
+        modifier = Modifier.heightIn(min = 48.dp).testTag(testTag)
     )
 }
 
