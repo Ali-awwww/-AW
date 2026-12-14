@@ -244,7 +244,7 @@ internal const val SUBTITLE_DEFAULT_TEXT_SIZE_FRACTION: Float = 0.0533f
  * NaN يخفي الترجمة؛ يعود للافتراضي كالسرعة.
  */
 internal fun resolveSubtitleTextSizeScale(stored: Float?): Float =
-    (stored?.takeIf { it.isFinite() } ?: 1.0f).coerceIn(
+    (stored?.takeUnless { it.isNaN() } ?: 1.0f).coerceIn(
         SUBTITLE_TEXT_SIZE_OPTIONS.first(),
         SUBTITLE_TEXT_SIZE_OPTIONS.last()
     )
