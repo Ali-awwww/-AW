@@ -891,6 +891,13 @@ class LibraryPersistence(
     // updateMediaItemArtwork).
     private val pendingSaves =
         mutableMapOf<String, List<MediaItemData>>()
+    // الجولة 27 (دمج): دفعة التقطها المنفّذ ومسح
+    // المعلّق قبل كتابتها — تحديث غلاف صفّي أثناءها
+    // لم يجد معلّقاً يرقّعه فكتبت الدفعة الغلاف
+    // القديم فوقه. الدفعة الجارية تُرقَّع أيضاً
+    // والمنفّذ يقرأ نسختها الحالية تحت قفل الكتابة.
+    private val inFlightSaves =
+        mutableMapOf<String, List<MediaItemData>>()
     private val saveGenerations = mutableMapOf<String, Long>()
     private val saveWriteLock = Any()
     private var saveScheduled = false
@@ -898,6 +905,7 @@ class LibraryPersistence(
     @Synchronized
     private fun cancelPendingSave(key: String) {
         pendingSaves.remove(key)
+        inFlightSaves.remove(key)
         // جيل جديد: كتابة معلّقة التقطها المنفّذ قبل الإلغاء
         // لا تكتب فوق الحفظ المتزامن الأحدث.
         saveGenerations[key] = (saveGenerations[key] ?: 0L) + 1L
@@ -924,6 +932,9 @@ class LibraryPersistence(
                         )
                     }
                     pendingSaves.clear()
+                    copy.forEach { (key, items, _) ->
+                        inFlightSaves[key] = items
+                    }
                     copy
                 }
                 batch.forEach { (key, items, generation) ->
@@ -937,11 +948,21 @@ class LibraryPersistence(
                             }
                             if (current == generation) {
                                 ensureMigrated()
+                                val latest = synchronized(this) {
+                                    inFlightSaves[key]
+                                } ?: items
                                 db.mediaItemDao().replaceList(
                                     key,
-                                    items.map { it.toEntity(key) }
+                                    latest.map { it.toEntity(key) }
                                 )
                                 bumpLibraryWriteGeneration()
+                            }
+                            synchronized(this) {
+                                if (inFlightSaves[key] === items ||
+                                    current == generation
+                                ) {
+                                    inFlightSaves.remove(key)
+                                }
                             }
                         }
                     }
@@ -988,6 +1009,17 @@ class LibraryPersistence(
             // لا يُبعث — حذفه في القائمة الأحدث يغلب.
             synchronized(saveWriteLock) {
                 synchronized(this@LibraryPersistence) {
+                    inFlightSaves[list]?.let { pending ->
+                        if (pending.any { it.id == id }) {
+                            inFlightSaves[list] = pending.map {
+                                if (it.id == id) {
+                                    it.copy(artworkUri = artworkUri)
+                                } else {
+                                    it
+                                }
+                            }
+                        }
+                    }
                     pendingSaves[list]?.let { pending ->
                         if (pending.any { it.id == id }) {
                             pendingSaves[list] = pending.map {
