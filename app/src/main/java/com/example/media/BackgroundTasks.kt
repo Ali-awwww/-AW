@@ -217,6 +217,16 @@ object BackgroundTasks {
      * — يعاد عملها الجاري نفسه.
      *
      * [block] يتلقى دالة إبلاغ تقدم (أُنجز، الإجمالي).
+     *
+     * الجولة 26 (حزمة D، عيب كونان): [onExhausted]
+     * يُستدعى متزامناً إن استُنفدت محاولات الاستئناف
+     * فلم يُنفَّذ [block] أصلاً وأُعيد عمل مكتمل فوراً.
+     * مستدعٍ ضبط حالة «جارٍ»/بوابة قبل الإطلاق وصفّرها
+     * في `finally` البلوك وحده كان يعلّقها حتى موت
+     * العملية — فالتصفير عند عدم البدء مسؤولية صريحة
+     * هنا لا استنتاج من عمل مكتمل. يجب أن يكون خفيفاً
+     * (تصفير حالة فقط، لا إطلاق مهام) لأنه يعمل تحت
+     * قفل سجل المهام.
      */
     fun launch(
         context: Context,
@@ -224,6 +234,7 @@ object BackgroundTasks {
         title: String,
         pending: PendingBackgroundTask? = null,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onExhausted: (() -> Unit)? = null,
         block: suspend CoroutineScope.(report: (done: Int, total: Int) -> Unit) -> Unit
     ): Job {
         val app = context.applicationContext
@@ -248,6 +259,10 @@ object BackgroundTasks {
                         notifyTaskFailure(
                             app, pending, title, MAX_PENDING_ATTEMPTS
                         )
+                        // الجولة 26: تحرير حالة المستدعي
+                        // المضبوطة قبل الإطلاق — البلوك لن
+                        // يعمل فلا finally يصفّرها.
+                        onExhausted?.invoke()
                         return Job().apply { complete() }
                     }
                 }

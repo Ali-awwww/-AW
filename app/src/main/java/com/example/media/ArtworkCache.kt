@@ -167,7 +167,15 @@ fun deleteArtworkFile(context: Context, kind: ArtworkKind, itemId: String) {
  * عند الشك يُبقى الملف؛ ملف يتيم باقٍ تسترده الإخلاء، أما
  * ملف حي يُحذف خطأً فيُعاد توليده فقط.
  */
-fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
+fun sweepStaleArtworkFiles(
+    context: Context,
+    liveItemIds: Set<String>,
+    // الجولة 26 (حزمة D): فحص قبل كل حذف — استعادة
+    // بدأت أثناء الكنس تجعل معرّفاته الحية بالية،
+    // والاستمرار يحذف أغلفة يدوية كتبتها للتو.
+    // الإيقاف آمن: يتيم باقٍ يكنسه المسح التالي.
+    shouldContinue: () -> Boolean = { true }
+) {
     try {
         // الترحيل قبل الكنس: يدوي قديم حيّ يصل الدائم
         // أولاً، واليتيم يُكنس من المجلدين معاً.
@@ -176,6 +184,7 @@ fun sweepStaleArtworkFiles(context: Context, liveItemIds: Set<String>) {
         for (dir in listOf(artworkDir(context), manualArtworkDir(context))) {
             val files = dir.listFiles() ?: continue
             for (file in files) {
+                if (!shouldContinue()) return
                 val id = artworkCacheFileId(file.name) ?: continue
                 if (id !in liveSanitized) {
                     runCatching { file.delete() }

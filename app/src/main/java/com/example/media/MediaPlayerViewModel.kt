@@ -33,6 +33,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1008,6 +1009,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         pending: PendingBackgroundTask? = null,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher =
             Dispatchers.IO,
+        // الجولة 26 (عيب كونان): تصفير حالة ضُبطت قبل
+        // الإطلاق إن استُنفدت المحاولات فلم يعمل البلوك
+        // أصلاً — انظر BackgroundTasks.launch.
+        onExhausted: (() -> Unit)? = null,
         block: suspend kotlinx.coroutines.CoroutineScope.(report: (done: Int, total: Int) -> Unit) -> Unit
     ): Job = BackgroundTasks.launch(
         context = getApplication<Application>(),
@@ -1015,6 +1020,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         title = title,
         pending = pending,
         dispatcher = dispatcher,
+        onExhausted = onExhausted,
         block = block
     )
 
@@ -1241,6 +1247,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val downloadFinalizationGate =
         DownloadFinalizationGate()
+
+    // الجولة 26 (حزمة D): بوابة الاستعادة ضد المسح/
+    // الاستيراد/المزامنة/حفظ واتساب — انظر RestoreGate.
+    private val restoreGate = RestoreGate()
 
     private val _selectedVideo = MutableStateFlow<MediaItemData?>(null)
     val selectedVideo: StateFlow<MediaItemData?> = _selectedVideo.asStateFlow()
@@ -4060,7 +4070,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 BulkTagOperation.RESET -> "إعادة الوسوم الأصلية"
                 BulkTagOperation.UNDO -> "التراجع عن الوسوم"
             },
-            pending = pending
+            pending = pending,
+            onExhausted = { _bulkTagBusy.value = false }
         ) { report ->
             try {
                 val app = getApplication<Application>()
@@ -4742,7 +4753,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "artwork_fetch",
             title = "جلب الأغلفة المفقودة",
-            pending = PendingBackgroundTask(PENDING_ARTWORK_FETCH)
+            pending = PendingBackgroundTask(PENDING_ARTWORK_FETCH),
+            onExhausted = {
+                _artworkFetchState.value = ArtworkFetchState.Failed
+            }
         ) { report ->
             try {
                 val byId = mutableMapOf<String, MediaItemData>()
@@ -4783,7 +4797,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                withContext(Dispatchers.Main) {
+                // NonCancellable: بلا بها يرمي withContext
+                // وتبقى الحالة Running عالقة (جولة 26).
+                withContext(NonCancellable + Dispatchers.Main) {
                     _artworkFetchState.value = ArtworkFetchState.Idle
                 }
                 throw e
@@ -4829,7 +4845,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "artwork_clear",
             title = "مسح ذاكرة الأغلفة",
-            pending = PendingBackgroundTask(PENDING_ARTWORK_CLEAR)
+            pending = PendingBackgroundTask(PENDING_ARTWORK_CLEAR),
+            onExhausted = {
+                artworkClearGuard.release()
+                _artworkCacheClearing.value = false
+            }
         ) {
             try {
                 val deleted = clearArtworkCacheFiles(context)
@@ -4849,7 +4869,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 artworkClearGuard.release()
-                withContext(Dispatchers.Main) {
+                withContext(NonCancellable + Dispatchers.Main) {
                     _artworkCacheClearing.value = false
                 }
             }
@@ -4902,7 +4922,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             title = "تصدير النسخ الاحتياطي",
             pending = PendingBackgroundTask(
                 PENDING_BACKUP_EXPORT, listOf(uri.toString())
-            )
+            ),
+            onExhausted = {
+                _backupBusy.value = false
+                _backupProgress.value = null
+                _backupResultText.value =
+                    backgroundTaskFailureText(
+                        "تصدير النسخ الاحتياطي",
+                        BackgroundTasks.MAX_PENDING_ATTEMPTS
+                    )
+            }
         ) { report ->
             // جولة 25: تقدم حقيقي للإشعار والواجهة معاً.
             fun progress(done: Int) {
@@ -5112,7 +5141,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             }
                 }
             } finally {
-                withContext(Dispatchers.Main) {
+                // الجولة 26: NonCancellable كما في
+                // الاستعادة — إلغاء التصدير لا يعلّق
+                // _backupBusy فيُرفض كل نسخ لاحق صامتاً.
+                withContext(NonCancellable + Dispatchers.Main) {
                     _backupBusy.value = false
                     _backupProgress.value = null
                 }
@@ -5142,6 +5174,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     "انتظر اكتمالها ثم حاول مجدداً."
             return
         }
+        // الجولة 26 (حزمة D): البوابة تُفتح قبل اللقطة —
+        // جيلها يرتفع الآن فيصير عمل أي مسح/استيراد سابق
+        // بالياً يعيد نفسه بعد الاستعادة بدل الكتابة
+        // فوقها، ومن يبدأ أثناءها ينتظر داخل مهمته.
+        if (!restoreGate.beginRestore()) {
+            _backupResultText.value =
+                "عملية نسخ احتياطي جارية بالفعل في الخلفية — " +
+                    "انتظر اكتمالها ثم حاول مجدداً."
+            return
+        }
         _backupBusy.value = true
         // الجولة 25 (حزمة C): لقطة ما كان موجوداً لحظة
         // بدء الاستعادة — ما يصل بعدها (تنزيل يكمل
@@ -5163,7 +5205,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             title = "استعادة النسخ الاحتياطي",
             pending = PendingBackgroundTask(
                 PENDING_BACKUP_IMPORT, listOf(uri.toString())
-            )
+            ),
+            onExhausted = {
+                // الجولة 26 (عيب كونان): البوابتان فُتحتا
+                // قبل الإطلاق — تصريفهما هنا وإلا علقتا
+                // وعلّقتا التنزيل والمسح/الاستيراد معهما.
+                _backupBusy.value = false
+                _backupProgress.value = null
+                downloadFinalizationGate.endRestore()
+                    .forEach { pendingDownload ->
+                        finalizeCompletedDownload(
+                            pendingDownload.downloadId,
+                            pendingDownload.fileName,
+                            pendingDownload.mediaType,
+                            pendingDownload.savedUri,
+                            pendingDownload.announce
+                        )
+                    }
+                restoreGate.endRestore()
+                _backupResultText.value =
+                    backgroundTaskFailureText(
+                        "استعادة النسخ الاحتياطي",
+                        BackgroundTasks.MAX_PENDING_ATTEMPTS
+                    )
+            }
         ) { report ->
             fun progress(done: Int) {
                 report(done, 100)
@@ -5472,7 +5537,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                 }
             } finally {
-                withContext(Dispatchers.Main) {
+                // الجولة 26: NonCancellable — إلغاء المهمة
+                // كان يجعل withContext في finally يرمي
+                // فتبقى البوابتان مغلقتين و_backupBusy
+                // عالقاً للأبد؛ التنظيف يجب أن يحدث دائماً.
+                withContext(NonCancellable + Dispatchers.Main) {
                     _backupBusy.value = false
                     _backupProgress.value = null
                     // تنزيلات اكتملت أثناء الاستعادة تدخل
@@ -5487,6 +5556,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 pending.announce
                             )
                         }
+                    // الجولة 26: إيقاظ مسح/استيراد انتظر
+                    // الاستعادة — يعمل الآن على الحالة
+                    // المستعادة لا على ما قبلها.
+                    restoreGate.endRestore()
                 }
             }
         }
@@ -5533,116 +5606,144 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 listOf(uri.toString(), if (isVideo) "video" else "audio")
             )
         ) {
-            // v1.0.20 (L1): رابط MediaStore المحلول للملف
-            // نفسه (استعلام DATA بالمسار) — ليمطابَق عنصر
-            // ممسوح أصلاً برابط content://media برابط SAF
-            // المنتقي؛ null إن لم يُحلّ فيبقى سلوك F1.
-            val mediaStoreUri = extractMediaPath(uri.toString())
-                ?.let { findMediaStoreUriForPath(context, it) }
-            // v1.0.19 (F1): البحث عن نسخة موجودة أولاً — على
-            // Main (القوائم هناك) قبل أي كتابة؛ الرابط معروف
-            // قبل الاستخراج، فلا حاجة لانتظاره.
-            val existing = withContext(Dispatchers.Main) {
-                findSingleFileReimportTarget(
-                    _allAudios.value + _allVideos.value, uri.toString(),
-                    resolvedMediaStoreUri = mediaStoreUri
-                )
-            }
-            val metadata = extractImportMetadata(context, uri)
-            val (title, desc, durationMs) = applyImportMetadata(fileName, metadata, isVideo)
-            // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
-            // المضمّنة تُكتب باسمه في ذاكرة الغلاف (صوت فقط —
-            // الفيديو يغطيه المصغّر الكسول/الحماسي أدناه).
-            // v1.0.17 (517/A4 + 255): السلسلة كاملة في
-            // `cacheAudioArtwork` — مضمّن، ثم folder.jpg /
-            // cover.jpg مجاور، ثم "".
-            // v1.0.19 (F1): معرّف موجود يُعاد استخدامه (لا
-            // UUID جديد) — فيبقى الغلاف اليدوي ومراجع السجل
-            // وقوائم التشغيل؛ والجديد وحده يأخذ UUID.
-            val itemId = existing?.id ?: UUID.randomUUID().toString()
-            // الغلاف: فيديو يحتفظ بمصغّره (إعادة الوسم لا
-            // تغيّر الإطارات)؛ وصوت بغلاف يدوي يحتفظ به بلا
-            // إعادة حساب؛ وإلا تُعاد السلسلة بالمعرّف نفسه
-            // (فالصورة المضمّنة بعد إعادة الوسم تُحدَّث)، وإن
-            // عادت فارغة حُذف ملف `art_` القديم البالي (كان
-            // صورة الوسم القديم) فلا يبقى ملف يتيم باسم معرّف
-            // حي. رابط غير ذاكرة (غلاف ألبوم MediaStore) لا
-            // يصل هنا أصلاً — عنصر ممسوح لا يطابقه استيراد
-            // ملف (روابطه `content://media` بلا مسار).
-            val artworkUri = if (isVideo) {
-                existing?.artworkUri ?: ""
-            } else if (existing != null && isManualArtworkUri(existing.artworkUri)) {
-                existing.artworkUri
-            } else {
-                val fresh = cacheAudioArtwork(context, itemId, metadata, uri.toString())
-                if (fresh.isBlank() && existing != null &&
-                    isArtworkCacheFileUri(existing.artworkUri) &&
-                    !isManualArtworkUri(existing.artworkUri)
-                ) {
-                    deleteArtworkFile(context, ArtworkKind.EMBEDDED, existing.id)
+            // الجولة 26 (حزمة D): بوابة الاستعادة —
+            // استيراد يبدأ أثناء استعادة ينتظرها داخل
+            // مهمته، واستعادة تبدأ أثناءه تجعله يعيد
+            // الاستيراد بعدها بدل الكتابة فوقها؛
+            // والتشغيل التلقائي يُكبح بعد أي انتظار
+            // فلا يبدأ صوت مفاجئ بعد دقائق.
+            var waitedForRestore = false
+            while (true) {
+                if (restoreGate.isRestoring()) {
+                    waitedForRestore = true
                 }
-                fresh
-            }
-            // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
-            // ووقت الإضافة الآن (أول ظهور لهذا العنصر).
-            val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
-            // v1.0.20 (557): الألبوم ورقم المقطع والقرص من
-            // الوسوم (صوت فقط)؛ الفيديو بلا ألبوم ولا أرقام.
-            val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
-            val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
-            val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
-            val incoming = MediaItemData(
-                id = itemId,
-                title = title,
-                artistOrDesc = desc,
-                artist = artist,
-                addedAtMs = System.currentTimeMillis(),
-                album = album,
-                trackNumber = trackNumber,
-                discNumber = discNumber,
-                mediaUri = uri.toString(),
-                artworkUri = artworkUri,
-                durationMs = durationMs,
-                mediaType = if (isVideo) MediaType.VIDEO else MediaType.AUDIO,
-                category = "ملفات الجهاز",
-                isLocal = true
-            )
-            // v1.0.19 (F1): موجود → دمج في عنصره (المعرّف
-            // ووقت الإضافة والمفضلة محفوظة)؛ جديد → كما كان.
-            val newItem = if (existing != null) {
-                reimportedItem(existing, incoming, artworkUri)
-            } else {
-                incoming
-            }
-
-            withContext(Dispatchers.Main) {
-                if (newItem.mediaType == MediaType.VIDEO) {
-                    // إعادة الاستيراد تستبدل في موضعها (لا
-                    // تُقدَّم) — ترتيب الإدخال (الافتراضي) يبقى.
-                    if (existing != null) {
-                        _allVideos.value = _allVideos.value.map {
-                            if (it.id == existing.id) newItem else it
-                        }
-                    } else {
-                        _allVideos.value = listOf(newItem) + _allVideos.value
-                    }
-                    persistVideos()
-                    if (autoPlay) playVideo(newItem)
+                val restoreGeneration =
+                    restoreGate.captureGeneration()
+                // v1.0.20 (L1): رابط MediaStore المحلول للملف
+                // نفسه (استعلام DATA بالمسار) — ليمطابَق عنصر
+                // ممسوح أصلاً برابط content://media برابط SAF
+                // المنتقي؛ null إن لم يُحلّ فيبقى سلوك F1.
+                val mediaStoreUri = extractMediaPath(uri.toString())
+                    ?.let { findMediaStoreUriForPath(context, it) }
+                // v1.0.19 (F1): البحث عن نسخة موجودة أولاً — على
+                // Main (القوائم هناك) قبل أي كتابة؛ الرابط معروف
+                // قبل الاستخراج، فلا حاجة لانتظاره.
+                val existing = withContext(Dispatchers.Main) {
+                    findSingleFileReimportTarget(
+                        _allAudios.value + _allVideos.value, uri.toString(),
+                        resolvedMediaStoreUri = mediaStoreUri
+                    )
+                }
+                val metadata = extractImportMetadata(context, uri)
+                val (title, desc, durationMs) = applyImportMetadata(fileName, metadata, isVideo)
+                // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
+                // المضمّنة تُكتب باسمه في ذاكرة الغلاف (صوت فقط —
+                // الفيديو يغطيه المصغّر الكسول/الحماسي أدناه).
+                // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+                // `cacheAudioArtwork` — مضمّن، ثم folder.jpg /
+                // cover.jpg مجاور، ثم "".
+                // v1.0.19 (F1): معرّف موجود يُعاد استخدامه (لا
+                // UUID جديد) — فيبقى الغلاف اليدوي ومراجع السجل
+                // وقوائم التشغيل؛ والجديد وحده يأخذ UUID.
+                val itemId = existing?.id ?: UUID.randomUUID().toString()
+                // الغلاف: فيديو يحتفظ بمصغّره (إعادة الوسم لا
+                // تغيّر الإطارات)؛ وصوت بغلاف يدوي يحتفظ به بلا
+                // إعادة حساب؛ وإلا تُعاد السلسلة بالمعرّف نفسه
+                // (فالصورة المضمّنة بعد إعادة الوسم تُحدَّث)، وإن
+                // عادت فارغة حُذف ملف `art_` القديم البالي (كان
+                // صورة الوسم القديم) فلا يبقى ملف يتيم باسم معرّف
+                // حي. رابط غير ذاكرة (غلاف ألبوم MediaStore) لا
+                // يصل هنا أصلاً — عنصر ممسوح لا يطابقه استيراد
+                // ملف (روابطه `content://media` بلا مسار).
+                val artworkUri = if (isVideo) {
+                    existing?.artworkUri ?: ""
+                } else if (existing != null && isManualArtworkUri(existing.artworkUri)) {
+                    existing.artworkUri
                 } else {
-                    if (existing != null) {
-                        _allAudios.value = _allAudios.value.map {
-                            if (it.id == existing.id) newItem else it
-                        }
-                    } else {
-                        _allAudios.value = listOf(newItem) + _allAudios.value
+                    val fresh = cacheAudioArtwork(context, itemId, metadata, uri.toString())
+                    if (fresh.isBlank() && existing != null &&
+                        isArtworkCacheFileUri(existing.artworkUri) &&
+                        !isManualArtworkUri(existing.artworkUri)
+                    ) {
+                        deleteArtworkFile(context, ArtworkKind.EMBEDDED, existing.id)
                     }
-                    persistAudios()
-                    if (autoPlay) playAudio(newItem)
+                    fresh
                 }
+                // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
+                // ووقت الإضافة الآن (أول ظهور لهذا العنصر).
+                val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
+                // v1.0.20 (557): الألبوم ورقم المقطع والقرص من
+                // الوسوم (صوت فقط)؛ الفيديو بلا ألبوم ولا أرقام.
+                val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
+                val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
+                val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
+                val incoming = MediaItemData(
+                    id = itemId,
+                    title = title,
+                    artistOrDesc = desc,
+                    artist = artist,
+                    addedAtMs = System.currentTimeMillis(),
+                    album = album,
+                    trackNumber = trackNumber,
+                    discNumber = discNumber,
+                    mediaUri = uri.toString(),
+                    artworkUri = artworkUri,
+                    durationMs = durationMs,
+                    mediaType = if (isVideo) MediaType.VIDEO else MediaType.AUDIO,
+                    category = "ملفات الجهاز",
+                    isLocal = true
+                )
+                // v1.0.19 (F1): موجود → دمج في عنصره (المعرّف
+                // ووقت الإضافة والمفضلة محفوظة)؛ جديد → كما كان.
+                val newItem = if (existing != null) {
+                    reimportedItem(existing, incoming, artworkUri)
+                } else {
+                    incoming
+                }
+
+                val importWritten = withContext(Dispatchers.Main) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        // الجولة 26: استعادة بدأت أثناء
+                        // الاستيراد — العنصر الموجود/الدمج
+                        // محسوبان على ما قبلها؛ لا كتابة،
+                        // والحلقة تعيد الاستيراد بعدها.
+                        false
+                    } else {
+                        if (newItem.mediaType == MediaType.VIDEO) {
+                            // إعادة الاستيراد تستبدل في موضعها (لا
+                            // تُقدَّم) — ترتيب الإدخال (الافتراضي) يبقى.
+                            if (existing != null) {
+                                _allVideos.value = _allVideos.value.map {
+                                    if (it.id == existing.id) newItem else it
+                                }
+                            } else {
+                                _allVideos.value = listOf(newItem) + _allVideos.value
+                            }
+                            persistVideos()
+                            if (autoPlay && !waitedForRestore) playVideo(newItem)
+                        } else {
+                            if (existing != null) {
+                                _allAudios.value = _allAudios.value.map {
+                                    if (it.id == existing.id) newItem else it
+                                }
+                            } else {
+                                _allAudios.value = listOf(newItem) + _allAudios.value
+                            }
+                            persistAudios()
+                            if (autoPlay && !waitedForRestore) playAudio(newItem)
+                        }
+                        true
+                    }
+                }
+                if (!importWritten) {
+                    waitedForRestore = true
+                    continue
+                }
+                // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
+                // فور إضافته إلى القائمة (لا انتظار لأول عرض).
+                if (newItem.mediaType == MediaType.VIDEO) ensureVideoThumbnail(newItem)
+                break
             }
-            // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
-            // فور إضافته إلى القائمة (لا انتظار لأول عرض).
-            if (newItem.mediaType == MediaType.VIDEO) ensureVideoThumbnail(newItem)
         }
     }
 
@@ -5864,65 +5965,86 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 PENDING_IMPORT_FOLDER, listOf(treeUri.toString())
             )
         ) { report ->
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    treeUri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-
-            val (folderName, scannedItems, complete) =
-                scanTreeFolderItems(treeUri, context, report)
-            // الجولة 24: مسح جزئي فارغ لا يصنع قائمة
-            // فارغة ولا يمسّ قائمة قائمة.
-            if (!complete && scannedItems.isEmpty()) {
-                return@launchLongTask
-            }
-
-            withContext(Dispatchers.Main) {
-                val items = mergeImportedToLibrary(scannedItems)
-                // مسح جزئي لا يستبدل قائمة مجلد قائمة
-                // بنسخة ناقصة؛ الجديد دخل المكتبة أعلاه
-                // والمزامنة الكاملة التالية ترتّب القائمة.
-                if (!complete && _playlists.value.any {
-                        it.sourceTreeUri == treeUri.toString()
-                    }
-                ) {
-                    return@withContext
+            // الجولة 26 (حزمة D): بوابة الاستعادة —
+            // استيراد يبدأ أثناء استعادة ينتظرها داخل
+            // مهمته، واستعادة تبدأ أثناء مسحه تجعله
+            // يعيد المسح بعدها بدل الكتابة فوقها.
+            while (true) {
+                val restoreGeneration =
+                    restoreGate.captureGeneration()
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
                 }
-                // v1.0.13 (205): القرار في resolveFolderPlaylistImport
-                // (درز نقي مختبَر) — إعادة الاستيراد تزامن القائمة
-                // الموجودة (نفس sourceTreeUri) بدل إنشاء مكررة.
-                when (val result = resolveFolderPlaylistImport(
-                    playlists = _playlists.value,
-                    treeUriString = treeUri.toString(),
-                    folderName = folderName,
-                    items = items
-                )) {
-                    is FolderPlaylistImport.Reused -> {
-                        _playlists.value = _playlists.value.map {
-                            if (it.id == result.playlist.id) result.playlist else it
+
+                val (folderName, scannedItems, complete) =
+                    scanTreeFolderItems(treeUri, context, report)
+                // الجولة 24: مسح جزئي فارغ لا يصنع قائمة
+                // فارغة ولا يمسّ قائمة قائمة.
+                if (!complete && scannedItems.isEmpty()) {
+                    return@launchLongTask
+                }
+
+                val importWritten = withContext(Dispatchers.Main) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        // الجولة 26: استعادة بدأت أثناء مسح
+                        // المجلد — الدمج/القائمة محسوبان على
+                        // مكتبة ما قبلها؛ لا كتابة، وتعيد
+                        // الحلقة الاستيراد بعدها.
+                        false
+                    } else {
+                        val items = mergeImportedToLibrary(scannedItems)
+                        // مسح جزئي لا يستبدل قائمة مجلد قائمة
+                        // بنسخة ناقصة؛ الجديد دخل المكتبة أعلاه
+                        // والمزامنة الكاملة التالية ترتّب القائمة.
+                        if (!complete && _playlists.value.any {
+                                it.sourceTreeUri == treeUri.toString()
+                            }
+                        ) {
+                            return@withContext true
                         }
-                    }
-                    is FolderPlaylistImport.Created -> {
-                        _playlists.value = listOf(result.playlist) + _playlists.value
+                        // v1.0.13 (205): القرار في resolveFolderPlaylistImport
+                        // (درز نقي مختبَر) — إعادة الاستيراد تزامن القائمة
+                        // الموجودة (نفس sourceTreeUri) بدل إنشاء مكررة.
+                        when (val result = resolveFolderPlaylistImport(
+                            playlists = _playlists.value,
+                            treeUriString = treeUri.toString(),
+                            folderName = folderName,
+                            items = items
+                        )) {
+                            is FolderPlaylistImport.Reused -> {
+                                _playlists.value = _playlists.value.map {
+                                    if (it.id == result.playlist.id) result.playlist else it
+                                }
+                            }
+                            is FolderPlaylistImport.Created -> {
+                                _playlists.value = listOf(result.playlist) + _playlists.value
+                            }
+                        }
+                        persistPlaylists()
+                        true
                     }
                 }
-                persistPlaylists()
+                if (!importWritten) continue
+                // v1.0.16: فيديوهات المجلد تولَّد مصغّراتها حماسياً
+                // بعد دخولها القائمة — العنصر يعيش في قائمة التشغيل
+                // فقط، فيحدّثه `ensureVideoThumbnail` هناك عبر
+                // `updateItemArtwork` لا في `_allVideos` وحدها.
+                scannedItems.filter { it.mediaType == MediaType.VIDEO }
+                    .forEach { ensureVideoThumbnail(it) }
+                break
             }
-            // v1.0.16: فيديوهات المجلد تولَّد مصغّراتها حماسياً
-            // بعد دخولها القائمة — العنصر يعيش في قائمة التشغيل
-            // فقط، فيحدّثه `ensureVideoThumbnail` هناك عبر
-            // `updateItemArtwork` لا في `_allVideos` وحدها.
-            scannedItems.filter { it.mediaType == MediaType.VIDEO }
-                .forEach { ensureVideoThumbnail(it) }
         }
     }
 
     fun syncFolderPlaylist(playlistId: String) {
         val pl = _playlists.value.find { it.id == playlistId } ?: return
-        val treeStr = pl.sourceTreeUri ?: return
+        // رابط الشجرة يُقرأ طازجاً داخل الحلقة (جولة 26)؛
+        // هنا فحص وجوده فقط قبل إطلاق المهمة.
+        pl.sourceTreeUri ?: return
         // حزمة F: مزامنة المجلد خلفية بإشعار — الخروج من
         // التطبيق لا يوقفها، وموت العملية يعيدها عند
         // الإقلاع (syncAllFolderPlaylistsInBackground).
@@ -5931,57 +6053,91 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             title = "مزامنة مجلد «${pl.name}»"
         ) { report ->
           folderSyncMutex.withLock {
-            val (_, scanned, complete) = scanTreeFolderItems(
-                Uri.parse(treeStr), getApplication(), report
-            )
-            if (scanned.isEmpty() && pl.items.isNotEmpty()) {
-                return@withLock
-            }
-            // الجولة 24: مسح جزئي لا يستبدل القائمة
-            // بنسخة ناقصة تحذف بقية مقاطعها؛ ما وُجد
-            // يدخل المكتبة والقائمة تبقى كما هي.
-            if (!complete) {
-                withContext(Dispatchers.Main) {
-                    mergeImportedToLibrary(scanned)
+            // الجولة 26 (حزمة D): بوابة الاستعادة —
+            // مزامنة تبدأ أثناء استعادة تنتظرها داخل
+            // مهمتها (والمزلاج يسلسل أخواتها خلفها)،
+            // واستعادة تبدأ أثناءها تجعلها تعيد
+            // المسح بعدها؛ والقائمة تُقرأ طازجة كل
+            // مرة فالمستعادة بلا هذه القائمة لا تُزامَن
+            // من العدم ولا تُبعث.
+            while (true) {
+                val current = _playlists.value
+                    .find { it.id == playlistId }
+                    ?: return@withLock
+                val currentTreeStr = current.sourceTreeUri
+                    ?: return@withLock
+                val restoreGeneration =
+                    restoreGate.captureGeneration()
+                val (_, scanned, complete) = scanTreeFolderItems(
+                    Uri.parse(currentTreeStr), getApplication(), report
+                )
+                if (scanned.isEmpty() && current.items.isNotEmpty()) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        continue
+                    }
+                    return@withLock
                 }
-                return@withLock
-            }
-            withContext(Dispatchers.Main) {
-                // ملفات جديدة في المجلد تدخل المكتبة أيضاً.
-                mergeImportedToLibrary(scanned)
-                // الجولة 6: مزامنة بلا تغيير فعلي لا تكتب
-                // جدول القوائم كله runBlocking عند كل إقلاع.
-                var changed = false
-                _playlists.value = _playlists.value.map {
-                    if (it.id == playlistId) {
-                        val synced = it.copy(
-                            // v1.0.18 (521): كما في إعادة الاستيراد —
-                            // الأغلفة اليدوية تُحفَظ عبر المزامنة.
-                            // v1.0.19 (528): ووقت الإضافة الأول كذلك.
-                            items = preserveManualTags(
-                                it.items,
-                                preserveAddedAtMs(
-                                    it.items,
-                                    preserveManualArtwork(it.items, scanned)
+                // الجولة 24: مسح جزئي لا يستبدل القائمة
+                // بنسخة ناقصة تحذف بقية مقاطعها؛ ما وُجد
+                // يدخل المكتبة والقائمة تبقى كما هي.
+                if (!complete) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        continue
+                    }
+                    withContext(Dispatchers.Main) {
+                        mergeImportedToLibrary(scanned)
+                    }
+                    return@withLock
+                }
+                val syncWritten = withContext(Dispatchers.Main) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        // الجولة 26: استعادة بدأت أثناء
+                        // المزامنة — استبدال القائمة بمسح
+                        // ما قبلها يدهس المستعادة؛ لا كتابة،
+                        // والحلقة تعيد المزامنة بعدها على
+                        // القائمة كما استُعيدت (إن بقيت).
+                        false
+                    } else {
+                        // ملفات جديدة في المجلد تدخل المكتبة أيضاً.
+                        mergeImportedToLibrary(scanned)
+                        // الجولة 6: مزامنة بلا تغيير فعلي لا تكتب
+                        // جدول القوائم كله runBlocking عند كل إقلاع.
+                        var changed = false
+                        _playlists.value = _playlists.value.map {
+                            if (it.id == playlistId) {
+                                val synced = it.copy(
+                                    // v1.0.18 (521): كما في إعادة الاستيراد —
+                                    // الأغلفة اليدوية تُحفَظ عبر المزامنة.
+                                    // v1.0.19 (528): ووقت الإضافة الأول كذلك.
+                                    items = preserveManualTags(
+                                        it.items,
+                                        preserveAddedAtMs(
+                                            it.items,
+                                            preserveManualArtwork(it.items, scanned)
+                                        )
+                                    ),
+                                    description = "${scanned.size} ملفات وسائط متزامنة"
                                 )
-                            ),
-                            description = "${scanned.size} ملفات وسائط متزامنة"
-                        )
-                        if (synced != it) changed = true
-                        synced
-                    } else it
+                                if (synced != it) changed = true
+                                synced
+                            } else it
+                        }
+                        if (changed) persistPlaylists()
+                        true
+                    }
                 }
-                if (changed) persistPlaylists()
+                if (!syncWritten) continue
+                // v1.0.16: إعادة المزامنة تستبدل العناصر بمسح جديد
+                // (فنانون بلا غلاف للفيديو) — توليد حماسي يعيد
+                // المصغّرات، وإلا بقيت صفوف القائمة بأيقونة Videocam
+                // بعد كل مزامنة رغم وجود ملفات المصغّرات.
+                // الجولة 6: مصغّر موجود أصلاً لا يُعاد فحصه عند
+                // كل إقلاع — الناقص وحده يُولَّد.
+                scanned.filter {
+                    it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
+                }.forEach { ensureVideoThumbnail(it) }
+                break
             }
-            // v1.0.16: إعادة المزامنة تستبدل العناصر بمسح جديد
-            // (فنانون بلا غلاف للفيديو) — توليد حماسي يعيد
-            // المصغّرات، وإلا بقيت صفوف القائمة بأيقونة Videocam
-            // بعد كل مزامنة رغم وجود ملفات المصغّرات.
-            // الجولة 6: مصغّر موجود أصلاً لا يُعاد فحصه عند
-            // كل إقلاع — الناقص وحده يُولَّد.
-            scanned.filter {
-                it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
-            }.forEach { ensureVideoThumbnail(it) }
           }
         }
     }
@@ -6027,188 +6183,228 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "mediastore_scan",
             title = "مسح ملفات الجهاز",
-            pending = PendingBackgroundTask(PENDING_MEDIASTORE_SCAN)
+            pending = PendingBackgroundTask(PENDING_MEDIASTORE_SCAN),
+            onExhausted = {
+                _mediaStoreScanState.value =
+                    MediaStoreScanState.Failed(
+                        backgroundTaskFailureText(
+                            "مسح ملفات الجهاز",
+                            BackgroundTasks.MAX_PENDING_ATTEMPTS
+                        )
+                    )
+            }
         ) { report ->
             try {
-                val outcome = scanMediaStore(
-                    context,
-                    includeAudio = audioGranted,
-                    includeVideo = videoGranted,
-                    // v1.0.18 (527): صفوف المستبعَدين تُسقَط هنا
-                    // ومعرّفاتها في excludedItemIds للإزالة أدناه.
-                    exclusions = _exclusions.value
-                )
-                val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
-                val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }
-                // v1.0.16 (P2 الشريحة 2): كنس ملفات الغلاف اليتيمة
-                // بعد كل مسح — على IO هنا قبل الدمج؛ المعرّفات
-                // الحية = المكتبة الحالية + عناصر المسح الجديدة +
-                // عناصر قوائم التشغيل (مجلدات/ملفات — تعيش فيها
-                // فقط) + ملف التنزيلات + عناصر سجل التشغيل
-                // (v1.0.17، 519/A6 — الدرز النقي
-                // `collectLiveArtworkIds`).
-                // الجولة 19 (حزمة D): معرّفات التحميلات
-                // المحفوظة تُقرأ مرة واحدة — للكنس هنا
-                // ولحماية المصالحة أدناه.
-                report(1, 2)
-                // الجولة 24: التحميلات تُقرأ مرة واحدة
-                // (كانت تُقرأ مرتين في المسح نفسه).
-                val downloadedItems = storage.loadDownloadedMedia()
-                val downloadedIds = downloadedItems.map { it.id }
-                val liveArtworkIds = collectLiveArtworkIds(
-                    libraryAudioIds = _allAudios.value.map { it.id },
-                    libraryVideoIds = _allVideos.value.map { it.id },
-                    scannedIds = outcome.items.map { it.id },
-                    playlistItemIds = _playlists.value.flatMap { pl -> pl.items.map { it.id } },
-                    downloadedIds = downloadedIds,
-                    historyIds = _playbackHistory.value.map { it.item.id }
-                )
-                sweepStaleArtworkFiles(getApplication<Application>(), liveArtworkIds)
-                // v1.0.19 (F2 / 514): مصالحة الروابط المعلّقة
-                // بعد الكنس — الإخلاء يحذف الملف دون إخبار
-                // ViewModel، فتُصفَّر هنا روابط ملفات الذاكرة
-                // المفقودة فعلاً (كل الأماكن الأربعة: مكتبة +
-                // قوائم + سجل + تنزيلات)؛ الفيديو يعيد توليده
-                // كسولاً عند العرض، والصوت يعود عبر الجلب.
-                // فحص الملفات على IO هنا، والتطبيق على Main
-                // أدناه عبر `applyArtworkUpdates`.
-                val danglingUpdates = danglingArtworkUpdates(
-                    _allAudios.value + _allVideos.value +
-                        _playlists.value.flatMap { it.items } +
-                        _playbackHistory.value.map { it.item } +
-                        downloadedItems,
-                    manualArtworkDir(
-                        getApplication<Application>()
-                    ).absolutePath
-                )
-                withContext(Dispatchers.Main) {
-                    // v1.0.19 (528): ختم وقت أول ظهور — لحظة
-                    // واحدة للمسح كله، يمرَّر لدمجي الصوت
-                    // والفيديو؛ عناصر موجودة أصلاً لا تُعاد.
-                    val scanAddedAtMs = System.currentTimeMillis()
-                    // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
-                    // لحظة الكتابة، فيرى أي تعديل جرى أثناء الاستعلام
-                    // (قلب مفضلة، استيراد، إضافة بث) فلا يكرره ولا
-                    // يشوّه عدّادات النتيجة. الإسناد والحفظ في الكتلة
-                    // نفسها بلا تعليق، فلا يتخللها كاتب آخر على Main.
-                    // v1.0.18 (527): إزالة عناصر مستبعَدة كانت
-                    // في المكتبة من قبل (دخلت قبل الاستبعاد) —
-                    // قوائم التشغيل والسجل لا تُمسّ.
-                    if (outcome.excludedItemIds.isNotEmpty()) {
-                        removeItemsFromLibraryLists(outcome.excludedItemIds.toSet())
-                    }
-                    val audioMerge = mergeScannedTracks(
-                        _allAudios.value, audios, outcome.dataPaths,
-                        // v1.0.18 (527): شبكة الأمان الثانية بعد
-                        // فلتر الصفوف في الماسح.
-                        exclusions = _exclusions.value,
-                        // v1.0.19 (528): ختم واحد لكل المسح —
-                        // وقت أول ظهور للعناصر الجديدة فعلاً.
-                        addedAtMs = scanAddedAtMs
+                while (true) {
+                    // الجولة 26 (حزمة D): بوابة الاستعادة —
+                    // مسح يبدأ أثناء استعادة ينتظرها هنا داخل
+                    // مهمته (الحالة Scanning صادقة: في الطابور)،
+                    // واستعادة تبدأ أثناءه تجعل نتيجته بالية
+                    // فيعيد المسح بعدها بدل الكتابة فوقها.
+                    val restoreGeneration =
+                        restoreGate.captureGeneration()
+                    val outcome = scanMediaStore(
+                        context,
+                        includeAudio = audioGranted,
+                        includeVideo = videoGranted,
+                        // v1.0.18 (527): صفوف المستبعَدين تُسقَط هنا
+                        // ومعرّفاتها في excludedItemIds للإزالة أدناه.
+                        exclusions = _exclusions.value
                     )
-                    val videoMerge = mergeScannedTracks(
-                        _allVideos.value, videos, outcome.dataPaths,
-                        exclusions = _exclusions.value,
-                        addedAtMs = scanAddedAtMs
+                    val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
+                    val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        continue
+                    }
+                    // v1.0.16 (P2 الشريحة 2): كنس ملفات الغلاف اليتيمة
+                    // بعد كل مسح — على IO هنا قبل الدمج؛ المعرّفات
+                    // الحية = المكتبة الحالية + عناصر المسح الجديدة +
+                    // عناصر قوائم التشغيل (مجلدات/ملفات — تعيش فيها
+                    // فقط) + ملف التنزيلات + عناصر سجل التشغيل
+                    // (v1.0.17، 519/A6 — الدرز النقي
+                    // `collectLiveArtworkIds`).
+                    // الجولة 19 (حزمة D): معرّفات التحميلات
+                    // المحفوظة تُقرأ مرة واحدة — للكنس هنا
+                    // ولحماية المصالحة أدناه.
+                    report(1, 2)
+                    // الجولة 24: التحميلات تُقرأ مرة واحدة
+                    // (كانت تُقرأ مرتين في المسح نفسه).
+                    val downloadedItems = storage.loadDownloadedMedia()
+                    val downloadedIds = downloadedItems.map { it.id }
+                    val liveArtworkIds = collectLiveArtworkIds(
+                        libraryAudioIds = _allAudios.value.map { it.id },
+                        libraryVideoIds = _allVideos.value.map { it.id },
+                        scannedIds = outcome.items.map { it.id },
+                        playlistItemIds = _playlists.value.flatMap { pl -> pl.items.map { it.id } },
+                        downloadedIds = downloadedIds,
+                        historyIds = _playbackHistory.value.map { it.item.id }
                     )
-                    if (audioMerge.newItems.isNotEmpty()) {
-                        _allAudios.value = _allAudios.value + audioMerge.newItems
-                        persistAudios()
-                    }
-                    if (videoMerge.newItems.isNotEmpty()) {
-                        _allVideos.value = _allVideos.value + videoMerge.newItems
-                        persistVideos()
-                    }
-                    // الجولة 14: مصالحة — المحذوف من الجهاز
-                    // يغادر المكتبة والوسوم تتحدث، لا دمج
-                    // إضافي فقط. الحذف فقط لمسح موثوق:
-                    // إذن النوع ممنوح واستعلامه نجح ولم
-                    // يُقتطع عند حدّ العشرة آلاف ولم يعد
-                    // فارغاً بينما المكتبة مليئة بممسوحات
-                    // (مسح فارغ مريب لا يمسح المكتبة).
-                    fun authoritative(
-                        granted: Boolean,
-                        queryOk: Boolean,
-                        truncated: Boolean,
-                        scannedCount: Int,
-                        existing: List<MediaItemData>
-                    ): Boolean = granted && queryOk && !truncated &&
-                        (scannedCount > 0 || existing.none {
-                            it.id.startsWith("mediastore_")
-                        })
-                    // الجولة 19 (حزمة D): حماية عناصر
-                    // القوائم (منها المفضلة والتحميلات
-                    // المدمجة) والتحميلات المحفوظة من
-                    // حذف المصالحة — تُحسب لحظة الكتابة
-                    // على Main كالدمج (F1).
-                    val protectedIds = _playlists.value
-                        .flatMap { pl -> pl.items.map { it.id } }
-                        .toSet() + downloadedIds
-                    val audioReconcile = reconcileScannedLibrary(
-                        _allAudios.value, audios,
-                        authoritative(
-                            audioGranted, outcome.audioQueryOk,
-                            outcome.audioTruncated, audios.size,
-                            _allAudios.value
-                        ),
-                        protectedIds = protectedIds
+                    sweepStaleArtworkFiles(
+                        getApplication<Application>(), liveArtworkIds,
+                        shouldContinue = {
+                            !restoreGate.isStale(restoreGeneration)
+                        }
                     )
-                    if (audioReconcile.items != _allAudios.value) {
-                        _allAudios.value = audioReconcile.items
-                        persistAudios()
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        continue
                     }
-                    val videoReconcile = reconcileScannedLibrary(
-                        _allVideos.value, videos,
-                        authoritative(
-                            // منح جزئي: الغائب قد يكون غير
-                            // مختار فقط — لا حذف أبداً.
-                            videoGranted && !access.videoPartial,
-                            outcome.videoQueryOk,
-                            outcome.videoTruncated, videos.size,
-                            _allVideos.value
-                        ),
-                        protectedIds = protectedIds
+                    // v1.0.19 (F2 / 514): مصالحة الروابط المعلّقة
+                    // بعد الكنس — الإخلاء يحذف الملف دون إخبار
+                    // ViewModel، فتُصفَّر هنا روابط ملفات الذاكرة
+                    // المفقودة فعلاً (كل الأماكن الأربعة: مكتبة +
+                    // قوائم + سجل + تنزيلات)؛ الفيديو يعيد توليده
+                    // كسولاً عند العرض، والصوت يعود عبر الجلب.
+                    // فحص الملفات على IO هنا، والتطبيق على Main
+                    // أدناه عبر `applyArtworkUpdates`.
+                    val danglingUpdates = danglingArtworkUpdates(
+                        _allAudios.value + _allVideos.value +
+                            _playlists.value.flatMap { it.items } +
+                            _playbackHistory.value.map { it.item } +
+                            downloadedItems,
+                        manualArtworkDir(
+                            getApplication<Application>()
+                        ).absolutePath
                     )
-                    if (videoReconcile.items != _allVideos.value) {
-                        _allVideos.value = videoReconcile.items
-                        persistVideos()
+                    val scanWritten = withContext(Dispatchers.Main) {
+                        if (restoreGate.isStale(restoreGeneration)) {
+                            // استعادة بدأت بعد الكنس: الدمج/
+                            // المصالحة محسوبان على ما قبلها
+                            // وحذفهما يطال المستعاد — لا كتابة،
+                            // والحلقة تعيد المسح بعدها.
+                            false
+                        } else {
+                            // v1.0.19 (528): ختم وقت أول ظهور — لحظة
+                            // واحدة للمسح كله، يمرَّر لدمجي الصوت
+                            // والفيديو؛ عناصر موجودة أصلاً لا تُعاد.
+                            val scanAddedAtMs = System.currentTimeMillis()
+                            // F1: الدمج هنا — يقرأ _allAudios/_allVideos الحاليتين
+                            // لحظة الكتابة، فيرى أي تعديل جرى أثناء الاستعلام
+                            // (قلب مفضلة، استيراد، إضافة بث) فلا يكرره ولا
+                            // يشوّه عدّادات النتيجة. الإسناد والحفظ في الكتلة
+                            // نفسها بلا تعليق، فلا يتخللها كاتب آخر على Main.
+                            // v1.0.18 (527): إزالة عناصر مستبعَدة كانت
+                            // في المكتبة من قبل (دخلت قبل الاستبعاد) —
+                            // قوائم التشغيل والسجل لا تُمسّ.
+                            if (outcome.excludedItemIds.isNotEmpty()) {
+                                removeItemsFromLibraryLists(outcome.excludedItemIds.toSet())
+                            }
+                            val audioMerge = mergeScannedTracks(
+                                _allAudios.value, audios, outcome.dataPaths,
+                                // v1.0.18 (527): شبكة الأمان الثانية بعد
+                                // فلتر الصفوف في الماسح.
+                                exclusions = _exclusions.value,
+                                // v1.0.19 (528): ختم واحد لكل المسح —
+                                // وقت أول ظهور للعناصر الجديدة فعلاً.
+                                addedAtMs = scanAddedAtMs
+                            )
+                            val videoMerge = mergeScannedTracks(
+                                _allVideos.value, videos, outcome.dataPaths,
+                                exclusions = _exclusions.value,
+                                addedAtMs = scanAddedAtMs
+                            )
+                            if (audioMerge.newItems.isNotEmpty()) {
+                                _allAudios.value = _allAudios.value + audioMerge.newItems
+                                persistAudios()
+                            }
+                            if (videoMerge.newItems.isNotEmpty()) {
+                                _allVideos.value = _allVideos.value + videoMerge.newItems
+                                persistVideos()
+                            }
+                            // الجولة 14: مصالحة — المحذوف من الجهاز
+                            // يغادر المكتبة والوسوم تتحدث، لا دمج
+                            // إضافي فقط. الحذف فقط لمسح موثوق:
+                            // إذن النوع ممنوح واستعلامه نجح ولم
+                            // يُقتطع عند حدّ العشرة آلاف ولم يعد
+                            // فارغاً بينما المكتبة مليئة بممسوحات
+                            // (مسح فارغ مريب لا يمسح المكتبة).
+                            fun authoritative(
+                                granted: Boolean,
+                                queryOk: Boolean,
+                                truncated: Boolean,
+                                scannedCount: Int,
+                                existing: List<MediaItemData>
+                            ): Boolean = granted && queryOk && !truncated &&
+                                (scannedCount > 0 || existing.none {
+                                    it.id.startsWith("mediastore_")
+                                })
+                            // الجولة 19 (حزمة D): حماية عناصر
+                            // القوائم (منها المفضلة والتحميلات
+                            // المدمجة) والتحميلات المحفوظة من
+                            // حذف المصالحة — تُحسب لحظة الكتابة
+                            // على Main كالدمج (F1).
+                            val protectedIds = _playlists.value
+                                .flatMap { pl -> pl.items.map { it.id } }
+                                .toSet() + downloadedIds
+                            val audioReconcile = reconcileScannedLibrary(
+                                _allAudios.value, audios,
+                                authoritative(
+                                    audioGranted, outcome.audioQueryOk,
+                                    outcome.audioTruncated, audios.size,
+                                    _allAudios.value
+                                ),
+                                protectedIds = protectedIds
+                            )
+                            if (audioReconcile.items != _allAudios.value) {
+                                _allAudios.value = audioReconcile.items
+                                persistAudios()
+                            }
+                            val videoReconcile = reconcileScannedLibrary(
+                                _allVideos.value, videos,
+                                authoritative(
+                                    // منح جزئي: الغائب قد يكون غير
+                                    // مختار فقط — لا حذف أبداً.
+                                    videoGranted && !access.videoPartial,
+                                    outcome.videoQueryOk,
+                                    outcome.videoTruncated, videos.size,
+                                    _allVideos.value
+                                ),
+                                protectedIds = protectedIds
+                            )
+                            if (videoReconcile.items != _allVideos.value) {
+                                _allVideos.value = videoReconcile.items
+                                persistVideos()
+                            }
+                            // v1.0.19 (F2): تطبيق مصالحة الروابط المعلّقة
+                            // (حُسبت على IO قبل الدمج — عناصر جديدة لا
+                            // تكون معلّقة أصلاً، فملفاتها كُتبت للتو).
+                            if (danglingUpdates.isNotEmpty()) {
+                                applyArtworkUpdates(danglingUpdates)
+                            }
+                            _mediaStoreScanState.value = MediaStoreScanState.Done(
+                                addedAudios = audioMerge.newItems.size,
+                                addedVideos = videoMerge.newItems.size,
+                                scannedTotal = outcome.scannedTotal,
+                                alreadyPresent = audioMerge.alreadyPresentCount +
+                                    videoMerge.alreadyPresentCount,
+                                audioScanned = audioGranted,
+                                videoScanned = videoGranted,
+                                rawScannedTotal = outcome.rawScannedTotal,
+                                removedMissing = audioReconcile.removedMissing +
+                                    videoReconcile.removedMissing,
+                                protectedMissing =
+                                    audioReconcile.protectedMissing +
+                                        videoReconcile.protectedMissing,
+                                scanTruncated = outcome.audioTruncated ||
+                                    outcome.videoTruncated,
+                                audioOmittedByLimit =
+                                    outcome.audioOmittedByLimit,
+                                videoOmittedByLimit =
+                                    outcome.videoOmittedByLimit,
+                                videoPartial = access.videoPartial,
+                                // جولة 25: فشل استعلام نوع ممنوح
+                                // يُعلَن جزئياً لا «كل شيء موجود».
+                                audioQueryFailed = audioGranted &&
+                                    !outcome.audioQueryOk,
+                                videoQueryFailed = videoGranted &&
+                                    !outcome.videoQueryOk
+                            )
+                            true
+                        }
                     }
-                    // v1.0.19 (F2): تطبيق مصالحة الروابط المعلّقة
-                    // (حُسبت على IO قبل الدمج — عناصر جديدة لا
-                    // تكون معلّقة أصلاً، فملفاتها كُتبت للتو).
-                    if (danglingUpdates.isNotEmpty()) {
-                        applyArtworkUpdates(danglingUpdates)
-                    }
-                    _mediaStoreScanState.value = MediaStoreScanState.Done(
-                        addedAudios = audioMerge.newItems.size,
-                        addedVideos = videoMerge.newItems.size,
-                        scannedTotal = outcome.scannedTotal,
-                        alreadyPresent = audioMerge.alreadyPresentCount +
-                            videoMerge.alreadyPresentCount,
-                        audioScanned = audioGranted,
-                        videoScanned = videoGranted,
-                        rawScannedTotal = outcome.rawScannedTotal,
-                        removedMissing = audioReconcile.removedMissing +
-                            videoReconcile.removedMissing,
-                        protectedMissing =
-                            audioReconcile.protectedMissing +
-                                videoReconcile.protectedMissing,
-                        scanTruncated = outcome.audioTruncated ||
-                            outcome.videoTruncated,
-                        audioOmittedByLimit =
-                            outcome.audioOmittedByLimit,
-                        videoOmittedByLimit =
-                            outcome.videoOmittedByLimit,
-                        videoPartial = access.videoPartial,
-                        // جولة 25: فشل استعلام نوع ممنوح
-                        // يُعلَن جزئياً لا «كل شيء موجود».
-                        audioQueryFailed = audioGranted &&
-                            !outcome.audioQueryOk,
-                        videoQueryFailed = videoGranted &&
-                            !outcome.videoQueryOk
-                    )
+                    if (!scanWritten) continue
+                    report(2, 2)
+                    break
                 }
-                report(2, 2)
             } catch (e: CancellationException) {
                 // الجولة 24 (حزمة D، صيد أخطاء): الإلغاء
                 // كان يُبتلع كفشل أو يترك الحالة Scanning
@@ -6739,7 +6935,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     emptyList()
                 }) + items.map { encodeWhatsAppStatusParam(it) }
-            )
+            ),
+            onExhausted = {
+                // الجولة 26: مفاتيح «جارٍ الحفظ» وعدّاد
+                // الدفعات ضُبطا قبل الإطلاق — تحريرهما
+                // هنا وإلا علق مؤشر الحفظ للأبد.
+                _whatsAppSavingKeys.value =
+                    whatsAppSavingKeysTracker.release(batchKeys)
+                if (whatsAppActiveSaveBatches
+                        .decrementAndGet() <= 0
+                ) {
+                    _whatsAppSaveProgress.value = null
+                }
+                _whatsAppStatusNotice.value =
+                    backgroundTaskFailureText(
+                        "حفظ حالات واتساب",
+                        BackgroundTasks.MAX_PENDING_ATTEMPTS
+                    )
+            }
         ) { report ->
             try {
                 whatsAppSaveMutex.withLock {
@@ -6762,17 +6975,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         report: (done: Int, total: Int) -> Unit
     ) {
         val app = getApplication<Application>()
+        // الجولة 26 (حزمة D): بوابة الاستعادة — حفظ
+        // يبدأ أثناء استعادة ينتظرها داخل مهمته (مؤشر
+        // «جارٍ الحفظ» صادق: في الطابور)، فخطة الحفظ
+        // تُحسب على مفاتيح/مكتبة ما بعدها لا قبلها.
+        var restoreGeneration = restoreGate.captureGeneration()
         val libraryIds = (_allVideos.value + _allAudios.value)
             .map { it.id }.toSet()
         val plan = planWhatsAppStatusSave(
             items, _whatsAppSavedKeys.value, libraryIds,
             force = force
         )
+        var alreadySavedCount = plan.alreadySaved.size
         if (plan.toSave.isEmpty()) {
             _whatsAppStatusNotice.value =
                 whatsAppStatusSaveNotice(
                     saved = 0, savedToLibrary = 0,
-                    alreadySaved = plan.alreadySaved.size,
+                    alreadySaved = alreadySavedCount,
                     failedGone = 0, failedOther = 0
                 )
             return
@@ -6782,7 +7001,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         var failedGone = 0
         var failedGrant = 0
         var failedOther = 0
-        plan.toSave.forEachIndexed { index, item ->
+        for ((index, item) in plan.toSave.withIndex()) {
+            // الجولة 26: استعادة بدأت منتصف الدفعة —
+            // توقف قبل نسخ هذا العنصر، وانتظرها، ثم
+            // أعد فحصه على الحالة المستعادة: إن صار
+            // محفوظاً فيها فلا نسخة مكررة في التنزيلات.
+            if (restoreGate.isStale(restoreGeneration)) {
+                restoreGeneration =
+                    restoreGate.captureGeneration()
+                val freshLibraryIds =
+                    (_allVideos.value + _allAudios.value)
+                        .map { it.id }.toSet()
+                if (!force && isWhatsAppStatusSaved(
+                        item, _whatsAppSavedKeys.value,
+                        freshLibraryIds
+                    )
+                ) {
+                    alreadySavedCount++
+                    continue
+                }
+            }
             report(index, plan.toSave.size)
             _whatsAppSaveProgress.value =
                 index to plan.toSave.size
@@ -6808,7 +7046,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _whatsAppStatusNotice.value = whatsAppStatusSaveNotice(
             saved = saved,
             savedToLibrary = savedToLibrary,
-            alreadySaved = plan.alreadySaved.size,
+            alreadySaved = alreadySavedCount,
             failedGone = failedGone,
             failedOther = failedOther,
             failedGrant = failedGrant
@@ -7072,111 +7310,129 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     uris.map { it.toString() }
             )
         ) { report ->
-            val items = mutableListOf<MediaItemData>()
+            // الجولة 26 (حزمة D): بوابة الاستعادة كما
+            // في استيراد المجلد — انتظار داخل المهمة،
+            // وإعادة بعد استعادة بدأت أثناء العمل.
+            while (true) {
+                val restoreGeneration =
+                    restoreGate.captureGeneration()
+                val items = mutableListOf<MediaItemData>()
 
-            uris.forEachIndexed { index, uri ->
-                report(index, uris.size)
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (_: Exception) {
-                }
+                uris.forEachIndexed { index, uri ->
+                    report(index, uris.size)
+                    try {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    } catch (_: Exception) {
+                    }
 
-                var fileName = "ملف وسائط"
-                var mimeType: String? = null
-                try {
-                    val cursor = context.contentResolver.query(uri, null, null, null, null)
-                    cursor?.use {
-                        if (it.moveToFirst()) {
-                            val nameIdx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (nameIdx != -1) {
-                                fileName = it.getString(nameIdx) ?: "ملف وسائط"
+                    var fileName = "ملف وسائط"
+                    var mimeType: String? = null
+                    try {
+                        val cursor = context.contentResolver.query(uri, null, null, null, null)
+                        cursor?.use {
+                            if (it.moveToFirst()) {
+                                val nameIdx = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (nameIdx != -1) {
+                                    fileName = it.getString(nameIdx) ?: "ملف وسائط"
+                                }
                             }
                         }
+                        mimeType = context.contentResolver.getType(uri)
+                    } catch (_: Exception) {
+                        fileName = uri.lastPathSegment ?: "ملف وسائط"
                     }
-                    mimeType = context.contentResolver.getType(uri)
-                } catch (_: Exception) {
-                    fileName = uri.lastPathSegment ?: "ملف وسائط"
-                }
 
-                // البند 132 (v1.0.8): كشف الفيديو من المصدر الواحد
-                // (isVideoFile) — الامتدادات الكاملة لا الثلاثة القديمة،
-                // فـ .mov/.avi/.flv/.3gp فيديو لا صوت.
-                val isVideo = isVideoFile(fileName, mimeType)
-                val type = if (isVideo) MediaType.VIDEO else MediaType.AUDIO
+                    // البند 132 (v1.0.8): كشف الفيديو من المصدر الواحد
+                    // (isVideoFile) — الامتدادات الكاملة لا الثلاثة القديمة،
+                    // فـ .mov/.avi/.flv/.3gp فيديو لا صوت.
+                    val isVideo = isVideoFile(fileName, mimeType)
+                    val type = if (isVideo) MediaType.VIDEO else MediaType.AUDIO
 
-                // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
-                // Dispatchers.IO أصلاً).
-                val metadata = extractImportMetadata(context, uri)
-                val (title, desc, durationMs) =
-                    applyImportMetadata(fileName, metadata, isVideo)
-                // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
-                // المضمّنة تُكتب باسمه (صوت فقط — الفيديو يغطيه
-                // المصغّر الحماسي بعد إنشاء القائمة).
-                // v1.0.17 (517/A4 + 255): السلسلة كاملة في
-                // `cacheAudioArtwork` (مضمّن ثم مجاور).
-                val itemId = UUID.randomUUID().toString()
-                val artworkUri = if (!isVideo) {
-                    cacheAudioArtwork(context, itemId, metadata, uri.toString())
-                } else {
-                    ""
-                }
-                // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
-                // ووقت الإضافة الآن.
-                val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
-                // v1.0.20 (557): الألبوم ورقم المقطع والقرص
-                // من الوسوم (صوت فقط).
-                val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
-                val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
-                val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
-                items.add(
-                    MediaItemData(
-                        id = itemId,
-                        title = title,
-                        artistOrDesc = desc,
-                        artist = artist,
-                        addedAtMs = System.currentTimeMillis(),
-                        album = album,
-                        trackNumber = trackNumber,
-                        discNumber = discNumber,
-                        mediaUri = uri.toString(),
-                        artworkUri = artworkUri,
-                        durationMs = durationMs,
-                        mediaType = type,
-                        category = "ملفات محددة",
-                        isLocal = true
+                    // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
+                    // Dispatchers.IO أصلاً).
+                    val metadata = extractImportMetadata(context, uri)
+                    val (title, desc, durationMs) =
+                        applyImportMetadata(fileName, metadata, isVideo)
+                    // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
+                    // المضمّنة تُكتب باسمه (صوت فقط — الفيديو يغطيه
+                    // المصغّر الحماسي بعد إنشاء القائمة).
+                    // v1.0.17 (517/A4 + 255): السلسلة كاملة في
+                    // `cacheAudioArtwork` (مضمّن ثم مجاور).
+                    val itemId = UUID.randomUUID().toString()
+                    val artworkUri = if (!isVideo) {
+                        cacheAudioArtwork(context, itemId, metadata, uri.toString())
+                    } else {
+                        ""
+                    }
+                    // v1.0.19 (528): الفنان من الوسوم (صوت فقط)،
+                    // ووقت الإضافة الآن.
+                    val artist = if (isVideo) "" else metadata?.artist?.trim().orEmpty()
+                    // v1.0.20 (557): الألبوم ورقم المقطع والقرص
+                    // من الوسوم (صوت فقط).
+                    val album = if (isVideo) "" else metadata?.album?.trim().orEmpty()
+                    val trackNumber = if (isVideo) 0 else metadata?.trackNumber ?: 0
+                    val discNumber = if (isVideo) 0 else metadata?.discNumber ?: 0
+                    items.add(
+                        MediaItemData(
+                            id = itemId,
+                            title = title,
+                            artistOrDesc = desc,
+                            artist = artist,
+                            addedAtMs = System.currentTimeMillis(),
+                            album = album,
+                            trackNumber = trackNumber,
+                            discNumber = discNumber,
+                            mediaUri = uri.toString(),
+                            artworkUri = artworkUri,
+                            durationMs = durationMs,
+                            mediaType = type,
+                            category = "ملفات محددة",
+                            isLocal = true
+                        )
                     )
-                )
-            }
-
-            withContext(Dispatchers.Main) {
-                val resolved = mergeImportedToLibrary(items)
-                // إعادة استيراد الملفات نفسها لا تنشئ
-                // قائمة مكررة بمعرّفات جديدة كل مرة.
-                if (findReusableImportedPlaylist(
-                        _playlists.value, resolved
-                    ) == null
-                ) {
-                    val playlistName = customName
-                        ?.let { normalizedPlaylistName(it) }
-                        ?: "ملفات الجهاز (${resolved.size})"
-                    val newPl = Playlist(
-                        id = UUID.randomUUID().toString(),
-                        name = playlistName,
-                        description = "${resolved.size} ملفات تم اختيارها",
-                        items = resolved,
-                        checkpoint = null
-                    )
-                    _playlists.value = listOf(newPl) + _playlists.value
-                    persistPlaylists()
                 }
+
+                val importWritten = withContext(Dispatchers.Main) {
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        // الجولة 26: استعادة بدأت أثناء
+                        // الاستيراد — الدمج/القائمة محسوبان
+                        // على ما قبلها؛ لا كتابة، والحلقة
+                        // تعيد الاستيراد بعدها.
+                        false
+                    } else {
+                        val resolved = mergeImportedToLibrary(items)
+                        // إعادة استيراد الملفات نفسها لا تنشئ
+                        // قائمة مكررة بمعرّفات جديدة كل مرة.
+                        if (findReusableImportedPlaylist(
+                                _playlists.value, resolved
+                            ) == null
+                        ) {
+                            val playlistName = customName
+                                ?.let { normalizedPlaylistName(it) }
+                                ?: "ملفات الجهاز (${resolved.size})"
+                            val newPl = Playlist(
+                                id = UUID.randomUUID().toString(),
+                                name = playlistName,
+                                description = "${resolved.size} ملفات تم اختيارها",
+                                items = resolved,
+                                checkpoint = null
+                            )
+                            _playlists.value = listOf(newPl) + _playlists.value
+                            persistPlaylists()
+                        }
+                        true
+                    }
+                }
+                if (!importWritten) continue
+                // v1.0.16: فيديوهات الملفات المتعددة تولَّد مصغّراتها
+                // حماسياً بعد دخولها القائمة (تعيش فيها فقط).
+                items.filter { it.mediaType == MediaType.VIDEO }
+                    .forEach { ensureVideoThumbnail(it) }
+                break
             }
-            // v1.0.16: فيديوهات الملفات المتعددة تولَّد مصغّراتها
-            // حماسياً بعد دخولها القائمة (تعيش فيها فقط).
-            items.filter { it.mediaType == MediaType.VIDEO }
-                .forEach { ensureVideoThumbnail(it) }
         }
     }
 
