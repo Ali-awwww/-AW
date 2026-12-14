@@ -848,6 +848,53 @@ sealed interface ArtworkFetchState {
     data object Idle : ArtworkFetchState
     data object Running : ArtworkFetchState
     data class Done(val fetched: Int, val examined: Int, val remaining: Int) : ArtworkFetchState
+
+    /** الجولة 25 (حزمة E): فشل غير متوقع يُقال، لا عودة صامتة لـIdle. */
+    data object Failed : ArtworkFetchState
+}
+
+/** تنزيل اكتمل أثناء استعادة نسخ احتياطي — يُنهى بعدها لا قبلها. */
+internal data class PendingDownloadFinalization(
+    val downloadId: String,
+    val fileName: String,
+    val mediaType: MediaType,
+    val savedUri: String,
+    val announce: Boolean
+)
+
+/**
+ * الجولة 25 (حزمة E) — بوابة إكمال التنزيل أثناء
+ * الاستعادة (حدّ الجولة 24 الصريح): إكمال تنزيل أثناء
+ * استعادة كان يضيع من المكتبة (الاستعادة تدهس قوائمه)
+ * أو يدهس هو المستعادة بحالة ما قبلها. الآن يُصفّ
+ * الإكمال ويُنفَّذ بعد تبديل حالة الاستعادة، فيدخل
+ * فوق المكتبة المستعادة كما لو اكتمل بعدها.
+ */
+internal class DownloadFinalizationGate {
+    private var restoring = false
+    private val queue = mutableListOf<PendingDownloadFinalization>()
+
+    @Synchronized
+    fun beginRestore() {
+        restoring = true
+    }
+
+    /** true = صُفّ للتنفيذ بعد الاستعادة. */
+    @Synchronized
+    fun offer(item: PendingDownloadFinalization): Boolean {
+        if (!restoring) return false
+        queue += item
+        return true
+    }
+
+    /** يفتح البوابة ويعيد المصفوف بترتيب اكتماله. */
+    @Synchronized
+    fun endRestore(): List<PendingDownloadFinalization> {
+        restoring = false
+        val drained = queue.toList()
+        queue.clear()
+        return drained
+    }
 }
 
 /**
@@ -1165,6 +1212,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _artworkCacheClearedCount = MutableStateFlow<Int?>(null)
     val artworkCacheClearedCount: StateFlow<Int?> = _artworkCacheClearedCount.asStateFlow()
 
+    // الجولة 25 (حزمة E): مسح ذاكرة الغلاف جارٍ — يمنع
+    // جلب الأغلفة المتزامن معه (كانا يعملان معاً فيحذف
+    // المسح ملفات كتبها الجلب للتو أو يربط الجلب ملفات
+    // محذوفة)، وتقرأه الواجهة لتعطيل الزرين بصدق.
+    private val _artworkCacheClearing = MutableStateFlow(false)
+    val artworkCacheClearing: StateFlow<Boolean> =
+        _artworkCacheClearing.asStateFlow()
+
     /**
      * الجولة 12 (P0-9) — حالة النسخ الاحتياطي داخل
      * التطبيق: نص نتيجة آخر تصدير/استعادة (ملخص صادق
@@ -1176,6 +1231,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
+    // الجولة 25 (حزمة E): تقدم النسخ الاحتياطي 0..1 —
+    // كان مؤشراً غير محدد رغم أن مهمة الخلفية تقبل
+    // إبلاغ تقدم ولم يُستعمل أبداً في التصدير/الاستعادة.
+    private val _backupProgress = MutableStateFlow<Float?>(null)
+    val backupProgress: StateFlow<Float?> =
+        _backupProgress.asStateFlow()
+
+    private val downloadFinalizationGate =
+        DownloadFinalizationGate()
 
     private val _selectedVideo = MutableStateFlow<MediaItemData?>(null)
     val selectedVideo: StateFlow<MediaItemData?> = _selectedVideo.asStateFlow()
@@ -4669,6 +4734,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun fetchMissingArtwork(context: Context) {
         if (_artworkFetchState.value == ArtworkFetchState.Running) return
+        // لا جلب أثناء مسح الذاكرة (جولة 25 حزمة E).
+        if (_artworkCacheClearing.value) return
         _artworkFetchState.value = ArtworkFetchState.Running
         // حزمة F: جلب أغلفة مكتبة كبيرة عملية طويلة —
         // خلفية بإشعار تقدم واستئناف بعد موت العملية.
@@ -4715,9 +4782,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         remaining = remaining
                     )
                 }
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
                 withContext(Dispatchers.Main) {
                     _artworkFetchState.value = ArtworkFetchState.Idle
+                }
+                throw e
+            } catch (_: Exception) {
+                // جولة 25: فشل يُقال في الإعدادات، لا Idle
+                // صامت يوحي أن لا شيء حدث.
+                withContext(Dispatchers.Main) {
+                    _artworkFetchState.value =
+                        ArtworkFetchState.Failed
                 }
             }
         }
@@ -4743,7 +4818,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // v1.0.20 (F3-clear): نقرة ثانية أثناء التشغيل
         // لا تشغّل مسحاً ثانياً — يُطلَق الحارس في
         // `finally` فيُتاح المسح مجدداً بعد انتهائه.
+        // لا مسح أثناء جلب الأغلفة (جولة 25 حزمة E).
+        if (_artworkFetchState.value ==
+            ArtworkFetchState.Running
+        ) {
+            return
+        }
         if (!artworkClearGuard.tryAcquire()) return
+        _artworkCacheClearing.value = true
         launchLongTask(
             id = "artwork_clear",
             title = "مسح ذاكرة الأغلفة",
@@ -4767,6 +4849,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 artworkClearGuard.release()
+                withContext(Dispatchers.Main) {
+                    _artworkCacheClearing.value = false
+                }
             }
         }
     }
@@ -4781,7 +4866,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun exportBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
+        // جولة 25 (حزمة E): مهمة خلفية جارية من جلسة/
+        // ViewModel سابق — إطلاق ثانٍ كان يُبتلع في dedup
+        // مهمة الخلفية فيظن المستخدم أن ملفه الجديد
+        // يُصدَّر بينما النتيجة للقديم. يُقال بصدق.
+        if (BackgroundTasks.isRunning("backup_export") ||
+            BackgroundTasks.isRunning("backup_import")
+        ) {
+            _backupResultText.value =
+                "عملية نسخ احتياطي جارية بالفعل في الخلفية — " +
+                    "انتظر اكتمالها ثم حاول مجدداً."
+            return
+        }
         _backupBusy.value = true
+        _backupProgress.value = 0f
         // حزمة F: النسخ الاحتياطي عملية طويلة خلفية
         // بإشعار، ومنحة SAF دائمة إن أتاحها المنتقي
         // ليُستأنف بعد موت العملية على الملف نفسه.
@@ -4805,19 +4903,34 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             pending = PendingBackgroundTask(
                 PENDING_BACKUP_EXPORT, listOf(uri.toString())
             )
-        ) {
+        ) { report ->
+            // جولة 25: تقدم حقيقي للإشعار والواجهة معاً.
+            fun progress(done: Int) {
+                report(done, 100)
+                _backupProgress.value = done / 100f
+            }
+            var destinationOpened = false
             try {
+                progress(2)
                 // جولة 24: حفظ صوت/فيديو معلّق (غير متزامن
                 // مجمّع) يُفرَّغ أولاً — النسخ من قاعدة
                 // البيانات وحدها كان يفوّت آخر تعديل لم
                 // يُكتب بعد فيضيع من النسخ صامتاً.
                 storage.flushPendingSaves()
                 val snapshot = storage.loadStartupSnapshot()
-                val manualArtwork = AppBackup.collectManualArtwork(context)
-                val externalSubtitles =
-                    AppBackup.collectExternalSubtitles(context)
+                val artworkCollected =
+                    AppBackup.collectManualArtworkWithSkipped(
+                        context
+                    )
+                val manualArtwork = artworkCollected.files
+                val subtitlesCollected =
+                    AppBackup.collectExternalSubtitlesWithSkipped(
+                        context
+                    )
+                val externalSubtitles = subtitlesCollected.files
                 val collectedSettings =
                     AppBackup.collectSettings(context)
+                progress(15)
                 val json = AppBackup.buildJson(
                     audios = snapshot.audios,
                     videos = snapshot.videos,
@@ -4831,12 +4944,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playCounts = snapshot.playCounts.values.toList(),
                     externalSubtitles = externalSubtitles
                 )
-                // جولة 25 (حزمة D): كتابة ذرية المعنى —
-                // تجميع داخلي مُتحقق منه، حفظ السابق،
-                // كتابة، قراءة راجعة ببصمة، واستعادة
-                // السابق عند الفشل (انظر SafAtomicExport).
-                // البايتات تُبنى مرة واحدة (كانت مرتين).
                 val jsonBytes = json.toByteArray(Charsets.UTF_8)
+                // جولة 25: تحقق كامل قبل فتح الوجهة (حزمة E)
+                // ثم كتابة ذرية المعنى (حزمة D): تجميع
+                // داخلي، حفظ السابق، كتابة، قراءة راجعة
+                // ببصمة، واستعادة السابق عند الفشل.
+                val verified = AppBackup.parse(json)
+                    ?: throw IllegalStateException(
+                        "export does not round-trip"
+                    )
+                progress(25)
+                destinationOpened = true
                 val exportResult = atomicSafWrite(
                     newBytes = jsonBytes,
                     stagingDir = context.cacheDir,
@@ -4880,7 +4998,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     return@launchLongTask
                 }
-                val report = AppBackup.reportFor(
+                val reportSummary = AppBackup.reportFor(
                     audios = snapshot.audios,
                     videos = snapshot.videos,
                     downloaded = snapshot.downloaded,
@@ -4925,31 +5043,79 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     externalSubtitles = externalSubtitles.size,
                     playCounts = snapshot.playCounts.size
                 )
-                withContext(Dispatchers.Main) {
-                    _backupResultText.value = report.summaryArabic(restored = false) +
-                        " ملفات الوسائط نفسها لا تُنسخ — بياناتها وروابطها فقط،" +
-                        " وعلى هاتف جديد أعد مسح الجهاز لربطها." +
-                        limitWarning +
-                        // جولة 25: قراءة راجعة متعذرة عند
-                        // المزوّد — لا ادّعاء تحقق لم يحدث.
-                        if (exportResult.outcome ==
-                            SafExportOutcome.WRITTEN_UNVERIFIED
-                        ) {
-                            " تنبيه: تعذّرت قراءة الملف راجعاً " +
-                                "للتحقق منه عند مزوّد التخزين — " +
-                                "جرّب استعادته للتأكد قبل " +
-                                "الاعتماد عليه."
-                        } else {
-                            ""
-                        }
+                // جولة 25: ما لم يدخل النسخ يُقال بعدده.
+                val skippedNote = buildString {
+                    if (artworkCollected.skipped > 0) {
+                        append(
+                            " تنبيه: ${artworkCollected.skipped}" +
+                                " غلاف يدوي لم يدخل النسخ" +
+                                " (أكبر من الحد أو غير مقروء)."
+                        )
+                    }
+                    if (subtitlesCollected.skipped > 0) {
+                        append(
+                            " تنبيه: ${subtitlesCollected.skipped}" +
+                                " ترجمة خارجية لم تدخل النسخ" +
+                                " (أكبر من الحد أو غير مقروءة)."
+                        )
+                    }
+                    if (verified.skippedEntries > 0) {
+                        append(
+                            " تنبيه: ${verified.skippedEntries}" +
+                                " مدخل في هذا الملف ستتخطاه" +
+                                " الاستعادة (روابط/قيم غير صالحة)."
+                        )
+                    }
+                    if (exportResult.outcome ==
+                        SafExportOutcome.WRITTEN_UNVERIFIED
+                    ) {
+                        append(
+                            " تنبيه: تعذّرت قراءة الملف راجعاً" +
+                                " للتحقق منه عند مزوّد التخزين —" +
+                                " جرّب استعادته للتأكد قبل" +
+                                " الاعتماد عليه."
+                        )
+                    }
                 }
+                progress(100)
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value =
+                        reportSummary.summaryArabic(
+                            restored = false
+                        ) +
+                            " ملفات الوسائط نفسها لا تُنسخ — بياناتها وروابطها فقط،" +
+                            " وعلى هاتف جديد أعد مسح الجهاز لربطها." +
+                            limitWarning + skippedNote
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value =
+                        "أُلغي تصدير النسخ الاحتياطي." +
+                            if (destinationOpened) {
+                                " الملف في المكان المختار غير" +
+                                    " مكتمل — لا تعتمد عليه."
+                            } else {
+                                " لم يُكتب شيء في المكان المختار."
+                            }
+                }
+                throw e
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        "تعذّر إنشاء ملف النسخ الاحتياطي — اختر مكاناً آخر وحاول مجدداً. لم يتغير شيء في مكتبتك."
+                        "تعذّر إنشاء ملف النسخ الاحتياطي — اختر مكاناً آخر وحاول مجدداً. لم يتغير شيء في مكتبتك." +
+                            if (destinationOpened) {
+                                " لكن الملف في المكان المختار" +
+                                    " قد يكون ناقصاً واستبدل ما" +
+                                    " كان فيه — لا تعتمد عليه."
+                            } else {
+                                ""
+                            }
                 }
             } finally {
-                withContext(Dispatchers.Main) { _backupBusy.value = false }
+                withContext(Dispatchers.Main) {
+                    _backupBusy.value = false
+                    _backupProgress.value = null
+                }
             }
         }
     }
@@ -4966,6 +5132,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun importBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
+        // كالتصدير: مهمة جارية من جلسة سابقة تُقال ولا
+        // تُبتلع في dedup (جولة 25 حزمة E).
+        if (BackgroundTasks.isRunning("backup_export") ||
+            BackgroundTasks.isRunning("backup_import")
+        ) {
+            _backupResultText.value =
+                "عملية نسخ احتياطي جارية بالفعل في الخلفية — " +
+                    "انتظر اكتمالها ثم حاول مجدداً."
+            return
+        }
         _backupBusy.value = true
         // الجولة 25 (حزمة C): لقطة ما كان موجوداً لحظة
         // بدء الاستعادة — ما يصل بعدها (تنزيل يكمل
@@ -4973,6 +5149,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // AppBackup.mergeArrivalsDuringRestore).
         val snapshotIds = (_allAudios.value + _allVideos.value)
             .mapTo(HashSet()) { it.id }
+        _backupProgress.value = 0f
+        // جولة 25: إكمال تنزيل أثناء الاستعادة يُصفّ
+        // وينفَّذ بعدها (انظر DownloadFinalizationGate).
+        downloadFinalizationGate.beginRestore()
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -4984,8 +5164,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             pending = PendingBackgroundTask(
                 PENDING_BACKUP_IMPORT, listOf(uri.toString())
             )
-        ) {
+        ) { report ->
+            fun progress(done: Int) {
+                report(done, 100)
+                _backupProgress.value = done / 100f
+            }
+            // جولة 25: مرحلة الفشل تحدد صدق الرسالة —
+            // فشل بعد بدء الكتابة ليس «تعذّرت القراءة»
+            // ولا «لم يتغير شيء».
+            var restoreWritesStarted = false
+            var settingsCommitted = true
             try {
+                progress(5)
                 val input = context.contentResolver.openInputStream(uri)
                     ?: throw IllegalStateException("no input stream")
                 val bytes = input.use {
@@ -5009,6 +5199,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     }
                     return@launchLongTask
                 }
+                progress(30)
+                restoreWritesStarted = true
                 // الأغلفة والترجمات أولاً، ثم إعادة توجيه
                 // الروابط إليها بصدق (جولة 21): رابط يدوي/
                 // ترجمة بلا ملف على هذا الجهاز يُمسح ويُعدّ
@@ -5049,6 +5241,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val history = parsed.history.map { entry ->
                     entry.copy(item = rewrite(listOf(entry.item)).first())
                 }
+                progress(60)
                 // كتابة دائمة متزامنة (لا حفظ مؤجل يضيع).
                 storage.saveAudios(audios)
                 storage.saveVideos(videos)
@@ -5061,7 +5254,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 if (parsed.hasPlayCounts) {
                     storage.savePlayCounts(parsed.playCounts)
                 }
-                AppBackup.applySettings(context, parsed.settings)
+                progress(80)
+                settingsCommitted =
+                    AppBackup.applySettings(context, parsed.settings)
                 val report = AppBackup.reportFor(
                     audios = audios,
                     videos = videos,
@@ -5237,17 +5432,62 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                     " ملف في النسخ فأُزيل رابطها."
                             )
                         }
+                        if (!settingsCommitted) {
+                            append(
+                                " تنبيه: تعذّر حفظ بعض" +
+                                    " الإعدادات المستعادة على" +
+                                    " هذا الجهاز."
+                            )
+                        }
                     }
+                    progress(100)
                     _backupResultText.value =
                         report.summaryArabic(restored = true) + artworkNote
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(Dispatchers.Main) {
+                    _backupResultText.value =
+                        if (restoreWritesStarted) {
+                            "أُلغيت الاستعادة في المنتصف — قد" +
+                                " تكون مكتبتك وإعداداتك تغيرت" +
+                                " جزئياً. أعد الاستعادة من" +
+                                " الملف نفسه لإكمالها."
+                        } else {
+                            "أُلغيت الاستعادة — لم يتغير شيء" +
+                                " في مكتبتك."
+                        }
+                }
+                throw e
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        "تعذّرت قراءة ملف النسخ الاحتياطي — تأكد من الملف وحاول مجدداً."
+                        if (restoreWritesStarted) {
+                            "توقفت الاستعادة في المنتصف — قد" +
+                                " تكون مكتبتك وإعداداتك تغيرت" +
+                                " جزئياً. أعد الاستعادة من" +
+                                " الملف نفسه لإكمالها، أو" +
+                                " تحقق من مكتبتك أولاً."
+                        } else {
+                            "تعذّرت قراءة ملف النسخ الاحتياطي — تأكد من الملف وحاول مجدداً. لم يتغير شيء في مكتبتك."
+                        }
                 }
             } finally {
-                withContext(Dispatchers.Main) { _backupBusy.value = false }
+                withContext(Dispatchers.Main) {
+                    _backupBusy.value = false
+                    _backupProgress.value = null
+                    // تنزيلات اكتملت أثناء الاستعادة تدخل
+                    // الآن فوق المكتبة المستعادة.
+                    downloadFinalizationGate.endRestore()
+                        .forEach { pending ->
+                            finalizeCompletedDownload(
+                                pending.downloadId,
+                                pending.fileName,
+                                pending.mediaType,
+                                pending.savedUri,
+                                pending.announce
+                            )
+                        }
+                }
             }
         }
     }
@@ -9371,6 +9611,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         savedUri: String,
         announce: Boolean
     ) {
+        // جولة 25 (حزمة E): استعادة جارية — الإكمال
+        // يُصفّ وينفَّذ بعد تبديل حالتها، فلا يضيع من
+        // المكتبة ولا يدهس المستعادة بحالة سابقة.
+        if (downloadFinalizationGate.offer(
+                PendingDownloadFinalization(
+                    downloadId, fileName, mediaType,
+                    savedUri, announce
+                )
+            )
+        ) {
+            return
+        }
         consumeFacebookAudioSplit(downloadId)
         consumeFacebookAudioMux(downloadId)
         updateDownloadItem(downloadId) {

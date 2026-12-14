@@ -53,12 +53,39 @@ object UpdateDownloader {
 
     sealed interface State {
         data object Idle : State
-        /** تقدم التنزيل: بايتات منزَّلة وإجمالي (-1 مجهول). */
-        data class Downloading(val doneBytes: Long, val totalBytes: Long) : State
+
+        /**
+         * تقدم التنزيل: بايتات منزَّلة وإجمالي (-1 مجهول).
+         * الجولة 25 (حزمة E): كل حالة تحمل إصدارها —
+         * حالة إصدار سابق كانت تُعرض تحت بطاقة إصدار
+         * أحدث فيُثبَّت ملف أقدم مما تقوله البطاقة.
+         */
+        data class Downloading(
+            val doneBytes: Long,
+            val totalBytes: Long,
+            val version: String = ""
+        ) : State
+
         /** اكتمل التنزيل وينتظر إذن التثبيت أو فتح المثبّت. */
-        data class ReadyToInstall(val apkFile: File) : State
-        data class Failed(val message: String) : State
+        data class ReadyToInstall(
+            val apkFile: File,
+            val version: String = ""
+        ) : State
+
+        data class Failed(
+            val message: String,
+            val version: String = ""
+        ) : State
     }
+
+    /** هل الحالة لإصدار بعينه؟ (درز نقي للواجهة/العامل) */
+    fun isStateForVersion(state: State, version: String): Boolean =
+        when (state) {
+            is State.Downloading -> state.version == version
+            is State.ReadyToInstall -> state.version == version
+            is State.Failed -> state.version == version
+            State.Idle -> false
+        }
 
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
@@ -119,7 +146,7 @@ object UpdateDownloader {
      */
     fun enqueueDownload(context: Context, update: UpdateChecker.UpdateInfo) {
         if (_state.value is State.Downloading) return
-        _state.value = State.Downloading(0L, -1L)
+        _state.value = State.Downloading(0L, -1L, update.version)
         UpdateDownloadWorker.enqueue(context, update)
     }
 
@@ -200,16 +227,23 @@ object UpdateDownloader {
         // العامل يضبط Downloading قبل الإدراج لمنع
         // التكرار؛ هنا لا نرفض بسببه — الرفض لتنزيل
         // جارٍ فعلاً يحرسه enqueueDownload والعمل الفريد.
-        if (_state.value is State.ReadyToInstall) return
+        // جاهز لإصدار آخر لا يمنع تنزيل هذا الإصدار.
+        val current = _state.value
+        if (current is State.ReadyToInstall &&
+            current.version == update.version
+        ) {
+            return
+        }
         if (!UpdateChecker.isTrustedApkUrl(update.apkUrl) ||
             !UpdateChecker.isSafeVersionTag(update.tag)
         ) {
             _state.value = State.Failed(
-                "رابط التحديث ليس من إصدارات GitHub الرسمية — رُفض التنزيل حفاظاً على جهازك"
+                "رابط التحديث ليس من إصدارات GitHub الرسمية — رُفض التنزيل حفاظاً على جهازك",
+                update.version
             )
             return
         }
-        _state.value = State.Downloading(0L, -1L)
+        _state.value = State.Downloading(0L, -1L, update.version)
         val dir = updatesDir(context)
         val target = File(
             dir,
@@ -217,7 +251,10 @@ object UpdateDownloader {
         )
         // حارس اجتياز أخير: الهدف داخل مجلد التحديثات حتماً.
         if (target.canonicalFile.parentFile != dir.canonicalFile) {
-            _state.value = State.Failed("تعذّر تجهيز ملف التحديث — حاول مجدداً")
+            _state.value = State.Failed(
+                "تعذّر تجهيز ملف التحديث — حاول مجدداً",
+                update.version
+            )
             return
         }
         // تنزيل اكتمل في عملية سابقة وماتت قبل التثبيت:
@@ -226,7 +263,8 @@ object UpdateDownloader {
         if (target.isFile && target.length() > 0L &&
             verifyApk(context, target, update.version) == null
         ) {
-            _state.value = State.ReadyToInstall(target)
+            _state.value =
+                State.ReadyToInstall(target, update.version)
             return
         }
         val result = withContext(Dispatchers.IO) {
@@ -337,7 +375,9 @@ object UpdateDownloader {
                                     break
                                 }
                                 output.write(buffer, 0, read)
-                                _state.value = State.Downloading(done, total)
+                                _state.value = State.Downloading(
+                                    done, total, update.version
+                                )
                                 onProgress?.invoke(done, total)
                             }
                         }
@@ -372,7 +412,13 @@ object UpdateDownloader {
                 )
             }
         }
-        _state.value = result
+        // ختم الإصدار على نتيجة التنزيل كلها (جولة 25).
+        _state.value = when (result) {
+            is State.Failed -> result.copy(version = update.version)
+            is State.ReadyToInstall ->
+                result.copy(version = update.version)
+            else -> result
+        }
         // لا فتح مثبّت من الخلفية فوق تطبيق آخر: الاكتمال
         // يُعلَن بإشعار العامل وزر «تثبيت التحديث» في
         // الواجهة (الجولة 21، حزمة F).
@@ -469,10 +515,20 @@ object UpdateDownloader {
      * التحقق من التوقيع/الحزمة، فملف بُدِّل بين التنزيل
      * والنقرة لا يصل إلى المثبّت.
      */
-    fun install(context: Context, apkFile: File) {
-        val verdict = verifyApk(context, apkFile, expectedVersion = null)
+    fun install(
+        context: Context,
+        apkFile: File,
+        expectedVersion: String? = null
+    ) {
+        // جولة 25: التحقق من الإصدار المتوقع أيضاً —
+        // ملف بُدِّل بنسخة أقدم موقعة لا يصل المثبّت.
+        val verdict = verifyApk(
+            context, apkFile, expectedVersion = expectedVersion
+        )
         if (verdict != null) {
-            _state.value = State.Failed(verdict)
+            _state.value = State.Failed(
+                verdict, expectedVersion.orEmpty()
+            )
             return
         }
         val uri = FileProvider.getUriForFile(

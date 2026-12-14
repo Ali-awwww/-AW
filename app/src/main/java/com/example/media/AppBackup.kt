@@ -1605,7 +1605,16 @@ object AppBackup {
      * والتشغيل المتحقق منها فقط — خلط الجهاز لا
      * يُمسح، ونسخ قديم بلا مفاتيحها لا يلمسها.
      */
-    fun applySettings(context: Context, settings: Map<String, Map<String, Any>>) {
+    /**
+     * الجولة 25 (حزمة E): يعيد نجاح كل عمليات commit —
+     * كان فشل حفظ الإعدادات صامتاً والملخص يدّعي
+     * استعادتها كاملة.
+     */
+    fun applySettings(
+        context: Context,
+        settings: Map<String, Map<String, Any>>
+    ): Boolean {
+        var allCommitted = true
         for ((file, values) in settings) {
             if (file == PLAYBACK_PREFS) {
                 val editor = context.getSharedPreferences(
@@ -1624,7 +1633,9 @@ object AppBackup {
                     }
                     changed = true
                 }
-                if (changed) editor.commit()
+                if (changed && !editor.commit()) {
+                    allCommitted = false
+                }
                 continue
             }
             if (file == WHATSAPP_PREFS) {
@@ -1644,10 +1655,14 @@ object AppBackup {
                     val current = prefs.getStringSet(
                         WHATSAPP_SAVED_KEYS_KEY, emptySet()
                     ).orEmpty()
-                    prefs.edit().putStringSet(
-                        WHATSAPP_SAVED_KEYS_KEY,
-                        sanitizeWhatsAppSavedKeys(current) + restored
-                    ).commit()
+                    if (!prefs.edit().putStringSet(
+                            WHATSAPP_SAVED_KEYS_KEY,
+                            sanitizeWhatsAppSavedKeys(current) +
+                                restored
+                        ).commit()
+                    ) {
+                        allCommitted = false
+                    }
                 }
                 continue
             }
@@ -1677,8 +1692,40 @@ object AppBackup {
                     )
                 }
             }
-            editor.commit()
+            if (!editor.commit()) allCommitted = false
         }
+        return allCommitted
+    }
+
+    /** ملفات مجموعة للنسخ + كم ملفاً مؤهلاً تُخطي ولماذا يُقال. */
+    data class CollectedFiles(
+        val files: Map<String, ByteArray>,
+        val skipped: Int
+    )
+
+    /**
+     * الجولة 25 (حزمة E): كتابة بايتات النسخ على دفعات
+     * مع إبلاغ تقدم — الكتابة الواحدة الصامتة كانت بلا
+     * تقدم في الإشعار والواجهة، و`toByteArray` يُحسب
+     * مرتين. يعيد عدد البايتات المكتوبة.
+     */
+    fun writeBytesChunked(
+        output: java.io.OutputStream,
+        bytes: ByteArray,
+        chunkBytes: Int = 64 * 1024,
+        onProgress: (writtenBytes: Long, totalBytes: Long) -> Unit =
+            { _, _ -> }
+    ): Long {
+        val step = chunkBytes.coerceAtLeast(1)
+        var offset = 0
+        while (offset < bytes.size) {
+            val length = minOf(step, bytes.size - offset)
+            output.write(bytes, offset, length)
+            offset += length
+            onProgress(offset.toLong(), bytes.size.toLong())
+        }
+        output.flush()
+        return offset.toLong()
     }
 
     /**
@@ -1687,34 +1734,71 @@ object AppBackup {
      * المؤقتة؛ وإن تعذّر الترحيل تُجمع النسخة القديمة
      * أيضاً فلا يضيع غلاف من النسخ.
      */
-    fun collectManualArtwork(context: Context): Map<String, ByteArray> {
+    fun collectManualArtwork(
+        context: Context
+    ): Map<String, ByteArray> =
+        collectManualArtworkWithSkipped(context).files
+
+    /**
+     * الجولة 25 (حزمة E): غلاف يدوي أكبر من الحد أو
+     * فارغ أو غير مقروء كان يُستبعد من التصدير صامتاً
+     * فيظن المستخدم أن أغلفته كلها في النسخ. الآن يُعدّ
+     * ويُقال في ملخص التصدير.
+     */
+    fun collectManualArtworkWithSkipped(
+        context: Context
+    ): CollectedFiles {
         migrateLegacyManualArtwork(context)
         val collected = mutableMapOf<String, ByteArray>()
+        val candidateNames = mutableSetOf<String>()
         for (dir in listOf(artworkDir(context), manualArtworkDir(context))) {
             val files = dir.listFiles()?.filter {
-                it.isFile && isManualArtworkFileName(it.name) &&
-                    it.length() in 1..MAX_ARTWORK_BYTES.toLong()
+                it.isFile && isManualArtworkFileName(it.name)
             } ?: continue
             for (file in files) {
+                candidateNames += file.name
+                if (file.length() !in
+                    1..MAX_ARTWORK_BYTES.toLong()
+                ) {
+                    continue
+                }
                 runCatching { file.readBytes() }.getOrNull()
                     ?.let { collected[file.name] = it }
             }
         }
-        return collected
+        // الاسم نفسه في المجلدين: نسخة صالحة واحدة تكفي
+        // فلا يُعدّ متخطى بسبب توأمه الفاسد/الكبير.
+        val skipped = candidateNames.count { it !in collected }
+        return CollectedFiles(collected, skipped)
     }
 
     /** ملفات الترجمات الخارجية المحفوظة وبايتاتها — جولة 21. */
     fun collectExternalSubtitles(
         context: Context
-    ): Map<String, ByteArray> {
+    ): Map<String, ByteArray> =
+        collectExternalSubtitlesWithSkipped(context).files
+
+    /** كالأغلفة: ترجمة فوق الحد/غير مقروءة تُعدّ وتُقال. */
+    fun collectExternalSubtitlesWithSkipped(
+        context: Context
+    ): CollectedFiles {
         val dir = externalSubtitleDir(context)
         val files = dir.listFiles()?.filter {
-            it.isFile && isExternalSubtitleFileName(it.name) &&
-                it.length() in 1..MAX_EXTERNAL_SUBTITLE_BYTES
-        } ?: return emptyMap()
-        return files.mapNotNull { file ->
-            runCatching { file.name to file.readBytes() }.getOrNull()
-        }.toMap()
+            it.isFile && isExternalSubtitleFileName(it.name)
+        } ?: return CollectedFiles(emptyMap(), 0)
+        val collected = mutableMapOf<String, ByteArray>()
+        var skipped = 0
+        for (file in files) {
+            if (file.length() !in 1..MAX_EXTERNAL_SUBTITLE_BYTES) {
+                skipped++
+                continue
+            }
+            val bytes = runCatching { file.readBytes() }
+                .getOrNull()
+            if (bytes == null) skipped++
+            else collected[file.name] = bytes
+        }
+        return CollectedFiles(collected, skipped)
     }
 
     /**

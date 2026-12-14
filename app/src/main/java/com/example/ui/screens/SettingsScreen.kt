@@ -218,6 +218,8 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
     val context = LocalContext.current
     val fetchState by viewModel.artworkFetchState.collectAsState()
     val clearedCount by viewModel.artworkCacheClearedCount.collectAsState()
+    // جولة 25 (حزمة E): جلب/مسح الأغلفة لا يعملان معاً.
+    val clearing by viewModel.artworkCacheClearing.collectAsState()
     var showClearConfirm by remember { mutableStateOf(false) }
 
     if (showClearConfirm) {
@@ -254,7 +256,8 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = { viewModel.fetchMissingArtwork(context) },
-                    enabled = fetchState != ArtworkFetchState.Running,
+                    enabled = fetchState != ArtworkFetchState.Running &&
+                        !clearing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -265,8 +268,14 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                 when (val state = fetchState) {
                     is ArtworkFetchState.Running -> {
                         Spacer(modifier = Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artwork_fetch_progress")
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "جارٍ جلب الأغلفة…",
+                            text = "جارٍ جلب الأغلفة في الخلفية…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -285,12 +294,25 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    ArtworkFetchState.Failed -> {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "تعذّر جلب الأغلفة المفقودة — حاول مجدداً.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag(
+                                "artwork_fetch_failed_text"
+                            )
+                        )
+                    }
                     ArtworkFetchState.Idle -> {
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { showClearConfirm = true },
+                    enabled = fetchState !=
+                        ArtworkFetchState.Running && !clearing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -298,7 +320,21 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                 ) {
                     Text("مسح ذاكرة الغلاف")
                 }
-                if (clearedCount != null) {
+                if (clearing) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("artwork_clear_progress")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "جارٍ مسح ذاكرة الغلاف في الخلفية…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (clearedCount != null && !clearing) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "تم مسح $clearedCount ملف غلاف.",
@@ -436,6 +472,7 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
     val context = LocalContext.current
     val resultText by viewModel.backupResultText.collectAsState()
     val busy by viewModel.backupBusy.collectAsState()
+    val backupProgress by viewModel.backupProgress.collectAsState()
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -524,14 +561,34 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                 }
                 if (busy) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("backup_busy_indicator")
-                    )
+                    // جولة 25: تقدم محدد بنسبة حقيقية من
+                    // مهمة الخلفية، لا مؤشر مجهول.
+                    val fraction = backupProgress
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = {
+                                fraction.coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_busy_indicator")
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("backup_busy_indicator")
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "جارٍ العمل على النسخ الاحتياطي في الخلفية…",
+                        text = if (fraction != null) {
+                            "جارٍ العمل على النسخ الاحتياطي" +
+                                " في الخلفية… " +
+                                "${(fraction * 100).toInt()}%"
+                        } else {
+                            "جارٍ العمل على النسخ الاحتياطي في الخلفية…"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
