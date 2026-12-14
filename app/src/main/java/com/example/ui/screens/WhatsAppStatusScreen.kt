@@ -890,7 +890,6 @@ private fun WhatsAppStatusGrantCard(
     }
 }
 
-@Composable
 /**
  * الجولة 31 (حزمة E): زر الحفظ الجماعي كان يقول «الكل
  * محفوظ» متى خلت المعروضة من غير المحفوظ — ولو كان
@@ -911,6 +910,7 @@ internal fun whatsAppSaveAllLabel(
     else -> "الكل محفوظ"
 }
 
+@Composable
 internal fun WhatsAppStatusFilterChip(
     label: String,
     selected: Boolean,
