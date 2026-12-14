@@ -540,8 +540,8 @@ private val SSA_LEGACY_ALIGNMENT: Map<Int, Int> = mapOf(
 
 // مسافات قبل أول كتلة لا نص مرئي قبلها، فالكتلة
 // تسري على السطر كله كأنها في أوله تماماً.
-private val ASS_LEADING_OVERRIDES = Regex("""^[ \t]*(\{[^}]*})+""")
-private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*}""")
+private val ASS_LEADING_OVERRIDES = Regex("""^[ \t]*(\{[^}]*\})+""")
+private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*\}""")
 private val ASS_LEGACY_ALIGN_OVERRIDE = Regex("""\\a(\d{1,2})(?!\d)""")
 
 /** وسوم تجاوز تغيّر صفات الخط/اللون التي نرفعها لنمط. */
