@@ -559,13 +559,12 @@ fun WhatsAppStatusScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                if (unsavedVisible.isEmpty()) {
-                                    "الكل محفوظ"
-                                } else if (filter == null) {
-                                    "حفظ كل الحالات (${unsavedVisible.size})"
-                                } else {
-                                    "حفظ المعروضة (${unsavedVisible.size})"
-                                }
+                                whatsAppSaveAllLabel(
+                                    visibleCount = visible.size,
+                                    unsavedVisibleCount =
+                                        unsavedVisible.size,
+                                    filtered = filter != null
+                                )
                             )
                         }
                         OutlinedButton(
@@ -892,6 +891,26 @@ private fun WhatsAppStatusGrantCard(
 }
 
 @Composable
+/**
+ * الجولة 31 (حزمة E): زر الحفظ الجماعي كان يقول «الكل
+ * محفوظ» متى خلت المعروضة من غير المحفوظ — ولو كان
+ * الترشيح يخفي حالات غير محفوظة، أو لا معروضة أصلاً.
+ * التسمية تقول نطاقها بصدق. درز نقي للاختبار.
+ */
+internal fun whatsAppSaveAllLabel(
+    visibleCount: Int,
+    unsavedVisibleCount: Int,
+    filtered: Boolean
+): String = when {
+    unsavedVisibleCount > 0 && filtered ->
+        "حفظ المعروضة ($unsavedVisibleCount)"
+    unsavedVisibleCount > 0 ->
+        "حفظ كل الحالات ($unsavedVisibleCount)"
+    visibleCount == 0 -> "لا حالات معروضة"
+    filtered -> "المعروضة محفوظة"
+    else -> "الكل محفوظ"
+}
+
 internal fun WhatsAppStatusFilterChip(
     label: String,
     selected: Boolean,
