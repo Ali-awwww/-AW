@@ -390,6 +390,15 @@ object BackgroundTasks {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val jobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * ترميز المهمة المعلقة لآخر إطلاق بكل معرّف
+     * (الجولة 30) — يُقرأ/يُكتب تحت قفل [jobs] وحده:
+     * إنهاء مهمة حلّت محلها أحدث بالمعرّف نفسه لا
+     * يمحو سجل الأحدث إن كان ترميزهما واحداً، ولا
+     * يبقي سجل القديمة إن اختلف.
+     */
+    private val pendingById = mutableMapOf<String, String>()
     private val _tasks = MutableStateFlow<List<BackgroundTaskInfo>>(emptyList())
     val tasks: StateFlow<List<BackgroundTaskInfo>> = _tasks.asStateFlow()
 
@@ -432,7 +441,17 @@ object BackgroundTasks {
         // الفحص والتسجيل ذريان: إطلاقان متزامنان
         // بالمعرّف نفسه لا يبدآن مهمتين.
         synchronized(jobs) {
-            jobs[id]?.takeIf { it.isActive }?.let { return it }
+            jobs[id]?.takeIf { it.isActive }?.let { running ->
+                // الجولة 30: مهمة جارية أصلاً طلبها
+                // الاستئناف ثانيةً — علامة «مستأنفة»
+                // تُستهلك هنا وإلا بقيت فحُسب أول طلب
+                // يدوي لاحق للمهمة نفسها استئنافاً
+                // يرث عدّاد فشل لم يطلبه صاحبه.
+                if (pending != null) {
+                    resumedMarks.remove(pending.encode())
+                }
+                return running
+            }
             if (pending != null) {
                 // الجولة 25: عدّاد المحاولات — استئناف
                 // إقلاع مستنفد لا يُشغَّل أصلاً: يُمحى
@@ -556,19 +575,45 @@ object BackgroundTasks {
                         notifyTaskFailure(app, pending, title, attempts)
                     }
                 } finally {
-                    // إزالة عملنا نحن فقط — مهمة أحدث
-                    // بالمعرّف نفسه لا تُمحى بخروجنا.
+                    // الجولة 30: كل الإنهاء تحت قفل
+                    // الإطلاق نفسه — مهمة أحدث حلّت
+                    // محلنا بالمعرّف نفسه (إلغاء ثم
+                    // إعادة إطلاق فورية) كان إنهاؤنا
+                    // يمحو مدخلها من سجل المهام ويوقف
+                    // خدمتها الأمامية وهي جارية، ويمحو
+                    // سجل استئنافها إن شاركناها الترميز.
+                    // الآن: لا نمسّ إلا ما يخصنا، وإيقاف
+                    // الخدمة مسلسل مع بدئها بالقفل نفسه.
                     synchronized(jobs) {
-                        if (jobs[id] === job) jobs.remove(id)
+                        val superseded = jobs[id] != null &&
+                            jobs[id] !== job
+                        if (jobs[id] === job) {
+                            jobs.remove(id)
+                            pendingById.remove(id)
+                        }
+                        if (pending != null && clearRecord &&
+                            (!superseded ||
+                                pendingById[id] != pending.encode())
+                        ) {
+                            clearPending(app, pending)
+                        }
+                        if (!superseded) {
+                            updateTasks {
+                                it.filterNot { task -> task.id == id }
+                            }
+                            if (_tasks.value.isEmpty()) {
+                                stopService(app)
+                            }
+                        }
                     }
-                    if (pending != null && clearRecord) {
-                        clearPending(app, pending)
-                    }
-                    updateTasks { it.filterNot { task -> task.id == id } }
-                    if (_tasks.value.isEmpty()) stopService(app)
                 }
             }
             jobs[id] = job
+            if (pending != null) {
+                pendingById[id] = pending.encode()
+            } else {
+                pendingById.remove(id)
+            }
             return job
         }
     }
@@ -898,6 +943,11 @@ object BackgroundTasks {
      * تبقى في السجل للأبد وتُفحص عند كل إقلاع.
      */
     fun clearPendingTask(context: Context, task: PendingBackgroundTask) {
+        // الجولة 30: علامة «مستأنفة» الموضوعة عند
+        // قراءة الإقلاع تُمحى مع السجل — بقاؤها كان
+        // يحسب أول طلب يدوي لاحق للمهمة نفسها
+        // استئنافاً بعدّاد محاولات لم يبدأه صاحبه.
+        resumedMarks.remove(task.encode())
         clearPending(context.applicationContext, task)
     }
 
