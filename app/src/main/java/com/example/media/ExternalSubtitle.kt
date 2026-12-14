@@ -267,6 +267,10 @@ fun externalSubtitleFileName(
  * الأول نفسها لم تعدا تمنعان الرفع، و\t(...) تُنزع
  * من الفحص فلا تحجب الصفات الثابتة حولها (حركتها
  * نفسها تبقى مجرّدة). وبلا قسم أنماط/Format لا رفع.
+ * الجولة 29: صفات أول سطر إضافية يقرأها Media3 من
+ * النمط (\fn و\2c/\3c/\4c و\2a/\3a/\4a و\bord
+ * و\shad و\fsp) صارت تُرفع أيضاً؛ منتصف السطر
+ * يبقى الحدّ نفسه للأسباب نفسها.
  * ملف بلا شيء من هذا يعود حرفياً كما دخل، والمعالجة
  * ثابتة عند التكرار: ملف عولج مرة لا يتغير ثانيةً
  * (شرط ترحيل الملفات المرفقة قبل الجولة 26).
@@ -425,21 +429,51 @@ internal fun enhanceAssSubtitle(text: String): String {
             "strikeout", attrs.strikeout?.let { if (it) "-1" else "0" }
         )
         setField("fontsize", attrs.fontSize)
-        val primaryIndex = sFormat.indexOf("primarycolour")
-        if (primaryIndex >= 0 &&
-            (attrs.primaryColor != null || attrs.alpha != null)
+        // الجولة 29 (حزمة C): بقية صفات أول السطر
+        // التي يقرأها Media3 من النمط — خط وألوان
+        // ثانوية/حدّ/خلفية بشفافياتها وحدّ وظل
+        // وتباعد — كانت تُجرَّد رغم أن النمط المولّد
+        // يحملها. منتصف السطر يبقى حدّه الموثق.
+        setField("fontname", attrs.fontName)
+        setField("outline", attrs.outlineWidth)
+        setField("shadow", attrs.shadowWidth)
+        setField("spacing", attrs.spacing)
+        fun setColorField(
+            field: String,
+            color: String?,
+            alpha: String?
         ) {
-            val baseColor = normalizeAssColor(clone[primaryIndex])
-            val colored = attrs.primaryColor ?: baseColor
+            val fieldIndex = sFormat.indexOf(field)
+            if (fieldIndex < 0 ||
+                (color == null && alpha == null)
+            ) {
+                return
+            }
+            val colored = color
+                ?: normalizeAssColor(clone[fieldIndex])
             if (colored != null) {
-                clone[primaryIndex] = if (attrs.alpha != null) {
-                    "&H" + attrs.alpha + colored.substring(4)
+                clone[fieldIndex] = if (alpha != null) {
+                    "&H" + alpha + colored.substring(4)
                 } else {
                     colored
                 }
                 applied = true
             }
         }
+        setColorField(
+            "primarycolour", attrs.primaryColor, attrs.alpha
+        )
+        setColorField(
+            "secondarycolour",
+            attrs.secondaryColor, attrs.secondaryAlpha
+        )
+        setColorField(
+            "outlinecolour",
+            attrs.outlineColor, attrs.outlineAlpha
+        )
+        setColorField(
+            "backcolour", attrs.backColor, attrs.backAlpha
+        )
 
         val nameIndex = sFormat.indexOf("name")
         if (nameIndex < 0) continue
@@ -564,12 +598,29 @@ private data class AssLeadingOverrides(
     val primaryColor: String? = null,
     val alpha: String? = null,
     val fontSize: String? = null,
-    val resetStyle: String? = null
+    val resetStyle: String? = null,
+    // الجولة 29: خط/ألوان ثانوية/حدّ/ظل/تباعد.
+    val fontName: String? = null,
+    val secondaryColor: String? = null,
+    val secondaryAlpha: String? = null,
+    val outlineColor: String? = null,
+    val outlineAlpha: String? = null,
+    val backColor: String? = null,
+    val backAlpha: String? = null,
+    val outlineWidth: String? = null,
+    val shadowWidth: String? = null,
+    val spacing: String? = null
 ) {
     fun isEmpty(): Boolean =
         bold == null && italic == null && underline == null &&
             strikeout == null && primaryColor == null &&
-            alpha == null && fontSize == null && resetStyle == null
+            alpha == null && fontSize == null &&
+            resetStyle == null && fontName == null &&
+            secondaryColor == null && secondaryAlpha == null &&
+            outlineColor == null && outlineAlpha == null &&
+            backColor == null && backAlpha == null &&
+            outlineWidth == null && shadowWidth == null &&
+            spacing == null
 }
 
 /**
@@ -640,6 +691,28 @@ private fun assMidlineBlocksBlockLift(
                     attrs.alpha == leading.alpha) &&
                 (attrs.fontSize == null ||
                     attrs.fontSize == leading.fontSize) &&
+                (attrs.fontName == null ||
+                    attrs.fontName == leading.fontName) &&
+                (attrs.secondaryColor == null ||
+                    attrs.secondaryColor ==
+                    leading.secondaryColor) &&
+                (attrs.secondaryAlpha == null ||
+                    attrs.secondaryAlpha ==
+                    leading.secondaryAlpha) &&
+                (attrs.outlineColor == null ||
+                    attrs.outlineColor == leading.outlineColor) &&
+                (attrs.outlineAlpha == null ||
+                    attrs.outlineAlpha == leading.outlineAlpha) &&
+                (attrs.backColor == null ||
+                    attrs.backColor == leading.backColor) &&
+                (attrs.backAlpha == null ||
+                    attrs.backAlpha == leading.backAlpha) &&
+                (attrs.outlineWidth == null ||
+                    attrs.outlineWidth == leading.outlineWidth) &&
+                (attrs.shadowWidth == null ||
+                    attrs.shadowWidth == leading.shadowWidth) &&
+                (attrs.spacing == null ||
+                    attrs.spacing == leading.spacing) &&
                 attrs.resetStyle == null
         if (repeatsLeading) continue
         val after = rest.substring(block.range.last + 1)
@@ -682,6 +755,41 @@ private fun parseAssLeadingOverrides(
             "fs" -> value.toFloatOrNull()
                 ?.takeIf { it > 0f }
                 ?.let { result.copy(fontSize = value) } ?: result
+            // الجولة 29: اسم خط بلا فاصلة (فاصل حقول
+            // النمط) وبلا قوس، وألوان/شفافيات بقية
+            // القنوات، وحدّ/ظل/تباعد أعداد غير سالبة.
+            "fn" -> value.takeIf {
+                it.isNotEmpty() && ',' !in it && '{' !in it
+            }?.let { result.copy(fontName = it) } ?: result
+            "2c" -> normalizeAssColor(value)?.let {
+                result.copy(secondaryColor = it)
+            } ?: result
+            "3c" -> normalizeAssColor(value)?.let {
+                result.copy(outlineColor = it)
+            } ?: result
+            "4c" -> normalizeAssColor(value)?.let {
+                result.copy(backColor = it)
+            } ?: result
+            "2a" -> normalizeAssAlpha(value)?.let {
+                result.copy(secondaryAlpha = it)
+            } ?: result
+            "3a" -> normalizeAssAlpha(value)?.let {
+                result.copy(outlineAlpha = it)
+            } ?: result
+            "4a" -> normalizeAssAlpha(value)?.let {
+                result.copy(backAlpha = it)
+            } ?: result
+            "bord" -> value.toFloatOrNull()
+                ?.takeIf { it >= 0f }
+                ?.let { result.copy(outlineWidth = value) }
+                ?: result
+            "shad" -> value.toFloatOrNull()
+                ?.takeIf { it >= 0f }
+                ?.let { result.copy(shadowWidth = value) }
+                ?: result
+            "fsp" -> value.toFloatOrNull()
+                ?.let { result.copy(spacing = value) }
+                ?: result
             "r" -> if (value.isNotEmpty()) {
                 result.copy(resetStyle = value)
             } else {

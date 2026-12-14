@@ -12,6 +12,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Rational
 import android.view.PixelCopy
 import android.view.SurfaceView
@@ -235,7 +236,18 @@ fun VideoPlayerScreen(
     var activeGesture by remember { mutableStateOf(GestureAxis.NONE) }
     var brightnessLevel by remember {
         mutableFloatStateOf(
-            activity?.window?.attributes?.screenBrightness?.takeIf { it in 0.05f..1f } ?: 0.6f
+            // الجولة 29: البدء من سطوع النظام الفعلي
+            // لا 0.6 ثابتة — أول سحبة كانت تقفز
+            // بالشاشة إلى 60% ولو كان النظام 15%.
+            activity?.window?.attributes?.screenBrightness
+                ?.takeIf { it in 0.05f..1f }
+                ?: runCatching {
+                    Settings.System.getInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS
+                    ) / 255f
+                }.getOrNull()?.takeIf { it in 0.05f..1f }
+                ?: 0.6f
         )
     }
     var volumeFraction by remember {
@@ -540,7 +552,9 @@ fun VideoPlayerScreen(
                             GestureAxis.VOLUME -> {
                                 val delta = -dragAmount.y / h
                                 volumeFraction = (volumeFraction + delta).coerceIn(0f, 1f)
-                                val targetVol = (volumeFraction * maxStreamVolume).toInt().coerceIn(0, maxStreamVolume)
+                                val targetVol = volumeStepForFraction(
+                                    volumeFraction, maxStreamVolume
+                                )
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                             }
                             GestureAxis.SEEK -> {
@@ -1592,4 +1606,21 @@ private suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Boole
     } finally {
         bitmap.recycle()
     }
+}
+
+/**
+ * الجولة 29 (حزمة C) — درجة صوت إيماءة السحب:
+ * الاقتطاع كان يجعل 99% درجةً دون القصوى وكل
+ * درجة تبدأ متأخرة؛ التقريب لأقرب درجة فتصل
+ * السحبة للحد الأقصى والأدنى بصدق.
+ */
+internal fun volumeStepForFraction(
+    fraction: Float,
+    maxStep: Int
+): Int {
+    if (maxStep <= 0) return 0
+    val safe = fraction.takeIf { it.isFinite() }
+        ?.coerceIn(0f, 1f) ?: 0f
+    return kotlin.math.round(safe * maxStep).toInt()
+        .coerceIn(0, maxStep)
 }

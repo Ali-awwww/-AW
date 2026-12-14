@@ -10391,16 +10391,30 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "download_process_$downloadId",
             title = "معالجة التحميل"
-        ) {
+        ) { report ->
+            // الجولة 29 (حزمة C): نسبة حقيقية لدمج/
+            // فصل الصوت (زمن عيّنة/مدة، وتنزيل صوت
+            // الدمج بحجمه إن عُرف) بدل مهمة بلا نسبة.
+            val onProgress: (Int) -> Unit = { percent ->
+                report(percent.coerceIn(0, 99), 100)
+            }
             val processed: Pair<String, Long>? = when {
                 mediaType == MediaType.AUDIO && m4aName != null ->
-                    runFacebookAudioSplit(downloadId, savedUri, m4aName)
+                    runFacebookAudioSplit(
+                        downloadId, savedUri, m4aName, onProgress
+                    )
                 mediaType == MediaType.VIDEO && muxAudioUrl != null ->
-                    runFacebookAudioMux(downloadId, savedUri, muxAudioUrl)
+                    runFacebookAudioMux(
+                        downloadId, savedUri, muxAudioUrl, onProgress
+                    )
                 m4aName != null ->
-                    runFacebookAudioSplit(downloadId, savedUri, m4aName)
+                    runFacebookAudioSplit(
+                        downloadId, savedUri, m4aName, onProgress
+                    )
                 muxAudioUrl != null ->
-                    runFacebookAudioMux(downloadId, savedUri, muxAudioUrl)
+                    runFacebookAudioMux(
+                        downloadId, savedUri, muxAudioUrl, onProgress
+                    )
                 else -> null
             }
             withContext(Dispatchers.Main) {
@@ -10559,7 +10573,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun runFacebookAudioMux(
         downloadId: String,
         videoUri: String,
-        audioUrl: String
+        audioUrl: String,
+        onProgress: ((Int) -> Unit)? = null
     ): Pair<String, Long>? {
         val app = getApplication<Application>()
         val audioFile = File(app.cacheDir, "fb_mux_audio_$downloadId.m4a")
@@ -10568,7 +10583,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             audioFile.delete()
             mergedFile.delete()
             val audioOk = try {
-                downloadAudioToFile(audioUrl, audioFile)
+                // تنزيل الصوت النصف الأول إن عُرف حجمه،
+                // والدمج نفسه النصف الثاني.
+                downloadAudioToFile(audioUrl, audioFile) { percent ->
+                    onProgress?.invoke(percent / 2)
+                }
             } catch (_: Exception) {
                 false
             }
@@ -10577,7 +10596,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 return null
             }
             val muxOk = try {
-                muxVideoAudioToMp4(app, Uri.parse(videoUri), audioFile, mergedFile)
+                muxVideoAudioToMp4(
+                    app, Uri.parse(videoUri), audioFile, mergedFile
+                ) { percent ->
+                    onProgress?.invoke(50 + percent / 2)
+                }
             } catch (_: Exception) {
                 false
             }
@@ -10626,7 +10649,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * ضعيفة فيبقى الفيديو صامتاً؛ مهلة قراءة فقط
      * (توقف فعلي) بلا سقف لمدة التنزيل الكلية.
      */
-    private fun downloadAudioToFile(url: String, destFile: File): Boolean {
+    private fun downloadAudioToFile(
+        url: String,
+        destFile: File,
+        onProgress: ((Int) -> Unit)? = null
+    ): Boolean {
         return try {
             val client = OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
@@ -10641,8 +10668,31 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 if (!response.isSuccessful) return false
                 val body = response.body ?: return false
+                // الجولة 29: نسبة من الحجم المعلن إن
+                // وُجد؛ بلا حجم يبقى التقدم غير محدد.
+                val totalBytes = body.contentLength()
                 body.byteStream().use { input ->
-                    destFile.outputStream().use { out -> input.copyTo(out) }
+                    destFile.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        var copied = 0L
+                        var lastPercent = -1
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            copied += read
+                            if (totalBytes > 0L) {
+                                val percent = (
+                                    copied.coerceAtMost(totalBytes) *
+                                        100 / totalBytes
+                                    ).toInt().coerceAtMost(99)
+                                if (percent != lastPercent) {
+                                    lastPercent = percent
+                                    onProgress?.invoke(percent)
+                                }
+                            }
+                        }
+                    }
                 }
                 destFile.exists() && destFile.length() > 0L
             } finally {
@@ -10725,14 +10775,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private fun runFacebookAudioSplit(
         downloadId: String,
         mp4Uri: String,
-        m4aFileName: String
+        m4aFileName: String,
+        onProgress: ((Int) -> Unit)? = null
     ): Pair<String, Long>? {
         val app = getApplication<Application>()
         val tmpFile = File(app.cacheDir, "fb_audio_$downloadId.m4a")
         try {
             tmpFile.delete()
             val splitOk = try {
-                extractAacToM4a(app, Uri.parse(mp4Uri), tmpFile)
+                extractAacToM4a(
+                    app, Uri.parse(mp4Uri), tmpFile, onProgress
+                )
             } catch (_: Exception) {
                 false
             }
