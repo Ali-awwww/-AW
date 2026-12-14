@@ -257,10 +257,19 @@ fun externalSubtitleFileName(
  *   نفسه لا يُمسّ (Media3 يجرّد كتلة التجاوز أصلاً،
  *   و\an/\pos فيها يبقيان يعملان).
  * حدود صادقة: تغيير تنسيق منتصف السطر (كتلة لاحقة
- * تغيّر الصفات نفسها) يبقى مجرّداً كما كان — رفع
- * أوله كان سيصبغ ذيله خطأً، فالسطر كله يُترك.
- * وبلا قسم أنماط/Format لا رفع. ملف بلا شيء من هذا
- * يعود حرفياً كما دخل.
+ * تغيّر الصفات نفسها قبل نص مرئي) يبقى مجرّداً كما
+ * كان — رفع أوله كان سيصبغ ذيله خطأً، فالسطر كله
+ * يُترك؛ مفكّك Media3 (1.5.1) لا يعرف من التجاوزات
+ * إلا \an و\pos/\move، فلا تمثيل لقطع ملوّنة داخل
+ * سطر واحد، وتقسيمه أسطراً متزامنة يكدّس القطع
+ * عمودياً خطأً. الجولة 27: كتلة ذيلية بعد آخر نص
+ * مرئي ({\b0} الختامية الشائعة) وكتلة تكرّر صفات
+ * الأول نفسها لم تعدا تمنعان الرفع، و\t(...) تُنزع
+ * من الفحص فلا تحجب الصفات الثابتة حولها (حركتها
+ * نفسها تبقى مجرّدة). وبلا قسم أنماط/Format لا رفع.
+ * ملف بلا شيء من هذا يعود حرفياً كما دخل، والمعالجة
+ * ثابتة عند التكرار: ملف عولج مرة لا يتغير ثانيةً
+ * (شرط ترحيل الملفات المرفقة قبل الجولة 26).
  */
 internal fun enhanceAssSubtitle(text: String): String {
     val lines = text.split('\n').map { it.trimEnd('\r') }
@@ -382,17 +391,15 @@ internal fun enhanceAssSubtitle(text: String): String {
         val leading = ASS_LEADING_OVERRIDES.find(dialogueText)
             ?: continue
         val rest = dialogueText.substring(leading.value.length)
-        // تغيير صفات منتصف السطر: لا رفع (انظر الحد أعلاه).
-        if (ASS_OVERRIDE_BLOCK.findAll(rest).any { block ->
-                assOverrideTags(block.value).any { (tag, _) ->
-                    tag in ASS_STYLE_TAGS
-                }
-            }
-        ) {
-            continue
-        }
         val attrs = parseAssLeadingOverrides(leading.value)
         if (attrs.isEmpty()) continue
+        // تغيير صفات منتصف السطر قبل نص مرئي: لا رفع
+        // (انظر الحد أعلاه). كتلة ذيلية بعد آخر نص أو
+        // مكرّرة لصفات الأول لا تغيّر شيئاً مرئياً فلا
+        // تمنع — {\b1}نص{\b0} كان يُترك كله قبل الجولة 27.
+        if (assMidlineBlocksBlockLift(rest, attrs)) {
+            continue
+        }
 
         val declaredStyle = fields[dialogueStyleIndex].trim()
         val baseName = attrs.resetStyle
@@ -436,7 +443,12 @@ internal fun enhanceAssSubtitle(text: String): String {
 
         val nameIndex = sFormat.indexOf("name")
         if (nameIndex < 0) continue
-        if (!applied) {
+        // الجولة 27: صفات مطبّقة أصلاً في النمط الأساس
+        // (ملف عولج في جولة سابقة فصار سطره يشير لنمط
+        // مولّد بصفاته، أو تجاوز يكرّر نمطه) لا تولّد
+        // نمطاً جديداً — بلا هذا كان كل ترحيل يضيف
+        // AWGen آخر فوق سابقه بلا نهاية.
+        if (!applied || clone == base) {
             // \r وحده: إشارة السطر إلى النمط المقصود تكفي.
             if (baseName != declaredStyle) {
                 val copy = fields.toMutableList()
@@ -489,7 +501,9 @@ private val SSA_LEGACY_ALIGNMENT: Map<Int, Int> = mapOf(
     9 to 4, 10 to 5, 11 to 6
 )
 
-private val ASS_LEADING_OVERRIDES = Regex("""^(\{[^}]*})+""")
+// مسافات قبل أول كتلة لا نص مرئي قبلها، فالكتلة
+// تسري على السطر كله كأنها في أوله تماماً.
+private val ASS_LEADING_OVERRIDES = Regex("""^[ \t]*(\{[^}]*})+""")
 private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*}""")
 private val ASS_LEGACY_ALIGN_OVERRIDE = Regex("""\\a(\d{1,2})(?!\d)""")
 
@@ -558,17 +572,93 @@ private data class AssLeadingOverrides(
             alpha == null && fontSize == null && resetStyle == null
 }
 
+/**
+ * ينزع مقاطع التحويل المتحرك \t(...) بأقواس متوازنة
+ * من كتلة تجاوز: وسومها الداخلية متحركة فلا تُرفع
+ * لنمط ثابت (يكذب الحركة)، لكنها قبل الجولة 27 كانت
+ * تحجب الصفات الثابتة حولها في الكتلة نفسها —
+ * {\b1\t(0,500,\fscx120)} كان يفقد عريضه كله.
+ */
+private fun stripAssTransforms(block: String): String {
+    if (!block.contains("\\t", ignoreCase = true)) return block
+    val out = StringBuilder(block.length)
+    var i = 0
+    while (i < block.length) {
+        if (block[i] == '\\' && i + 2 < block.length &&
+            (block[i + 1] == 't' || block[i + 1] == 'T') &&
+            block[i + 2] == '('
+        ) {
+            var depth = 0
+            var j = i + 2
+            while (j < block.length) {
+                when (block[j]) {
+                    '(' -> depth++
+                    ')' -> {
+                        depth--
+                        if (depth == 0) {
+                            j++
+                            break
+                        }
+                    }
+                }
+                j++
+            }
+            i = j
+        } else {
+            out.append(block[i])
+            i++
+        }
+    }
+    return out.toString()
+}
+
+/**
+ * هل في ذيل السطر كتلة تغيّر صفات مرفوعة قبل نص
+ * مرئي؟ كتلة بعد آخر نص مرئي (إغلاق {\b0}/{\r}
+ * ختامي) وكتلة تكرّر صفات الأول نفسها لا تغيّران
+ * مرئياً فلا تمنعان الرفع؛ أي تغيير فعلي قبل نص
+ * يمنع، لأن Media3 لا يمثّل قطعاً مختلفة داخل سطر.
+ */
+private fun assMidlineBlocksBlockLift(
+    rest: String,
+    leading: AssLeadingOverrides
+): Boolean {
+    for (block in ASS_OVERRIDE_BLOCK.findAll(rest)) {
+        val attrs = parseAssLeadingOverrides(block.value)
+        if (attrs.isEmpty()) continue
+        val repeatsLeading =
+            (attrs.bold == null || attrs.bold == leading.bold) &&
+                (attrs.italic == null ||
+                    attrs.italic == leading.italic) &&
+                (attrs.underline == null ||
+                    attrs.underline == leading.underline) &&
+                (attrs.strikeout == null ||
+                    attrs.strikeout == leading.strikeout) &&
+                (attrs.primaryColor == null ||
+                    attrs.primaryColor == leading.primaryColor) &&
+                (attrs.alpha == null ||
+                    attrs.alpha == leading.alpha) &&
+                (attrs.fontSize == null ||
+                    attrs.fontSize == leading.fontSize) &&
+                attrs.resetStyle == null
+        if (repeatsLeading) continue
+        val after = rest.substring(block.range.last + 1)
+        val visibleAfter = ASS_OVERRIDE_BLOCK.replace(after, "")
+            .replace("\\N", "").replace("\\n", "")
+            .any { it != ' ' && it != '\t' }
+        if (visibleAfter) return true
+    }
+    return false
+}
+
 /** صفات كتل التجاوز الأولى في سطر حوار ASS. */
 private fun parseAssLeadingOverrides(
     leadingBlocks: String
 ): AssLeadingOverrides {
-    // تحويل متحرك \t(...) يحمل وسوماً داخلية متحركة —
-    // رفعها لنمط ثابت يكذب الحركة، فالسطر يُترك.
-    if (assOverrideTags(leadingBlocks).any { it.first == "t" }) {
-        return AssLeadingOverrides()
-    }
     var result = AssLeadingOverrides()
-    for ((tag, value) in assOverrideTags(leadingBlocks)) {
+    for ((tag, value) in assOverrideTags(
+        stripAssTransforms(leadingBlocks)
+    )) {
         result = when (tag) {
             // \b1 عريض، \b0 عادي، أو وزن خط 100–900.
             "b" -> value.toIntOrNull()?.let {
@@ -666,22 +756,7 @@ fun writeExternalSubtitle(
         val dir = externalSubtitleDir(context)
         val target = File(dir, externalSubtitleFileName(videoId, format))
         val tmp = File(dir, "${target.name}.tmp")
-        // الجولة 24: تُحفظ UTF-8 دائماً — عربي
-        // Windows-1256/UTF-16 يُحوَّل هنا مرة واحدة
-        // فلا يعرضه المشغّل مشوّهاً كل تشغيل.
-        val normalized = normalizeExternalSubtitleBytes(bytes)
-        // الجولة 26: تنسيق ASS الذي يجرّده Media3
-        // يُرفع إلى أنماط عند الحفظ؛ فشل المعالجة
-        // لأي سبب يُبقي الملف الأصلي كما هو.
-        val stored = if (format == ExternalSubtitleFormat.ASS) {
-            runCatching {
-                enhanceAssSubtitle(
-                    String(normalized, Charsets.UTF_8)
-                ).toByteArray(Charsets.UTF_8)
-            }.getOrDefault(normalized)
-        } else {
-            normalized
-        }
+        val stored = storedExternalSubtitleBytes(format, bytes)
         tmp.writeBytes(stored)
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
@@ -702,4 +777,78 @@ fun writeExternalSubtitle(
     } catch (_: Exception) {
         null
     }
+}
+
+/**
+ * بايتات ترجمة كما تُحفظ في التخزين الدائم، أياً كان
+ * باب دخولها (إرفاق/استعادة نسخة/ترحيل ملف قديم):
+ * الجولة 24 تطبيع الترميز إلى UTF-8، والجولة 26 رفع
+ * تنسيق ASS إلى أنماط يقرأها Media3. فشل أي خطوة
+ * يُبقي ما قبلها — ملف أصلي سليم خير من لا ملف.
+ * ثابتة عند التكرار: بايتات محفوظة بهذه الدالة تعود
+ * منها كما هي، فالترحيل المتكرر لا يعبث.
+ */
+internal fun storedExternalSubtitleBytes(
+    format: ExternalSubtitleFormat,
+    bytes: ByteArray
+): ByteArray {
+    val normalized = runCatching {
+        normalizeExternalSubtitleBytes(bytes)
+    }.getOrDefault(bytes)
+    if (format != ExternalSubtitleFormat.ASS) return normalized
+    return runCatching {
+        enhanceAssSubtitle(
+            String(normalized, Charsets.UTF_8)
+        ).toByteArray(Charsets.UTF_8)
+    }.getOrDefault(normalized)
+}
+
+/**
+ * الجولة 27 — ترحيل ترجمات مخزّنة قبل معالجتها:
+ * ملف أُرفق قبل الجولة 26 بقي بتنسيق ASS المجرّد
+ * (وقبل 24 بترميزه القديم المشوّه) حتى يعيد المستخدم
+ * إرفاقه بيده — حدّ الجولة 26 الموثق. الآن عند
+ * الإقلاع في الخلفية: كل ملف مخزّن صالح الاسم
+ * والحجم يمرّ بـ[storedExternalSubtitleBytes] ويُكتب
+ * مكانه (مؤقت + إعادة تسمية) فقط إن تغيّر فعلاً،
+ * فيعالج القديم مرة ويصمت بعدها لثبات المعالجة.
+ * [shouldWrite] يُفحص قبل كتابة كل ملف: بوابة
+ * الاستعادة تجعله false إن بدأت استعادة أثناء
+ * الترحيل فلا يكتب فوق ملفاتها، والمستدعي يعيد
+ * الترحيل بعدها. يعيد عدد الملفات المعالجة فعلاً.
+ * حدّ صادق: ملف يُشغَّل لحظة ترحيله يُستبدل بمعالج
+ * مكافئ المحتوى — المشغّل قرأ نسخته أو يقرأ الجديدة.
+ */
+internal fun migrateStoredExternalSubtitlesInDir(
+    dir: File,
+    shouldWrite: () -> Boolean = { true }
+): Int {
+    val files = dir.listFiles()?.filter {
+        it.isFile && isExternalSubtitleFileName(it.name) &&
+            it.length() in 1..MAX_EXTERNAL_SUBTITLE_BYTES
+    } ?: return 0
+    var migrated = 0
+    for (file in files) {
+        val format = externalSubtitleFormatOfName(file.name)
+            ?: continue
+        val done = runCatching {
+            val bytes = file.readBytes()
+            val stored = storedExternalSubtitleBytes(format, bytes)
+            if (stored.contentEquals(bytes)) {
+                false
+            } else if (!shouldWrite()) {
+                false
+            } else {
+                val tmp = File(dir, "${file.name}.migrate-tmp")
+                tmp.writeBytes(stored)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            }
+        }.getOrDefault(false)
+        if (done) migrated++
+    }
+    return migrated
 }
