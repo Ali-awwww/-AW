@@ -2,6 +2,7 @@ package com.example.media
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.MimeTypes
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -27,7 +28,25 @@ import java.nio.charset.CodingErrorAction
 enum class ExternalSubtitleFormat(val extension: String) {
     SRT("srt"),
     VTT("vtt"),
-    ASS("ass")
+    ASS("ass"),
+
+    // الجولة 33 (حزمة C): TTML/DFXP (ترجمة يوتيوب
+    // ومنصات البث) كان يُرفض رغم أن مفكّك Media3
+    // يقرأه أصلاً — صار صيغة رابعة كغيرها: فحص
+    // محتوى وحفظ دائم ونسخ احتياطي.
+    TTML("ttml")
+}
+
+/** نوع MIME الذي يُعلَن للمشغّل عن صيغة مفحوصة. */
+internal fun externalSubtitleMimeType(
+    format: ExternalSubtitleFormat?
+): String = when (format) {
+    ExternalSubtitleFormat.VTT -> MimeTypes.TEXT_VTT
+    ExternalSubtitleFormat.ASS -> MimeTypes.TEXT_SSA
+    ExternalSubtitleFormat.TTML -> MimeTypes.APPLICATION_TTML
+    // SRT صراحة، وبلا صيغة معروفة (رابط قديم بلا
+    // امتداد) يبقى الافتراض القديم كما كان.
+    else -> MimeTypes.APPLICATION_SUBRIP
 }
 
 /** سقف حجم ملف ترجمة خارجية — ترجمة حقيقية أصغر بكثير. */
@@ -41,6 +60,13 @@ private val SRT_TIMING = Regex(
 )
 private val ASS_DIALOGUE = Regex(
     """(?m)^Dialogue:[ \t]*\d+,[ \t]*\d+:\d{2}:\d{2}\.\d{2},"""
+)
+
+// جذر TTML (ببادئة فضاء اسم أو بلا): <tt أو <tt:tt
+// يتبعه فراغ أو إغلاق — وسم <tt> في HTML وحده لا
+// يكفي، فضاء اسم TTML/DFXP وبداية توقيت شرطاها.
+private val TTML_ROOT = Regex(
+    """<(?:[A-Za-z_][\w.-]*:)?tt(?=[\s>])"""
 )
 
 /**
@@ -87,6 +113,13 @@ fun sniffExternalSubtitleFormat(head: ByteArray): ExternalSubtitleFormat? {
         (trimmed.length == 6 || trimmed[6] in " \t\r\n-")
     ) {
         return ExternalSubtitleFormat.VTT
+    }
+    if (TTML_ROOT.containsMatchIn(text) &&
+        (text.contains("http://www.w3.org/ns/ttml") ||
+            text.contains("http://www.w3.org/2006/10/ttaf1")) &&
+        text.contains("begin=")
+    ) {
+        return ExternalSubtitleFormat.TTML
     }
     if (text.contains("[Script Info]", ignoreCase = true) ||
         (text.contains("[Events]", ignoreCase = true) &&
@@ -221,6 +254,7 @@ fun externalSubtitleFormatOfName(nameOrUri: String?): ExternalSubtitleFormat? {
         "srt" -> ExternalSubtitleFormat.SRT
         "vtt" -> ExternalSubtitleFormat.VTT
         "ass", "ssa" -> ExternalSubtitleFormat.ASS
+        "ttml", "dfxp" -> ExternalSubtitleFormat.TTML
         else -> null
     }
 }
@@ -231,7 +265,7 @@ fun externalSubtitleDir(context: Context): File =
 
 /** اسم ملف ترجمة محفوظة آمن حصراً — لا مسار ولا اجتياز. */
 fun isExternalSubtitleFileName(name: String): Boolean =
-    name.matches(Regex("""sub_[A-Za-z0-9._-]+\.(srt|vtt|ass)""")) &&
+    name.matches(Regex("""sub_[A-Za-z0-9._-]+\.(srt|vtt|ass|ttml)""")) &&
         !name.contains("..")
 
 /** اسم ملف الترجمة المحفوظة لفيديو بصيغتها المفحوصة. */
@@ -540,8 +574,8 @@ private val SSA_LEGACY_ALIGNMENT: Map<Int, Int> = mapOf(
 
 // مسافات قبل أول كتلة لا نص مرئي قبلها، فالكتلة
 // تسري على السطر كله كأنها في أوله تماماً.
-private val ASS_LEADING_OVERRIDES = Regex("""^[ \t]*(\{[^}]*})+""")
-private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*}""")
+private val ASS_LEADING_OVERRIDES = Regex("""^[ \t]*(\{[^}]*\})+""")
+private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*\}""")
 private val ASS_LEGACY_ALIGN_OVERRIDE = Regex("""\\a(\d{1,2})(?!\d)""")
 
 /** وسوم تجاوز تغيّر صفات الخط/اللون التي نرفعها لنمط. */

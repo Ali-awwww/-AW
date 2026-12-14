@@ -164,7 +164,7 @@ fun TrackAndSubtitleDialog(
                     SubtitlePickResult.NotSubtitle -> Toast.makeText(
                         context,
                         "هذا الملف ليس ترجمة مدعومة — اختر ملف " +
-                            "ترجمة .srt أو .vtt أو .ass",
+                            "ترجمة .srt أو .vtt أو .ass أو .ttml",
                         Toast.LENGTH_LONG
                     ).show()
                     SubtitlePickResult.Unreadable -> Toast.makeText(
@@ -236,7 +236,7 @@ fun TrackAndSubtitleDialog(
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("إضافة ملف ترجمة (.srt / .vtt / .ass)", style = MaterialTheme.typography.labelLarge)
+                Text("إضافة ملف ترجمة (.srt / .vtt / .ass / .ttml)", style = MaterialTheme.typography.labelLarge)
             }
             Text(
                 text = "يُفحص محتوى الملف نفسه، فيُقبل ولو بلا امتداد، وتُحفظ نسخته داخل التطبيق.",

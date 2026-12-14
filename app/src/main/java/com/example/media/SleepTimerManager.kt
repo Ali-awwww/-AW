@@ -107,6 +107,20 @@ object SleepTimerManager {
     private var timerJob: Job? = null
 
     /**
+     * الجولة 33 (حزمة C) — جيل المؤقّت: بدء/إلغاء/
+     * فكّ ربط يرفعه، وحلقة العدّ وانتهاؤها لا
+     * يمسّان الحالة إلا إن بقي جيلهما هو الجاري.
+     * بلا هذا، مؤقّت جديد يُبدأ لحظة انتهاء سابقه
+     * (نقرة أثناء كتلة الانتهاء أو ردّ انتهاء يعيد
+     * البدء) كان يُدهس وضعه بـOFF ومتبقيه بصفر من
+     * كتلة سابقه رغم أن عدّاده يعمل وسيوقف
+     * التشغيل — مؤقّت شبح لا يراه المستخدم ولا
+     * يمدّده، وإلغاء في اللحظة نفسها لم يكن يمنع
+     * إيقاف انتهاءٍ خرج من حلقته أصلاً.
+     */
+    private var timerGeneration = 0
+
+    /**
      * الجولة 15 (بند 47): موعد الانتهاء بساعة الحائط
      * (epoch ms) — المتبقي يُحسَب منه عند كل استيقاظ
      * فلا انحراف متراكم من نبضات delay، ونوم الجهاز
@@ -156,6 +170,7 @@ object SleepTimerManager {
      * الردّين الافتراضيين، دون مناداة أي ردّ أثناء تفكيك الخدمة.
      */
     fun detach() {
+        timerGeneration++
         countdownScope = null
         // الجولة 32: فك الربط وسط تلاشي كان ينسى
         // مستوى ما قبل التلاشي بلا إعادة، فيبقى
@@ -181,6 +196,7 @@ object SleepTimerManager {
     fun start(minutes: Int, fadeOut: Boolean) {
         cancel()
         if (minutes <= 0) return
+        val generation = ++timerGeneration
         _mode.value = SleepTimerMode.DURATION
         _remainingSeconds.value = minutes * 60
         _fadeOutEnabled.value = fadeOut
@@ -191,6 +207,9 @@ object SleepTimerManager {
         val scope = countdownScope ?: fallbackScope
         timerJob = scope.launch {
             while (true) {
+                if (generation != timerGeneration) {
+                    return@launch
+                }
                 // يُقرأ الموعد كل دورة: التمديد
                 // (addFiveMinutes) يحرّكه والحلقة تراه.
                 val deadline = deadlineMs ?: break
@@ -199,6 +218,9 @@ object SleepTimerManager {
                 _remainingSeconds.value =
                     sleepTimerRemainingSeconds(deadline, nowMs())
                 delay(minOf(1000L, remainingMs))
+                if (generation != timerGeneration) {
+                    return@launch
+                }
                 _remainingSeconds.value = sleepTimerRemainingSeconds(
                     deadlineMs ?: deadline, nowMs()
                 )
@@ -214,9 +236,21 @@ object SleepTimerManager {
                     onFadeVolume((base * _remainingSeconds.value / 20f).coerceIn(0f, 1f))
                 }
             }
+            // الجولة 33: جيل تُجاوز (إلغاء/بدء جديد/
+            // فكّ ربط) أثناء الخروج من الحلقة لا
+            // ينتهي ولا يمسّ حالة خلفه (انظر الجيل).
+            if (generation != timerGeneration) {
+                return@launch
+            }
             // انتهى الوقت: أوقف التشغيل وأعد الصوت المحفوظ ثم صفّر الحالة.
             deadlineMs = null
             onExpire()
+            // ردّ الانتهاء نفسه قد يبدأ مؤقّتاً جديداً
+            // (أو يلغيه): تصفير الحالة بعده كان يدهس
+            // الجديد فيبقى عدّاده شبحاً بلا وضع معروض.
+            if (generation != timerGeneration) {
+                return@launch
+            }
             volumeBeforeFade = null
             _mode.value = SleepTimerMode.OFF
             _remainingSeconds.value = 0
@@ -262,6 +296,7 @@ object SleepTimerManager {
 
     /** يلغي أي مؤقّت ويعيد الصوت المحفوظ قبل التلاشي ويصفّر الحالة. */
     fun cancel() {
+        timerGeneration++
         timerJob?.cancel()
         timerJob = null
         deadlineMs = null

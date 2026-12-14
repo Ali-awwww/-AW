@@ -10,7 +10,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -855,6 +854,30 @@ internal fun isTrackOptionCurrent(
         current.language == option.language
 
 /**
+ * الجولة 33 (حزمة C) — موضع المشغّل يُزامَن لحالة
+ * التطبيق فقط إن كان لعنصر الجاري المعروض نفسه:
+ * بحث خارجي أثناء الإيقاف (شريط الإشعار/البلوتوث)
+ * لا نبضة تقدم بعده (الحلقة تقف مع الإيقاف) فكان
+ * المنزلق ونقطة الاستئناف على الموضع القديم،
+ * وإيقاف بين نبضتين كان يحفظ موضعاً أقدم بنصف
+ * ثانية. وانفصال هوية (عنصر غريب في المشغّل أو
+ * خط زمني فارغ) لا يدهس موضع استئناف المعروض
+ * بصفر أو بموضع غيره — null تعني لا مزامنة.
+ */
+internal fun resolveSyncedPositionMs(
+    currentItemId: String?,
+    playerItemId: String?,
+    playerPositionMs: Long
+): Long? =
+    if (currentItemId != null &&
+        currentItemId == playerItemId
+    ) {
+        playerPositionMs.coerceAtLeast(0L)
+    } else {
+        null
+    }
+
+/**
  * الجولة 23 (حزمة D) — «شغّله تالياً» من ورقة الطابور
  * بنقرة واحدة: وجهة نقل عنصر قادم ليصير بعد الجاري
  * مباشرة، بدل نقرات سهم لأعلى بعدد مواضعه. null إن
@@ -1206,6 +1229,39 @@ object PlaybackManager {
                             startProgressUpdates()
                         } else {
                             stopProgressUpdates()
+                            // الجولة 33: موضع لحظة الإيقاف
+                            // نفسه لنقطة الاستئناف والمنزلق،
+                            // لا آخر نبضة قبلها (انظر الدرز).
+                            resolveSyncedPositionMs(
+                                _currentMediaItem.value?.id,
+                                currentMediaItem?.mediaId,
+                                currentPosition
+                            )?.let {
+                                _currentPositionMs.value = it
+                            }
+                        }
+                    }
+
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int
+                    ) {
+                        // الجولة 33: بحث بلا انتقال مقطع
+                        // (شريط إشعار أثناء الإيقاف، حلقة
+                        // A-B، تخطي خطأ) لم يكن يحدّث
+                        // الموضع المعروض/المحفوظ — نبضة
+                        // التقدم وحدها كانت، وهي واقفة
+                        // مع الإيقاف. انتقال لمقطع جديد
+                        // يعالجه مستمع الانتقال، وحارس
+                        // الهوية يمنع دهس موضع المعروض
+                        // بموضع عنصر غريب أو خط فارغ.
+                        resolveSyncedPositionMs(
+                            _currentMediaItem.value?.id,
+                            newPosition.mediaItem?.mediaId,
+                            newPosition.positionMs
+                        )?.let {
+                            _currentPositionMs.value = it
                         }
                     }
 
@@ -2129,11 +2185,9 @@ object PlaybackManager {
             // لرابط بلا امتداد — ومنه .ass الذي كان غائباً.
             val format = externalSubtitleFormatOfName(subUriStr)
                 ?: externalSubtitleFormatOfName(subtitleLabel)
-            val mime = when (format) {
-                ExternalSubtitleFormat.VTT -> MimeTypes.TEXT_VTT
-                ExternalSubtitleFormat.ASS -> MimeTypes.TEXT_SSA
-                else -> MimeTypes.APPLICATION_SUBRIP
-            }
+            // الجولة 33: نوع MIME من الصيغة المفحوصة
+            // بدرز واحد (TTML صارت مدعومة كغيرها).
+            val mime = externalSubtitleMimeType(format)
             val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUriStr))
                 .setMimeType(mime)
                 .setLabel(subtitleLabel ?: "ترجمة خارجية")
@@ -2430,6 +2484,41 @@ object PlaybackManager {
             }
             ExternalPlayAction.PLAY -> player.play()
         }
+        return true
+    }
+
+    /**
+     * الجولة 33 (حزمة C) — بحث خارجي لمؤشر وموضع
+     * (متحكم يختار مقطعاً من الطابور المعروض له):
+     * كان يصل المشغّل الخام، فانفصال هوية يقفز
+     * لعنصر غير المعروض عند المؤشر نفسه، وبحث
+     * للمؤشر الجاري نفسه أثناء الإيقاف لا انتقال
+     * بعده فيبقى الموضع المعروض قديماً. يُزامَن
+     * الطابور أولاً ويُحدَّث المؤشر/الجاري/الموضع
+     * صراحة، ونية التشغيل لا تُمسّ (بحث الموقوف
+     * يبقى موقوفاً كالخام). مؤشر خارج الطابور
+     * يُتجاهل بدل أن يرمي المشغّل في خيط الجلسة،
+     * وطابور فارغ يُفوَّض للخام (عناصر بلا طابور
+     * معروض). يعيد هل عولج هنا.
+     */
+    fun handleExternalSeekToIndex(
+        index: Int,
+        positionMs: Long
+    ): Boolean {
+        val q = _queue.value
+        if (q.isEmpty()) return false
+        if (index !in q.indices) return true
+        val player = ensurePlayerSyncedToQueue()
+            ?: return true
+        val safePos = resolveSeekTarget(
+            positionMs, q[index].durationMs
+        )
+        if (index != _queueIndex.value) {
+            _queueIndex.value = index
+            _currentMediaItem.value = q[index]
+        }
+        player.seekTo(index, safePos)
+        _currentPositionMs.value = safePos
         return true
     }
 
