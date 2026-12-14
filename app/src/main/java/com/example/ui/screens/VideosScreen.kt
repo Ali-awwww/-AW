@@ -120,6 +120,7 @@ import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.LibrarySortMenu
+import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
@@ -360,7 +361,20 @@ fun VideosScreen(
                                 // المكتبة كلها فالعدّاد منها —
                                 // لا عدّاد مفلتر ببحث خفي.
                                 text = formatCountWithDurationSuffix(
-                                    "${(if (showPersonFolder) allVideos else videos).size} فيديو",
+                                    // الجولة 31 (حزمة E): كما
+                                    // في الاستماع — «المُعروض
+                                    // من الكل» أثناء الترشيح.
+                                    libraryHeaderCountText(
+                                        shown = (if (showPersonFolder) allVideos else videos).size,
+                                        total = allVideos.size,
+                                        unit = "فيديو",
+                                        filterActive = !showPersonFolder &&
+                                            (searchQuery.isNotBlank() ||
+                                                effectiveLibraryCategory(
+                                                    selectedCategory,
+                                                    allVideos
+                                                ) != "All")
+                                    ),
                                     (if (showPersonFolder) allVideos else videos)
                                         .sumOf { it.durationMs }
                                 ),
@@ -628,7 +642,9 @@ fun VideosScreen(
                             onValueChange = { viewModel.setVideoSearchQuery(it) },
                             placeholder = {
                                 Text(
-                                    text = "ابحث في الفيديوهات...",
+                                    // الجولة 31 (حزمة E): كما في الاستماع —
+                                    // قصير لا يُقتطع بجانب زر الفرز.
+                                    text = "ابحث...",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

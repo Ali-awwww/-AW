@@ -4,6 +4,9 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -141,7 +144,14 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        mediaSession = MediaSession.Builder(this, player)
+        // الجولة 31 (حزمة C): الجلسة على غلاف لا على
+        // المشغّل الخام — أوامر الإشعار/البلوتوث
+        // (التالي/السابق مع تكرار الواحد، التشغيل بعد
+        // الانتهاء، التكرار/الخلط/السرعة) تمرّ
+        // بـPlaybackManager فلا تتجاوز حالة التطبيق.
+        mediaSession = MediaSession.Builder(
+            this, SessionPlayer(player)
+        )
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(callback)
             .setCustomLayout(listOf(rewindButton, forwardButton))
@@ -170,5 +180,94 @@ class PlaybackService : MediaSessionService() {
             mediaSession = null
         }
         super.onDestroy()
+    }
+}
+
+/**
+ * الجولة 31 (حزمة C) — غلاف المشغّل المقدَّم
+ * لـMediaSession وحده: كل ما لم يُذكَر هنا يُفوَّض
+ * للمشغّل الخام حرفياً (ForwardingPlayer)، فلا
+ * يتغير سلوك الإشعار/البلوتوث إلا في الأوامر
+ * التي كانت تتجاوز حالة التطبيق:
+ * - التالي/السابق (بصيغتيه MediaItem والعامة)
+ *   مع تكرار الواحد كان يعيد الجاري؛ يُوجَّه
+ *   لقفز التطبيق الصريح. التكرار التلقائي عند
+ *   نهاية المقطع انتقال داخلي لا يمرّ هنا.
+ * - التشغيل بعد انتهاء الطابور/إيقاف خارجي كان
+ *   play() على منتهٍ/خامل فلا صوت.
+ * - ضبط التكرار/السرعة على الخام كان يفصلهما
+ *   عن الحالة المعروضة والمحفوظة، وضبط الخلط
+ *   عليه كان يكسر «الخلط ترتيب الطابور نفسه»؛
+ *   وحالة الخلط المعلنة للمتحكمات من التطبيق
+ *   لا من علم المشغّل المطفأ دائماً.
+ * المعالجات قابلة للحقن ليُختبَر التوجيه/التفويض
+ * دون مشغّل حقيقي أو حالة وحيدة.
+ */
+internal class SessionPlayer(
+    player: Player,
+    private val externalSkip: (Boolean) -> Boolean =
+        PlaybackManager::handleExternalSkip,
+    private val externalPlay: () -> Boolean =
+        PlaybackManager::handleExternalPlay,
+    private val externalSetRepeatMode: (Int) -> Boolean =
+        PlaybackManager::handleExternalSetRepeatMode,
+    private val externalSetShuffle: (Boolean) -> Unit =
+        PlaybackManager::handleExternalSetShuffle,
+    private val shuffleEnabled: () -> Boolean =
+        { PlaybackManager.isShuffle.value },
+    private val externalPlaybackParameters:
+        (Float, Float) -> Unit =
+        PlaybackManager::handleExternalPlaybackParameters
+) : ForwardingPlayer(player) {
+
+    override fun seekToNextMediaItem() {
+        if (!externalSkip(true)) super.seekToNextMediaItem()
+    }
+
+    override fun seekToPreviousMediaItem() {
+        if (!externalSkip(false)) {
+            super.seekToPreviousMediaItem()
+        }
+    }
+
+    override fun seekToNext() {
+        if (!externalSkip(true)) super.seekToNext()
+    }
+
+    override fun seekToPrevious() {
+        if (!externalSkip(false)) super.seekToPrevious()
+    }
+
+    override fun play() {
+        if (!externalPlay()) super.play()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady && externalPlay()) return
+        super.setPlayWhenReady(playWhenReady)
+    }
+
+    override fun setRepeatMode(repeatMode: Int) {
+        if (!externalSetRepeatMode(repeatMode)) {
+            super.setRepeatMode(repeatMode)
+        }
+    }
+
+    override fun setShuffleModeEnabled(
+        shuffleModeEnabled: Boolean
+    ) {
+        externalSetShuffle(shuffleModeEnabled)
+    }
+
+    override fun getShuffleModeEnabled(): Boolean =
+        shuffleEnabled()
+
+    override fun setPlaybackParameters(
+        playbackParameters: PlaybackParameters
+    ) {
+        externalPlaybackParameters(
+            playbackParameters.speed,
+            playbackParameters.pitch
+        )
     }
 }

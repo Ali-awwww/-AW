@@ -117,6 +117,7 @@ import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.EqualizerDialog
 import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.LibrarySortMenu
+import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
@@ -620,7 +621,22 @@ fun MusicScreen(
                                 // فالعدّاد منها أيضاً — عدّاد
                                 // المفلتر ببحث خفي كان يكذب هناك.
                                 text = formatCountWithDurationSuffix(
-                                    "${(if (musicView == MusicLibraryView.SONGS) audios else allAudios).size} مقطع صوتي",
+                                    // الجولة 31 (حزمة E):
+                                    // بحث/فئة يخفيان مقاطع —
+                                    // «المُعروض من الكل» لا
+                                    // المُرشَّح وحده كأنه الكل.
+                                    libraryHeaderCountText(
+                                        shown = (if (musicView == MusicLibraryView.SONGS) audios else allAudios).size,
+                                        total = allAudios.size,
+                                        unit = "مقطع صوتي",
+                                        filterActive = musicView ==
+                                            MusicLibraryView.SONGS &&
+                                            (searchQuery.isNotBlank() ||
+                                                effectiveLibraryCategory(
+                                                    selectedCategory,
+                                                    allAudios
+                                                ) != "All")
+                                    ),
                                     (if (musicView == MusicLibraryView.SONGS) audios else allAudios)
                                         .sumOf { it.durationMs }
                                 ),
@@ -1050,7 +1066,11 @@ fun MusicScreen(
                             onValueChange = { viewModel.setAudioSearchQuery(it) },
                             placeholder = {
                                 Text(
-                                    text = "ابحث في المقاطع الصوتية...",
+                                    // الجولة 31 (حزمة E): النص الطويل كان
+                                    // يُقتطع «ابحث ف...» بجانب زر الفرز
+                                    // حتى بخط عادي — قصير يفي بالسياق
+                                    // (عنوان الشاشة «الاستماع»).
+                                    text = "ابحث...",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

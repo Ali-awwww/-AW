@@ -697,6 +697,52 @@ data class WhatsAppTreeRead(
     val partialFailed: Boolean
 )
 
+/** نتيجة قراءة مرشح مجلد حالات واحد. */
+enum class WhatsAppCandidateOutcome {
+    /** قُرئ فعلاً (ولو فارغاً). */
+    READ,
+
+    /**
+     * المجلد غير موجود أصلاً (واتساب أعمال غير
+     * مثبّت تحت منح Android/media، أو .Statuses لم
+     * يُنشأ بعد) — غياب صادق لا فشل إذن.
+     */
+    ABSENT,
+
+    /** فشل حقيقي: إذن مسحوب/مزوّد ميت. */
+    FAILED
+}
+
+/**
+ * الجولة 31 (حزمة D، صيد أخطاء) — حسم فشل مرشحي
+ * مجلد ممنوح: غياب مرشح (أعمال غير مثبّت) كان
+ * يُعدّ فشلاً جزئياً معلناً عند كل قراءة لمنح
+ * Android/media، وغياب الكل «تعذّرت القراءة —
+ * امنح من جديد» رغم سلامة المنح. الغائب محسوم
+ * كالمقروء في نفي الفشل الكلي، ولا يُعلن جزئياً؛
+ * الفاشل وحده يُعلن. مجسّ `.Statuses` تحت مجلد
+ * مخصص ([probeFlags]) فشله متوقع بالتصميم فيُعفى
+ * من الإعلان الجزئي كما كان. يعيد
+ * (فشل كلي، فشل جزئي معلن).
+ */
+fun resolveWhatsAppCandidateOutcomes(
+    outcomes: List<WhatsAppCandidateOutcome>,
+    probeFlags: List<Boolean> = outcomes.map { false }
+): Pair<Boolean, Boolean> {
+    val resolved = outcomes.any {
+        it == WhatsAppCandidateOutcome.READ ||
+            it == WhatsAppCandidateOutcome.ABSENT
+    }
+    val announcedFailure = outcomes.withIndex().any {
+        (index, outcome) ->
+            outcome == WhatsAppCandidateOutcome.FAILED &&
+                probeFlags.getOrElse(index) { false } != true
+    }
+    val allFailed = outcomes.isNotEmpty() && !resolved &&
+        outcomes.any { it == WhatsAppCandidateOutcome.FAILED }
+    return allFailed to (announcedFailure && resolved)
+}
+
 /**
  * الجولة 25 (حزمة D) — حسم حالة الشاشة من نتيجة
  * قراءة واحدة، درز نقي: فشل كل المجلدات الممنوحة

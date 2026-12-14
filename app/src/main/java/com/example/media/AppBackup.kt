@@ -558,6 +558,16 @@ object AppBackup {
         val artworkObj = JSONObject()
         for ((name, bytes) in manualArtwork) {
             if (!isManualArtworkFileName(name)) continue
+            // الجولة 31 (حزمة D): غلاف فارغ/فوق الحد/
+            // غير JPEG كان يدخل ملف النسخ فيُعدّ في
+            // ملخص التصدير ثم ترفضه الاستعادة نفسها
+            // (parse يشترط JPEG والحد) — التصدير لا
+            // يحمل ما لا تقبله استعادته، كالترجمات.
+            if (bytes.isEmpty() ||
+                bytes.size > MAX_ARTWORK_BYTES || !isJpeg(bytes)
+            ) {
+                continue
+            }
             artworkObj.put(name, Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         root.put("manualArtwork", artworkObj)
@@ -1016,7 +1026,17 @@ object AppBackup {
                         values[key] = clean
                     }
                 }
-                settings[file] = values
+                // الجولة 31 (حزمة D، صيد أخطاء): ملف
+                // إعدادات كل مفاتيحه فاسدة/غريبة كان
+                // يدخل الخريطة فارغاً فيمسح applySettings
+                // بـclear() إعدادات الجهاز كلها رغم أن
+                // شيئاً صالحاً لم يأتِ من النسخ — الفاسد
+                // يُتخطى ويُعدّ ولا يدهس القائم. ملف
+                // فارغ أصلاً في النسخ (تفضيلات فارغة
+                // عند التصدير) يبقى مرآة صادقة تُصفّر.
+                if (values.isNotEmpty() || fileObj.length() == 0) {
+                    settings[file] = values
+                }
             }
             // إعدادات الترجمة: مفاتيحها الثلاثة حصراً،
             // وكل قيمة تتحقق من نوعها ونطاقها؛ الفاسد
@@ -1764,8 +1784,17 @@ object AppBackup {
                 ) {
                     continue
                 }
-                runCatching { file.readBytes() }.getOrNull()
-                    ?.let { collected[file.name] = it }
+                // الجولة 31 (حزمة D): غلاف غير JPEG
+                // (كتابة ممزقة/ملف غريب بالاسم نفسه)
+                // كان يُجمع ويُعدّ في ملخص التصدير ثم
+                // ترفضه الاستعادة — يُعدّ متخطى هنا
+                // بصدق، وتوأمه الصالح في المجلد الآخر
+                // لا يدهسه الفاسد أياً كان ترتيبهما.
+                val bytes = runCatching { file.readBytes() }
+                    .getOrNull()
+                if (bytes != null && isJpeg(bytes)) {
+                    collected[file.name] = bytes
+                }
             }
         }
         // الاسم نفسه في المجلدين: نسخة صالحة واحدة تكفي
@@ -1797,8 +1826,25 @@ object AppBackup {
             }
             val bytes = runCatching { file.readBytes() }
                 .getOrNull()
-            if (bytes == null) skipped++
-            else collected[file.name] = bytes
+            // الجولة 31 (حزمة D): كالأغلفة — ترجمة
+            // محتواها لا يطابق امتدادها (ممّزقة/غريبة)
+            // كانت تُصدَّر وتُعدّ ثم ترفضها الاستعادة
+            // بفحص الشمّ نفسه؛ تُعدّ متخطاة عند
+            // التصدير فالملخص صادق من أوله.
+            val sniffed = bytes?.let {
+                sniffExternalSubtitleFormat(
+                    it.copyOf(
+                        minOf(it.size, SUBTITLE_SNIFF_HEAD_BYTES)
+                    )
+                )
+            }
+            if (bytes == null || sniffed == null ||
+                sniffed != externalSubtitleFormatOfName(file.name)
+            ) {
+                skipped++
+            } else {
+                collected[file.name] = bytes
+            }
         }
         return CollectedFiles(collected, skipped)
     }
@@ -1858,7 +1904,14 @@ object AppBackup {
         if (!tmp.isFile) return false
         val renamed = runCatching {
             if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+                // الجولة 31: كسجلّ الاستعادة — النسخ
+                // يقصّ الهدف القديم أولاً ففشل منتصفه
+                // يتركه ممزقاً؛ حذف ثم إعادة تسمية
+                // قبل النسخ آخر ملاذ.
+                runCatching { target.delete() }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                }
             }
             target.isFile
         }.getOrDefault(false)
@@ -1998,11 +2051,31 @@ object AppBackup {
                 runCatching { out.fd.sync() }
             }
             if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+                // الجولة 31 (حزمة D، بقية عيب كونان):
+                // النسخ فوق الهدف يقصّه أولاً — فشل
+                // منتصفه (قرص ممتلئ) يترك سجلاً ممزقاً
+                // لا «staged» ولا «committed» فيضيع
+                // إنهاء استعادة التزمت مكتبتها. حذف
+                // الهدف ثم إعادة التسمية أولاً، والنسخ
+                // آخر ملاذ فقط.
+                runCatching { target.delete() }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                }
             }
             // الجولة 29: النجاح بوجود الهدف فعلاً، لا
-            // بغياب استثناء وحده.
-            target.isFile
+            // بغياب استثناء وحده. الجولة 31: ووجوده
+            // وحده لا يكفي — هدف قديم باقٍ (تعليم
+            // «committed» فشلت إعادة تسميته وبقي
+            // «staged») كان يُقرأ نجاحاً. القراءة
+            // الراجعة تتحقق من الطور والأسماء كما
+            // كُتبت الآن حرفياً.
+            val readBack = readRestoreJournal(context)
+            readBack != null && readBack.phase == phase &&
+                readBack.artworkNames.toSet() ==
+                artworkNames.toSet() &&
+                readBack.subtitleNames.toSet() ==
+                subtitleNames.toSet()
         }.getOrDefault(false)
         // مؤقت متبقٍّ (نسخ احتياطي أو فشل منتصف الكتابة)
         // يُكنس دائماً فلا يلتبس بسجلّ جزئي لاحقاً.
@@ -2165,8 +2238,17 @@ object AppBackup {
     fun finishStagedRestore(context: Context): FinishedRestore {
         // الجولة 29 (عيب كونان): بلا سجلّ لا شيء أُنهي —
         // settingsCommitted=false أبداً لا نجاح كاذب.
+        // الجولة 31 (بقيته): سجلّ حاضر غير مقروء
+        // (تالف/فشل قراءة عابر) ليس «ممسوحاً» —
+        // journalCleared=false فيُقال بقاؤه في
+        // الملخص بدل ادعاء نظافة لم تحدث، والإقلاع
+        // التالي يحسمه (إنهاء أو كنس).
         val journal = readRestoreJournal(context)
-            ?: return FinishedRestore(0, emptySet(), false)
+            ?: return FinishedRestore(
+                0, emptySet(), false,
+                journalCleared =
+                !restoreJournalFile(context).exists()
+            )
         val artworkDir = manualArtworkDir(context)
         var artworkWritten = 0
         for (name in journal.artworkNames) {

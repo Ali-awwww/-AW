@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
@@ -1286,7 +1287,7 @@ internal fun filterAddFromLibraryItems(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddFromLibrarySheet(
+internal fun AddFromLibrarySheet(
     availableItems: List<MediaItemData>,
     onDismiss: () -> Unit,
     onConfirm: (List<MediaItemData>) -> Unit
@@ -1365,6 +1366,26 @@ private fun AddFromLibrarySheet(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
+                    // الجولة 31 (حزمة E): مسح بنقرة كبحثي
+                    // الاستماع والتشغيل — كان الحقل الوحيد
+                    // بلا مسح، وفراغه بلا طريق خروج صريح.
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag(
+                                    "add_from_library_clear_search"
+                                )
+                            ) {
+                                Icon(
+                                    Icons.Default.Clear,
+                                    contentDescription = "مسح البحث",
+                                    tint = MaterialTheme.colorScheme
+                                        .onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1400,11 +1421,29 @@ private fun AddFromLibrarySheet(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "لا نتائج مطابقة لبحثك",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Column(
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "لا نتائج مطابقة لبحثك",
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            style = MaterialTheme.typography
+                                .bodyMedium
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FilledTonalButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag(
+                                    "add_from_library_empty_clear"
+                                )
+                        ) {
+                            Text("مسح البحث")
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -1564,8 +1603,18 @@ fun CreatePlaylistDialog(
     )
 }
 
+/**
+ * الجولة 31 (حزمة E): حفظ إعادة التسمية باسم فارغ
+ * كان زراً حياً لا يفعل شيئاً — معطَّل بصدق كحوار
+ * إنشاء القائمة. درز نقي (حوار AlertDialog بحقل نص
+ * لا يهدأ تحت Robolectric فلا اختبار واجهة له).
+ */
+internal fun renamePlaylistConfirmEnabled(
+    name: String
+): Boolean = name.isNotBlank()
+
 @Composable
-private fun RenamePlaylistDialog(
+internal fun RenamePlaylistDialog(
     initialName: String,
     onDismiss: () -> Unit,
     onRename: (String) -> Unit
@@ -1596,14 +1645,19 @@ private fun RenamePlaylistDialog(
                     focusedTextColor = MaterialTheme.colorScheme.onSurface,
                     unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_playlist_input")
             )
         },
         confirmButton = {
             Button(
-                onClick = { if (name.isNotBlank()) onRename(name.trim()) },
+onClick = { onRename(name.trim()) },
+                enabled = renamePlaylistConfirmEnabled(name),
                 shape = RoundedCornerShape(14.dp),
-modifier = Modifier.heightIn(min = 48.dp)
+modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("rename_playlist_confirm")
 ) {
                 Text("حفظ", fontWeight = FontWeight.Bold)
             }

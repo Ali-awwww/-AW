@@ -724,6 +724,80 @@ internal fun manualSkipUsesPlayerItemSkip(
 ): Boolean = playerHasItem && repeat != RepeatState.ONE
 
 /**
+ * الجولة 31 (حزمة C) — «التالي/السابق» من الإشعار/
+ * البلوتوث/أي متحكم خارجي يصل MediaSession فيذهب
+ * لقفز المشغّل الداخلي مباشرة، فمع تكرار الواحد
+ * يعيد الجاري (حدّ الجولة 30 الموثق) بينما أزرار
+ * التطبيق تقفز صراحة. يُعترض الخارجي عندها فقط
+ * ويُوجَّه لـnext()/previous() نفسيهما (حفظ نية
+ * الإيقاف والالتفاف ومزامنة الطابور)، وبقية
+ * الأوضاع تبقى على قفز المشغّل حرفياً. التكرار
+ * التلقائي عند نهاية المقطع انتقال داخلي في
+ * المشغّل لا يمرّ بأي seek فلا يُمسّ. طابور فارغ
+ * (مشغّل محمَّل بلا طابور معروض) يُفوَّض للمشغّل
+ * فلا يصير الزر ميتاً.
+ */
+internal fun externalSkipUsesManager(
+    repeat: RepeatState,
+    queueSize: Int
+): Boolean = repeat == RepeatState.ONE && queueSize > 0
+
+/**
+ * الجولة 31: متحكم خارجي يضبط وضع التكرار على
+ * المشغّل مباشرة كان يفصله عن حالة التطبيق
+ * المحفوظة (الواجهة تعرض وضعاً والمشغّل على آخر،
+ * وnext/handleTrackEnded يقرآن حالة التطبيق).
+ * يُترجم ل RepeatState ويمرّ بـsetRepeatMode
+ * فيتزامن المشغّل والحالة والحفظ معاً. قيمة
+ * غريبة null = تُفوَّض للمشغّل كما كانت.
+ */
+internal fun repeatStateFromPlayerRepeatMode(
+    mode: Int
+): RepeatState? = when (mode) {
+    Player.REPEAT_MODE_OFF -> RepeatState.OFF
+    Player.REPEAT_MODE_ONE -> RepeatState.ONE
+    Player.REPEAT_MODE_ALL -> RepeatState.ALL
+    else -> null
+}
+
+/** ما يفعله «تشغيل» خارجي (إشعار/بلوتوث) بحسب حالة المشغّل. */
+internal enum class ExternalPlayAction {
+    /** منتهٍ: أعد الجاري من بدايته ثم شغّل. */
+    RESTART_ENDED,
+
+    /** خامل وطابور معروض: جهّز ثم شغّل. */
+    PREPARE_AND_PLAY,
+
+    /** غير ذلك: تشغيل عادي. */
+    PLAY
+}
+
+/**
+ * الجولة 31: «تشغيل» من الإشعار/البلوتوث بعد انتهاء
+ * الطابور كان play() على مشغّل منتهٍ فلا صوت (زر
+ * التطبيق يعيد من البداية)، وبعد stop() خارجي كان
+ * play() على مشغّل خامل غير مجهَّز فلا صوت أيضاً.
+ */
+internal fun resolveExternalPlayAction(
+    playbackState: Int,
+    hasQueue: Boolean
+): ExternalPlayAction = when {
+    playbackState == Player.STATE_ENDED ->
+        ExternalPlayAction.RESTART_ENDED
+    playbackState == Player.STATE_IDLE && hasQueue ->
+        ExternalPlayAction.PREPARE_AND_PLAY
+    else -> ExternalPlayAction.PLAY
+}
+
+/**
+ * الجولة 31: حدّة صوت من متحكم خارجي فاسدة
+ * (NaN/لانهاية/غير موجبة) تعود 1 بدل أن يرمي
+ * PlaybackParameters في خيط الجلسة أو يسمّم الصوت.
+ */
+internal fun resolveExternalPitch(pitch: Float): Float =
+    pitch.takeIf { it.isFinite() && it > 0f } ?: 1.0f
+
+/**
  * مستوى صوت المشغّل (تلاشي مؤقّت النوم): قيمة
  * فاسدة (NaN/لانهاية) تُتجاهل بدل أن تسمّم صوت
  * المشغّل، والصالحة تُقصّ لنطاقها. null = تجاهل.
@@ -2024,6 +2098,14 @@ object PlaybackManager {
                 player.play()
             }
             player.playWhenReady -> player.pause()
+            // الجولة 31: خامل بعناصر متزامنة (stop()
+            // من متحكم خارجي أو خطأ) — play() وحده
+            // على غير مجهَّز زر ميت، يُجهَّز أولاً.
+            player.playbackState == Player.STATE_IDLE &&
+                player.mediaItemCount > 0 -> {
+                player.prepare()
+                player.play()
+            }
             else -> player.play()
         }
     }
@@ -2205,6 +2287,88 @@ object PlaybackManager {
             startIndex = prevIdx,
             autoPlay = shouldPlayAfterManualSkip(wasPlayWhenReady)
         )
+    }
+
+    /**
+     * الجولة 31 (حزمة C) — معالجات المتحكم الخارجي
+     * (إشعار/بلوتوث/ساعة/سيارة عبر MediaSession):
+     * الجلسة تلفّ المشغّل بـSessionPlayer فيحوّل هذه
+     * الأوامر هنا بدل المشغّل الخام، فلا تتجاوز
+     * حالة التطبيق (طابور/تكرار/خلط/سرعة محفوظة).
+     * يعيد true إن عولج الأمر هنا، وfalse تعني
+     * فوّضه للمشغّل كما كان حرفياً.
+     */
+    fun handleExternalSkip(forward: Boolean): Boolean {
+        if (!externalSkipUsesManager(
+                _repeatMode.value, _queue.value.size
+            )
+        ) {
+            return false
+        }
+        if (forward) next() else previous()
+        return true
+    }
+
+    /** «تشغيل» خارجي صريح — لا يوقف أبداً كالتبديل. */
+    fun handleExternalPlay(): Boolean {
+        if (exoPlayer == null) return false
+        val player = if (_queue.value.isEmpty()) {
+            exoPlayer ?: return false
+        } else {
+            ensurePlayerSyncedToQueue() ?: return false
+        }
+        when (resolveExternalPlayAction(
+            player.playbackState,
+            _queue.value.isNotEmpty()
+        )) {
+            ExternalPlayAction.RESTART_ENDED -> {
+                player.seekTo(0)
+                player.play()
+            }
+            ExternalPlayAction.PREPARE_AND_PLAY -> {
+                player.prepare()
+                player.play()
+            }
+            ExternalPlayAction.PLAY -> player.play()
+        }
+        return true
+    }
+
+    fun handleExternalSetRepeatMode(mode: Int): Boolean {
+        val state = repeatStateFromPlayerRepeatMode(mode)
+            ?: return false
+        setRepeatMode(state)
+        return true
+    }
+
+    /**
+     * خلط خارجي: الخلط يعيش في ترتيب الطابور نفسه
+     * والمشغّل بلا خلط دائماً — تفعيل
+     * shuffleModeEnabled على المشغّل الخام كان
+     * يكسر تطابق ورقة الطابور مع ما يُشغَّل.
+     * يُوجَّه لtoggleShuffle عند اختلافه عن الحالي.
+     */
+    fun handleExternalSetShuffle(enabled: Boolean) {
+        if (enabled != _isShuffle.value) toggleShuffle()
+    }
+
+    /**
+     * سرعة/حدة من متحكم خارجي: السرعة تُقصّ لمدى
+     * التطبيق وتُحفَظ كضبطها من الواجهة (وإلا بقيت
+     * حالة السرعة المعروضة والمحفوظة على القديمة)،
+     * والحدة تُحفَظ على المشغّل كما أرسلها المتحكم
+     * بعد تنقيتها — لا ميزة تُحذف.
+     */
+    fun handleExternalPlaybackParameters(
+        speed: Float,
+        pitch: Float
+    ) {
+        val resolvedSpeed = resolvePlaybackSpeed(speed)
+        _playbackSpeed.value = resolvedSpeed
+        exoPlayer?.playbackParameters = PlaybackParameters(
+            resolvedSpeed, resolveExternalPitch(pitch)
+        )
+        persistPlaybackSettings(PlaybackSetting.SPEED)
     }
 
     /**
