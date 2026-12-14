@@ -18,7 +18,7 @@ class ContinuousRound11Test {
 
     @Test
     fun `registry has 23 platforms`() {
-        assertEquals(28, ExtractorSite.values().size) // الجولة 25ب: Coub
+        assertEquals(31, ExtractorSite.values().size) // الجولة 26ب: HearThis وBitChute وDTube
         assertEquals(
             ExtractorSite.DROPBOX,
             extractorSiteForPlatform("Dropbox")
