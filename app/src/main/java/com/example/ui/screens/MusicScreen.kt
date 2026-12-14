@@ -318,7 +318,12 @@ fun MusicScreen(
     // على الهاتف) عند فتح العرض وكل تغيّر بحث أثناءه.
     // الآن على Default كنمط مجلد الشخص/البحث، والسابق
     // يبقى معروضاً حتى يجهز الجديد فلا وميض فارغ.
-    var albums by remember { mutableStateOf<List<AlbumGroup>>(emptyList()) }
+    // الجولة 33 (حزمة E): null قبل أول تجميع — البدء
+    // بقائمة فارغة كان يومض «لا توجد ألبومات بعد»
+    // عند أول دخول والمكتبة ممتلئة.
+    var albums by remember {
+        mutableStateOf<List<AlbumGroup>?>(null)
+    }
     // الألبومات من المكتبة كلها لا من نتائج بحث/فئة
     // خفية في هذا العرض (تدقيق P1).
     LaunchedEffect(allAudios, musicView) {
@@ -1496,7 +1501,10 @@ fun AudioTrackRowItem(
                 IconButton(
                     onClick = { menuExpanded = true },
                     modifier = Modifier
-                        .size(40.dp)
+                        // الجولة 33 (حزمة E): كان 40dp —
+                        // هدف لمس دون 48dp في صف مشترك
+                        // (ألبومات/مجلدات/شخص/قوائم).
+                        .size(48.dp)
                         .testTag("audio_menu_${audio.id}")
                 ) {
                     Icon(

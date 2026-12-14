@@ -6,7 +6,6 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.media.AppBackup
@@ -926,11 +927,18 @@ private fun PlaybackSettingsSection() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable {
-                            PlaybackManager.setKeepScreenOn(
-                                !keepScreenOn
-                            )
-                        }
+                        // الجولة 33 (حزمة E): الصف مفتاح
+                        // واحد بدل هدفين (صف قابل للنقر +
+                        // مفتاح) بلا حالة لقارئ الشاشة.
+                        .toggleable(
+                            value = keepScreenOn,
+                            role = Role.Switch,
+                            onValueChange = { enabled ->
+                                PlaybackManager.setKeepScreenOn(
+                                    enabled
+                                )
+                            }
+                        )
                         .testTag("keep_screen_on_row"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -948,9 +956,7 @@ private fun PlaybackSettingsSection() {
                     }
                     Switch(
                         checked = keepScreenOn,
-                        onCheckedChange = { enabled ->
-                            PlaybackManager.setKeepScreenOn(enabled)
-                        },
+                        onCheckedChange = null,
                         modifier = Modifier.testTag("keep_screen_on_switch")
                     )
                 }

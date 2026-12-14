@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -83,7 +84,11 @@ import com.example.ui.components.MediaArtworkThumb
  */
 @Composable
 fun AlbumsScreen(
-    albums: List<AlbumGroup>,
+    // الجولة 33 (حزمة E): null = التجميع الأول لم
+    // يجهز بعد — كان يبدأ قائمة فارغة فيومض «لا توجد
+    // ألبومات بعد» والمكتبة ممتلئة (حدّ موثق من
+    // الجولة 32). نمط شجرة المجلدات نفسه.
+    albums: List<AlbumGroup>?,
     currentPlayingItem: MediaItemData?,
     isPlaying: Boolean,
     // الجولة 19: الموضع الثالث موضع الظهور المنقور —
@@ -151,7 +156,28 @@ fun AlbumsScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (albums.isEmpty()) {
+        if (albums == null) {
+            item(key = "albums_loading") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp)
+                        .testTag("albums_loading"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "جارٍ تجميع الألبومات…",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        } else if (albums.isEmpty()) {
             item(key = "albums_empty") {
                 LibraryEmptyCard(
                     icon = Icons.Default.MusicNote,
@@ -170,7 +196,7 @@ fun AlbumsScreen(
             }
         }
 
-        albums.forEach { album ->
+        albums?.forEach { album ->
             val cardKey = albumCardKey(album)
             val expanded = cardKey in currentExpanded
             item(key = "album_$cardKey") {

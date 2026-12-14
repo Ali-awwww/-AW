@@ -54,6 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -355,6 +359,12 @@ fun TrackAndSubtitleDialog(
                         modifier = Modifier
                             .weight(1f)
                             .height(72.dp)
+                            // الجولة 33: حالة الاختيار
+                            // لقارئ الشاشة لا لون فقط.
+                            .semantics {
+                                role = Role.RadioButton
+                                this.selected = selected
+                            }
                             .testTag(
                                 "subtitle_text_size_" +
                                     scale.toString().replace(".", "_")
@@ -651,6 +661,10 @@ fun TrackAndSubtitleDialog(
                         modifier = Modifier
                             .weight(1f)
                             .height(76.dp)
+                            .semantics {
+                                role = Role.RadioButton
+                                this.selected = selected
+                            }
                             .testTag("subtitle_color_${option.id}")
                     ) {
                         Column(
@@ -758,6 +772,12 @@ private fun TrackChoiceItem(
             // كانت ~44dp لصف اختيار مسار.
             .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.medium)
+            // الجولة 33 (حزمة E): الاختيار كان لوناً
+            // وعلامة صح فقط — قارئ الشاشة لا يعرفه.
+            .semantics {
+                role = Role.RadioButton
+                this.selected = selected
+            }
             .clickable(onClick = onClick)
     ) {
         Row(
