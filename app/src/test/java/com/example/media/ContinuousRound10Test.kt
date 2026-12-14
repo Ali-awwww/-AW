@@ -133,16 +133,22 @@ class ContinuousRound10Test {
     @Test
     fun `same queue seeks instead of rebuilding library`() {
         val ids = listOf("a", "b", "c")
-        assertTrue(shouldSeekSameQueue(ids, ids, 3, true))
-        // ترتيب مختلف أو عدد عناصر مختلف أو بيانات تغيّرت:
-        // إعادة بناء كما كانت.
+        assertTrue(shouldSeekSameQueue(ids, ids, ids, true))
+        // ترتيب مختلف أو عناصر مشغّل مختلفة أو بيانات
+        // تغيّرت: إعادة بناء كما كانت.
         assertFalse(
-            shouldSeekSameQueue(listOf("b", "a", "c"), ids, 3, true)
+            shouldSeekSameQueue(
+                listOf("b", "a", "c"), ids, ids, true
+            )
         )
-        assertFalse(shouldSeekSameQueue(ids, ids, 2, true))
-        assertFalse(shouldSeekSameQueue(ids, ids, 3, false))
         assertFalse(
-            shouldSeekSameQueue(emptyList(), emptyList(), 0, true)
+            shouldSeekSameQueue(ids, ids, listOf("a", "b"), true)
+        )
+        assertFalse(shouldSeekSameQueue(ids, ids, ids, false))
+        assertFalse(
+            shouldSeekSameQueue(
+                emptyList(), emptyList(), emptyList(), true
+            )
         )
     }
 }
