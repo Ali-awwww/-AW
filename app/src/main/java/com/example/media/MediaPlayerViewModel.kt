@@ -4790,6 +4790,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
+        // جولة 25 (حزمة D): منحة قراءة أيضاً إن أتاحها
+        // المنتقي — الكتابة الذرية تحفظ السابق وتقرأ
+        // راجعاً للتحقق؛ غيابها لا يمنع التصدير بل
+        // يُعلَن «غير مُتحقق منه» بصدق.
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
         launchLongTask(
             id = "backup_export",
             title = "تصدير النسخ الاحتياطي",
@@ -4822,9 +4831,55 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     playCounts = snapshot.playCounts.values.toList(),
                     externalSubtitles = externalSubtitles
                 )
-                val output = context.contentResolver.openOutputStream(uri, "wt")
-                    ?: throw IllegalStateException("no output stream")
-                output.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                // جولة 25 (حزمة D): كتابة ذرية المعنى —
+                // تجميع داخلي مُتحقق منه، حفظ السابق،
+                // كتابة، قراءة راجعة ببصمة، واستعادة
+                // السابق عند الفشل (انظر SafAtomicExport).
+                // البايتات تُبنى مرة واحدة (كانت مرتين).
+                val jsonBytes = json.toByteArray(Charsets.UTF_8)
+                val exportResult = atomicSafWrite(
+                    newBytes = jsonBytes,
+                    stagingDir = context.cacheDir,
+                    maxPreserveBytes = AppBackup.MAX_BACKUP_BYTES,
+                    openInput = {
+                        context.contentResolver.openInputStream(uri)
+                    },
+                    openOutput = {
+                        context.contentResolver
+                            .openOutputStream(uri, "wt")
+                    },
+                    deleteTarget = {
+                        runCatching {
+                            android.provider.DocumentsContract
+                                .deleteDocument(
+                                    context.contentResolver, uri
+                                )
+                        }.getOrDefault(false)
+                    }
+                )
+                if (!exportResult.succeeded) {
+                    withContext(Dispatchers.Main) {
+                        _backupResultText.value = when (
+                            exportResult.outcome
+                        ) {
+                            SafExportOutcome
+                                .FAILED_PREVIOUS_RESTORED ->
+                                "تعذّر إنشاء ملف النسخ الاحتياطي — " +
+                                    "اختر مكاناً آخر وحاول مجدداً. " +
+                                    "الملف السابق في المكان نفسه " +
+                                    "بقي كما كان، ولم يتغير شيء " +
+                                    "في مكتبتك."
+                            else ->
+                                "تعذّر إنشاء ملف النسخ الاحتياطي، " +
+                                    "ولم نتمكن من التأكد أن الملف " +
+                                    "السابق في المكان نفسه سليم — " +
+                                    "افحصه قبل الاعتماد عليه، " +
+                                    "وصدّر نسخة جديدة في مكان آخر. " +
+                                    "مكتبتك نفسها لم تتغير."
+                        }
+                    }
+                    return@launchLongTask
+                }
                 val report = AppBackup.reportFor(
                     audios = snapshot.audios,
                     videos = snapshot.videos,
@@ -4859,8 +4914,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // جولة 24: ملف فوق حدود الاستعادة يُقال
                 // الآن لا عند محاولة الاستعادة بعد أشهر.
                 val limitWarning = AppBackup.restoreLimitWarning(
-                    jsonBytes = json.toByteArray(Charsets.UTF_8)
-                        .size.toLong(),
+                    jsonBytes = jsonBytes.size.toLong(),
                     audios = snapshot.audios.size,
                     videos = snapshot.videos.size,
                     downloaded = snapshot.downloaded.size,
@@ -4875,7 +4929,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     _backupResultText.value = report.summaryArabic(restored = false) +
                         " ملفات الوسائط نفسها لا تُنسخ — بياناتها وروابطها فقط،" +
                         " وعلى هاتف جديد أعد مسح الجهاز لربطها." +
-                        limitWarning
+                        limitWarning +
+                        // جولة 25: قراءة راجعة متعذرة عند
+                        // المزوّد — لا ادّعاء تحقق لم يحدث.
+                        if (exportResult.outcome ==
+                            SafExportOutcome.WRITTEN_UNVERIFIED
+                        ) {
+                            " تنبيه: تعذّرت قراءة الملف راجعاً " +
+                                "للتحقق منه عند مزوّد التخزين — " +
+                                "جرّب استعادته للتأكد قبل " +
+                                "الاعتماد عليه."
+                        } else {
+                            ""
+                        }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
@@ -5374,12 +5440,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isExcludedDir = { childDocId ->
                     isExcludedFolder(relativePathFromDocId(childDocId), _exclusions.value)
                 },
-                onProgress = { found -> report(found, 0) },
-                shouldStop = { job?.isActive == false }
+                // جولة 25 (أداء): تقرير التقدم مخنّق —
+                // كان كل ملف يحدّث حالة المهمة وإشعارها
+                // (5000 تحديث لمجلد كبير بلا فائدة بصرية).
+                onProgress = { found ->
+                    if (found % 32 == 0) report(found, 0)
+                },
+                shouldStop = { job?.isActive == false },
+                // جولة 25: فشل مجلد فرعي = مسح جزئي
+                // صريح، فلا تستبدل المزامنة القائمة
+                // بناقصة (كان يُبتلع كمجلد فارغ).
+                onFolderFailure = { complete = false }
             ) { parentDocId ->
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
                 val entries = mutableListOf<FolderDocEntry>()
-                context.contentResolver.query(
+                val cursor = context.contentResolver.query(
                     childrenUri,
                     arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -5389,14 +5464,34 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     null,
                     null,
                     null
-                )?.use { cursor ->
+                )
+                // جولة 25: مؤشر فارغ من المزوّد فشل
+                // قراءة لا مجلد فارغ — كان يبدو مسحاً
+                // كاملاً فارغاً فيمسح قائمة المجلد.
+                ?: throw IllegalStateException(
+                    "folder query returned no cursor"
+                )
+                cursor.use { cursor ->
                     val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    if (idCol < 0) {
+                        throw IllegalStateException(
+                            "folder query missing document id"
+                        )
+                    }
                     while (cursor.moveToNext()) {
                         val childDocId = cursor.getString(idCol) ?: continue
-                        val name = cursor.getString(nameCol) ?: "Media"
-                        val mime = cursor.getString(mimeCol) ?: ""
+                        val name = if (nameCol >= 0) {
+                            cursor.getString(nameCol)
+                        } else {
+                            null
+                        } ?: "Media"
+                        val mime = if (mimeCol >= 0) {
+                            cursor.getString(mimeCol)
+                        } else {
+                            null
+                        } ?: ""
                         entries.add(
                             FolderDocEntry(
                                 docId = childDocId,
@@ -5412,7 +5507,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             for ((index, doc) in docs.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                report(index, docs.size)
+                // جولة 25 (أداء): تقرير مخنّق كما أعلاه؛
+                // الأخير يُبلَّغ بعد الحلقة دائماً.
+                if (index % 16 == 0) report(index, docs.size)
                 val type = classifyFolderMedia(doc.name, doc.mimeType) ?: continue
                 val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.docId)
                 // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
@@ -5862,7 +5959,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             outcome.audioOmittedByLimit,
                         videoOmittedByLimit =
                             outcome.videoOmittedByLimit,
-                        videoPartial = access.videoPartial
+                        videoPartial = access.videoPartial,
+                        // جولة 25: فشل استعلام نوع ممنوح
+                        // يُعلَن جزئياً لا «كل شيء موجود».
+                        audioQueryFailed = audioGranted &&
+                            !outcome.audioQueryOk,
+                        videoQueryFailed = videoGranted &&
+                            !outcome.videoQueryOk
                     )
                 }
                 report(2, 2)
@@ -6206,21 +6309,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         report(unique.size, unique.size)
 
-        _whatsAppStatusState.value = when {
-            trees.isNotEmpty() && failedTrees == trees.size &&
-                withDurations.isEmpty() ->
-                WhatsAppStatusState.Failed(
-                    "تعذّرت قراءة مجلد الحالات الممنوح — " +
-                        "ربما سُحب الإذن؛ امنح المجلد من جديد"
-                )
-            trees.isEmpty() && labels.isEmpty() ->
-                WhatsAppStatusState.NoGrant
-            withDurations.isEmpty() ->
-                WhatsAppStatusState.Empty(labels.distinct())
-            else -> WhatsAppStatusState.Ready(
-                withDurations, labels.distinct()
-            )
-        }
+        // جولة 25: الحسم درز نقي — فشل بعض المجلدات
+        // يُعلَن عدده جزئياً بدل ابتلاعه في «لا حالات».
+        _whatsAppStatusState.value = whatsAppStatusStateFor(
+            grantedTreeCount = trees.size,
+            failedTreeCount = failedTrees,
+            grantedLabels = labels,
+            items = withDurations
+        )
     }
 
     /**

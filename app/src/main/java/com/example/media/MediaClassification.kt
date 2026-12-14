@@ -405,7 +405,10 @@ fun upgradeKnownPlatformToHttps(url: String): String {
  * تُصنَّف صوتاً كما تُصنَّف `audio/mpeg`.
  */
 fun classifyMedia(fileName: String, mimeType: String): MediaType? {
-    val lowerMime = mimeType.lowercase()
+    // الجولة 25: قصّ فراغات/معاملات نوع MIME كما في
+    // تصنيف حالات واتساب — « audio/mpeg» من مزوّد
+    // كان يسقط للامتداد فيُصنَّف بغير نوعه المعلن.
+    val lowerMime = mimeType.substringBefore(';').trim().lowercase()
     if (lowerMime.startsWith("audio/")) return MediaType.AUDIO
     if (lowerMime.startsWith("video/")) return MediaType.VIDEO
     return classifyMediaByExtension(fileName)

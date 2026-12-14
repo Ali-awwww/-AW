@@ -304,11 +304,39 @@ fun planWhatsAppStatusSave(
     return WhatsAppStatusSavePlan(toSave = fresh, alreadySaved = saved)
 }
 
+/**
+ * هل امتداد الاسم من عائلة نوع الحالة نفسه؟
+ * الجولة 25 (حزمة D، صيد أخطاء): حالة فيديو باسم
+ * `.jpg` (مجلد مخصص/اسم مضلّل) كانت تُحفظ بنوع
+ * صورة واسم صورة فتضيع من مكتبة الفيديو ويكذب
+ * نوعها في التنزيلات — فصل الأنواع يبدأ من الاسم.
+ */
+fun whatsAppStatusExtensionMatchesKind(
+    fileName: String,
+    kind: WhatsAppStatusKind
+): Boolean {
+    val ext = mediaExtensionOf(fileName)
+    return when (kind) {
+        WhatsAppStatusKind.VIDEO ->
+            ext in MEDIA_VIDEO_EXTENSIONS ||
+                ext in UNSUPPORTED_VIDEO_EXTENSIONS
+        WhatsAppStatusKind.IMAGE -> ext in WHATSAPP_IMAGE_EXTENSIONS
+        WhatsAppStatusKind.AUDIO ->
+            ext in WHATSAPP_AUDIO_EXTENSIONS ||
+                ext in UNSUPPORTED_AUDIO_EXTENSIONS
+    }
+}
+
 /** نوع MIME لنسخة محفوظة من امتدادها ونوعها. */
 fun whatsAppStatusMimeType(item: WhatsAppStatusItem): String {
     val ext = mediaExtensionOf(item.name)
-    mimeTypeForExtension(ext)?.let { return it }
-    return when (ext) {
+    // امتداد من عائلة أخرى لا يفرض نوعه على الحالة.
+    if (whatsAppStatusExtensionMatchesKind(item.name, item.kind)) {
+        mimeTypeForExtension(ext)?.let { return it }
+    }
+    return when (ext.takeIf {
+        whatsAppStatusExtensionMatchesKind(item.name, item.kind)
+    }) {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
         "webp" -> "image/webp"
@@ -337,7 +365,12 @@ fun whatsAppStatusSaveFileName(item: WhatsAppStatusItem): String {
         .trim()
         .trim('.')
     val base = cleaned.ifBlank { "حالة-واتساب" }
-    if (mediaExtensionOf(base).isNotEmpty()) return base
+    // الجولة 25: امتداد حاضر لكن من عائلة أخرى
+    // (فيديو باسم .jpg) يُلحَق بامتداد نوعه الصحيح
+    // فلا تُحفظ النسخة متنكرة بنوع غيرها.
+    if (whatsAppStatusExtensionMatchesKind(base, item.kind)) {
+        return base
+    }
     val ext = when (item.kind) {
         WhatsAppStatusKind.VIDEO -> "mp4"
         WhatsAppStatusKind.IMAGE -> "jpg"
@@ -543,16 +576,60 @@ sealed interface WhatsAppStatusState {
     data object NoGrant : WhatsAppStatusState
 
     /** منح موجود لكن لا حالات مشاهدة الآن (أو واتساب غير مثبّت). */
-    data class Empty(val grantedLabels: List<String>) : WhatsAppStatusState
+    data class Empty(
+        val grantedLabels: List<String>,
+        /**
+         * الجولة 25 (حزمة D، صيد أخطاء): مجلدات
+         * ممنوحة فشلت قراءتها بينما نجح غيرها —
+         * «لا حالات» وحدها كاذبة إن كان الفاشل
+         * هو صاحب الحالات. يُعلَن العدد في الواجهة.
+         */
+        val failedFolderCount: Int = 0
+    ) : WhatsAppStatusState
 
     /** حالات جاهزة، الأحدث أولاً، بلا مكرر. */
     data class Ready(
         val items: List<WhatsAppStatusItem>,
-        val grantedLabels: List<String>
+        val grantedLabels: List<String>,
+        /** كما في [Empty.failedFolderCount]. */
+        val failedFolderCount: Int = 0
     ) : WhatsAppStatusState
 
     /** فشل قراءة صريح بسببٍ يُعرض كما هو. */
     data class Failed(val reason: String) : WhatsAppStatusState
+}
+
+/**
+ * الجولة 25 (حزمة D) — حسم حالة الشاشة من نتيجة
+ * قراءة واحدة، درز نقي: فشل كل المجلدات الممنوحة
+ * بلا أي حالة = فشل صريح؛ فشل بعضها يُحمل عدده
+ * إلى Empty/Ready فيُعلَن جزئياً لا يُبتلع؛ بلا منح
+ * وبلا وسوم = NoGrant.
+ */
+fun whatsAppStatusStateFor(
+    grantedTreeCount: Int,
+    failedTreeCount: Int,
+    grantedLabels: List<String>,
+    items: List<WhatsAppStatusItem>
+): WhatsAppStatusState = when {
+    grantedTreeCount > 0 &&
+        failedTreeCount >= grantedTreeCount &&
+        items.isEmpty() ->
+        WhatsAppStatusState.Failed(
+            "تعذّرت قراءة مجلد الحالات الممنوح — " +
+                "ربما سُحب الإذن؛ امنح المجلد من جديد"
+        )
+    grantedTreeCount == 0 && grantedLabels.isEmpty() ->
+        WhatsAppStatusState.NoGrant
+    items.isEmpty() -> WhatsAppStatusState.Empty(
+        grantedLabels.distinct(),
+        failedFolderCount = failedTreeCount.coerceAtLeast(0)
+    )
+    else -> WhatsAppStatusState.Ready(
+        items,
+        grantedLabels.distinct(),
+        failedFolderCount = failedTreeCount.coerceAtLeast(0)
+    )
 }
 
 /**
@@ -584,9 +661,14 @@ fun decodeWhatsAppStatusParam(encoded: String): WhatsAppStatusItem? {
         uri = parts[0],
         name = parts[1],
         kind = kind,
-        sizeBytes = parts[3].toLongOrNull() ?: -1L,
-        modifiedMs = parts[4].toLongOrNull() ?: 0L,
+        // الجولة 25: قيم سالبة تالفة في سجل الاستئناف
+        // تُقصّ إلى «غير معروف» لا تُعرض ولا تُقارَن.
+        sizeBytes = (parts[3].toLongOrNull() ?: -1L)
+            .let { if (it < 0L) -1L else it },
+        modifiedMs = (parts[4].toLongOrNull() ?: 0L)
+            .coerceAtLeast(0L),
         sourceLabel = parts[5].ifBlank { "واتساب" },
-        durationMs = parts[6].toLongOrNull() ?: 0L
+        durationMs = (parts[6].toLongOrNull() ?: 0L)
+            .coerceAtLeast(0L)
     )
 }

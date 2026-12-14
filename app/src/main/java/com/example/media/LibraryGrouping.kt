@@ -1,6 +1,5 @@
 package com.example.media
 
-import java.text.Collator
 import java.util.Locale
 
 /**
@@ -48,7 +47,9 @@ fun sortAlbumTracks(items: List<MediaItemData>): List<MediaItemData> {
             compareBy<Pair<MediaItemData, java.text.CollationKey>> {
                 if (it.first.discNumber > 0) it.first.discNumber else 1
             }
-                .thenBy { it.first.trackNumber == 0 }
+                // الجولة 25: رقم سالب (وسم تالف) مجهول
+                // أخيراً كالصفر، لا متصدّراً قبل الأول.
+                .thenBy { it.first.trackNumber <= 0 }
                 .thenBy { it.first.trackNumber }
                 .thenBy { it.second }
         )
@@ -128,7 +129,6 @@ fun groupAlbums(
     items: List<MediaItemData>,
     includeUnknown: Boolean = false
 ): List<AlbumGroup> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
     val byAlbum = linkedMapOf<String, MutableList<MediaItemData>>()
     val displayName = mutableMapOf<String, String>()
     for (item in items) {
@@ -165,12 +165,14 @@ fun groupAlbums(
     // الجولة 21 (أداء): مفاتيح تجميع محسوبة مرة لكل
     // مجموعة قبل الفرز، لا مقارنة Collator كاملة
     // (وإعادة بناء artistDisplay) عند كل مقارنة.
+    // الجولة 25: من الذاكرة المشتركة الدافئة بدل
+    // Collator جديد ومفاتيح باردة عند كل تجميع.
     return groups
         .map { group ->
             Triple(
                 group,
-                collator.getCollationKey(group.album),
-                collator.getCollationKey(group.artistDisplay)
+                cachedCollationKey(group.album),
+                cachedCollationKey(group.artistDisplay)
             )
         }
         .sortedWith { a, b ->
@@ -400,7 +402,11 @@ class LibrarySearchIndex(
     }
 
     /** المقاطع المطابقة بترتيب القائمة الأصلي. */
-    fun filter(tokens: List<String>): List<MediaItemData> {
+    fun filter(rawTokens: List<String>): List<MediaItemData> {
+        // الجولة 25: كلمة فارغة تطابق الكل دلالياً
+        // (احتواء فارغ) — فهرس الكلمات كان يعيد
+        // فارغاً إن خلت كل النصوص. تُسقَط أولاً.
+        val tokens = rawTokens.filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return items
         // كلمة فيها مسافة (مستدعٍ خارجي) لا يغطيها
         // فهرس الكلمات — مسح كامل صادق كما قبل.

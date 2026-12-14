@@ -50,6 +50,20 @@ fun classifyFolderMedia(fileName: String, mimeType: String): MediaType? =
 /** مجلد مخفي/نظام: اسمه يبدأ بنقطة (مثل ‎.nomedia‎ أو ‎.thumbnails‎) — يُتخطّى. */
 fun isHiddenFolderName(name: String): Boolean = name.startsWith(".")
 
+/**
+ * الجولة 25 (حزمة D، صيد أخطاء): ملف مهملات/معلّق
+ * نظامي — أندرويد يسمّي المحذوف في المهملات
+ * `.trashed-<وقت>-<الاسم>` والمعلّق أثناء الكتابة
+ * `.pending-<وقت>-<الاسم>`؛ مسح مجلد كان يستوردهما
+ * مقاطع حية بعنوان مشوّه، والمحذوف يعود للمكتبة
+ * من باب المجلد. يُتخطّى دائماً.
+ */
+fun isSystemTrashOrPendingFileName(name: String): Boolean {
+    val lower = name.trim().lowercase()
+    return lower.startsWith(".trashed-") ||
+        lower.startsWith(".pending-")
+}
+
 /** صف واحد من نتائج مسح SAF — بيانات فقط، دون أي نوع من Android. */
 data class FolderDocEntry(
     val docId: String,
@@ -86,6 +100,12 @@ fun collectFolderMediaDocs(
     // بإلغاء مهمته الخلفية إلا بعد اكتماله.
     onProgress: (found: Int) -> Unit = {},
     shouldStop: () -> Boolean = { false },
+    // الجولة 25 (حزمة D، صيد أخطاء): فشل قراءة مجلد
+    // واحد كان يُبتلع كمجلد فارغ فيبدو المسح كاملاً،
+    // فتستبدل المزامنة قائمة المجلد بنسخة ناقصة
+    // وتحذف مقاطع المجلد الفاشل من القائمة. الفشل
+    // يُعلَن الآن فيعرف المستدعي أن المسح جزئي.
+    onFolderFailure: (String) -> Unit = {},
     listChildren: (String) -> List<FolderDocEntry>
 ): List<FolderDocEntry> {
     val found = mutableListOf<FolderDocEntry>()
@@ -100,7 +120,14 @@ fun collectFolderMediaDocs(
     fun walk(docId: String, depth: Int) {
         if (depth > maxDepth || found.size >= maxFiles) return
         if (!visitedDirs.add(docId)) return
-        val children = runCatching { listChildren(docId) }.getOrDefault(emptyList())
+        val children = try {
+            listChildren(docId)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            onFolderFailure(docId)
+            emptyList()
+        }
         for (child in children) {
             if (shouldStop()) {
                 throw kotlin.coroutines.cancellation.CancellationException(
@@ -112,7 +139,8 @@ fun collectFolderMediaDocs(
                 if (isHiddenFolderName(child.name)) continue
                 if (isExcludedDir(child.docId)) continue
                 walk(child.docId, depth + 1)
-            } else if (classifyFolderMedia(child.name, child.mimeType) != null &&
+            } else if (!isSystemTrashOrPendingFileName(child.name) &&
+                classifyFolderMedia(child.name, child.mimeType) != null &&
                 seenFiles.add(child.docId)
             ) {
                 found.add(child)
@@ -155,21 +183,31 @@ fun naturalTitleCompare(a: String, b: String): Int {
         val da = digitValue(a[i])
         val db = digitValue(b[j])
         if (da != null && db != null) {
+            // الجولة 25 (أداء): مقارنة مقطع الرقم في
+            // موضعه بلا سلاسل وسيطة — كان كل مقارنة
+            // فرز تبني 4 سلاسل لكل مقطع رقم (substring
+            // وmap وjoin وtrim) في فرز آلاف العناوين
+            // المرقّمة. الدلالة حرفياً: أصفار بادئة
+            // تُتجاهل، الطول الفعّال أولاً، ثم القيم
+            // رقماً رقماً.
             var endA = i
             while (endA < a.length && digitValue(a[endA]) != null) endA++
             var endB = j
             while (endB < b.length && digitValue(b[endB]) != null) endB++
-            val numA = a.substring(i, endA)
-                .map { digitValue(it)!! }.joinToString("")
-                .trimStart('0')
-            val numB = b.substring(j, endB)
-                .map { digitValue(it)!! }.joinToString("")
-                .trimStart('0')
-            if (numA.length != numB.length) {
-                return numA.length.compareTo(numB.length)
+            var startA = i
+            while (startA < endA && digitValue(a[startA]) == 0) startA++
+            var startB = j
+            while (startB < endB && digitValue(b[startB]) == 0) startB++
+            val lenA = endA - startA
+            val lenB = endB - startB
+            if (lenA != lenB) return lenA.compareTo(lenB)
+            var k = 0
+            while (k < lenA) {
+                val byDigit = digitValue(a[startA + k])!!
+                    .compareTo(digitValue(b[startB + k])!!)
+                if (byDigit != 0) return byDigit
+                k++
             }
-            val byNumber = numA.compareTo(numB)
-            if (byNumber != 0) return byNumber
             i = endA
             j = endB
         } else {

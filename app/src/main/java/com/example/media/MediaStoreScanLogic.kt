@@ -151,7 +151,13 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         // v1.0.15 (P2 الشريحة 1): صوت بمعرّف ألبوم → رابط الغلاف
         // الحقيقي؛ بلا معرّف (أو فيديو، فلا ALBUM_ID له) يبقى ""
         // فينطبق احتياط أيقونة الموسيقى/الفيديو.
-        artworkUri = if (mediaType == MediaType.AUDIO) albumId?.let { albumArtUriFor(it) } ?: "" else "",
+        // الجولة 25: معرّف ألبوم 0/سالب (صف تالف)
+        // لا يصنع رابط غلاف وهمياً albumart/0.
+        artworkUri = if (mediaType == MediaType.AUDIO) {
+            albumId?.takeIf { it > 0L }?.let { albumArtUriFor(it) } ?: ""
+        } else {
+            ""
+        },
         durationMs = durationMs.coerceAtLeast(0L),
         mediaType = mediaType,
         category = MEDIASTORE_CATEGORY,
@@ -242,6 +248,40 @@ data class MediaStoreMergeResult(
 )
 
 /**
+ * الجولة 25 (حزمة D) — فكّ ترميز مئوي UTF-8 لجزء
+ * مسار/معرّف مستند: `%XX` بايتات تُفكّ مجمّعة،
+ * و«+» تبقى حرفية (اسم ملف لا نموذج ويب)، والمحارف
+ * خارج BMP (رمز تعبيري في اسم مجلد) تمرّ سليمة —
+ * ترميز كل محرف UTF-16 وحده كان يشوّه أزواج
+ * الوكلاء إلى محارف استبدال. تسلسل % تالف يبقى
+ * حرفياً فلا يضيع الاسم.
+ */
+internal fun percentDecodeUtf8(text: String): String {
+    if ('%' !in text) return text
+    val bytes = java.io.ByteArrayOutputStream(text.length)
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '%' && i + 2 < text.length) {
+            val hex = text.substring(i + 1, i + 3).toIntOrNull(16)
+            if (hex != null) {
+                bytes.write(hex)
+                i += 3
+                continue
+            }
+        }
+        // نقطة شفرة كاملة: زوج الوكلاء يُرمَّز معاً.
+        val codePoint = Character.codePointAt(text, i)
+        bytes.write(
+            String(Character.toChars(codePoint))
+                .toByteArray(Charsets.UTF_8)
+        )
+        i += Character.charCount(codePoint)
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+}
+
+/**
  * يستخرج مسار ملف عادياً من رابط وسائط، لمقارنة عناصر من مصادر مختلفة
  * (استيراد SAF مقابل مسح MediaStore) تشير إلى الملف نفسه بروابط مختلفة:
  *
@@ -256,7 +296,18 @@ data class MediaStoreMergeResult(
 fun extractMediaPath(mediaUri: String): String? {
     val uri = mediaUri.trim()
     if (uri.startsWith("file://")) {
-        return uri.removePrefix("file://").trim().takeIf { it.startsWith("/") }
+        // الجولة 25 (حزمة D، صيد أخطاء): مسار file://
+        // مرمّز مئوياً (%20 للمسافة) كان يبقى مرمّزاً
+        // فلا يطابق مسار SAF المفكوك للملف نفسه
+        // فيتكرر العنصر؛ وfile://localhost/… كان
+        // يُرفض. الفكّ مئوي صرف: «+» في اسم ملف
+        // تبقى «+» لا مسافة (URLDecoder نموذجي
+        // يحوّلها مسافة فيشوّه الاسم والمجلد).
+        var path = uri.removePrefix("file://").trim()
+        if (path.startsWith("localhost/")) {
+            path = path.removePrefix("localhost")
+        }
+        return percentDecodeUtf8(path).takeIf { it.startsWith("/") }
     }
     if (!uri.startsWith("content://com.android.externalstorage.documents/")) return null
     // معرّف المستند بعد «/document/» (أو بعد «/tree/» إن لم يوجد مستند).
@@ -264,9 +315,7 @@ fun extractMediaPath(mediaUri: String): String? {
         .ifBlank { uri.substringAfter("/tree/", "") }
         .substringBefore("/")
         .ifBlank { return null }
-    val docId = runCatching {
-        java.net.URLDecoder.decode(encodedDocId, "UTF-8")
-    }.getOrDefault(encodedDocId)
+    val docId = percentDecodeUtf8(encodedDocId)
     val volume = docId.substringBefore(":")
     val relPath = docId.substringAfter(":", "")
     if (relPath.isBlank()) return null
@@ -294,7 +343,8 @@ fun mediaStoreItemIdForContentUri(mediaUri: String): Long? {
     if (parts.size != 3) return null
     if (parts[0] != "audio" && parts[0] != "video") return null
     if (parts[1] != "media") return null
-    return parts[2].toLongOrNull()
+    // الجولة 25: معرّف 0/سالب ليس عنصراً حقيقياً.
+    return parts[2].toLongOrNull()?.takeIf { it > 0L }
 }
 
 /**
@@ -700,7 +750,16 @@ sealed interface MediaStoreScanState {
          * جزئي (المختار فقط) — لا حذف غائب، ولا ادّعاء
          * «كل ما في الجهاز» في نص النتيجة.
          */
-        val videoPartial: Boolean = false
+        val videoPartial: Boolean = false,
+        /**
+         * الجولة 25 (حزمة D، صيد أخطاء): استعلام
+         * النوع فشل (إذن سُحب منتصف المسح/مزود
+         * مات) رغم منح إذنه — كان يُعرض «لا جديد،
+         * كل ما في الجهاز موجود» كاذباً. يُعلَن
+         * باسمه ولا حذف مفقود عندها أصلاً.
+         */
+        val audioQueryFailed: Boolean = false,
+        val videoQueryFailed: Boolean = false
     ) : MediaStoreScanState
 
     /** رفض المستخدم إذن الوسائط — لا يمكن المسح بدونه. */
@@ -737,7 +796,8 @@ fun mediaStoreScanResultText(
                 "(${state.rawScannedTotal} ملفاً على الجهاز)"
         )
     } else if (!state.audioScanned || !state.videoScanned ||
-        state.videoPartial
+        state.videoPartial || state.audioQueryFailed ||
+        state.videoQueryFailed
     ) {
         // الجولة 20 (حزمة D): نوع لم يُمسح أو فيديو جزئي
         // — «كل ما في الجهاز» ادّعاء كاذب هنا؛ الصادق
@@ -756,6 +816,20 @@ fun mediaStoreScanResultText(
         append(
             " — الفيديو بمنح جزئي: مُسح ما اخترته فقط، " +
                 "وما لم تختره لم يُفحص ولم يُحذف من مكتبتك"
+        )
+    }
+    // الجولة 25: فشل استعلام نوع يُقال باسمه —
+    // نتيجته جزئية ولا حذف غائب بسببه.
+    val failedKinds = listOfNotNull(
+        "الصوت".takeIf { state.audioQueryFailed },
+        "الفيديو".takeIf { state.videoQueryFailed }
+    )
+    if (failedKinds.isNotEmpty()) {
+        append(
+            " — تنبيه: تعذّر استعلام " +
+                failedKinds.joinToString(" و") +
+                " في هذا المسح فالنتيجة جزئية؛ " +
+                "أعد المسح، ولم يُحذف شيء من مكتبتك بسببه"
         )
     }
     if (state.removedMissing > 0) {

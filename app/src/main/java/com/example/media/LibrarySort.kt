@@ -148,9 +148,7 @@ fun librarySortDirectionLabel(ascending: Boolean): String =
  * من الصفر عند كل فتح عرض.
  */
 internal fun cachedCollationKey(text: String): java.text.CollationKey =
-    CollationKeyCache.key(
-        Collator.getInstance(Locale.forLanguageTag("ar")), text
-    )
+    CollationKeyCache.key(text)
 
 private object CollationKeyCache {
     private const val MAX_ENTRIES = 20_000
@@ -158,11 +156,19 @@ private object CollationKeyCache {
         1024, 0.75f, true
     )
 
+    // الجولة 25 (أداء): Collator عربي واحد مشترك —
+    // كان يُنشأ من جديد عند كل طلب مفتاح ولو كان
+    // المفتاح مخبّأً دافئاً (إنشاء Collator بحث
+    // لغة واستنساخ قواعد، أغلى من بحث الخريطة
+    // نفسه بمراحل)، وعند كل فرز وتجميع ألبومات.
+    // الاستعمال داخل @Synchronized وحده فلا سباق
+    // على حالته الداخلية، والقواعد نفسها حرفياً
+    // فالترتيب لا يتغير.
+    private val collator: Collator =
+        Collator.getInstance(Locale.forLanguageTag("ar"))
+
     @Synchronized
-    fun key(
-        collator: Collator,
-        text: String
-    ): java.text.CollationKey {
+    fun key(text: String): java.text.CollationKey {
         map[text]?.let { return it }
         val created = collator.getCollationKey(text)
         map[text] = created
@@ -201,7 +207,6 @@ fun sortLibraryItems(
     sort: LibrarySort,
     ascending: Boolean = librarySortNaturalAscending(sort)
 ): List<MediaItemData> {
-    val collator = Collator.getInstance(Locale.forLanguageTag("ar"))
     // الجولة 20 (حزمة D، أداء): مفاتيح تجميع محسوبة مرة
     // لكل نص مميز. الجولة 21: تُحسَب قبل الفرز لكل
     // عنصر (تزيين ثم فرز ثم فكّ) فلا بحث HashMap ولا
@@ -213,7 +218,7 @@ fun sortLibraryItems(
     // الجولة 23: المفاتيح من ذاكرة عابرة للفرزات
     // (انظر CollationKeyCache) لا خريطة لكل فرز.
     fun keyOf(text: String): java.text.CollationKey =
-        CollationKeyCache.key(collator, text)
+        cachedCollationKey(text)
     fun directed(c: Int): Int = if (ascending) c else -c
     fun longCompare(a: Long, b: Long): Int =
         directed(a.compareTo(b))
