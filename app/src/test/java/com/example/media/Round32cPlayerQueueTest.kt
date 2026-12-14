@@ -27,6 +27,8 @@ import org.junit.Test
  * بمعالجات محقونة ومشغّل وكيل يسجّل ما وصله.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class Round32cPlayerQueueTest {
 
     private val testScope =
