@@ -5820,8 +5820,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             artworkCacheDirPath = cacheDirPath,
                             manualArtworkDirPath = manualDirPath,
                             subtitleDirPath = subtitleDirPath,
+                            // الجولة 33 (حزمة D، صيد
+                            // أخطاء): المتاح هو ما جُهّز
+                            // فعلاً لا ما في النسخ — غلاف
+                            // فشل تجهيزه (قرص ممتلئ) كان
+                            // يُعاد توجيه رابطه لملف غائب
+                            // أو غلاف قديم بالاسم نفسه
+                            // بلا عدّ إسقاط، كالترجمات
+                            // المجهّزة تماماً.
                             availableManualArtwork =
-                                parsed.manualArtwork.keys,
+                                staged.artworkNames,
                             availableSubtitles = stagedSubtitles
                         )
                         if (result.droppedManualArtwork) droppedManual++
@@ -7692,6 +7700,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         var failedGone = 0
         var failedGrant = 0
         var failedOther = 0
+        var failedRecord = 0
         for ((index, item) in plan.toSave.withIndex()) {
             // الجولة 26: استعادة بدأت منتصف الدفعة —
             // توقف قبل نسخ هذا العنصر، وانتظرها، ثم
@@ -7750,7 +7759,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 if (addWhatsAppStatusToLibrary(item, savedUri)) {
                     savedToLibrary++
                 }
-                recordWhatsAppStatusSaved(item)
+                if (!recordWhatsAppStatusSaved(item)) {
+                    failedRecord++
+                }
             }
         }
         report(100, 100)
@@ -7762,7 +7773,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             alreadySaved = alreadySavedCount,
             failedGone = failedGone,
             failedOther = failedOther,
-            failedGrant = failedGrant
+            failedGrant = failedGrant,
+            failedRecord = failedRecord
         )
         // حالة انتهت أثناء الحفظ ما زالت في القائمة
         // المعروضة — تحديث يزيلها بصدق؛ وفشل الإذن
@@ -7772,18 +7784,29 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** تسجيل مفتاح محفوظة فور نجاح النسخ (commit لا apply). */
-    private fun recordWhatsAppStatusSaved(item: WhatsAppStatusItem) {
+    /**
+     * تسجيل مفتاح محفوظة فور نجاح النسخ (commit لا
+     * apply). الجولة 33: يعيد نجاح الحفظ الدائم —
+     * فشله كان صامتاً فتضيع العلامة عند إعادة
+     * الفتح وتُنسخ الحالة ثانية بلا بيان. والسجل
+     * مقصوص بالأحدث إلى سقف التصدير كدمج
+     * الاستعادة.
+     */
+    private fun recordWhatsAppStatusSaved(
+        item: WhatsAppStatusItem
+    ): Boolean {
         val key = whatsAppStatusIdentityKey(item)
         synchronized(_whatsAppSavedKeys) {
             // جولة 23: تقليم ما انتهت حالته منذ زمن حتى
             // لا ينمو السجل بلا حدّ (انظر WhatsAppStatus).
-            val updated = pruneWhatsAppSavedKeys(
-                _whatsAppSavedKeys.value + key,
-                System.currentTimeMillis()
+            val updated = AppBackup.capWhatsAppSavedKeys(
+                pruneWhatsAppSavedKeys(
+                    _whatsAppSavedKeys.value + key,
+                    System.currentTimeMillis()
+                )
             )
             _whatsAppSavedKeys.value = updated
-            whatsAppPrefs.edit()
+            return whatsAppPrefs.edit()
                 .putStringSet(KEY_WHATSAPP_SAVED_KEYS, updated)
                 .commit()
         }
@@ -7905,13 +7928,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val mimeType = whatsAppStatusMimeType(item)
         val input = try {
             context.contentResolver.openInputStream(Uri.parse(item.uri))
-        } catch (_: java.io.FileNotFoundException) {
-            return null to WhatsAppCopyFailure.GONE
-        } catch (_: SecurityException) {
-            // إذن المجلد سُحب — ليس انتهاء حالة.
-            return null to WhatsAppCopyFailure.GRANT
-        } catch (_: Exception) {
-            return null to WhatsAppCopyFailure.OTHER
+        } catch (e: Exception) {
+            // الجولة 33: تصنيف واحد لفتح المصدر
+            // ومنتصف النسخ (انتهت/سُحب الإذن).
+            return null to classifyWhatsAppCopyFailure(e)
         } ?: return null to WhatsAppCopyFailure.GONE
         return input.use { source ->
             try {
@@ -7959,9 +7979,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             return@use null to WhatsAppCopyFailure.OTHER
                         }
                         uri.toString() to WhatsAppCopyFailure.NONE
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         runCatching { resolver.delete(uri, null, null) }
-                        null to WhatsAppCopyFailure.OTHER
+                        null to classifyWhatsAppCopyFailure(e)
                     }
                 } else {
                     @Suppress("DEPRECATION")
@@ -8009,8 +8029,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             WhatsAppCopyFailure.NONE
                     }
                 }
-            } catch (_: Exception) {
-                null to WhatsAppCopyFailure.OTHER
+            } catch (e: Exception) {
+                null to classifyWhatsAppCopyFailure(e)
             }
         }
     }

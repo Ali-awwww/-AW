@@ -157,14 +157,51 @@ object AppBackup {
         return key
     }
 
-    /** مجموعة مفاتيح محفوظة متحقق منها: صالحة فقط، بلا تكرار، بسقف. */
+    /**
+     * مجموعة مفاتيح محفوظة متحقق منها: صالحة فقط،
+     * بلا تكرار، بسقف. الجولة 33 (حزمة D): التكرار
+     * يُزال قبل السقف — كان يستهلكه فمفتاح صالح
+     * وحيد وراء آلاف النسخ من مفتاح واحد يسقط
+     * صامتاً من النسخ/الاستعادة.
+     */
     internal fun sanitizeWhatsAppSavedKeys(
-        values: Collection<*>
+        values: Collection<*>,
+        maxKeys: Int = MAX_WHATSAPP_SAVED_KEYS
     ): Set<String> = values.asSequence()
         .filterIsInstance<String>()
         .mapNotNull { sanitizeWhatsAppSavedKey(it) }
-        .take(MAX_WHATSAPP_SAVED_KEYS)
+        .distinct()
+        .take(maxKeys.coerceAtLeast(0))
         .toSet()
+
+    /**
+     * الجولة 33 (حزمة D، صيد أخطاء): قصّ مجموعة
+     * مفاتيح محفوظة إلى سقفها بالأحدث — دمج
+     * الاستعادة (اتحاد الحالي والمستعاد) كان بلا
+     * سقف، فينمو السجل فوق حدّ التصدير نفسه ثم
+     * يسقط فائضه عند أول نسخ بترتيب مجموعة
+     * عشوائي. مفاتيح `uri|` بلا وقت تُحفظ أولاً
+     * (تقليم العمر يبقيها دائماً)، ثم الأحدث
+     * وقت تعديل، وكسر التعادل بالمفتاح حتمياً.
+     */
+    internal fun capWhatsAppSavedKeys(
+        keys: Set<String>,
+        maxKeys: Int = MAX_WHATSAPP_SAVED_KEYS
+    ): Set<String> {
+        val cap = maxKeys.coerceAtLeast(0)
+        if (keys.size <= cap) return keys
+        fun modifiedMs(key: String): Long =
+            if (key.startsWith("uri|")) {
+                Long.MAX_VALUE
+            } else {
+                key.substringAfterLast('|', "")
+                    .toLongOrNull() ?: 0L
+            }
+        return keys.sortedWith(
+            compareByDescending<String> { modifiedMs(it) }
+                .thenBy { it }
+        ).take(cap).toSet()
+    }
 
     /** قيم الترجمة الافتراضية عند غيابها من التفضيلات. */
     private val SUBTITLE_SETTING_DEFAULTS: Map<String, Any> = mapOf(
@@ -1679,8 +1716,13 @@ object AppBackup {
                     ).orEmpty()
                     if (!prefs.edit().putStringSet(
                             WHATSAPP_SAVED_KEYS_KEY,
-                            sanitizeWhatsAppSavedKeys(current) +
-                                restored
+                            // الجولة 33: الاتحاد مقصوص
+                            // بالأحدث إلى سقف التصدير.
+                            capWhatsAppSavedKeys(
+                                sanitizeWhatsAppSavedKeys(
+                                    current
+                                ) + restored
+                            )
                         ).commit()
                     ) {
                         allCommitted = false

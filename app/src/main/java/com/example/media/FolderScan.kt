@@ -14,6 +14,15 @@ const val MAX_FOLDER_SCAN_DEPTH = 5
 const val MAX_FOLDER_SCAN_FILES = 5000
 
 /**
+ * الجولة 33 (حزمة D): سقف مجلدات التحقق من فراغ
+ * ما وراء سقف الملفات/حد العمق — التحقق يقرأ
+ * الأسماء فقط بحثاً عن وسائط كانت ستُجمع، وسقفه
+ * يمنع شجرة فارغة عملاقة من تحويل المسح إلى
+ * قراءة بلا حدّ؛ تجاوزه قصّ معلن بصدق.
+ */
+const val MAX_FOLDER_SCAN_VERIFY_DIRS = 5000
+
+/**
  * امتدادات الصوت المقبولة في مسح المجلدات (البند 82).
  * القائمة القديمة: mp3/m4a/wav/aac/flac/ogg.
  * أُضيفت: opus/mka/wma/aiff.
@@ -127,6 +136,68 @@ fun collectFolderMediaDocs(
     // أقصر (اختصار/رابط عند المزوّد) فيُجمع محتواها
     // كاملاً ويكون إعلان القصّ كاذباً يمنع المزامنة.
     val depthTruncatedDirs = mutableSetOf<String>()
+    var verifyBudget = MAX_FOLDER_SCAN_VERIFY_DIRS
+
+    /**
+     * الجولة 33 (حزمة D، صيد أخطاء): هل في شجرة
+     * مجلد وراء السقف/العمق وسائط كانت ستُجمع
+     * فعلاً؟ تحقق الجولة 32 كان مستوى واحداً:
+     * مجلد فيه مجلد فارغ وحده «ذا صلة» فيُعلن
+     * قصّاً كاذباً، ومجلد فارغ وراء حد العمق
+     * قصّ كاذب دائم — في الحالتين لا تُزامَن
+     * قائمة المجلد أبداً رغم اكتمال المسح.
+     * البحث هنا في الشجرة كلها (أسماء فقط،
+     * بلا جمع) باحترام المخفي/المستبعَد/المهملات
+     * والمزار والمجموع، وبسقف مجلدات معلن.
+     * فشل قراءة أو نفاد السقف = جزئي معلن.
+     */
+    fun subtreeHasCollectable(rootId: String): Boolean {
+        val stack = mutableListOf(rootId)
+        while (stack.isNotEmpty()) {
+            if (shouldStop()) {
+                throw kotlin.coroutines.cancellation
+                    .CancellationException(
+                        "folder scan cancelled"
+                    )
+            }
+            val docId = stack.removeAt(stack.lastIndex)
+            if (docId in visitedDirs) continue
+            if (verifyBudget <= 0) return true
+            verifyBudget--
+            visitedDirs.add(docId)
+            val children = try {
+                listChildren(docId)
+            } catch (e: kotlin.coroutines.cancellation
+                .CancellationException
+            ) {
+                throw e
+            } catch (_: Exception) {
+                onFolderFailure(docId)
+                return true
+            }
+            for (child in children) {
+                if (child.isDirectory) {
+                    if (!isHiddenFolderName(child.name) &&
+                        !isExcludedDir(child.docId) &&
+                        child.docId !in visitedDirs
+                    ) {
+                        stack.add(child.docId)
+                    }
+                } else if (
+                    !isSystemTrashOrPendingFileName(
+                        child.name
+                    ) &&
+                    classifyFolderMedia(
+                        child.name, child.mimeType
+                    ) != null &&
+                    child.docId !in seenFiles
+                ) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     fun walk(docId: String, depth: Int) {
         // الجولة 30 (حزمة D، صيد أخطاء): مجلد زُير
@@ -144,49 +215,14 @@ fun collectFolderMediaDocs(
             return
         }
         if (found.size >= maxFiles) {
-            // الجولة 32 (حزمة D، صيد أخطاء): بلوغ
-            // السقف تماماً ثم مجلد فرعي فارغ/بلا
-            // وسائط كان يُعلن قصّاً كاذباً فيُعامل
-            // المسح جزئياً ولا تُزامَن قائمة المجلد
-            // أبداً رغم اكتمالها. يُتحقق من أبناء
-            // المجلد مستوى واحداً: لا ذا صلة = لا
-            // قصّ، وذا صلة (وسائط جديدة أو مجلد
-            // فرعي غير مستبعَد) = قصّ حقيقي معلن.
-            // فشل القراءة نفسه جزئي معلن كالعادة.
-            if (shouldStop()) {
-                throw kotlin.coroutines.cancellation
-                    .CancellationException(
-                        "folder scan cancelled"
-                    )
-            }
-            visitedDirs.add(docId)
-            val children = try {
-                listChildren(docId)
-            } catch (e: kotlin.coroutines.cancellation
-                .CancellationException
-            ) {
-                throw e
-            } catch (_: Exception) {
-                onFolderFailure(docId)
+            // الجولة 32: بلوغ السقف تماماً ثم مجلد
+            // فارغ ليس قصّاً. الجولة 33: التحقق في
+            // الشجرة كلها لا مستوى واحداً — مجلدات
+            // فارغة متداخلة لا تمنع المزامنة أبداً،
+            // ووسائط حقيقية وراءها قصّ معلن.
+            if (subtreeHasCollectable(docId)) {
                 onTruncated()
-                return
             }
-            val matters = children.any { child ->
-                if (child.isDirectory) {
-                    !isHiddenFolderName(child.name) &&
-                        !isExcludedDir(child.docId) &&
-                        child.docId !in visitedDirs
-                } else {
-                    !isSystemTrashOrPendingFileName(
-                        child.name
-                    ) &&
-                        classifyFolderMedia(
-                            child.name, child.mimeType
-                        ) != null &&
-                        child.docId !in seenFiles
-                }
-            }
-            if (matters) onTruncated()
             return
         }
         if (!visitedDirs.add(docId)) return
@@ -251,7 +287,13 @@ fun collectFolderMediaDocs(
     }
 
     walk(rootDocId, 0)
-    if (depthTruncatedDirs.any { it !in visitedDirs }) {
+    // الجولة 33: مجلد وراء حد العمق لم يُزَر من
+    // طريق أقصر يُتحقق من شجرته قبل إعلان القصّ:
+    // الفارغ/المستبعَد وحده اكتمال لا قصّ.
+    if (depthTruncatedDirs.any {
+            it !in visitedDirs && subtreeHasCollectable(it)
+        }
+    ) {
         onTruncated()
     }
     return found

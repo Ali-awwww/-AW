@@ -181,11 +181,19 @@ fun parsePlaylistJsonArray(raw: String): Pair<List<Playlist>, Int> {
     for (i in 0 until arr.length()) {
         try {
             val obj = arr.getJSONObject(i)
-            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            // الجولة 33 (حزمة D، صيد أخطاء): حقل
+            // items غائب/تالف النوع كان يصير قائمة
+            // فارغة صامتة — ملخص الاستعادة يدّعي
+            // سلامة كاملة وعناصر قائمة سقطت،
+            // وترحيل المكتبة يحذف خامها كأن شيئاً
+            // لم يُفقد. يُعدّ متخطّى كعنصر تالف.
+            val itemsArr = obj.optJSONArray("items")
+            if (itemsArr == null) skipped++
+            val safeItemsArr = itemsArr ?: JSONArray()
             val items = mutableListOf<MediaItemData>()
-            for (j in 0 until itemsArr.length()) {
+            for (j in 0 until safeItemsArr.length()) {
                 try {
-                    items.add(itemsArr.getJSONObject(j).toMediaItemData())
+                    items.add(safeItemsArr.getJSONObject(j).toMediaItemData())
                 } catch (_: Exception) {
                     // عنصر تالف داخل قائمة يُتخطّى وحده،
                     // والقائمة تبقى — الجولة 32 (حزمة D):
@@ -195,6 +203,14 @@ fun parsePlaylistJsonArray(raw: String): Pair<List<Playlist>, Int> {
                     // يحذف خامها كأن شيئاً لم يُفقد.
                     skipped++
                 }
+            }
+            // الجولة 33: نقطة استئناف حاضرة تالفة
+            // النوع تُعدّ متخطّاة كذلك لا تختفي.
+            if (obj.has("checkpoint") &&
+                !obj.isNull("checkpoint") &&
+                obj.optJSONObject("checkpoint") == null
+            ) {
+                skipped++
             }
             val cpObj = obj.optJSONObject("checkpoint")
             val checkpoint = cpObj?.let {
@@ -509,6 +525,24 @@ class LibraryPersistence(
     fun migrateFromJsonIfNeeded() {
         if (migrationAttempted) return
         migrationAttempted = true
+        try {
+            migrateFromJsonInternal()
+        } catch (e: Exception) {
+            // الجولة 33 (حزمة D، صيد أخطاء): فشل
+            // الترحيل منتصفه (Room مغلق/قرص) كان
+            // يبقي علم المحاولة مرفوعاً طوال
+            // العملية، فكل قراءة تالية تثق بقاعدة
+            // نصف مرحّلة وحفظ لاحق يكتب فوقها —
+            // رغم أن علم الترحيل الدائم لم يُرفع
+            // والخام باقٍ. إعادة المحاولة عند
+            // الوصول التالي (الجداول تُمسح قبل
+            // الإدراج فهي آمنة) بدل ثقة كاذبة.
+            migrationAttempted = false
+            throw e
+        }
+    }
+
+    private fun migrateFromJsonInternal() {
         if (prefs.getBoolean(KEY_MIGRATED, false)) {
             // ترحيل قديم مؤكد بالعلم منذ نسخة سابقة:
             // تنظيف البقايا إن كان Room مقروءاً الآن.
@@ -707,11 +741,12 @@ class LibraryPersistence(
         maxAttempts: Int = 3
     ): Pair<StartupSnapshot, Boolean> {
         ensureMigrated()
-        return readWithStableGeneration(
+        var flushed = true
+        val (snapshot, stable) = readWithStableGeneration(
             generation = { libraryWriteGeneration() },
             maxAttempts = maxAttempts
         ) {
-            flushPendingSaves()
+            flushed = flushPendingSaves()
             runBlocking(Dispatchers.IO) {
                 db.runInTransaction(Callable {
                     StartupSnapshot(
@@ -736,6 +771,7 @@ class LibraryPersistence(
                 })
             }
         }
+        return snapshot to (stable && flushed)
     }
 
     /**
@@ -985,6 +1021,11 @@ class LibraryPersistence(
     private val inFlightSaves =
         mutableMapOf<String, List<MediaItemData>>()
     private val saveGenerations = mutableMapOf<String, Long>()
+    // الجولة 33 (حزمة D): محاولات إعادة كتابة حفظ
+    // معلّق فشل (قاعدة مقفلة/قرص عابر) — كان
+    // الفشل يُبتلع والحالة في الذاكرة وحدها حتى
+    // الإقلاع التالي فيضيع التعديل صامتاً.
+    private val saveAttempts = mutableMapOf<String, Int>()
     private val saveWriteLock = Any()
     private var saveScheduled = false
 
@@ -992,6 +1033,7 @@ class LibraryPersistence(
     private fun cancelPendingSave(key: String) {
         pendingSaves.remove(key)
         inFlightSaves.remove(key)
+        saveAttempts.remove(key)
         // جيل جديد: كتابة معلّقة التقطها المنفّذ قبل الإلغاء
         // لا تكتب فوق الحفظ المتزامن الأحدث.
         saveGenerations[key] = (saveGenerations[key] ?: 0L) + 1L
@@ -1001,6 +1043,7 @@ class LibraryPersistence(
     private fun scheduleSave(key: String, items: List<MediaItemData>) {
         val generation = (saveGenerations[key] ?: 0L) + 1L
         saveGenerations[key] = generation
+        saveAttempts.remove(key)
         pendingSaves[key] = items
         if (saveScheduled) return
         saveScheduled = true
@@ -1024,6 +1067,7 @@ class LibraryPersistence(
                     copy
                 }
                 batch.forEach { (key, items, generation) ->
+                    var settled = false
                     runCatching {
                         // قفل الكتابة: فحص الجيل والكتابة
                         // ذرّيان، فلا تنتهي كتابة قديمة
@@ -1049,7 +1093,35 @@ class LibraryPersistence(
                                 ) {
                                     inFlightSaves.remove(key)
                                 }
+                                if (current == generation) {
+                                    saveAttempts.remove(key)
+                                }
                             }
+                            settled = true
+                        }
+                    }
+                    if (!settled) {
+                        // الجولة 33: إعادة إدراج محدودة
+                        // (3 محاولات) ما دام الجيل هو
+                        // الحالي ولا حالة أحدث معلّقة
+                        // تدهسها — الفشل العابر لا يضيّع
+                        // تعديلاً صامتاً، والدائم لا
+                        // يدور للأبد.
+                        synchronized(this) {
+                            val attempts =
+                                saveAttempts[key] ?: 0
+                            if (saveGenerations[key] ==
+                                generation &&
+                                key !in pendingSaves &&
+                                attempts < 2
+                            ) {
+                                saveAttempts[key] =
+                                    attempts + 1
+                                pendingSaves[key] =
+                                    inFlightSaves[key]
+                                        ?: items
+                            }
+                            inFlightSaves.remove(key)
                         }
                     }
                 }
@@ -1057,11 +1129,19 @@ class LibraryPersistence(
         }
     }
 
-    /** يفرّغ كل الحفظ المعلّق الآن (اختبارات/إغلاق نظيف). */
-    fun flushPendingSaves() {
+    /**
+     * يفرّغ كل الحفظ المعلّق الآن (اختبارات/إغلاق
+     * نظيف). الجولة 33: يعيد هل فرغ فعلاً خلال
+     * المهلة — انتهاؤها كان يُبتلع فتقرأ لقطة
+     * التصدير حالة أقدم من حفظ معلّق بطيء وتدّعي
+     * الاتساق.
+     */
+    fun flushPendingSaves(): Boolean {
         val latch = java.util.concurrent.CountDownLatch(1)
         saveExecutor.execute { latch.countDown() }
-        latch.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        return latch.await(
+            10, java.util.concurrent.TimeUnit.SECONDS
+        )
     }
 
     fun saveVideosAsync(items: List<MediaItemData>) =
