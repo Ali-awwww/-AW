@@ -49,16 +49,38 @@ internal fun resolveResumePosition(positionMs: Long, durationMs: Long): Long {
 }
 
 /**
+ * الجولة 26 (حزمة C) — مدى السرعة 0.25x–3.0x بدل
+ * 0.5x–2.0x: محاضرة سريعة تُختصر بـ2.5x/3x ودراسة
+ * بطيئة بـ0.25x. حدّان واحدان لكل نقاط القصّ:
+ * القائمة (ثلاث شاشات تقرأ [PLAYBACK_SPEED_OPTIONS])،
+ * الضبط، استعادة الإقلاع، استعادة النسخ الاحتياطي،
+ * والعودة بعد الضغط المطوّل — فلا تُقصّ سرعة اختارها
+ * المستخدم في شاشة عند قراءتها في أخرى.
+ */
+internal const val MIN_PLAYBACK_SPEED: Float = 0.25f
+internal const val MAX_PLAYBACK_SPEED: Float = 3.0f
+
+/** سرعة فاسدة (NaN/لانهاية) تعود 1x لا تسمّم المشغّل. */
+internal fun resolvePlaybackSpeed(speed: Float?): Float =
+    speed?.takeIf { it.isFinite() }
+        ?.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
+        ?: 1.0f
+
+/**
  * v1.0.12 (191) — سرعة الضغط المطوّل المؤقتة: الضغط مطولاً على
- * الفيديو يرفع السرعة إلى 2x، وعند الرفع تعود السرعة السابقة.
- * 2.0x ضمن الحد الأقصى الحالي لقائمة السرعة (0.5x–2.0x)، فلا
- * حدّ جديد هنا. [restoreSpeedAfterLongPress] يقيّد سرعة العودة
- * بالحدّ نفسه، فسرعة قديمة خارج النطاق (إن وُجدت) لا تُعاد كما هي.
+ * الفيديو يرفع السرعة إلى 2x على الأقل، وعند الرفع تعود
+ * السرعة السابقة. الجولة 26: من يشاهد بـ2.5x/3x أصلاً لا
+ * يُبطئه الضغط المطوّل إلى 2x — المؤقتة هي الأعلى من
+ * الحالية و2x. [restoreSpeedAfterLongPress] يقيّد سرعة
+ * العودة بمدى القائمة، فسرعة خارج النطاق لا تُعاد كما هي.
  */
 internal const val LONG_PRESS_TEMP_SPEED: Float = 2.0f
 
+internal fun longPressTempSpeed(currentSpeed: Float): Float =
+    maxOf(LONG_PRESS_TEMP_SPEED, resolvePlaybackSpeed(currentSpeed))
+
 internal fun restoreSpeedAfterLongPress(previousSpeed: Float): Float =
-    previousSpeed.coerceIn(0.5f, LONG_PRESS_TEMP_SPEED)
+    resolvePlaybackSpeed(previousSpeed)
 
 /**
  * v1.0.12 (181) — ترتيب مخلوط لطابور: يُبقي المقاطع حتى الحالي
@@ -117,11 +139,14 @@ internal fun shouldSeekSameQueue(
 
 /**
  * الجولة 15 (حزمة B، تدقيق P2 بند 27) — خيارات سرعة
- * واحدة للصوت والفيديو، فيها 0.5x التي كانت غائبة عن
- * قائمة الصوت وحدها.
+ * واحدة للصوت والفيديو والإعدادات. الجولة 26: المدى
+ * 0.25x–3.0x (انظر [MIN_PLAYBACK_SPEED]).
  */
 internal val PLAYBACK_SPEED_OPTIONS: List<Float> =
-    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+    listOf(
+        0.25f, 0.5f, 0.75f, 1.0f, 1.25f,
+        1.5f, 1.75f, 2.0f, 2.5f, 3.0f
+    )
 
 /**
  * الجولة 17 (حزمة C، تدقيق P3 بند 51) — حجم خط الترجمة:
@@ -309,7 +334,7 @@ internal fun resolvePersistedPlaybackSettings(
     repeatName: String?,
     shuffle: Boolean
 ): PersistedPlaybackSettings = PersistedPlaybackSettings(
-    speed = (speed ?: 1.0f).coerceIn(0.5f, 2.0f),
+    speed = resolvePlaybackSpeed(speed),
     repeat = RepeatState.entries.firstOrNull { it.name == repeatName }
         ?: RepeatState.OFF,
     shuffle = shuffle
@@ -1742,7 +1767,7 @@ object PlaybackManager {
      * لا تُحفظ 2x إن ماتت العملية وسط الضغط.
      */
     fun setPlaybackSpeed(speed: Float, persist: Boolean = true) {
-        val clamped = speed.coerceIn(0.5f, 2.0f)
+        val clamped = resolvePlaybackSpeed(speed)
         _playbackSpeed.value = clamped
         exoPlayer?.playbackParameters = PlaybackParameters(clamped)
         if (persist) persistPlaybackSettings(PlaybackSetting.SPEED)

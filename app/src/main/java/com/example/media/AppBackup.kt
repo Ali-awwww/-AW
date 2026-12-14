@@ -202,11 +202,12 @@ object AppBackup {
             ?.takeIf { it.isFinite() }
             ?.let { resolveSubtitleTextSizeScale(it) }
         // جولة 24: سرعة/شاشة/تكرار — نوع صارم ونطاق
-        // كقراءة الإقلاع نفسها (سرعة 0.5–2.0، تكرار
-        // اسم معروف حصراً).
+        // كقراءة الإقلاع نفسها (تكرار اسم معروف حصراً).
+        // الجولة 26: نطاق السرعة 0.25–3.0 بثوابته
+        // الواحدة فلا تُقصّ سرعة النسخة عند الاستعادة.
         "playback_speed" -> (value as? Float)
             ?.takeIf { it.isFinite() }
-            ?.coerceIn(0.5f, 2.0f)
+            ?.coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED)
         "keep_screen_on" -> value as? Boolean
         "repeat_mode" -> (value as? String)?.takeIf { name ->
             RepeatState.entries.any { it.name == name }

@@ -241,6 +241,413 @@ fun externalSubtitleFileName(
 ): String = "sub_${sanitizeArtworkId(videoId)}.${format.extension}"
 
 /**
+ * الجولة 26 (حزمة C) — تنسيق ASS الذي يجرّده Media3:
+ * مفكّكه يقرأ أنماط [V4+ Styles] (لون/عريض/مائل/تحته
+ * خط/حجم/محاذاة) وتجاوزي \an و\pos، لكنه يحذف بقية
+ * التجاوزات داخل السطر صامتاً ويرفض قسم [V4 Styles]
+ * القديم كلياً («not supported»). المعالجة هنا عند
+ * الحفظ، كتطبيع الترميز في الجولة 24:
+ * - قسم V4 القديم يُسمّى V4+ ومحاذاة أنماطه تُترجم
+ *   من ترقيم SSA القديم إلى ترقيم لوحة الأرقام،
+ *   وتجاوز \a القديم في الحوار يصير \an.
+ * - تجاوزات أول السطر التي تسري على السطر كله
+ *   (\b \i \u \s \c/\1c \fs \alpha/\1a و\r<نمط>)
+ *   تُرفع إلى نمط مولّد منسوخ من نمط السطر بتلك
+ *   الصفات، فيقرأها Media3 كنمط عادي. نص السطر
+ *   نفسه لا يُمسّ (Media3 يجرّد كتلة التجاوز أصلاً،
+ *   و\an/\pos فيها يبقيان يعملان).
+ * حدود صادقة: تغيير تنسيق منتصف السطر (كتلة لاحقة
+ * تغيّر الصفات نفسها) يبقى مجرّداً كما كان — رفع
+ * أوله كان سيصبغ ذيله خطأً، فالسطر كله يُترك.
+ * وبلا قسم أنماط/Format لا رفع. ملف بلا شيء من هذا
+ * يعود حرفياً كما دخل.
+ */
+internal fun enhanceAssSubtitle(text: String): String {
+    val lines = text.split('\n').map { it.trimEnd('\r') }
+    var section = ""
+    var legacyV4 = false
+    var styleFormat: List<String>? = null
+    var eventsFormat: List<String>? = null
+    val styleValues = LinkedHashMap<String, List<String>>()
+    val styleLineIndex = HashMap<String, Int>()
+    var lastStyleLine = -1
+    val dialogueLines = ArrayList<Int>()
+    val out = lines.toMutableList()
+    var changed = false
+
+    for ((index, raw) in lines.withIndex()) {
+        val line = raw.trim()
+        if (line.startsWith("[") && line.endsWith("]")) {
+            section = line.lowercase()
+            if (section == "[v4 styles]") legacyV4 = true
+            continue
+        }
+        when (section) {
+            "[v4+ styles]", "[v4 styles]" -> when {
+                line.startsWith("Format:", ignoreCase = true) ->
+                    styleFormat = assFormatFields(line)
+                line.startsWith("Style:", ignoreCase = true) -> {
+                    val format = styleFormat
+                    val values = assSplitFields(
+                        line.substringAfter(':'), format?.size ?: 0
+                    )
+                    val nameIndex = format?.indexOf("name") ?: -1
+                    if (format != null && nameIndex >= 0 &&
+                        values.size == format.size
+                    ) {
+                        val name = values[nameIndex].trim()
+                        styleValues[name] = values
+                        styleLineIndex[name] = index
+                        lastStyleLine = index
+                    }
+                }
+            }
+            "[events]" -> when {
+                line.startsWith("Format:", ignoreCase = true) ->
+                    eventsFormat = assFormatFields(line)
+                line.startsWith("Dialogue:", ignoreCase = true) ->
+                    dialogueLines += index
+            }
+        }
+    }
+
+    // قسم V4 القديم: إعادة تسمية + ترجمة محاذاة الأنماط.
+    if (legacyV4 && styleFormat != null) {
+        val alignmentIndex = styleFormat.indexOf("alignment")
+        for ((index, raw) in lines.withIndex()) {
+            if (raw.trim().equals("[V4 Styles]", ignoreCase = true)) {
+                out[index] = "[V4+ Styles]"
+                changed = true
+            }
+        }
+        if (alignmentIndex >= 0) {
+            for ((name, values) in styleValues) {
+                val old = values[alignmentIndex].trim().toIntOrNull()
+                val mapped = old?.let { SSA_LEGACY_ALIGNMENT[it] }
+                if (mapped != null && mapped != old) {
+                    val copy = values.toMutableList()
+                    copy[alignmentIndex] = mapped.toString()
+                    styleValues[name] = copy
+                    out[styleLineIndex.getValue(name)] =
+                        "Style: " + copy.joinToString(",")
+                    changed = true
+                }
+            }
+        }
+    }
+
+    val sFormat = styleFormat
+    val eFormat = eventsFormat
+    if (sFormat == null || eFormat == null || lastStyleLine < 0) {
+        return if (changed) out.joinToString("\n") else text
+    }
+    val dialogueStyleIndex = eFormat.indexOf("style")
+    val dialogueTextIndex = eFormat.indexOf("text")
+    if (dialogueStyleIndex < 0 ||
+        dialogueTextIndex != eFormat.lastIndex
+    ) {
+        return if (changed) out.joinToString("\n") else text
+    }
+
+    val generated = LinkedHashMap<String, List<String>>()
+    val generatedByKey = HashMap<String, String>()
+    var generatedCount = 0
+
+    for (index in dialogueLines) {
+        val raw = out[index]
+        val body = raw.substringAfter(':', "")
+        val fields = assSplitFields(body, eFormat.size)
+        if (fields.size != eFormat.size) continue
+        var dialogueText = fields[dialogueTextIndex]
+
+        // تجاوز المحاذاة القديم \a يصير \an في ملف V4.
+        if (legacyV4) {
+            val converted = ASS_LEGACY_ALIGN_OVERRIDE.replace(
+                dialogueText
+            ) { match ->
+                val mapped = SSA_LEGACY_ALIGNMENT[
+                    match.groupValues[1].toInt()
+                ]
+                if (mapped != null) "\\an$mapped" else match.value
+            }
+            if (converted != dialogueText) {
+                dialogueText = converted
+                val copy = fields.toMutableList()
+                copy[dialogueTextIndex] = converted
+                out[index] = "Dialogue:" + copy.joinToString(",")
+                changed = true
+            }
+        }
+
+        val leading = ASS_LEADING_OVERRIDES.find(dialogueText)
+            ?: continue
+        val rest = dialogueText.substring(leading.value.length)
+        // تغيير صفات منتصف السطر: لا رفع (انظر الحد أعلاه).
+        if (ASS_OVERRIDE_BLOCK.findAll(rest).any { block ->
+                assOverrideTags(block.value).any { (tag, _) ->
+                    tag in ASS_STYLE_TAGS
+                }
+            }
+        ) {
+            continue
+        }
+        val attrs = parseAssLeadingOverrides(leading.value)
+        if (attrs.isEmpty()) continue
+
+        val declaredStyle = fields[dialogueStyleIndex].trim()
+        val baseName = attrs.resetStyle
+            ?.takeIf { it in styleValues } ?: declaredStyle
+        val base = styleValues[baseName] ?: continue
+
+        val clone = base.toMutableList()
+        var applied = false
+        fun setField(field: String, value: String?) {
+            if (value == null) return
+            val fieldIndex = sFormat.indexOf(field)
+            if (fieldIndex >= 0) {
+                clone[fieldIndex] = value
+                applied = true
+            }
+        }
+        setField("bold", attrs.bold?.let { if (it) "-1" else "0" })
+        setField("italic", attrs.italic?.let { if (it) "-1" else "0" })
+        setField(
+            "underline", attrs.underline?.let { if (it) "-1" else "0" }
+        )
+        setField(
+            "strikeout", attrs.strikeout?.let { if (it) "-1" else "0" }
+        )
+        setField("fontsize", attrs.fontSize)
+        val primaryIndex = sFormat.indexOf("primarycolour")
+        if (primaryIndex >= 0 &&
+            (attrs.primaryColor != null || attrs.alpha != null)
+        ) {
+            val baseColor = normalizeAssColor(clone[primaryIndex])
+            val colored = attrs.primaryColor ?: baseColor
+            if (colored != null) {
+                clone[primaryIndex] = if (attrs.alpha != null) {
+                    "&H" + attrs.alpha + colored.substring(4)
+                } else {
+                    colored
+                }
+                applied = true
+            }
+        }
+
+        val nameIndex = sFormat.indexOf("name")
+        if (nameIndex < 0) continue
+        if (!applied) {
+            // \r وحده: إشارة السطر إلى النمط المقصود تكفي.
+            if (baseName != declaredStyle) {
+                val copy = fields.toMutableList()
+                copy[dialogueStyleIndex] =
+                    fields[dialogueStyleIndex]
+                        .takeWhile { it == ' ' || it == '\t' } +
+                        baseName
+                out[index] = "Dialogue:" + copy.joinToString(",")
+                changed = true
+            }
+            continue
+        }
+        val key = baseName + "|" + clone.joinToString(",")
+        val generatedName = generatedByKey.getOrPut(key) {
+            generatedCount++
+            var candidate = "AWGen$generatedCount"
+            while (candidate in styleValues ||
+                candidate in generated
+            ) {
+                generatedCount++
+                candidate = "AWGen$generatedCount"
+            }
+            clone[nameIndex] = candidate
+            generated[candidate] = clone.toList()
+            candidate
+        }
+        val copy = fields.toMutableList()
+        copy[dialogueStyleIndex] =
+            fields[dialogueStyleIndex]
+                .takeWhile { it == ' ' || it == '\t' } +
+                generatedName
+        out[index] = "Dialogue:" + copy.joinToString(",")
+        changed = true
+    }
+
+    if (generated.isNotEmpty()) {
+        val generatedLines = generated.values.map { values ->
+            "Style: " + values.joinToString(",")
+        }
+        out.addAll(lastStyleLine + 1, generatedLines)
+        changed = true
+    }
+    return if (changed) out.joinToString("\n") else text
+}
+
+/** ترقيم محاذاة SSA القديم ← ترقيم ASS (لوحة أرقام). */
+private val SSA_LEGACY_ALIGNMENT: Map<Int, Int> = mapOf(
+    1 to 1, 2 to 2, 3 to 3,
+    5 to 7, 6 to 8, 7 to 9,
+    9 to 4, 10 to 5, 11 to 6
+)
+
+private val ASS_LEADING_OVERRIDES = Regex("""^(\{[^}]*})+""")
+private val ASS_OVERRIDE_BLOCK = Regex("""\{[^}]*}""")
+private val ASS_LEGACY_ALIGN_OVERRIDE = Regex("""\\a(\d{1,2})(?!\d)""")
+
+/** وسوم تجاوز تغيّر صفات الخط/اللون التي نرفعها لنمط. */
+private val ASS_STYLE_TAGS = setOf(
+    "b", "i", "u", "s", "c", "1c", "fs", "alpha", "1a", "r"
+)
+
+/**
+ * وسوم ASS المعروفة بأطولها أولاً: قيمة الوسم ملتصقة
+ * به بلا فاصل (\rDefault و\bord2)، فالمطابقة بأطول
+ * وسم معروف وحدها تفرّق \b عن \bord و\r عن اسم النمط.
+ */
+private val ASS_KNOWN_TAGS = listOf(
+    "alpha", "iclip", "xbord", "ybord", "xshad", "yshad",
+    "blur", "bord", "clip", "move", "shad", "fscx", "fscy",
+    "fad", "fax", "fay", "frx", "fry", "frz", "fsp", "org",
+    "pbo", "pos", "an", "be", "fn", "fs", "kf", "ko",
+    "1a", "2a", "3a", "4a", "1c", "2c", "3c", "4c",
+    "a", "b", "c", "i", "k", "p", "q", "r", "s", "t", "u"
+)
+
+/** وسوم كتلة تجاوز واحدة مع قيمها، بترتيب ظهورها. */
+private fun assOverrideTags(block: String): List<Pair<String, String>> {
+    val tags = ArrayList<Pair<String, String>>()
+    var i = 0
+    while (i < block.length) {
+        if (block[i] != '\\') {
+            i++
+            continue
+        }
+        val rest = block.substring(i + 1)
+        val tag = ASS_KNOWN_TAGS.firstOrNull { known ->
+            rest.startsWith(known, ignoreCase = true)
+        }
+        if (tag == null) {
+            i++
+            continue
+        }
+        val valueStart = i + 1 + tag.length
+        var valueEnd = valueStart
+        while (valueEnd < block.length &&
+            block[valueEnd] != '\\' && block[valueEnd] != '}'
+        ) {
+            valueEnd++
+        }
+        tags += tag to block.substring(valueStart, valueEnd).trim()
+        i = valueEnd
+    }
+    return tags
+}
+
+private data class AssLeadingOverrides(
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    val strikeout: Boolean? = null,
+    val primaryColor: String? = null,
+    val alpha: String? = null,
+    val fontSize: String? = null,
+    val resetStyle: String? = null
+) {
+    fun isEmpty(): Boolean =
+        bold == null && italic == null && underline == null &&
+            strikeout == null && primaryColor == null &&
+            alpha == null && fontSize == null && resetStyle == null
+}
+
+/** صفات كتل التجاوز الأولى في سطر حوار ASS. */
+private fun parseAssLeadingOverrides(
+    leadingBlocks: String
+): AssLeadingOverrides {
+    // تحويل متحرك \t(...) يحمل وسوماً داخلية متحركة —
+    // رفعها لنمط ثابت يكذب الحركة، فالسطر يُترك.
+    if (assOverrideTags(leadingBlocks).any { it.first == "t" }) {
+        return AssLeadingOverrides()
+    }
+    var result = AssLeadingOverrides()
+    for ((tag, value) in assOverrideTags(leadingBlocks)) {
+        result = when (tag) {
+            // \b1 عريض، \b0 عادي، أو وزن خط 100–900.
+            "b" -> value.toIntOrNull()?.let {
+                result.copy(bold = it == 1 || it >= 600)
+            } ?: result
+            "i" -> value.toIntOrNull()?.let {
+                result.copy(italic = it != 0)
+            } ?: result
+            "u" -> value.toIntOrNull()?.let {
+                result.copy(underline = it != 0)
+            } ?: result
+            "s" -> value.toIntOrNull()?.let {
+                result.copy(strikeout = it != 0)
+            } ?: result
+            "c", "1c" -> normalizeAssColor(value)?.let {
+                result.copy(primaryColor = it)
+            } ?: result
+            "alpha", "1a" -> normalizeAssAlpha(value)?.let {
+                result.copy(alpha = it)
+            } ?: result
+            "fs" -> value.toFloatOrNull()
+                ?.takeIf { it > 0f }
+                ?.let { result.copy(fontSize = value) } ?: result
+            "r" -> if (value.isNotEmpty()) {
+                result.copy(resetStyle = value)
+            } else {
+                result
+            }
+            else -> result
+        }
+    }
+    return result
+}
+
+/** لون ASS بصيغة &HAABBGGRR& كاملة، أو null إن فسد. */
+private fun normalizeAssColor(raw: String): String? {
+    val hex = raw.trim()
+        .removePrefix("&H").removePrefix("&h")
+        .removeSuffix("&")
+    if (hex.isEmpty() || hex.length > 8 ||
+        hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
+    ) {
+        return null
+    }
+    val padded = hex.uppercase().padStart(
+        if (hex.length <= 6) 6 else 8, '0'
+    )
+    return "&H" + (if (padded.length == 6) "00$padded" else padded) + "&"
+}
+
+/** شفافية ASS بصيغة رقمين سداسيين، أو null إن فسدت. */
+private fun normalizeAssAlpha(raw: String): String? {
+    val hex = raw.trim()
+        .removePrefix("&H").removePrefix("&h")
+        .removeSuffix("&")
+    if (hex.isEmpty() || hex.length > 2 ||
+        hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
+    ) {
+        return null
+    }
+    return hex.uppercase().padStart(2, '0')
+}
+
+/** أسماء حقول سطر Format بأحرف صغيرة. */
+private fun assFormatFields(formatLine: String): List<String> =
+    formatLine.substringAfter(':')
+        .split(',')
+        .map { it.trim().lowercase() }
+
+/**
+ * تقسيم حقول ASS بعدد حقول Format: الحقل الأخير
+ * (نص الحوار عادة) قد يحمل فواصل فلا يُقسَّم.
+ */
+private fun assSplitFields(body: String, fieldCount: Int): List<String> {
+    if (fieldCount <= 0) return emptyList()
+    return body.split(',', limit = fieldCount)
+}
+
+/**
  * يكتب بايتات ترجمة مقبولة إلى التخزين الدائم (مؤقت +
  * إعادة تسمية، ويحذف نسخة بصيغة أخرى للفيديو نفسه فلا
  * تبقى ترجمة قديمة تُلتقط خطأً) ويعيد رابط `file://`.
@@ -262,7 +669,20 @@ fun writeExternalSubtitle(
         // الجولة 24: تُحفظ UTF-8 دائماً — عربي
         // Windows-1256/UTF-16 يُحوَّل هنا مرة واحدة
         // فلا يعرضه المشغّل مشوّهاً كل تشغيل.
-        tmp.writeBytes(normalizeExternalSubtitleBytes(bytes))
+        val normalized = normalizeExternalSubtitleBytes(bytes)
+        // الجولة 26: تنسيق ASS الذي يجرّده Media3
+        // يُرفع إلى أنماط عند الحفظ؛ فشل المعالجة
+        // لأي سبب يُبقي الملف الأصلي كما هو.
+        val stored = if (format == ExternalSubtitleFormat.ASS) {
+            runCatching {
+                enhanceAssSubtitle(
+                    String(normalized, Charsets.UTF_8)
+                ).toByteArray(Charsets.UTF_8)
+            }.getOrDefault(normalized)
+        } else {
+            normalized
+        }
+        tmp.writeBytes(stored)
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
