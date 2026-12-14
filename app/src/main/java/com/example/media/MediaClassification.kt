@@ -607,6 +607,9 @@ fun detectExternalPlatform(url: String): String? {
         // مضيفه نفسه حصراً؛ الخاص يُكشف ليُرفض جداراً
         // صادقاً لا «ليس فيديو واحداً» (RutubeExtractor).
         host == "rutube.ru" || host == "www.rutube.ru" -> "Rutube"
+        // الجولة 25 (حزمة B): توسعة المنصات — Coub.
+        // مضيفه نفسه حصراً (CoubExtractor).
+        host == "coub.com" || host == "www.coub.com" -> "Coub"
         else -> null
     }
 }
@@ -763,6 +766,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Mastodon" -> isMastodonStatusUrl(url)
         "PeerTube" -> isPeerTubeVideoUrl(url)
         "Rutube" -> isRutubeVideoUrl(url)
+        "Coub" -> isCoubVideoUrl(url)
         else -> false
     }
 }
