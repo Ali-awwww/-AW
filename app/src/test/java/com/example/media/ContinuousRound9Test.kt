@@ -13,7 +13,7 @@ class ContinuousRound9Test {
 
     @Test
     fun `registry has 22 platforms`() {
-        assertEquals(31, ExtractorSite.values().size) // الجولة 26ب: HearThis وBitChute وDTube
+        assertEquals(34, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
         assertEquals(
             ExtractorSite.LINKEDIN,
             extractorSiteForPlatform("LinkedIn")
