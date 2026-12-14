@@ -5737,6 +5737,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // تغيّر فعلاً، وبعده الإنهاء يُكمل ولو ماتت
             // العملية (سجلّ الاستعادة).
             var restoreCommitted = false
+            // الجولة 29: تعليم السجلّ ملتزماً قد يفشل رغم
+            // التزام المعاملة — عندها الإنهاء فوراً هنا
+            // والرسائل لا تدّعي إكمالاً عند الإقلاع.
+            var restoreJournalMarked = false
             var settingsCommitted = true
             try {
                 progress(5)
@@ -5838,7 +5842,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // تسمية الملفات + الإعدادات) — موت بين
                 // التعليم والإنهاء يكمله الإقلاع.
                 restoreCommitted = true
-                AppBackup.markRestoreCommitted(context)
+                restoreJournalMarked =
+                    AppBackup.markRestoreCommitted(context)
+                // فشل التعليم لا يؤجل شيئاً للإقلاع (السجلّ
+                // «staged» يُرمى هناك): الإنهاء فوراً في
+                // العملية نفسها، ويُقال في الملخص أدناه.
                 val finished =
                     AppBackup.finishStagedRestore(context)
                 val writtenArtwork = finished.artworkWritten
@@ -6027,6 +6035,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                     " هذا الجهاز."
                             )
                         }
+                        if (!restoreJournalMarked) {
+                            append(
+                                " تنبيه: تعذّر تعليم سجل" +
+                                    " الاستعادة ملتزماً،" +
+                                    " فأُنهيت الأغلفة" +
+                                    " والترجمات والإعدادات" +
+                                    " فوراً في هذه الجلسة" +
+                                    " بدل الاعتماد على" +
+                                    " إكمالها عند إعادة فتح" +
+                                    " التطبيق."
+                            )
+                        }
+                        if (!finished.journalCleared) {
+                            append(
+                                " تنبيه: بقي سجل الاستعادة" +
+                                    " على الجهاز، فقد تُعاد" +
+                                    " إعداداتها عند إعادة فتح" +
+                                    " التطبيق."
+                            )
+                        }
                     }
                     progress(100)
                     _backupResultText.value =
@@ -6035,7 +6063,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (e: kotlinx.coroutines.CancellationException) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        if (restoreCommitted) {
+                        if (restoreCommitted &&
+                            !restoreJournalMarked
+                        ) {
+                            "أُلغيت الاستعادة بعد اعتماد" +
+                                " مكتبتها، لكن تعذّر تعليم" +
+                                " سجلها ملتزماً فقد لا" +
+                                " يكتمل إنهاء الأغلفة" +
+                                " والترجمات والإعدادات عند" +
+                                " إعادة فتح التطبيق —" +
+                                " تحقق منها وأعد الاستعادة" +
+                                " إن نقص شيء."
+                        } else if (restoreCommitted) {
                             "أُلغيت الاستعادة بعد اعتمادها —" +
                                 " مكتبتك مستعادة وإنهاؤها" +
                                 " يكتمل تلقائياً. تحقق من" +
@@ -6049,7 +6088,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     _backupResultText.value =
-                        if (restoreCommitted) {
+                        if (restoreCommitted &&
+                            !restoreJournalMarked
+                        ) {
+                            "توقفت الاستعادة بعد اعتماد" +
+                                " مكتبتها، لكن تعذّر تعليم" +
+                                " سجلها ملتزماً فقد لا" +
+                                " يكتمل إنهاء الأغلفة" +
+                                " والترجمات والإعدادات عند" +
+                                " إعادة فتح التطبيق —" +
+                                " تحقق منها وأعد الاستعادة" +
+                                " إن نقص شيء."
+                        } else if (restoreCommitted) {
                             "توقفت الاستعادة بعد اعتمادها —" +
                                 " مكتبتك مستعادة وإنهاؤها" +
                                 " يكتمل تلقائياً عند إعادة" +

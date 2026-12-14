@@ -1856,13 +1856,16 @@ object AppBackup {
         }
         val tmp = File(dir, "$name.restore-tmp")
         if (!tmp.isFile) return false
-        return runCatching {
+        val renamed = runCatching {
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
-                tmp.delete()
             }
-            true
+            target.isFile
         }.getOrDefault(false)
+        // بعد نجاح النسخ فقط: المؤقت المتبقي يُكنس،
+        // وعند الفشل يبقى لإعادة محاولة الإنهاء.
+        if (renamed) runCatching { tmp.delete() }
+        return renamed
     }
 
     /** كنس مؤقتات استعادة يتيمة من موت عملية سابقة. */
@@ -1954,7 +1957,11 @@ object AppBackup {
     data class FinishedRestore(
         val artworkWritten: Int,
         val subtitleNames: Set<String>,
-        val settingsCommitted: Boolean
+        val settingsCommitted: Boolean,
+        // الجولة 29: بقاء السجلّ بعد الإنهاء يعني إعادة
+        // تطبيق إعداداته عند الإقلاع التالي فوق تغييرات
+        // المستخدم — يُقال في الملخص لا يُبتلع.
+        val journalCleared: Boolean = true
     )
 
     private fun restoreJournalFile(context: Context): File =
@@ -1984,7 +1991,7 @@ object AppBackup {
         val tmp = File(
             context.filesDir, "$RESTORE_JOURNAL_FILE.tmp"
         )
-        return runCatching {
+        val written = runCatching {
             FileOutputStream(tmp).use { out ->
                 out.write(root.toString().toByteArray(Charsets.UTF_8))
                 out.flush()
@@ -1992,10 +1999,15 @@ object AppBackup {
             }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
-                tmp.delete()
             }
-            true
+            // الجولة 29: النجاح بوجود الهدف فعلاً، لا
+            // بغياب استثناء وحده.
+            target.isFile
         }.getOrDefault(false)
+        // مؤقت متبقٍّ (نسخ احتياطي أو فشل منتصف الكتابة)
+        // يُكنس دائماً فلا يلتبس بسجلّ جزئي لاحقاً.
+        runCatching { tmp.delete() }
+        return written
     }
 
     private data class RestoreJournal(
@@ -2083,24 +2095,65 @@ object AppBackup {
                 stagedSubtitles += name
             }
         }
-        writeRestoreJournal(
+        // الجولة 29 (عيب كونان): فشل كتابة السجلّ كان
+        // صامتاً فيمضي المستدعي لمعاملة المكتبة ثم يعود
+        // الإنهاء بلا سجلّ بنجاح إعدادات كاذب. الآن رمي
+        // صريح قبل المعاملة (restoreCommitted ما زال
+        // false فرسالة «لم يتغير شيء» صادقة)، بعد تنظيف
+        // المؤقتات المجهّزة والسجلّ الجزئي.
+        val journalWritten = writeRestoreJournal(
             context, "staged",
             stagedArtwork, stagedSubtitles, settings
         )
+        if (!journalWritten) {
+            stagedArtwork.forEach { name ->
+                runCatching {
+                    File(artworkDir, "$name.restore-tmp").delete()
+                }
+            }
+            stagedSubtitles.forEach { name ->
+                runCatching {
+                    File(subtitleDir, "$name.restore-tmp").delete()
+                }
+            }
+            runCatching { restoreJournalFile(context).delete() }
+            runCatching {
+                File(
+                    context.filesDir,
+                    "$RESTORE_JOURNAL_FILE.tmp"
+                ).delete()
+            }
+            throw IllegalStateException(
+                "restore journal write failed"
+            )
+        }
         return StagedRestore(stagedArtwork, stagedSubtitles)
     }
 
     /**
      * تعليم السجلّ ملتزماً بعد معاملة المكتبة مباشرة —
      * من هنا موت العملية يُكمل عند الإقلاع لا يُرمى.
+     *
+     * الجولة 29 (عيب كونان): يعيد نجاح التعليم مع إعادة
+     * محاولة — فشله الصامت كان يُبقي السجلّ «staged»
+     * فيُرمى عند الإقلاع رغم التزام المعاملة. عند
+     * الفشل على المستدعي الإنهاء فوراً في العملية
+     * نفسها والإبلاغ بصدق، لا ادعاء إكمال عند الإقلاع.
      */
-    fun markRestoreCommitted(context: Context) {
-        val journal = readRestoreJournal(context) ?: return
-        writeRestoreJournal(
-            context, "committed",
-            journal.artworkNames, journal.subtitleNames,
-            journal.settings
-        )
+    fun markRestoreCommitted(context: Context): Boolean {
+        val journal = readRestoreJournal(context) ?: return false
+        if (journal.phase == "committed") return true
+        repeat(3) {
+            if (writeRestoreJournal(
+                    context, "committed",
+                    journal.artworkNames, journal.subtitleNames,
+                    journal.settings
+                )
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
@@ -2110,8 +2163,10 @@ object AppBackup {
      * قديمة فوق تغييرات المستخدم عند كل إقلاع.
      */
     fun finishStagedRestore(context: Context): FinishedRestore {
+        // الجولة 29 (عيب كونان): بلا سجلّ لا شيء أُنهي —
+        // settingsCommitted=false أبداً لا نجاح كاذب.
         val journal = readRestoreJournal(context)
-            ?: return FinishedRestore(0, emptySet(), true)
+            ?: return FinishedRestore(0, emptySet(), false)
         val artworkDir = manualArtworkDir(context)
         var artworkWritten = 0
         for (name in journal.artworkNames) {
@@ -2130,9 +2185,21 @@ object AppBackup {
         }
         val settingsCommitted =
             applySettings(context, journal.settings)
-        runCatching { restoreJournalFile(context).delete() }
+        // حذف السجلّ بقيمة معلنة: فشله يعني إعادة تطبيق
+        // عند الإقلاع، فيُعاد ويُقال في الملخص.
+        val journalFile = restoreJournalFile(context)
+        var journalCleared = !journalFile.exists()
+        repeat(2) {
+            if (!journalCleared) {
+                journalCleared =
+                    runCatching { journalFile.delete() }
+                        .getOrDefault(false) ||
+                        !journalFile.exists()
+            }
+        }
         return FinishedRestore(
-            artworkWritten, subtitleNames, settingsCommitted
+            artworkWritten, subtitleNames, settingsCommitted,
+            journalCleared
         )
     }
 
