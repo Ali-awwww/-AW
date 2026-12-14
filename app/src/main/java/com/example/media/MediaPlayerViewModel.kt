@@ -3200,7 +3200,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             id = "person_grouping",
             title = "تجميع مجلدات الأشخاص",
             dispatcher = Dispatchers.Default
-        ) {
+        ) { report ->
             // الجولة 21: التمييز بالمفتاح والنوع معاً —
             // نسختا ملف واحد تدخلان تجميع نوعيهما معاً
             // وترحيل قراراته، لا نوع أول نسخة وحده.
@@ -3236,13 +3236,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             // تجميع كل نوع وحده: لا عنقود يخلط صوتاً
             // وفيديو (ملاحظة علي، الجولة 14).
+            // الجولة 28 (حزمة A): مرحلتا التجميع
+            // بالنوعين تُبلَّغان للإشعار — كان بلا أي
+            // إبلاغ فيبقى غير محدد حتى الانتهاء.
+            var clusteredTypes = 0
             val proposed = proposeSpeakerAlbumsByType(
                 voiceprints = embedded,
                 dominantNameOf = { members ->
                     dominantName(members, MediaType.AUDIO)
                 },
                 typesOfKey = { key -> typesByKey[key].orEmpty() },
-                dominantNameOfType = ::dominantName
+                dominantNameOfType = ::dominantName,
+                onTypeClustered = {
+                    clusteredTypes++
+                    report(clusteredTypes, 2)
+                }
             )
             withContext(Dispatchers.Main) {
                 val current = _speakerAlbumState.value
@@ -3549,7 +3557,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "voiceprint_delete",
             title = "حذف بصمات الصوت"
-        ) {
+        ) { report ->
+            // الجولة 28 (حزمة A): مراحل صادقة للإشعار
+            // (انتظار توقف المسح، مسح الجدول، تحديث
+            // الواجهة) — كان بلا أي إبلاغ وانتظار
+            // توقف مسح جارٍ قد يطول فيبدو واقفاً.
+            report(0, 3)
             // إلغاء المسح الكامل والتزايدي وانتظار توقفهما
             // فعلاً قبل مسح الجدول، وإلا أكملت الحلقة حفظ
             // بقية المقاطع بعد المسح وعادت بصمات محذوفة.
@@ -3558,9 +3571,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     getApplication<Application>()
                 )
             }
+            report(1, 3)
             val cleared = runCatching {
                 storage.clearVoiceprints()
             }.isSuccess
+            report(2, 3)
             withContext(Dispatchers.Main) {
                 _voiceprintDeleteFailed.value = !cleared
                 if (!cleared) {
@@ -3577,6 +3592,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 _voiceprintScanState.value = VoiceprintScanUiState()
             }
+            report(3, 3)
         }
     }
 
@@ -4268,12 +4284,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val originals = if (
                     operation == BulkTagOperation.RESET
                 ) {
+                    // الجولة 28 (حزمة A): جلب الأصول نصف
+                    // العملية الأول فقط — كان يبلغ 100%
+                    // قبل النشر والحفظ، وAPPLY لا يبلغ
+                    // شيئاً حتى 100% قبل الحفظ أيضاً،
+                    // فعلامة الماء تشهد اكتمالاً لم يقع
+                    // وموت العملية أثناء الحفظ بلا عفو.
                     fetchOriginalLibraryTags(app, present) { done, total ->
-                        report(done, total)
+                        report(done, total * 2)
                     }
                 } else {
                     emptyMap()
                 }
+                report(2, 4)
                 val transform: (MediaItemData) -> MediaItemData =
                     when (operation) {
                         BulkTagOperation.APPLY -> { item ->
@@ -4401,7 +4424,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 if (publishStale) continue
-                report(keys.size, keys.size)
+                report(3, 4)
                 // الحفظ متزامناً قائمة قائمة: فشل قائمة
                 // لا يُدَّعى نجاحه — حالتها المنشورة
                 // تُراجَع أدناه إن لم يمسّها أحد بعدنا،
@@ -4478,6 +4501,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // تدهسه معاملتها، والعملية تُعاد كلها
                 // بعدها على المكتبة المستعادة.
                 if (persistStale) continue
+                report(4, 4)
                 if (failedKinds.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         if ("audios" in failedKinds &&
@@ -5108,13 +5132,23 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // جولة 27: انتظار استعادة جارية قبل حذف
                 // ملفات الذاكرة وتطبيق خريطة المسح.
                 restoreGate.captureGeneration()
-                val deleted = clearArtworkCacheFiles(context)
-                // الجولة 27: كانت المهمة المعلقة الوحيدة
-                // بلا أي إبلاغ تقدم فتبقى على عدّ
-                // البدءات ولو ماتت العملية بعد حذف
-                // الملفات؛ مرحلتان صادقتان (حذف ثم
-                // تحديث المكتبة) لعلامة الماء والإشعار.
-                report(1, 2)
+                // الجولة 28 (حزمة A): الحذف نفسه يُبلَّغ
+                // أثناءه بنسبة من نصفه الأول (0..50)
+                // لا بعد انتهائه — موت عملية أثناء
+                // حذف آلاف الملفات كان بلا دليل تقدم
+                // فيستنفد البدءات. النصف الثاني تحديث
+                // المكتبة (50 ثم 100).
+                val deleted = clearArtworkCacheFiles(
+                    context
+                ) { examined, totalFiles ->
+                    report(
+                        artworkClearDeletePercent(
+                            examined, totalFiles
+                        ),
+                        100
+                    )
+                }
+                report(50, 100)
                 // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
                 // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
                 // برابط بالٍ إلى الأبد. الدرز النقي
@@ -5129,7 +5163,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     applyArtworkUpdates(updates)
                     _artworkCacheClearedCount.value = deleted
                 }
-                report(2, 2)
+                report(100, 100)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) {
                     throw e
@@ -5943,7 +5977,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 PENDING_IMPORT_LOCAL,
                 listOf(uri.toString(), if (isVideo) "video" else "audio")
             )
-        ) {
+        ) { report ->
             // الجولة 26 (حزمة D): بوابة الاستعادة —
             // استيراد يبدأ أثناء استعادة ينتظرها داخل
             // مهمته، واستعادة تبدأ أثناءه تجعله يعيد
@@ -6039,6 +6073,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     incoming
                 }
 
+                // الجولة 28 (حزمة A): مرحلتا الاستيراد
+                // (استخراج وغلاف، ثم كتابة) تُبلَّغان —
+                // كانت المهمة المعلقة بلا أي إبلاغ.
+                report(1, 2)
                 val importWritten = withContext(Dispatchers.Main) {
                     if (restoreGate.isStale(restoreGeneration)) {
                         // الجولة 26: استعادة بدأت أثناء
@@ -6077,6 +6115,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     waitedForRestore = true
                     continue
                 }
+                report(2, 2)
                 // v1.0.16: فيديو واحد مستورد يُولَّد مصغّره حماسياً
                 // فور إضافته إلى القائمة (لا انتظار لأول عرض).
                 if (newItem.mediaType == MediaType.VIDEO) ensureVideoThumbnail(newItem)
@@ -6547,7 +6586,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         includeVideo = videoGranted,
                         // v1.0.18 (527): صفوف المستبعَدين تُسقَط هنا
                         // ومعرّفاتها في excludedItemIds للإزالة أدناه.
-                        exclusions = _exclusions.value
+                        exclusions = _exclusions.value,
+                        // الجولة 28 (حزمة A): عدّاد صفوف
+                        // أثناء الاستعلام لعلامة الماء
+                        // والإشعار — كان أول إبلاغ بعد
+                        // انتهاء الاستعلام كله (1 من 2)
+                        // فموت عملية أثناء قراءة مكتبة
+                        // كبيرة يستنفد البدءات بلا دليل
+                        // تقدم رغم أنه يتقدم فعلاً.
+                        onProgress = { rowsRead ->
+                            report(rowsRead, 0)
+                        }
                     )
                     val audios = outcome.items.filter { it.mediaType == MediaType.AUDIO }
                     val videos = outcome.items.filter { it.mediaType == MediaType.VIDEO }

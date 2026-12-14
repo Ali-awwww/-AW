@@ -1229,7 +1229,12 @@ fun proposeSpeakerAlbumsByType(
     // الجولة 23: اسم مقترح من نسخ نوع الألبوم نفسه —
     // مفتاح بنسختين ووسوم متباعدة بينهما كان يسمّي
     // ألبوم الصوت من نسخة الفيديو التي غطّت الخريطة.
-    dominantNameOfType: ((List<String>, MediaType) -> String)? = null
+    dominantNameOfType: ((List<String>, MediaType) -> String)? = null,
+    // الجولة 28 (حزمة A): يُستدعى بعد تجميع كل نوع
+    // (صوت ثم فيديو) — تجميع الأشخاص مهمة خلفية
+    // كانت بلا أي إبلاغ فيبقى إشعارها غير محدد من
+    // البدء للانتهاء؛ مرحلتان صادقتان بالنوعين.
+    onTypeClustered: (MediaType) -> Unit = {}
 ): List<SpeakerAlbumDef> =
     listOf(MediaType.AUDIO, MediaType.VIDEO).flatMap { type ->
         val ofType = voiceprints.filter { print ->
@@ -1246,7 +1251,7 @@ fun proposeSpeakerAlbumsByType(
                 ?: setOfNotNull(typeOfKey(print.trackKey))
             type in types
         }
-        if (ofType.size < MIN_ALBUM_CLUSTER_SIZE) {
+        val proposed = if (ofType.size < MIN_ALBUM_CLUSTER_SIZE) {
             emptyList()
         } else {
             proposeSpeakerAlbums(
@@ -1264,6 +1269,8 @@ fun proposeSpeakerAlbumsByType(
                 }
             )
         }
+        onTypeClustered(type)
+        proposed
     }
 
 // ---------------------------------------------------------------------

@@ -85,9 +85,11 @@ class ContinuousRound27aTest {
         // فارق صغير بعد أول كتابة لا يُكتب.
         assertFalse(shouldRecordProgressDone(40, 32))
         assertTrue(shouldRecordProgressDone(64, 32))
-        // عند عدّاد كبير الفارق ثُمن الأعلى.
-        assertFalse(shouldRecordProgressDone(8_500, 8_000))
-        assertTrue(shouldRecordProgressDone(9_000, 8_000))
+        // عند عدّاد كبير الفارق 1/32 من الأعلى
+        // (الجولة 28: كان الثُمن فطلب العفو تجاوز
+        // نقطة الموت بنحو الربع).
+        assertFalse(shouldRecordProgressDone(8_200, 8_000))
+        assertTrue(shouldRecordProgressDone(8_300, 8_000))
     }
 
     // ---- علامة ماء العدّاد: سلوك فعلي ----

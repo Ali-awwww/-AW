@@ -105,8 +105,16 @@ fun scanMediaStore(
     context: Context,
     includeAudio: Boolean = true,
     includeVideo: Boolean = true,
-    exclusions: Set<String> = emptySet()
+    exclusions: Set<String> = emptySet(),
+    // الجولة 28 (حزمة A): عدّاد صفوف مقروءة تراكمي
+    // عبر النوعين أثناء الاستعلام نفسه — كان المسح
+    // لا يُبلغ شيئاً حتى ينتهي الاستعلام كله، فموت
+    // عملية أثناء قراءة مكتبة كبيرة بلا دليل تقدم
+    // ويستنفد بدءات الاستئناف رغم أنه يتقدم. يُستدعى
+    // مخنّقاً كل 256 صفاً فلا كلفة على الحلقة.
+    onProgress: (rowsRead: Int) -> Unit = {}
 ): MediaStoreScanOutcome {
+    var cumulativeRowsRead = 0
     val items = mutableListOf<MediaItemData>()
     val resolver = context.contentResolver
 
@@ -204,6 +212,10 @@ fun scanMediaStore(
                 val relativePathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                 while (cursor.moveToNext()) {
                     totalRead++
+                    cumulativeRowsRead++
+                    if (cumulativeRowsRead % 256 == 0) {
+                        onProgress(cumulativeRowsRead)
+                    }
                     if (rows.size >= MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) continue
                     if (idCol < 0) continue
                     val id = cursor.getLong(idCol)

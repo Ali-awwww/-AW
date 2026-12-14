@@ -451,7 +451,14 @@ fun cacheAudioArtwork(
  * ولا بيانات مكتبة، لا داخل المجلد ولا خارجه. بأفضل جهد،
  * بلا استثناء. لا يُستدعى إلا على `Dispatchers.IO`.
  */
-fun clearArtworkCacheFiles(context: Context): Int {
+fun clearArtworkCacheFiles(
+    context: Context,
+    // الجولة 28 (حزمة A): تقدم الحذف نفسه (مفحوص من
+    // إجمالي ملفات المجلد) — كان يُبلَّغ بعد انتهاء
+    // الحذف كله فموت عملية أثناء حذف آلاف الملفات
+    // بلا دليل تقدم. مخنّق كل 16 ملفاً وآخر مرة.
+    onProgress: (examined: Int, totalFiles: Int) -> Unit = { _, _ -> }
+): Int {
     return try {
         // الجولة 21: اليدوي ليس ذاكرة مؤقتة — «مسح ذاكرة
         // الغلاف» كان يحذف اختيار المستخدم وروابطه.
@@ -462,13 +469,17 @@ fun clearArtworkCacheFiles(context: Context): Int {
         val dir = artworkDir(context)
         val files = dir.listFiles() ?: return 0
         var deleted = 0
-        for (file in files) {
+        for ((index, file) in files.withIndex()) {
             if (file.isFile && isEvictableArtworkFile(file.name) &&
                 runCatching { file.delete() }.getOrDefault(false)
             ) {
                 deleted++
             }
+            if ((index + 1) % 16 == 0) {
+                onProgress(index + 1, files.size)
+            }
         }
+        onProgress(files.size, files.size)
         deleted
     } catch (_: Exception) {
         0

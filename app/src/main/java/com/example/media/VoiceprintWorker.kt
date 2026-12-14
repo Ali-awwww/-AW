@@ -251,6 +251,33 @@ internal fun fullScanStopFate(
 }
 
 /**
+ * مصير مسح رمى استثناءً غير متوقع (الجولة 28، صيد
+ * أخطاء): حفظ بصمة يفشل (قرص ممتلئ/قاعدة مقفلة)
+ * أو محرك يرمي منتصف الحلقة كان يخرج من العامل
+ * فيسجّله WorkManager فشلاً فارغ البيانات — لا
+ * إعادة محاولة لعطل عابر، وبطاقة المسح تعرض
+ * عدّادات صفراً كأن شيئاً لم يُمسح، والتزايدي
+ * يموت صامتاً بلا مسح كامل احتياطي. الآن كإيقاف
+ * النظام: إعادة بتراجع حتى السقف، ثم استنفاد
+ * معلن بعدّاداته (واحتياطي كامل للتزايدي).
+ * إيقاف المستخدم/الحذف لا يُبعث أبداً ولو رافقته
+ * رمية — يفحصه المستدعي قبل هذا المصير.
+ */
+internal enum class ScanExceptionFate {
+    RETRY,
+    EXHAUSTED
+}
+
+internal fun scanExceptionFate(
+    runAttemptCount: Int
+): ScanExceptionFate =
+    if (voiceprintScanRetriesExhausted(runAttemptCount)) {
+        ScanExceptionFate.EXHAUSTED
+    } else {
+        ScanExceptionFate.RETRY
+    }
+
+/**
  * أي عمل في سلسلة المسح الفريد تعرضه الواجهة
  * (الجولة 27): السلسلة قد تحمل عملاً منتهياً
  * وتكملة مسلسلة خلفه (احتياطي تزايدي/بعث تقدم)،
@@ -296,6 +323,13 @@ class VoiceprintWorker(
             ?: return Result.failure(
                 workDataOf(KEY_ERROR to ERROR_ENGINE_UNAVAILABLE)
             )
+        // الجولة 28: آخر عدّادات معروفة خارج try
+        // ليرافق الاستنفادَ بالاستثناء عدّاداتُه
+        // الحقيقية لا صفراً.
+        var lastDone = 0
+        var lastTotal = 0
+        var lastEmbedded = 0
+        var lastFailed = 0
         try {
             val extractor = VoiceprintExtractor(decoder, engine)
             val onlyTrackKey = inputData.getString(KEY_ONLY_TRACK_KEY)
@@ -355,12 +389,18 @@ class VoiceprintWorker(
             fun done() = plan.alreadyDone + doneThisRun
             fun embedded() = plan.baseEmbedded + embeddedThisRun
             fun failed() = plan.baseFailed + failedThisRun
-            fun progressData() = workDataOf(
-                KEY_DONE to done(),
-                KEY_TOTAL to plan.total,
-                KEY_EMBEDDED to embedded(),
-                KEY_FAILED to failed()
-            )
+            fun progressData(): Data {
+                lastDone = done()
+                lastTotal = plan.total
+                lastEmbedded = embedded()
+                lastFailed = failed()
+                return workDataOf(
+                    KEY_DONE to lastDone,
+                    KEY_TOTAL to lastTotal,
+                    KEY_EMBEDDED to lastEmbedded,
+                    KEY_FAILED to lastFailed
+                )
+            }
             // ترقية أمامية قبل الحلقة الطويلة: بلا بها
             // يوقف النظام المسح عند الخروج/إطفاء الشاشة.
             // المسح الكامل وحده بإشعار — التزايدي مقطع
@@ -447,6 +487,38 @@ class VoiceprintWorker(
                 }
             }
             return Result.success(progressData())
+        } catch (e: Exception) {
+            // الجولة 28 (انظر [scanExceptionFate]):
+            // رمية أثناء إيقاف مستخدم/حذف لا تبعث
+            // مسحاً أوقفه صاحبه؛ غيرها إعادة بتراجع
+            // حتى السقف ثم استنفاد معلن بعدّاداته،
+            // والتزايدي المستنفد يبعث مسحاً كاملاً
+            // كإيقاف النظام تماماً.
+            if (isStopped &&
+                !shouldRetryVoiceprintScan(stopReason)
+            ) {
+                return Result.success()
+            }
+            return when (scanExceptionFate(runAttemptCount)) {
+                ScanExceptionFate.RETRY -> Result.retry()
+                ScanExceptionFate.EXHAUSTED -> {
+                    if (inputData.getString(
+                            KEY_ONLY_TRACK_KEY
+                        ) != null
+                    ) {
+                        enqueueScanFallback(applicationContext)
+                    }
+                    Result.failure(
+                        workDataOf(
+                            KEY_ERROR to ERROR_RETRIES_EXHAUSTED,
+                            KEY_DONE to lastDone,
+                            KEY_TOTAL to lastTotal,
+                            KEY_EMBEDDED to lastEmbedded,
+                            KEY_FAILED to lastFailed
+                        )
+                    )
+                }
+            }
         } finally {
             engine.close()
         }
