@@ -484,6 +484,9 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "PeerTube" -> extractPeerTubeVideo(url)
         "Rutube" -> extractRutubeVideo(url)
         "Coub" -> extractCoubVideo(url)
+        "HearThis" -> extractHearThisAudio(url)
+        "BitChute" -> extractBitChuteVideo(url)
+        "DTube" -> extractDTubeVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

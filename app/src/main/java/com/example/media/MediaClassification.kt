@@ -613,6 +613,16 @@ fun detectExternalPlatform(url: String): String? {
         // الجولة 25 (حزمة B): توسعة المنصات — Coub.
         // مضيفه نفسه حصراً (CoubExtractor).
         host == "coub.com" || host == "www.coub.com" -> "Coub"
+        // الجولة 26 (حزمة B): توسعة المنصات — HearThis
+        // وBitChute وDTube، مضيفاتها نفسها حصراً
+        // (HearThisBitChuteDTubeExtractors). نطاقات
+        // وسائطها الفرعية (seed*.bitchute.com و
+        // nas*.d.tube وstream*.hearthis.at) ملفات
+        // مستخرَجة لا صفحات فلا تُصنَّف.
+        host == "hearthis.at" || host == "www.hearthis.at" -> "HearThis"
+        host == "bitchute.com" || host == "www.bitchute.com" -> "BitChute"
+        host == "d.tube" || host == "www.d.tube" ||
+            host == "play.d.tube" -> "DTube"
         else -> null
     }
 }
@@ -770,6 +780,9 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "PeerTube" -> isPeerTubeVideoUrl(url)
         "Rutube" -> isRutubeVideoUrl(url)
         "Coub" -> isCoubVideoUrl(url)
+        "HearThis" -> isHearThisTrackUrl(url)
+        "BitChute" -> isBitChuteVideoUrl(url)
+        "DTube" -> isDTubeVideoUrl(url)
         else -> false
     }
 }
