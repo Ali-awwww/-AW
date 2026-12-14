@@ -125,6 +125,16 @@ import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.theme.MonoTextStyle
 
+/**
+ * الجولة 29 (حزمة E): عدّاد ترويسة القوائم كان يعدّ
+ * قوائم الجدول فقط بينما الذكيتان معروضتان فوقها —
+ * العدد يطابق البطاقات المعروضة. درز نقي للاختبار.
+ */
+internal fun displayedPlaylistsCount(
+    storedCount: Int,
+    smartCount: Int
+): Int = storedCount + smartCount
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlaylistsScreen(
@@ -314,7 +324,7 @@ fun PlaylistsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${playlists.size} قائمة",
+                                    text = "${displayedPlaylistsCount(playlists.size, smartPlaylists.size)} قائمة",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
