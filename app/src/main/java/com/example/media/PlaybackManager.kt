@@ -798,6 +798,19 @@ internal fun resolveExternalPitch(pitch: Float): Float =
     pitch.takeIf { it.isFinite() && it > 0f } ?: 1.0f
 
 /**
+ * الجولة 32 (حزمة C) — قفز داخلي (التالي/السابق/
+ * نقرة صف طابور) على مشغّل خامل (stop() خارجي أو
+ * خطأ تشغيل أبقى نية التشغيل) كان seek ثم play()
+ * على غير مجهَّز فلا صوت — زر التبديل و«تشغيل»
+ * الخارجي عولجا في الجولة 31 وبقيت مسارات القفز.
+ * الخامل وحده يحتاج prepare قبل التشغيل؛ المنتهي
+ * يكفيه القفز، والجاهز/المخزِّن لا يُعاد تجهيزهما.
+ */
+internal fun needsPrepareBeforePlay(
+    playbackState: Int
+): Boolean = playbackState == Player.STATE_IDLE
+
+/**
  * مستوى صوت المشغّل (تلاشي مؤقّت النوم): قيمة
  * فاسدة (NaN/لانهاية) تُتجاهل بدل أن تسمّم صوت
  * المشغّل، والصالحة تُقصّ لنطاقها. null = تجاهل.
@@ -820,6 +833,26 @@ internal fun isTrackOptionValid(
 ): Boolean =
     groupType == expectedType &&
         option.trackIndex in 0 until groupLength
+
+/**
+ * الجولة 32 (حزمة C) — خيار مسار قديم لمجموعة
+ * من النوع والطول نفسيهما لكن بلغة أخرى (تقدّم
+ * الطابور لحظة النقر): فحص النوع/الحدود وحده
+ * كان يطبّق مساراً غير الذي نقره المستخدم
+ * (دبلجة عربية بدل إنجليزية مثلاً). الخيار
+ * صالح فقط إن طابق اسمه ولغته المسار الجاري
+ * عند موضعه نفسه؛ isSelected لا يدخل المقارنة
+ * فاختياره هو المقصود أصلاً.
+ */
+internal fun isTrackOptionCurrent(
+    option: TrackOption,
+    current: TrackOption?
+): Boolean =
+    current != null &&
+        current.groupIndex == option.groupIndex &&
+        current.trackIndex == option.trackIndex &&
+        current.label == option.label &&
+        current.language == option.language
 
 /**
  * الجولة 23 (حزمة D) — «شغّله تالياً» من ورقة الطابور
@@ -1713,6 +1746,11 @@ object PlaybackManager {
         _queueIndex.value = index
         _currentMediaItem.value = q[index]
         player.seekTo(index, 0L)
+        // الجولة 32: خامل (stop خارجي/خطأ) لا يشغّله
+        // play() وحده — يُجهَّز أولاً كزر التبديل.
+        if (needsPrepareBeforePlay(player.playbackState)) {
+            player.prepare()
+        }
         player.play()
     }
 
@@ -1839,6 +1877,19 @@ object PlaybackManager {
         ) {
             return
         }
+        // الجولة 32: الاسم/اللغة يطابقان الجاري عند
+        // الموضع نفسه لا النوع والحدود وحدهما.
+        parseTracks(latestTracks)
+        if (!isTrackOptionCurrent(
+                option,
+                _audioTracks.value.firstOrNull {
+                    it.groupIndex == option.groupIndex &&
+                        it.trackIndex == option.trackIndex
+                }
+            )
+        ) {
+            return
+        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
@@ -1858,6 +1909,17 @@ object PlaybackManager {
         if (!isTrackOptionValid(
                 option, group.type, group.length,
                 C.TRACK_TYPE_TEXT
+            )
+        ) {
+            return
+        }
+        parseTracks(latestTracks)
+        if (!isTrackOptionCurrent(
+                option,
+                _subtitleTracks.value.firstOrNull {
+                    it.groupIndex == option.groupIndex &&
+                        it.trackIndex == option.trackIndex
+                }
             )
         ) {
             return
@@ -2180,6 +2242,14 @@ object PlaybackManager {
         ) {
             player.seekToNextMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+                // الجولة 32: قفز على خامل (خطأ أبقى
+                // النية) يحتاج تجهيزاً قبل التشغيل.
+                if (needsPrepareBeforePlay(
+                        player.playbackState
+                    )
+                ) {
+                    player.prepare()
+                }
                 player.play()
             } else {
                 player.pause()
@@ -2203,6 +2273,12 @@ object PlaybackManager {
                         wasPlayWhenReady
                     )
                 ) {
+                    if (needsPrepareBeforePlay(
+                            player.playbackState
+                        )
+                    ) {
+                        player.prepare()
+                    }
                     player.play()
                 } else {
                     player.pause()
@@ -2237,6 +2313,15 @@ object PlaybackManager {
         val player = ensurePlayerSyncedToQueue()
         if (player != null && player.currentPosition > 3000L) {
             seekTo(0L)
+            // الجولة 32: إعادة من البداية على خامل
+            // بنية تشغيل باقية (خطأ) كانت بحثاً على
+            // غير مجهَّز فلا صوت؛ الموقوف يبقى موقوفاً.
+            if (wasPlayWhenReady &&
+                needsPrepareBeforePlay(player.playbackState)
+            ) {
+                player.prepare()
+                player.play()
+            }
             return
         }
         if (player != null && manualSkipUsesPlayerItemSkip(
@@ -2246,6 +2331,14 @@ object PlaybackManager {
         ) {
             player.seekToPreviousMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
+                // الجولة 32: قفز على خامل (خطأ أبقى
+                // النية) يحتاج تجهيزاً قبل التشغيل.
+                if (needsPrepareBeforePlay(
+                        player.playbackState
+                    )
+                ) {
+                    player.prepare()
+                }
                 player.play()
             } else {
                 player.pause()
@@ -2271,6 +2364,12 @@ object PlaybackManager {
                         wasPlayWhenReady
                     )
                 ) {
+                    if (needsPrepareBeforePlay(
+                            player.playbackState
+                        )
+                    ) {
+                        player.prepare()
+                    }
                     player.play()
                 } else {
                     player.pause()
