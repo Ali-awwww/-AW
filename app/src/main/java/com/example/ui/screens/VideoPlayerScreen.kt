@@ -371,8 +371,23 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying, isLocked) {
-        if (showControls && isPlaying) {
+    // الجولة 30: الإخفاء التلقائي كان يقع ولو كان
+    // المستخدم يسحب منزلق التقدم أو قائمة سرعة/
+    // حوار مفتوح — تختفي العناصر تحت إصبعه وسط
+    // السحب. أي تفاعل جارٍ يوقف العدّ ويعيد بدءه
+    // بعد انتهائه.
+    val controlsInteractionActive = isDraggingSlider ||
+        speedMenuOpen || showTracksDialog ||
+        showQueueDialog || showSleepDialog || showEqDialog
+    LaunchedEffect(
+        showControls, isPlaying, isLocked,
+        controlsInteractionActive
+    ) {
+        if (shouldAutoHideVideoControls(
+                showControls, isPlaying,
+                controlsInteractionActive
+            )
+        ) {
             delay(3500)
             showControls = false
         }
@@ -1519,7 +1534,7 @@ fun VideoPlayerScreen(
                                 }
                                 .padding(
                                     horizontal = 8.dp,
-                                    vertical = 12.dp
+                                    vertical = 16.dp
                                 )
                                 .testTag("video_duration_toggle")
                         )
@@ -1611,6 +1626,18 @@ private suspend fun saveBitmapToGallery(context: Context, bitmap: Bitmap): Boole
         bitmap.recycle()
     }
 }
+
+/**
+ * الجولة 30 (حزمة C) — إخفاء عناصر تحكم الفيديو
+ * تلقائياً فقط أثناء تشغيل بلا تفاعل جارٍ: سحب
+ * منزلق أو قائمة/حوار مفتوح يبقيها ظاهرة حتى
+ * ينتهي التفاعل، والموقوف تبقى عناصره كما كانت.
+ */
+internal fun shouldAutoHideVideoControls(
+    showControls: Boolean,
+    isPlaying: Boolean,
+    interactionActive: Boolean
+): Boolean = showControls && isPlaying && !interactionActive
 
 /**
  * الجولة 29 (حزمة C) — درجة صوت إيماءة السحب:
