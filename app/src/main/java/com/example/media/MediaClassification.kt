@@ -623,6 +623,20 @@ fun detectExternalPlatform(url: String): String? {
         host == "bitchute.com" || host == "www.bitchute.com" -> "BitChute"
         host == "d.tube" || host == "www.d.tube" ||
             host == "play.d.tube" -> "DTube"
+        // الجولة 27 (حزمة B): توسعة المنصات — VK Video
+        // وVocaroo وiFunny، مضيفاتها نفسها حصراً
+        // (VkVocarooIFunnyExtractors). نطاقات وسائطها
+        // وواجهاتها (vkvd*.okcdn.ru وapi.vkvideo.ru
+        // وmedia.vocaroo.com وimg.getfn.io) ملفات
+        // مستخرَجة لا صفحات فلا تُصنَّف.
+        host == "vk.com" || host == "www.vk.com" ||
+            host == "m.vk.com" || host == "vk.ru" ||
+            host == "www.vk.ru" || host == "vkvideo.ru" ||
+            host == "www.vkvideo.ru" ||
+            host == "m.vkvideo.ru" -> "VK Video"
+        host == "vocaroo.com" || host == "www.vocaroo.com" ||
+            host == "voca.ro" || host == "www.voca.ro" -> "Vocaroo"
+        host == "ifunny.co" || host == "www.ifunny.co" -> "iFunny"
         else -> null
     }
 }
@@ -783,6 +797,9 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "HearThis" -> isHearThisTrackUrl(url)
         "BitChute" -> isBitChuteVideoUrl(url)
         "DTube" -> isDTubeVideoUrl(url)
+        "VK Video" -> isVkVideoUrl(url)
+        "Vocaroo" -> isVocarooRecordingUrl(url)
+        "iFunny" -> isIFunnyPostUrl(url)
         else -> false
     }
 }

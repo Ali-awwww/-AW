@@ -63,7 +63,7 @@ class ContinuousRound25bTest {
             ExtractorSite.COUB, extractorSiteForPlatform("Coub")
         )
         assertTrue(hasRegisteredExtractor("Coub"))
-        assertEquals(31, ExtractorSite.values().size)
+        assertEquals(34, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
         assertTrue(isCanonicalVideoUrl("Coub", viewUrl))
         assertTrue(shouldSkipRedirectResolve("Coub", viewUrl))
         assertEquals(permalink, extractCoubPermalink(viewUrl))

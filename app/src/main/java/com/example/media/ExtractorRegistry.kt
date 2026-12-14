@@ -47,7 +47,10 @@ enum class ExtractorSite {
     COUB,
     HEARTHIS,
     BITCHUTE,
-    DTUBE
+    DTUBE,
+    VK_VIDEO,
+    VOCAROO,
+    IFUNNY
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -83,6 +86,9 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "HearThis" -> ExtractorSite.HEARTHIS
     "BitChute" -> ExtractorSite.BITCHUTE
     "DTube" -> ExtractorSite.DTUBE
+    "VK Video" -> ExtractorSite.VK_VIDEO
+    "Vocaroo" -> ExtractorSite.VOCAROO
+    "iFunny" -> ExtractorSite.IFUNNY
     else -> null
 }
 
