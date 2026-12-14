@@ -107,6 +107,7 @@ import com.example.media.addablePlaylists
 import com.example.media.librarySortDirectionLabel
 import com.example.media.librarySortLabel
 import com.example.media.librarySortNaturalAscending
+import com.example.ui.theme.HighlightContainerAlpha
 import com.example.ui.theme.MonoTextStyle
 import java.util.Locale
 import kotlin.math.PI
@@ -683,7 +684,7 @@ fun SleepTimerDialog(
             if (timerMode != SleepTimerMode.OFF) {
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = HighlightContainerAlpha)
                     ),
                     shape = MaterialTheme.shapes.large,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),

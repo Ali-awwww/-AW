@@ -37,6 +37,16 @@ val SurfaceContainerHighest = Color(0xFF383838)
 val OutlineSubtle = Color(0xFF5F5F5F)
 val OutlineStrong = Color(0xFF666666)
 
+// الجولة 32 (حزمة E): تمييز بطاقة مختارة/جارية بحاوية
+// فاتحة شفافة — alpha 0.35–0.45 كان يخلط #E0E0E0 على
+// أسطح داكنة فينتج رمادياً وسطياً (~#6A–#7C) نصّه
+// الثانوي #B0B0B0 بتباين 1.9–2.5 وحتى الأبيض 4.17،
+// دون WCAG AA 4.5. عند 0.14 الخلفية ~#43 على أفتح
+// سطح حاوٍ (#2A2A2A) فالثانوي ~4.6 والأبيض ~10.5،
+// والتمييز باقٍ ظاهراً فوق surfaceContainer (#1E1E1E)
+// مع حدود البطاقات.
+const val HighlightContainerAlpha = 0.14f
+
 val OnSurfacePrimary = Color(0xFFFAFAFA)
 val OnSurfaceSecondary = Color(0xFFB0B0B0)
 val OnSurfaceMuted = Color(0xFF808080)

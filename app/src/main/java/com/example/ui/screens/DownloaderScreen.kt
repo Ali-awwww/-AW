@@ -1314,18 +1314,10 @@ fun DownloadCard(
                 }
             }
 
-            // v1.0.21 (الشريحة 4): «بانتظار الاتصال بالإنترنت»
-            // تحت اسم الملف — للعنصر QUEUED بلا شبكة فقط.
-            if (isWaitingForNetwork) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "بانتظار الاتصال بالإنترنت",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
+            // الجولة 32 (حزمة E): «بانتظار الاتصال
+            // بالإنترنت» كانت تُقال مرتين — تحت الاسم
+            // وفي سطر الحالة أسفل البطاقة؛ سطر الحالة
+            // وحده يكفي.
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {

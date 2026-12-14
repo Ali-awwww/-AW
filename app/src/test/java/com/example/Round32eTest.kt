@@ -25,7 +25,11 @@ import com.example.media.DownloadStatus
 import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.TrackVoiceprint
+import com.example.ui.components.UPDATE_CHECK_FAILED_TEXT
 import com.example.ui.screens.DownloadCard
+import com.example.ui.screens.unclassifiedHeaderText
+import com.example.ui.screens.voiceprintSectionText
+import com.example.ui.theme.HighlightContainerAlpha
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -225,5 +229,86 @@ class Round32eTest {
             "delete height ${delete.size.height / 2.0f}dp < 48dp",
             delete.size.height / 2.0f >= 47.5f
         )
+    }
+
+    // نص البصمات: فشل فقط، ناجح مع فشل، وباقي الحالات
+    // كما كانت حرفياً.
+    @Test
+    fun voiceprintSectionTextIsHonest() {
+        assertTrue(
+            voiceprintSectionText(0, 2, true)
+                .startsWith("لا بصمات صوت ناجحة بعد — 2 محاولة فشلت")
+        )
+        assertTrue(
+            voiceprintSectionText(5, 3, true)
+                .contains("و3 محاولة فشلت لا تدخل الفرز")
+        )
+        assertTrue(
+            voiceprintSectionText(5, 0, true)
+                .startsWith("5 بصمة صوت محفوظة")
+        )
+        assertTrue(
+            voiceprintSectionText(0, 0, true)
+                .startsWith("لا بصمات صوت بعد")
+        )
+        assertTrue(
+            voiceprintSectionText(null, 0, true)
+                .contains("تُحسب على جهازك فقط")
+        )
+        assertTrue(
+            voiceprintSectionText(0, 4, false)
+                .contains("غير متاح على هذا الجهاز")
+        )
+    }
+
+    // رأس «غير مصنّف» لا يدّعي سبباً واحداً لكل المقاطع.
+    @Test
+    fun unclassifiedHeaderDoesNotClaimOneReason() {
+        val text = unclassifiedHeaderText(7)
+        assertTrue(text.startsWith("7 مقطعاً بلا ألبوم مؤكد"))
+        assertTrue(!text.contains("لم يقترب صوته"))
+    }
+
+    // فشل التحقق من التحديث لا يلوم اتصال المستخدم وحده.
+    @Test
+    fun updateCheckFailedTextIsHonest() {
+        assertTrue(UPDATE_CHECK_FAILED_TEXT.contains("أو الخادم"))
+        assertTrue(
+            !UPDATE_CHECK_FAILED_TEXT.contains("تحقق من اتصالك")
+        )
+    }
+
+    // تباين بطاقة التمييز: خلط #E0E0E0 بألفا الثابت على
+    // أفتح سطح حاوٍ #2A2A2A وأدكنه #0A0A0A — النص
+    // الثانوي #B0B0B0 والأبيض فوق WCAG AA 4.5.
+    @Test
+    fun highlightContainerContrastPassesAa() {
+        fun luminance(grey: Double): Double {
+            val c = grey / 255.0
+            val linear = if (c <= 0.03928) {
+                c / 12.92
+            } else {
+                Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            return linear
+        }
+        fun contrast(fg: Int, bg: Double): Double {
+            val lf = luminance(fg.toDouble())
+            val lb = luminance(bg)
+            return (maxOf(lf, lb) + 0.05) /
+                (minOf(lf, lb) + 0.05)
+        }
+        for (base in listOf(0x2A, 0x0A)) {
+            val bg = 0xE0 * HighlightContainerAlpha +
+                base * (1 - HighlightContainerAlpha)
+            assertTrue(
+                "secondary on $base: ${contrast(0xB0, bg)}",
+                contrast(0xB0, bg) >= 4.5
+            )
+            assertTrue(
+                "white on $base: ${contrast(0xFF, bg)}",
+                contrast(0xFF, bg) >= 4.5
+            )
+        }
     }
 }

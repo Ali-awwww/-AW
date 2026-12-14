@@ -29,6 +29,11 @@ import com.example.BuildConfig
 import com.example.util.UpdateChecker
 import kotlinx.coroutines.launch
 
+/** نص فشل التحقق بصدق: قد يكون الاتصال أو الخادم. */
+internal const val UPDATE_CHECK_FAILED_TEXT: String =
+    "تعذّر التحقق من التحديث الآن — قد يكون الاتصال أو " +
+        "الخادم، حاول مجدداً بعد قليل"
+
 private sealed interface UpdateSectionState {
     data object Idle : UpdateSectionState
     data object Checking : UpdateSectionState
@@ -138,7 +143,11 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                     is UpdateSectionState.CheckFailed -> {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "تعذّر التحقق من التحديث — تحقق من اتصالك بالإنترنت ثم حاول مجدداً",
+                            // الجولة 32 (حزمة E): Unreachable
+                            // تشمل خطأ خادم ورداً تالفاً لا
+                            // انقطاع اتصال المستخدم وحده —
+                            // لا نلوم اتصاله بغير علم.
+                            text = UPDATE_CHECK_FAILED_TEXT,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.testTag("update_status_text")
                         )
