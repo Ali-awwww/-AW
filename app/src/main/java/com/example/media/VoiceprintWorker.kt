@@ -223,6 +223,55 @@ internal fun incrementalScanFate(
         IncrementalScanFate.RETRY
     }
 
+/**
+ * مصير مسح كامل أوقفه النظام (الجولة 27، نظير عفو
+ * تقدم مهام الخلفية): قبل السقف إعادة بتراجع، وعند
+ * الاستنفاد إن أنجزت هذه البدءة بصمات جديدة فعلاً
+ * ([embeddedThisRun] > 0) يُبعث مسح جديد بعدّ جديد
+ * بدل توقف معلن — كل بعث مشروط ببصمة محفوظة تخرج
+ * من خطة التالي، فعدد البعثات محدود بحجم المكتبة
+ * ولا حلقة أبدية. بدءة لم تُنجز إلا فشلاً (يُعاد
+ * أخيراً في كل خطة) لا تُبعث: استنفاد معلن وبدء
+ * يدوي يستأنف.
+ */
+internal enum class FullScanStopFate {
+    RETRY,
+    RESTART_FRESH,
+    EXHAUSTED
+}
+
+internal fun fullScanStopFate(
+    runAttemptCount: Int,
+    embeddedThisRun: Int
+): FullScanStopFate = when {
+    !voiceprintScanRetriesExhausted(runAttemptCount) ->
+        FullScanStopFate.RETRY
+    embeddedThisRun > 0 -> FullScanStopFate.RESTART_FRESH
+    else -> FullScanStopFate.EXHAUSTED
+}
+
+/**
+ * أي عمل في سلسلة المسح الفريد تعرضه الواجهة
+ * (الجولة 27): السلسلة قد تحمل عملاً منتهياً
+ * وتكملة مسلسلة خلفه (احتياطي تزايدي/بعث تقدم)،
+ * وأول القائمة كان يعرض المنتهي القديم فيبدو
+ * المسح واقفاً أو مستنفداً وهو جارٍ. الجاري أولاً،
+ * ثم المنتظر، ثم أحدث منتهٍ (آخر القائمة).
+ */
+internal fun selectVoiceprintScanWorkIndex(
+    states: List<WorkInfo.State>
+): Int {
+    if (states.isEmpty()) return -1
+    val running = states.indexOf(WorkInfo.State.RUNNING)
+    if (running >= 0) return running
+    val waiting = states.indexOfFirst {
+        it == WorkInfo.State.ENQUEUED ||
+            it == WorkInfo.State.BLOCKED
+    }
+    if (waiting >= 0) return waiting
+    return states.lastIndex
+}
+
 class VoiceprintWorker(
     context: Context,
     params: WorkerParameters
@@ -360,6 +409,19 @@ class VoiceprintWorker(
             if (isStopped && doneThisRun < plan.pending.size &&
                 shouldRetryVoiceprintScan(stopReason)
             ) {
+                // الجولة 27: مسح كامل مستنفد البدءات
+                // لكنه أنجز بصمات جديدة في بدءته
+                // الأخيرة يُبعث من جديد بعدّ جديد —
+                // تقدمه مثبت ومحدود بحجم المكتبة،
+                // فلا توقف معلن لمسح يتقدم فعلاً.
+                if (onlyTrackKey == null &&
+                    fullScanStopFate(
+                        runAttemptCount, embeddedThisRun
+                    ) == FullScanStopFate.RESTART_FRESH
+                ) {
+                    enqueueScanContinuation(applicationContext)
+                    return Result.success(progressData())
+                }
                 return if (voiceprintScanRetriesExhausted(
                         runAttemptCount
                     )
@@ -518,6 +580,22 @@ class VoiceprintWorker(
             // غير معجَّل: العمل المعجَّل لا يُسلسل خلف
             // عمل جارٍ، والاحتياطي ينتظر دوره على أي
             // حال ويرقّي نفسه أمامياً عند بدئه.
+            enqueueScan(
+                context,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                expedited = false
+            )
+        }
+
+        /**
+         * تكملة مسح كامل مستنفد البدءات أنجز بصمات
+         * جديدة (الجولة 27): تُسلسل خلف العمل الحالي
+         * بعدّ محاولات جديد، وخطتها تتخطى المحفوظ.
+         * حذف البصمات يلغي السلسلة كلها وينتظرها
+         * ([cancelAllAndAwaitStopped]) فلا تنجو تكملة
+         * وُلدت لحظة الحذف.
+         */
+        fun enqueueScanContinuation(context: Context) {
             enqueueScan(
                 context,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,

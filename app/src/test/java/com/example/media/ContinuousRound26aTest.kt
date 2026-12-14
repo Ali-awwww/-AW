@@ -175,7 +175,10 @@ class ContinuousRound26aTest {
         val runs = AtomicInteger(0)
         val signals = AtomicInteger(0)
         var busy = false
-        fun launchOnce(id: String, hang: CompletableDeferred<Unit>?) {
+        fun launchOnce(
+            id: String,
+            hang: CompletableDeferred<Unit>?
+        ) = run {
             busy = true
             BackgroundTasks.launch(
                 context = context,
@@ -206,11 +209,23 @@ class ContinuousRound26aTest {
             assertEquals(expected, runs.get())
         }
         // محاولتان فاشلتان ثم ثالثة معلّقة (موت عملية
-        // أثناءها): العدّاد 3 والسجل باقٍ.
-        launchOnce("test26a_cap", null)
+        // أثناءها): العدّاد 3 والسجل باقٍ. الجولة 27:
+        // انتظار انتهاء العمل كاملاً لا بدء بلوكه فقط
+        // — إعادة إطلاق بالمعرّف نفسه قبل تنظيف
+        // الأول تُبتلع في dedup فلا تجري المحاولة
+        // الثانية أصلاً (سباق كشفه حمل التوازي).
+        runBlocking {
+            withTimeout(10_000) {
+                launchOnce("test26a_cap", null).join()
+            }
+        }
         awaitRuns(1)
         BackgroundTasks.takePendingForResume(context)
-        launchOnce("test26a_cap", null)
+        runBlocking {
+            withTimeout(10_000) {
+                launchOnce("test26a_cap", null).join()
+            }
+        }
         awaitRuns(2)
         val gate = CompletableDeferred<Unit>()
         BackgroundTasks.takePendingForResume(context)

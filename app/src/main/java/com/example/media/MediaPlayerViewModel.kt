@@ -3176,7 +3176,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         voiceprintScanJob = viewModelScope.launch {
             wm.getWorkInfosForUniqueWorkFlow(VoiceprintWorker.UNIQUE_SCAN_WORK)
                 .collect { infos ->
-                    val info = infos.firstOrNull() ?: return@collect
+                    // الجولة 27: السلسلة قد تحمل عملاً
+                    // منتهياً وتكملة خلفه — يُعرض الجاري/
+                    // المنتظر لا أقدم منتهٍ.
+                    val info = infos.getOrNull(
+                        selectVoiceprintScanWorkIndex(
+                            infos.map { it.state }
+                        )
+                    ) ?: return@collect
                     val progress = info.progress
                     val output = info.outputData
                     fun intOf(key: String): Int =
@@ -4888,9 +4895,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 artworkClearGuard.release()
                 _artworkCacheClearing.value = false
             }
-        ) {
+        ) { report ->
             try {
                 val deleted = clearArtworkCacheFiles(context)
+                // الجولة 27: كانت المهمة المعلقة الوحيدة
+                // بلا أي إبلاغ تقدم فتبقى على عدّ
+                // البدءات ولو ماتت العملية بعد حذف
+                // الملفات؛ مرحلتان صادقتان (حذف ثم
+                // تحديث المكتبة) لعلامة الماء والإشعار.
+                report(1, 2)
                 // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
                 // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
                 // برابط بالٍ إلى الأبد. الدرز النقي
@@ -4905,6 +4918,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     applyArtworkUpdates(updates)
                     _artworkCacheClearedCount.value = deleted
                 }
+                report(2, 2)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) {
                     throw e

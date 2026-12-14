@@ -79,6 +79,15 @@ import java.util.concurrent.ConcurrentHashMap
  * كما قبل — حلقة انهيار بلا تقدم ما زالت تتوقف عند
  * السقف معلنة. مهمة بلا تقدم محدد النسبة لا علامة
  * لها فتبقى على عدّ البدءات (حدّ صادق باقٍ).
+ *
+ * الجولة 27 (حزمة A، حدّ الجولة 26 الموثّق): مهمة
+ * بلا نسبة لكنها تُبلغ عدّاد «أُنجز» متنامياً (مسح
+ * مجلد يعدّ ما وجده قبل معرفة الإجمالي) صارت لها
+ * علامة ماء بالعدّاد نفسه: استئناف يجب أن يتجاوز
+ * أعلى عدّاد بُلغ قبل موت العملية ليُعفى، فموت عند
+ * النقطة نفسها مراراً (ملف سامّ/ذاكرة) لا يُعفى
+ * ويبقى السقف. ومهمة لا تُبلغ شيئاً أصلاً تبقى على
+ * عدّ البدءات — لا دليل تقدم لها بصدق.
  */
 
 /** مهمة طويلة جارية كما يعرضها إشعار التقدم. */
@@ -200,6 +209,63 @@ internal fun backgroundTaskFailureText(
         "ستُعاد تلقائياً عند فتح التطبيق التالي."
 }
 
+/**
+ * علامة ماء تقدم مهمة معلقة (الجولة 26، وُسّعت في
+ * 27): [bestPercent] أعلى نسبة بُلغت و
+ * [percentAtLastStart] النسبة عند آخر بدء، و
+ * [bestDone]/[doneAtLastStart] نظيراهما لعدّاد
+ * «أُنجز» بلا إجمالي — تجاوز الأعلى لنقطة البدء
+ * عند استئناف يعني محاولة تقدمت ثم ماتت العملية
+ * قبل اكتمالها أو فشلها. الترميز متوافق رجعياً:
+ * سجل الجولة 26 «نسبة:بدء» يُقرأ بعدّاد صفر.
+ */
+internal data class ProgressWatermark(
+    val bestPercent: Int = 0,
+    val percentAtLastStart: Int = 0,
+    val bestDone: Int = 0,
+    val doneAtLastStart: Int = 0
+) {
+    fun progressedSinceLastStart(): Boolean =
+        bestPercent > percentAtLastStart ||
+            bestDone > doneAtLastStart
+
+    /** ختم نقطة بدء جديدة عند أعلى ما بُلغ. */
+    fun stampedAtStart(): ProgressWatermark = copy(
+        percentAtLastStart = bestPercent,
+        doneAtLastStart = bestDone
+    )
+
+    fun encode(): String =
+        "$bestPercent:$percentAtLastStart:$bestDone:$doneAtLastStart"
+
+    companion object {
+        fun decode(raw: String): ProgressWatermark {
+            val parts = raw.split(':')
+            fun part(index: Int, max: Int): Int =
+                parts.getOrNull(index)?.toIntOrNull()
+                    ?.coerceIn(0, max) ?: 0
+            return ProgressWatermark(
+                bestPercent = part(0, 100),
+                percentAtLastStart = part(1, 100),
+                bestDone = part(2, Int.MAX_VALUE),
+                doneAtLastStart = part(3, Int.MAX_VALUE)
+            )
+        }
+    }
+}
+
+/**
+ * هل يستحق عدّاد «أُنجز» جديد كتابة علامة ماء
+ * (الجولة 27، درز نقي)؟ أول عدّاد يُكتب، وبعده
+ * فارق أدنى متنامٍ (32 أو ثُمن الأعلى) فلا إغراق
+ * قرص من مستدعٍ يُبلغ كل عنصر، والعلامة المحفوظة
+ * تخلّف الفعلي بفارق محدود فلا عفو مجاني: الاستئناف
+ * يجب أن يبلغ قرب نقطة الموت السابقة ويتجاوزها.
+ */
+internal fun shouldRecordProgressDone(done: Int, bestDone: Int): Boolean =
+    done > bestDone &&
+        (bestDone == 0 || done - bestDone >= maxOf(32, bestDone / 8))
+
 object BackgroundTasks {
 
     /** قناة إشعار تقدم العمليات الخلفية. */
@@ -277,8 +343,7 @@ object BackgroundTasks {
                 // فسبب عدم الاكتمال خارجي لا عطلها.
                 val watermark = storedProgress(app, pending)
                 val progressed = resumed &&
-                    watermark.bestPercent >
-                    watermark.percentAtLastStart
+                    watermark.progressedSinceLastStart()
                 when (val decision = pendingAttemptDecision(
                     attempts = storedAttempts(app, pending),
                     resumed = resumed,
@@ -292,10 +357,7 @@ object BackgroundTasks {
                             // يختم نقطة بدئه عند أعلى ما
                             // بُلغ فلا يُعفى تقدم قديم مرتين.
                             progress = if (resumed) {
-                                watermark.copy(
-                                    percentAtLastStart =
-                                        watermark.bestPercent
-                                )
+                                watermark.stampedAtStart()
                             } else {
                                 ProgressWatermark()
                             }
@@ -337,12 +399,21 @@ object BackgroundTasks {
                         // للمهمة) فتنجو من موت عملية
                         // فوري وتشهد أن المهمة كانت تتقدم.
                         if (pending != null) {
-                            backgroundTaskPercent(done, total)
-                                ?.let { percent ->
-                                    recordProgressPercent(
-                                        app, pending, percent
-                                    )
-                                }
+                            val percent =
+                                backgroundTaskPercent(done, total)
+                            if (percent != null) {
+                                recordProgressPercent(
+                                    app, pending, percent
+                                )
+                            } else if (done > 0) {
+                                // الجولة 27: بلا إجمالي،
+                                // عدّاد «أُنجز» المتنامي
+                                // نفسه دليل تقدم (مسح
+                                // مجلد يعدّ ما وجده).
+                                recordProgressDone(
+                                    app, pending, done
+                                )
+                            }
                         }
                         updateTasks { current ->
                             current.map { task ->
@@ -466,23 +537,10 @@ object BackgroundTasks {
     private fun attemptEntry(attempts: Int, task: PendingBackgroundTask) =
         "$attempts$ATTEMPT_SEPARATOR${task.encode()}"
 
-    /**
-     * علامة ماء تقدم مهمة معلقة (الجولة 26):
-     * [bestPercent] أعلى نسبة بُلغت، و
-     * [percentAtLastStart] النسبة عند آخر بدء — تجاوز
-     * الأولى للثانية عند استئناف يعني محاولة تقدمت
-     * ثم ماتت العملية قبل اكتمالها أو فشلها.
-     */
-    private data class ProgressWatermark(
-        val bestPercent: Int = 0,
-        val percentAtLastStart: Int = 0
-    )
-
     private fun progressEntry(
         watermark: ProgressWatermark,
         task: PendingBackgroundTask
-    ) = "${watermark.bestPercent}:${watermark.percentAtLastStart}" +
-        "$ATTEMPT_SEPARATOR${task.encode()}"
+    ) = "${watermark.encode()}$ATTEMPT_SEPARATOR${task.encode()}"
 
     private fun storedProgress(
         context: Context,
@@ -496,11 +554,7 @@ object BackgroundTasks {
             }
             ?.substringBefore(ATTEMPT_SEPARATOR)
             ?: return@synchronized ProgressWatermark()
-        val best = raw.substringBefore(':').toIntOrNull()
-            ?.coerceIn(0, 100) ?: 0
-        val atStart = raw.substringAfter(':', "0").toIntOrNull()
-            ?.coerceIn(0, 100) ?: 0
-        ProgressWatermark(best, atStart)
+        ProgressWatermark.decode(raw)
     }
 
     /** مداخل مجموعة مخزَّنة بلا مدخل [task] (قابل للاستبدال). */
@@ -570,6 +624,32 @@ object BackgroundTasks {
         }
     }
 
+    /**
+     * حفظ عدّاد «أُنجز» بلا إجمالي إن تجاوز علامة
+     * الماء بفارق يستحق كتابة (الجولة 27) — commit
+     * فتنجو من موت عملية فوري، والفارق الأدنى يمنع
+     * إغراق القرص من مستدعٍ يُبلغ كل عنصر.
+     */
+    private fun recordProgressDone(
+        context: Context,
+        task: PendingBackgroundTask,
+        done: Int
+    ) {
+        synchronized(pendingLock) {
+            val current = storedProgress(context, task)
+            if (!shouldRecordProgressDone(done, current.bestDone)) {
+                return
+            }
+            val marks = entriesWithout(context, KEY_PROGRESS, task)
+            marks.add(
+                progressEntry(current.copy(bestDone = done), task)
+            )
+            prefs(context).edit()
+                .putStringSet(KEY_PROGRESS, marks)
+                .commit()
+        }
+    }
+
     /** فشل معلن يستهلك تقدمه فلا عفو عند الاستئناف. */
     private fun consumeProgress(
         context: Context,
@@ -577,17 +657,12 @@ object BackgroundTasks {
     ) {
         synchronized(pendingLock) {
             val current = storedProgress(context, task)
-            if (current.bestPercent <= current.percentAtLastStart) {
+            if (!current.progressedSinceLastStart()) {
                 return
             }
             val marks = entriesWithout(context, KEY_PROGRESS, task)
             marks.add(
-                progressEntry(
-                    current.copy(
-                        percentAtLastStart = current.bestPercent
-                    ),
-                    task
-                )
+                progressEntry(current.stampedAtStart(), task)
             )
             prefs(context).edit()
                 .putStringSet(KEY_PROGRESS, marks)
