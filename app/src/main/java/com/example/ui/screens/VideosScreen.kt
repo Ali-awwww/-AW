@@ -115,6 +115,7 @@ import com.example.ui.components.BulkSelectionBar
 import com.example.ui.components.BulkTagEditDialog
 import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
@@ -572,7 +573,14 @@ fun VideosScreen(
                             showPersonFolder = showPersonFolder,
                             onSelect = { showPersonFolder = it }
                         )
-                        if (!bulkSelectionMode) {
+                        // الجولة 30 (حزمة E): كما في
+                        // الاستماع — لا زر تحديد في
+                        // مجلد الشخص (وضع بلا شريط)
+                        // ولا بقائمة فارغة.
+                        if (!bulkSelectionMode &&
+                            !showPersonFolder &&
+                            videos.isNotEmpty()
+                        ) {
                             // الجولة 22 (حزمة C): دخول
                             // التحديد المتعدد للوسوم
                             // الجماعية من قائمة الفيديوهات.
@@ -732,45 +740,43 @@ fun VideosScreen(
 
                 if (!showPersonFolder && videos.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = MaterialTheme.shapes.large,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VideoLibrary,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(30.dp)
+                        // الجولة 30 (حزمة E): كما في
+                        // الاستماع — فراغ ترشيح صادق بزر
+                        // مسح، وفراغ حقيقي بزر استيراد.
+                        val filteredEmpty = allVideos.isNotEmpty()
+                        LibraryEmptyCard(
+                            icon = Icons.Default.VideoLibrary,
+                            title = if (filteredEmpty) {
+                                "لا نتائج مطابقة"
+                            } else {
+                                "لا توجد فيديوهات بعد"
+                            },
+                            subtitle = if (filteredEmpty) {
+                                "بحثك أو الفئة المختارة لا يطابق " +
+                                    "أي فيديو في مكتبتك"
+                            } else {
+                                "استورد ملفاتك من الهاتف أو " +
+                                    "أضف رابط بث"
+                            },
+                            actionLabel = if (filteredEmpty) {
+                                "مسح البحث والفئة"
+                            } else {
+                                "استيراد من الهاتف"
+                            },
+                            onAction = if (filteredEmpty) {
+                                {
+                                    viewModel.setVideoSearchQuery("")
+                                    viewModel.setVideoCategory("All")
+                                }
+                            } else {
+                                {
+                                    videoPickerLauncher.launch(
+                                        arrayOf("video/*")
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "لا توجد فيديوهات بعد",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "استورد ملفاتك من الهاتف أو أضف رابط بث",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
+                            },
+                            actionTestTag = "videos_empty_action"
+                        )
                     }
                 }
 

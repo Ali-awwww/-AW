@@ -247,6 +247,78 @@ fun GeometricBackground(
     }
 }
 
+/**
+ * الجولة 30 (حزمة E): بطاقة فراغ مكتبة مشتركة بين
+ * الاستماع والتشغيل والألبومات. الزر داخل البطاقة
+ * نفسها (استيراد عند الفراغ الحقيقي، مسح البحث/الفئة
+ * عند فراغ الترشيح) فلا نص يصف فعلاً بلا طريق، ولا
+ * ادعاء «لا مقاطع بعد» والمكتبة ممتلئة خلف بحث.
+ */
+@Composable
+fun LibraryEmptyCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+    actionTestTag: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme
+                            .surfaceContainerHigh
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                FilledTonalButton(
+                    onClick = onAction,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(actionTestTag)
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
 /** اسم عرض الفئة: القيم الداخلية الإنجليزية تُعرَض عربياً. */
 fun categoryDisplayName(category: String): String = when (category) {
     "All" -> "الكل"

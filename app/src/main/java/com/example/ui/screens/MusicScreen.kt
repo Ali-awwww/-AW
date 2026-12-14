@@ -115,6 +115,7 @@ import com.example.ui.components.CategoryFilterRow
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.EqualizerDialog
+import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
@@ -195,7 +196,10 @@ private fun MusicLibraryViewSwitch(
                     selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
                 ),
                 shape = RoundedCornerShape(12.dp),
+                // الجولة 30 (حزمة E): هدف لمس ≥48dp
+                // كسائر رقائق التطبيق.
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .testTag(
                         when (view) {
                             MusicLibraryView.SONGS -> "music_view_songs"
@@ -794,6 +798,9 @@ fun MusicScreen(
                         bulkSelectionMode = true
                         bulkSelectedIds = bulkSelectedIds + track.id
                     },
+                    onImportAudio = {
+                        audioPickerLauncher.launch(arrayOf("audio/*"))
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 16.dp)
@@ -978,7 +985,16 @@ fun MusicScreen(
                             onViewSelected = { musicView = it }
                         )
 
-                        if (!bulkSelectionMode) {
+                        // الجولة 30 (حزمة E): الزر لعرض
+                        // الأغاني وحده وبعناصر ظاهرة —
+                        // في مجلد الشخص/المجلدات كان
+                        // يدخل وضعاً بلا شريط تحديد
+                        // (طريق مسدود)، وبقائمة فارغة
+                        // لا شيء يُحدَّد.
+                        if (!bulkSelectionMode &&
+                            musicView == MusicLibraryView.SONGS &&
+                            audios.isNotEmpty()
+                        ) {
                             // الجولة 22 (حزمة C): دخول
                             // التحديد المتعدد للوسوم
                             // الجماعية من قائمة الأغاني.
@@ -992,6 +1008,7 @@ fun MusicScreen(
                                         bulkSelectionMode = true
                                     },
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .testTag(
                                             "music_bulk_select_button"
                                         )
@@ -1133,45 +1150,45 @@ fun MusicScreen(
 
                 if (audios.isEmpty() && musicView == MusicLibraryView.SONGS) {
                     item {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = MaterialTheme.shapes.large,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 24.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MusicNote,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(30.dp)
+                        // الجولة 30 (حزمة E): فراغ ترشيح
+                        // (بحث/فئة) والمكتبة ممتلئة كان
+                        // يقول «لا مقاطع بعد، استورد» —
+                        // الآن سبب صادق وزر مسح بنقرة،
+                        // والفراغ الحقيقي زر استيراد.
+                        val filteredEmpty = allAudios.isNotEmpty()
+                        LibraryEmptyCard(
+                            icon = Icons.Default.MusicNote,
+                            title = if (filteredEmpty) {
+                                "لا نتائج مطابقة"
+                            } else {
+                                "لا توجد مقاطع صوتية بعد"
+                            },
+                            subtitle = if (filteredEmpty) {
+                                "بحثك أو الفئة المختارة لا يطابق " +
+                                    "أي مقطع في مكتبتك"
+                            } else {
+                                "استورد ملفاتك من الهاتف أو " +
+                                    "حمّل من مركز التحميل"
+                            },
+                            actionLabel = if (filteredEmpty) {
+                                "مسح البحث والفئة"
+                            } else {
+                                "استيراد من الهاتف"
+                            },
+                            onAction = if (filteredEmpty) {
+                                {
+                                    viewModel.setAudioSearchQuery("")
+                                    viewModel.setAudioCategory("All")
+                                }
+                            } else {
+                                {
+                                    audioPickerLauncher.launch(
+                                        arrayOf("audio/*")
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "لا توجد مقاطع صوتية بعد",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "استورد ملفاتك من الهاتف أو حمّل من مركز التحميل",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
+                            },
+                            actionTestTag = "music_empty_action"
+                        )
                     }
                 }
 
