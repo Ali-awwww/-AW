@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -1127,17 +1128,23 @@ fun ConfirmActionDialog(
                         }
                     }
                 },
+                // هدف لمس 48dp (جولة 25 حزمة E).
                 modifier = if (confirmTestTag != null) {
-                    Modifier.testTag(confirmTestTag)
-                } else {
                     Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(confirmTestTag)
+                } else {
+                    Modifier.heightIn(min = 48.dp)
                 }
             ) {
                 Text(confirmLabel, color = confirmColor ?: MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text(dismissLabel)
             }
         }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -116,8 +117,9 @@ fun UpdateAvailableCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = newsLine,
+                    // جولة 25: سطر الجديد يلتف كاملاً لا
+                    // يُقصّ بصمت (كما أُصلح قسم الإعدادات).
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
@@ -135,6 +137,7 @@ fun UpdateAvailableCard(
                     onClick = onDismissToday,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("update_card_dismiss_button")
                 ) {
                     Text(text = "لا تذكرني اليوم")
@@ -160,7 +163,30 @@ fun UpdateDownloadButton(
     val state by com.example.util.UpdateDownloader.state
         .collectAsState()
     Column(modifier = modifier) {
-        when (val current = state) {
+        // جولة 25 (حزمة E): حالة إصدار آخر لا تُعرض
+        // كأنها لهذا الإصدار — تنزيل جارٍ لإصدار سابق
+        // يُقال باسمه، وجاهز/فاشل سابق لا يمنع زر
+        // «تحديث» لهذا الإصدار ولا يثبّت ملفه.
+        val current = state
+        if (current is
+            com.example.util.UpdateDownloader.State.Downloading &&
+            !com.example.util.UpdateDownloader
+                .isStateForVersion(current, update.version)
+        ) {
+            androidx.compose.material3.LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "جارٍ تنزيل تحديث ${current.version} في الخلفية…",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            return@Column
+        }
+        when (val current = state.takeIf {
+            com.example.util.UpdateDownloader
+                .isStateForVersion(it, update.version)
+        }) {
             is com.example.util.UpdateDownloader.State.Downloading -> {
                 val fraction = com.example.util.UpdateDownloader
                     .progressFraction(current.doneBytes, current.totalBytes)
@@ -189,7 +215,10 @@ fun UpdateDownloadButton(
                     onClick = {
                         if (com.example.util.UpdateDownloader.canInstall(context)) {
                             com.example.util.UpdateDownloader
-                                .install(context, current.apkFile)
+                                .install(
+                                    context, current.apkFile,
+                                    update.version
+                                )
                         } else {
                             com.example.util.UpdateDownloader
                                 .requestInstallPermission(context)
@@ -197,6 +226,7 @@ fun UpdateDownloadButton(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag(testTag)
                 ) {
                     Text(
@@ -226,6 +256,7 @@ fun UpdateDownloadButton(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag(testTag)
                 ) {
                     Text(text = "إعادة محاولة التحديث")
@@ -241,6 +272,7 @@ fun UpdateDownloadButton(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag(testTag)
                 ) {
                     Text(text = "تحديث")

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -167,7 +168,9 @@ fun MediaStoreScanSection(
                 OutlinedButton(
                     onClick = onScanClick,
                     enabled = !isScanning,
-                    modifier = Modifier.testTag("media_store_scan_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("media_store_scan_button")
                 ) {
                     if (isScanning) {
                         CircularProgressIndicator(
@@ -239,6 +242,7 @@ fun MediaStoreScanSection(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 onClick = {
                                     if (permanentlyDenied) {
                                         openAppSettings(context)
@@ -280,9 +284,11 @@ fun MediaStoreScanSection(
                                         )
                                     )
                                 },
-                                modifier = Modifier.testTag(
-                                    "media_store_expand_selection"
-                                )
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "media_store_expand_selection"
+                                    )
                             ) {
                                 Text(
                                     "توسيع الاختيار",
@@ -310,6 +316,7 @@ fun MediaStoreScanSection(
                         val permanentlyDenied = mediaStorePermissionsForSdk(Build.VERSION.SDK_INT)
                             .all { isPermanentlyDenied(context, it) }
                         TextButton(
+                            modifier = Modifier.heightIn(min = 48.dp),
                             onClick = {
                                 if (permanentlyDenied) {
                                     openAppSettings(context)

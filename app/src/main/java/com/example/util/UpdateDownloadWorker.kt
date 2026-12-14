@@ -67,12 +67,21 @@ class UpdateDownloadWorker(
         } catch (e: CancellationException) {
             throw e
         }
-        return when (val state = UpdateDownloader.state.value) {
-            is UpdateDownloader.State.ReadyToInstall -> {
+        // جولة 25 (حزمة E): حالة إصدار آخر لا تُحسب
+        // نجاحاً/فشلاً لهذا العامل ولا يُعلَن بها.
+        val state = UpdateDownloader.state.value
+        return when {
+            state is UpdateDownloader.State.ReadyToInstall &&
+                UpdateDownloader.isStateForVersion(
+                    state, update.version
+                ) -> {
                 notifyReadyToInstall(state.apkFile)
                 Result.success()
             }
-            is UpdateDownloader.State.Failed -> {
+            state is UpdateDownloader.State.Failed &&
+                UpdateDownloader.isStateForVersion(
+                    state, update.version
+                ) -> {
                 notifyFailed(state.message)
                 Result.failure(
                     workDataOf(KEY_ERROR to state.message)

@@ -233,6 +233,7 @@ fun DownloaderScreen(
                     ),
                     modifier = Modifier
                         .padding(end = 8.dp)
+                        .size(48.dp)
                         .testTag("open_settings_button")
                 ) {
                     Icon(
@@ -316,6 +317,7 @@ fun DownloaderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("open_whatsapp_status_button")
             ) {
                 Icon(
@@ -459,6 +461,7 @@ fun DownloaderScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("open_external_platform_button")
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -478,6 +481,7 @@ fun DownloaderScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("open_in_app_browser_button")
                             ) {
                                 Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -496,6 +500,7 @@ fun DownloaderScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                         .testTag("recheck_link_button")
                                 ) {
                                     Text("إعادة فحص الرابط", style = MaterialTheme.typography.labelLarge)
@@ -615,7 +620,7 @@ fun DownloaderScreen(
                                                 shape = RoundedCornerShape(14.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 44.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
                                             ) {
                                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -628,7 +633,7 @@ fun DownloaderScreen(
                                                 shape = RoundedCornerShape(14.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 44.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
                                             ) {
                                                 Text(optionLabel, style = MaterialTheme.typography.labelLarge)
@@ -659,6 +664,7 @@ fun DownloaderScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                         .testTag("recheck_link_button")
                                 ) {
                                     Text("إعادة فحص الرابط", style = MaterialTheme.typography.labelLarge)
@@ -769,6 +775,7 @@ fun DownloaderScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .testTag("download_video_button")
                                 ) {
                                     Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -823,6 +830,7 @@ fun DownloaderScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .testTag("download_audio_button")
                                 ) {
                                     Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -861,7 +869,7 @@ fun DownloaderScreen(
                             viewModel.requestDownload(context, downloadUrl, MediaType.VIDEO)
                         },
                         enabled = isLinkText && fallbackKinds.video,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -880,7 +888,7 @@ fun DownloaderScreen(
                             )
                         },
                         enabled = isLinkText && fallbackKinds.audio,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.tertiary,
@@ -1087,15 +1095,21 @@ fun DownloaderScreen(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        viewModel.removeDownload(downloadToDelete.id)
-                        pendingDeleteDownload = null
-                    }) {
+                    TextButton(
+                        onClick = {
+                            viewModel.removeDownload(downloadToDelete.id)
+                            pendingDeleteDownload = null
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("حذف", color = MaterialTheme.colorScheme.error)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingDeleteDownload = null }) {
+                    TextButton(
+                        onClick = { pendingDeleteDownload = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("إلغاء")
                     }
                 }
@@ -1125,12 +1139,18 @@ fun DownloaderScreen(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = { viewModel.confirmPendingMeteredDownload() }) {
+                    TextButton(
+                        onClick = { viewModel.confirmPendingMeteredDownload() },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("تحميل الآن", color = MaterialTheme.colorScheme.primary)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { viewModel.dismissPendingMeteredDownload() }) {
+                    TextButton(
+                        onClick = { viewModel.dismissPendingMeteredDownload() },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("إلغاء")
                     }
                 }
@@ -1360,7 +1380,10 @@ fun DownloadCard(
                     FilledTonalButton(
                         onClick = onPlay,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        // هدف لمس 48dp (جولة 25 حزمة E) —
+                        // كان ~32dp بحشوة 4dp.
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
