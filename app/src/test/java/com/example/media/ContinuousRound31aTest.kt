@@ -145,6 +145,44 @@ class ContinuousRound31aTest {
         assertEquals(0.88f, round30.suggest, 0.001f)
     }
 
+    @Test
+    fun `rejected decision pairs still calibrate as different`() {
+        // ألبوم مؤكدات ورفض مقطع غريب له: أزواج
+        // الرفض «مختلف» بلا تجسيد قائمة تربيعية.
+        val confirmed = (0 until 5).associate { i ->
+            "content://media/c$i" to TrackVoiceprint(
+                "content://media/c$i", atAngle(0, 10 + i, 0.95f),
+                quality = 0.9f
+            )
+        }
+        val rejected = TrackVoiceprint(
+            "content://media/r0", vec(1 to 1f), quality = 0.9f
+        )
+        val state = SpeakerAlbumState(
+            albums = listOf(
+                SpeakerAlbumDef(
+                    id = "album_audio_1",
+                    mediaType = MediaType.AUDIO
+                )
+            ),
+            confirmed = confirmed.keys.associate {
+                AlbumDecisionKey(it, MediaType.AUDIO) to "album_audio_1"
+            },
+            cannotLink = setOf(
+                AlbumDecisionKey(
+                    rejected.trackKey, MediaType.AUDIO
+                ) to "album_audio_1"
+            ),
+            seeded = true
+        )
+        val (same, different) = decisionPairScores(
+            confirmed + (rejected.trackKey to rejected), state
+        )
+        assertEquals(10, same.size)
+        assertEquals(5, different.size)
+        assertTrue(different.all { it < 0.2f })
+    }
+
     // ---- أمثلة الألبوم لا تحجزها بصمات فاشلة ----
 
     @Test

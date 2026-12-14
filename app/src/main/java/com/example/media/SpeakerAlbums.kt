@@ -565,7 +565,13 @@ fun decisionPairScores(
         .sortedWith(compareBy({ it.key.second }, { it.key.first }))
     // رفض مقطع لألبوم: مقابل مؤكدات الألبوم المرفوض
     // من نوع المقطع نفسه — «مختلف» بقرار المستخدم.
-    val rejectedPairs = mutableListOf<Pair<FloatArray, FloatArray>>()
+    // الجولة 31: الأزواج نفسها لا تُجسَّد قائمة —
+    // رفضٌ كثير × مؤكدات كثيرة قائمة تربيعية في
+    // الذاكرة عند كل تغيّر قرار، وإن لم يُحسب منها
+    // إلا سقفها. يُحفَظ المرفوض ومؤكدات ألبومه
+    // مرجعاً، والمرور عليها عند العرض بالترتيب نفسه.
+    val rejectedSources =
+        mutableListOf<Pair<FloatArray, List<FloatArray>>>()
     for ((decision, albumId) in state.cannotLink
         .sortedBy { it.first.trackKey }
     ) {
@@ -573,8 +579,8 @@ fun decisionPairScores(
         val embedding = embeddingOf(decision) ?: continue
         val albumEmbeddings =
             confirmedByAlbumType[albumId to type].orEmpty()
-        for (other in albumEmbeddings) {
-            rejectedPairs.add(embedding to other)
+        if (albumEmbeddings.isNotEmpty()) {
+            rejectedSources.add(embedding to albumEmbeddings)
         }
     }
     // الجولة 24 (عيب أداء مؤكد): كل الأزواج كانت
@@ -588,7 +594,9 @@ fun decisionPairScores(
         sameTotal += embeddings.size.toLong() *
             (embeddings.size - 1) / 2
     }
-    var differentTotal = rejectedPairs.size.toLong()
+    var differentTotal = rejectedSources.sumOf {
+        it.second.size.toLong()
+    }
     for (a in groups.indices) {
         for (b in a + 1 until groups.size) {
             if (groups[a].key.second != groups[b].key.second) continue
@@ -633,8 +641,10 @@ fun decisionPairScores(
             }
         }
     }
-    for ((embedding, other) in rejectedPairs) {
-        offerDifferent(embedding, other)
+    for ((embedding, albumEmbeddings) in rejectedSources) {
+        for (other in albumEmbeddings) {
+            offerDifferent(embedding, other)
+        }
     }
     return same to different
 }
