@@ -596,10 +596,16 @@ fun whatsAppStatusSaveNotice(
     // الجولة 24 (حزمة D): فشل إذن المجلد (سُحب المنح)
     // ليس «انتهت الحالة» ولا «جرّب مرة أخرى» — علاجه
     // إعادة المنح، فيُقال باسمه.
-    failedGrant: Int = 0
+    failedGrant: Int = 0,
+    // الجولة 33 (حزمة D): نسخة حُفظت وفشل تسجيل
+    // علامة «محفوظة» الدائم — تُقال فلا يُفاجأ
+    // المستخدم بنسخة مكررة عند إعادة الحفظ بعد
+    // إعادة فتح التطبيق.
+    failedRecord: Int = 0
 ): String {
     if (saved == 0 && failedGone == 0 && failedOther == 0 &&
-        failedGrant == 0 && alreadySaved > 0
+        failedGrant == 0 && failedRecord == 0 &&
+        alreadySaved > 0
     ) {
         return "محفوظة أصلاً — لا نسخة مكررة"
     }
@@ -632,7 +638,39 @@ fun whatsAppStatusSaveNotice(
             if (isNotEmpty()) append("؛ ")
             append("تعذّر حفظ $failedOther — جرّب مرة أخرى")
         }
+        if (failedRecord > 0) {
+            if (isNotEmpty()) append("؛ ")
+            append(
+                "تعذّر تسجيل علامة «محفوظة» لـ$failedRecord" +
+                    " — قد تُنسخ ثانية إن أعدت حفظها بعد" +
+                    " إعادة فتح التطبيق"
+            )
+        }
     }
+}
+
+/**
+ * الجولة 33 (حزمة D، صيد أخطاء): تصنيف فشل نسخ
+ * حالة من استثنائه أينما وقع — كان التصنيف عند
+ * فتح المصدر وحده، فانتهاء الحالة أو سحب الإذن
+ * منتصف النسخ يُقال «جرّب مرة أخرى» العبثية.
+ * سلسلة الأسباب تُفحص بترتيبها: أول سبب معروف
+ * يحسم، وغيره فشل عابر.
+ */
+fun classifyWhatsAppCopyFailure(
+    error: Throwable
+): WhatsAppCopyFailure {
+    var current: Throwable? = error
+    while (current != null) {
+        when (current) {
+            is SecurityException ->
+                return WhatsAppCopyFailure.GRANT
+            is java.io.FileNotFoundException ->
+                return WhatsAppCopyFailure.GONE
+        }
+        current = current.cause
+    }
+    return WhatsAppCopyFailure.OTHER
 }
 
 /**
