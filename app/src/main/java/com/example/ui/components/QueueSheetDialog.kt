@@ -335,7 +335,7 @@ fun QueueSheetDialog(
                         val isCurrent = index == currentIndex
                         Surface(
                             color = if (isCurrent) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = com.example.ui.theme.HighlightContainerAlpha)
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainer
                             },

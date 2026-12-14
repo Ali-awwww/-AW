@@ -1952,9 +1952,9 @@ private fun UnclassifiedCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${assignments.size} مقطعاً لم يقترب صوته " +
-                            "من ألبوم بيقين — انقل أيّاً منها بضغطة " +
-                            "فيتعلّم التطبيق.",
+                        text = unclassifiedHeaderText(
+                            assignments.size
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -2095,6 +2095,16 @@ private fun AlbumPickerDialog(
  * صف (قائمته المفتوحة) لصف آخر، والنسخ المكررة
  * المتطابقة تبقى مميزة المفاتيح والوسوم.
  */
+/**
+ * الجولة 32 (حزمة E): رأس «غير مصنّف» كان يدّعي لكل
+ * مقاطعه «لم يقترب صوته من ألبوم بيقين» بينما فيها
+ * لم يُمسح بعد وفشل فكّ وبلا ألبوم أصلاً واقتراحات —
+ * سبب كل مقطع بجانبه، والرأس يقول المشترك الصادق فقط.
+ */
+internal fun unclassifiedHeaderText(count: Int): String =
+    "$count مقطعاً بلا ألبوم مؤكد — سبب كل مقطع بجانبه، " +
+        "انقل أيّاً منها بضغطة فيتعلّم التطبيق."
+
 internal fun trackOccurrences(ids: List<String>): List<Int> {
     val seen = HashMap<String, Int>(ids.size)
     return ids.map { id ->

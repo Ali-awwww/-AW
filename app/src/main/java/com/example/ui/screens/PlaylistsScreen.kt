@@ -125,6 +125,7 @@ import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
+import com.example.ui.theme.HighlightContainerAlpha
 import com.example.ui.theme.MonoTextStyle
 
 /**
@@ -889,7 +890,7 @@ fun PlaylistDetailView(
                     if (cp != null) {
                         ElevatedCard(
                             colors = CardDefaults.elevatedCardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = HighlightContainerAlpha)
                             ),
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -1108,7 +1109,7 @@ fun PlaylistDetailView(
                     onClick = { onPlayItem(item, index) },
                     colors = CardDefaults.elevatedCardColors(
                         containerColor = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = HighlightContainerAlpha)
                         } else {
                             MaterialTheme.colorScheme.surfaceContainer
                         }

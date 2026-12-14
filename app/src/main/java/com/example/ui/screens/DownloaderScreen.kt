@@ -1314,18 +1314,10 @@ fun DownloadCard(
                 }
             }
 
-            // v1.0.21 (الشريحة 4): «بانتظار الاتصال بالإنترنت»
-            // تحت اسم الملف — للعنصر QUEUED بلا شبكة فقط.
-            if (isWaitingForNetwork) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "بانتظار الاتصال بالإنترنت",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
+            // الجولة 32 (حزمة E): «بانتظار الاتصال
+            // بالإنترنت» كانت تُقال مرتين — تحت الاسم
+            // وفي سطر الحالة أسفل البطاقة؛ سطر الحالة
+            // وحده يكفي.
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1530,11 +1522,26 @@ internal fun downloadCardStatusText(
 }
 
 internal fun formatSize(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.2f MB", mb)
-    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    val raw = when {
+        bytes <= 0L -> "0 B"
+        bytes < 1024L -> "$bytes B"
+        else -> {
+            val kb = bytes / 1024.0
+            if (kb < 1024.0) {
+                String.format(Locale.US, "%.1f KB", kb)
+            } else {
+                val mb = kb / 1024.0
+                if (mb < 1024.0) {
+                    String.format(Locale.US, "%.2f MB", mb)
+                } else {
+                    String.format(Locale.US, "%.2f GB", mb / 1024.0)
+                }
+            }
+        }
+    }
+    // الجولة 32 (حزمة E): الحجم وحده في سطر عربي كان
+    // يُعرض معكوساً («B 0» في لقطة بطاقة الانتظار) —
+    // العزل هنا مرة واحدة لكل عارضيه، والعزل المزدوج
+    // عند من يعزله أصلاً غير مؤذٍ.
+    return "\u2066$raw\u2069"
 }

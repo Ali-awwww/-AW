@@ -708,6 +708,43 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
 }
 
 /**
+ * الجولة 32 (حزمة E): نص قسم البصمات بصدق — سجلات
+ * فشل فقط كانت تُعرض «لا بصمات صوت بعد» كأن لم يُمسح
+ * شيء، وبصمات ناجحة مع فشل صامت عن الفشل. درز نقي.
+ */
+internal fun voiceprintSectionText(
+    embedded: Int?,
+    failed: Int,
+    engineAvailable: Boolean?
+): String = when {
+    engineAvailable == false ->
+        "فرز «مجلد الشخص» ببصمة الصوت غير متاح على " +
+            "هذا الجهاز — الفرز بالاسم والقناة والصورة " +
+            "يعمل كالمعتاد."
+    embedded == null ->
+        "بصمات صوت لفرز «مجلد الشخص» تُحسب على " +
+            "جهازك فقط بلا إنترنت، ولا تدخل النسخ " +
+            "الاحتياطي ولا تُشارك أبداً."
+    embedded == 0 && failed > 0 ->
+        "لا بصمات صوت ناجحة بعد — $failed محاولة فشلت " +
+            "(تعذّر فكّ الصوت ونحوه). امسح مكتبتك من قسم " +
+            "«مجلد الشخص» لإعادة المحاولة، أو احذف " +
+            "سجلات الفشل من هنا."
+    embedded == 0 ->
+        "لا بصمات صوت بعد. امسح مكتبتك من قسم " +
+            "«مجلد الشخص» لتجميع مقاطع كل شخص بصوته. " +
+            "البصمات على جهازك فقط ولا تدخل النسخ " +
+            "الاحتياطي."
+    failed > 0 ->
+        "$embedded بصمة صوت محفوظة على هذا الهاتف " +
+            "فقط — لا إنترنت ولا نسخ احتياطي ولا مشاركة. " +
+            "و$failed محاولة فشلت لا تدخل الفرز."
+    else ->
+        "$embedded بصمة صوت محفوظة على هذا الهاتف " +
+            "فقط — لا إنترنت ولا نسخ احتياطي ولا مشاركة."
+}
+
+/**
  * الجولة 13 (حزمة A) — بصمات صوت المتحدث في الإعدادات:
  * عددها وحذفها الكامل. البصمات محلية فقط على الجهاز،
  * مستثناة من النسخ الاحتياطي والمشاركة، وحذفها لا يمسّ
@@ -726,7 +763,8 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
     if (confirmDelete) {
         ConfirmActionDialog(
             title = "حذف بصمات الصوت؟",
-            text = "ستُحذف كل بصمات صوت المتحدث من هذا الهاتف. مكتبتك " +
+            text = "ستُحذف كل بصمات صوت المتحدث وسجلات محاولاتها " +
+                "الفاشلة من هذا الهاتف. مكتبتك " +
                 "وأسماء ألبوماتك وقرارات النقل تبقى، ويمكنك إعادة " +
                 "المسح من قسم «مجلد الشخص» متى شئت.",
             confirmLabel = "حذف البصمات",
@@ -754,25 +792,14 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
             Column(modifier = Modifier.padding(16.dp)) {
                 val embedded = voiceprints?.values
                     ?.count { it.embedding != null }
+                val failed = voiceprints?.values
+                    ?.count { it.embedding == null } ?: 0
                 Text(
-                    text = when {
-                        engineAvailable == false ->
-                            "فرز «مجلد الشخص» ببصمة الصوت غير متاح على " +
-                                "هذا الجهاز — الفرز بالاسم والقناة والصورة " +
-                                "يعمل كالمعتاد."
-                        embedded == null ->
-                            "بصمات صوت لفرز «مجلد الشخص» تُحسب على " +
-                                "جهازك فقط بلا إنترنت، ولا تدخل النسخ " +
-                                "الاحتياطي ولا تُشارك أبداً."
-                        embedded == 0 ->
-                            "لا بصمات صوت بعد. امسح مكتبتك من قسم " +
-                                "«مجلد الشخص» لتجميع مقاطع كل شخص بصوته. " +
-                                "البصمات على جهازك فقط ولا تدخل النسخ " +
-                                "الاحتياطي."
-                        else ->
-                            "$embedded بصمة صوت محفوظة على هذا الهاتف " +
-                                "فقط — لا إنترنت ولا نسخ احتياطي ولا مشاركة."
-                    },
+                    text = voiceprintSectionText(
+                        embedded = embedded,
+                        failed = failed,
+                        engineAvailable = engineAvailable
+                    ),
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (deleteFailed) {
@@ -786,7 +813,9 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                         )
                     )
                 }
-                if ((embedded ?: 0) > 0) {
+                // الجولة 32 (حزمة E): سجلات فشل وحدها
+                // كانت بلا زر حذف — طريق مسدود لمسحها.
+                if ((embedded ?: 0) + failed > 0) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = { confirmDelete = true },
