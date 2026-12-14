@@ -665,6 +665,11 @@ fun detectExternalPlatform(url: String): String? {
             (host == "itunes.apple.com" &&
                 extractUrlPath(url).contains("/podcast/")) ->
             "Apple Podcasts"
+        // الجولة 32 (حزمة B): توسعة المنصات — Spreaker.
+        // مضيف صفحتها ونطاقات لغتها حصراً؛ واجهتها
+        // (api.spreaker.com) ووسائطها ملفات مستخرَجة
+        // لا صفحات فلا تُصنَّف (SpreakerExtractor).
+        isSpreakerPageHost(host) -> "Spreaker"
         else -> null
     }
 }
@@ -833,6 +838,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Bilibili" -> isBilibiliVideoUrl(url)
         "Kick" -> isKickClipUrl(url)
         "Apple Podcasts" -> isApplePodcastsEpisodeUrl(url)
+        "Spreaker" -> isSpreakerEpisodeUrl(url)
         else -> false
     }
 }
