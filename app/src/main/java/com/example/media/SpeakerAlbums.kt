@@ -307,12 +307,18 @@ fun albumMergePair(firstId: String, secondId: String): Pair<String, String> =
 // رياضيات المتجهات
 // ---------------------------------------------------------------------
 
-/** تطبيع L2؛ متجه صفري يعود كما هو (لا قسمة على صفر). */
+/**
+ * تطبيع L2؛ متجه صفري يعود كما هو (لا قسمة على
+ * صفر). الجولة 31: متجه بقيم غير منتهية كان يعود
+ * كما هو فيسمّم كل درجة تلمسه بـNaN — يعود صفرياً
+ * بصدق، فدرجته صفر لا «أفضل ألبوم» محجوز.
+ */
 fun l2Normalize(vector: FloatArray): FloatArray {
     var sum = 0.0
     for (v in vector) sum += v.toDouble() * v
     val norm = sqrt(sum).toFloat()
-    if (norm <= 0f || !norm.isFinite()) return vector.copyOf()
+    if (!norm.isFinite()) return FloatArray(vector.size)
+    if (norm <= 0f) return vector.copyOf()
     return FloatArray(vector.size) { vector[it] / norm }
 }
 
@@ -328,21 +334,37 @@ fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
         nb += b[i].toDouble() * b[i]
     }
     if (na <= 0.0 || nb <= 0.0) return 0f
-    return (dot / sqrt(na * nb)).toFloat()
+    // الجولة 31: قيمة غير منتهية في أي طرف تجعل
+    // الدرجة NaN فتحجز «الأفضل» ولا تتجاوزها درجة
+    // سليمة — صفر صادق: لا دليل تشابه.
+    val result = (dot / sqrt(na * nb)).toFloat()
+    return if (result.isFinite()) result else 0f
 }
 
-/** مركز مجموعة بصمات: متوسط مُطبَّع؛ فارغة = null. */
+/**
+ * مركز مجموعة بصمات: متوسط مُطبَّع؛ فارغة = null.
+ * الجولة 31: بصمة تالفة (قيم غير منتهية/صفرية)
+ * تُستبعَد وحدها ولو كانت الأولى — كانت تسمّم
+ * المركز كله بـNaN. مجموع متعاكس يلغي نفسه =
+ * null، لا متجه صفري يتنكر مركزاً.
+ */
 fun embeddingCentroid(embeddings: List<FloatArray>): FloatArray? {
-    val first = embeddings.firstOrNull() ?: return null
+    val usable = embeddings.filter { vector ->
+        vector.isNotEmpty() &&
+            vector.all { it.isFinite() } &&
+            vector.any { it != 0f }
+    }
+    val first = usable.firstOrNull() ?: return null
     val sum = FloatArray(first.size)
     var count = 0
-    for (embedding in embeddings) {
+    for (embedding in usable) {
         if (embedding.size != first.size) continue
         for (i in sum.indices) sum[i] += embedding[i]
         count++
     }
     if (count == 0) return null
-    return l2Normalize(sum)
+    val normalized = l2Normalize(sum)
+    return if (normalized.any { it != 0f }) normalized else null
 }
 
 /**
@@ -478,10 +500,20 @@ fun calibrateVoiceThresholds(
     // بقاعدة علي. قياس قبل/بعد: متداخل 0.525/0.495
     // ← 0.61/0.58، منزاح 0.62/0.59 ← 0.85/0.82،
     // عادي (0.55/0.05) ثابت 0.52/0.45.
+    // الجولة 31 (باقي الجولة 30): سقف التلقائي
+    // 0.95 كان يهزم «فوق الذيل دائماً» في مكتبة
+    // انزاح توزيعها كله عالياً — ذيل غرباء 0.90
+    // تلقائيه 0.95 بهامش 0.05 فقط، وذيل 0.93
+    // سؤاله 0.92 تحت الذيل نفسه. السقف الآن 1.05
+    // (فوق أقصى درجة صوت ممكنة) فالهامشان ثابتان
+    // مهما انزاح التوزيع: تلقائي ذيل+0.11 وسؤال
+    // ذيل+0.08 — مكتبة أصواتها لا تتمايز لا إسناد
+    // فيها ولا سؤال، بقاعدة علي. توزيعات الجولة
+    // 30 (ذيل ≤0.84) كما كانت حرفياً.
     val auto = maxOf(
         (sameLow + diffHigh) / 2f,
         diffHigh + 0.11f
-    ).coerceIn(VOICE_AUTO_THRESHOLD, 0.95f)
+    ).coerceIn(VOICE_AUTO_THRESHOLD, 1.05f)
     // السؤال فوق ذيل أصوات الغرباء بهامش، ودون
     // التلقائي دائماً، ولا ينزل عن الافتراضية أبداً.
     val suggest = minOf(
@@ -1591,13 +1623,23 @@ fun assignSpeakerAlbums(
         // ملف الألبوم متى بلغت البذور السقف — فنقله
         // بضغطة لا يعلّم التطبيق شيئاً. المؤكدات أولاً
         // (منتشرة إن كثرت)، والبذور تملأ الباقي منتشرة.
+        // الجولة 31: مفتاح بلا بصمة صالحة (لم يُمسح/
+        // فشل فكّه/تالفة القيم) لا يحجز خانة من
+        // سقف الأمثلة الخمسين — خمسون بذرة فاشلة
+        // كانت تزيح المثال السليم الوحيد فيبقى
+        // الألبوم بلا مركز ولا إسناد صوتي أبداً.
+        fun hasUsablePrint(key: String): Boolean {
+            val vector = voiceprints[key]?.embedding ?: return false
+            return vector.all { it.isFinite() } &&
+                vector.any { it != 0f }
+        }
         val confirmedExemplarKeys = confirmedKeys
             .filter {
                 it.mediaType == null || it.mediaType == albumType
             }
             .map { it.trackKey }
             .distinct()
-            .filter { it in sameTypeKeys }
+            .filter { it in sameTypeKeys && hasUsablePrint(it) }
         // الجولة 24: بذرة منخفضة الجودة لا تدخل
         // أمثلة الملف (بصمتها متوسط أصوات مختلفة
         // تُلوّث المركز)؛ المؤكدة بقرار المستخدم
@@ -1607,7 +1649,8 @@ fun assignSpeakerAlbums(
             .filter { it in sameTypeKeys && it !in confirmedExemplarKeys }
             .filter { key ->
                 val print = voiceprints[key]
-                print?.embedding == null ||
+                hasUsablePrint(key) &&
+                    print != null &&
                     print.quality >= VOICE_SEED_MIN_QUALITY
             }
         val exemplarKeys = spreadTake(

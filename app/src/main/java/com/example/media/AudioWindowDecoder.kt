@@ -177,6 +177,12 @@ class AudioWindowDecoder(private val context: Context) {
             } else {
                 android.media.AudioFormat.ENCODING_PCM_16BIT
             }
+            // الجولة 31: معدل/قنوات عبثية من حاوية
+            // تالفة فشل صادق لهذا المقطع، لا مرشح
+            // إعادة عيّنة عملاق يسقط المسح كله.
+            if (!voiceDecodeFormatUsable(sampleRate, channels)) {
+                return Result.Failure("صيغة صوت لا يفكّها الجهاز")
+            }
 
             // مهلة توقف: مفكّ عالق لا يعلّق المسح كله.
             val decodeStartedNs = System.nanoTime()
@@ -239,6 +245,14 @@ class AudioWindowDecoder(private val context: Context) {
                         if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                             pcmEncoding = format.getInteger(
                                 MediaFormat.KEY_PCM_ENCODING
+                            )
+                        }
+                        if (!voiceDecodeFormatUsable(
+                                sampleRate, channels
+                            )
+                        ) {
+                            return Result.Failure(
+                                "صيغة صوت لا يفكّها الجهاز"
                             )
                         }
                     }

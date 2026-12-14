@@ -157,6 +157,20 @@ fun speechSearchShifts(window: VoiceWindow, durationMs: Long): List<Long> =
  * بصمته بصمة لا تخص أحداً — null هنا تعني فشلاً
  * صادقاً للمقطع وحده لا بصمة مشوّهة.
  */
+/** أعلى معدل مصدر يُفكّ للبصمة (FLAC عالي المعدل). */
+const val MAX_VOICE_SAMPLE_RATE = 192_000
+
+/**
+ * هل صيغة فكّ النافذة معقولة (الجولة 31، درز نقي)؟
+ * معدل عبثي من حاوية تالفة (ملايين) كان يبني
+ * مرشح إعادة عيّنة بملايين الأوزان فيسقط عامل
+ * المسح بذاكرة، وقنوات عبثية تفيض حساب الإطارات.
+ * خارج النطاق فشل صادق للمقطع وحده.
+ */
+fun voiceDecodeFormatUsable(sampleRate: Int, channels: Int): Boolean =
+    sampleRate in 4_000..MAX_VOICE_SAMPLE_RATE &&
+        channels in 1..8
+
 fun pcmBytesPerSample(pcmEncoding: Int): Int? = when (pcmEncoding) {
     2 -> 2 // ENCODING_PCM_16BIT
     3 -> 1 // ENCODING_PCM_8BIT
@@ -268,13 +282,28 @@ data class WindowEnergy(val rms: Float, val clippingRatio: Float) {
 fun windowEnergy(samples: FloatArray): WindowEnergy {
     if (samples.isEmpty()) return WindowEnergy(0f, 0f)
     var sumSquares = 0.0
+    var finiteCount = 0
     var clipped = 0
     for (sample in samples) {
+        // الجولة 31: عيّنة غير منتهية (PCM عائم
+        // تالف) كانت تجعل RMS ‏NaN فلا تُحسب
+        // صامتة ولا مقصوصة وتُبصَم ضجيجاً. تُحسب
+        // قصّاً وتخرج من RMS: كلها تالفة = صامتة
+        // بصدق، وبعضها = مقصوصة يُبحث عن أنظف.
+        if (!sample.isFinite()) {
+            clipped++
+            continue
+        }
+        finiteCount++
         sumSquares += sample.toDouble() * sample
         if (abs(sample) >= 0.999f) clipped++
     }
     return WindowEnergy(
-        rms = sqrt(sumSquares / samples.size).toFloat(),
+        rms = if (finiteCount == 0) {
+            0f
+        } else {
+            sqrt(sumSquares / finiteCount).toFloat()
+        },
         clippingRatio = clipped.toFloat() / samples.size
     )
 }
@@ -318,7 +347,10 @@ fun resampleMono(
     sourceRate: Int,
     targetRate: Int = VOICE_SAMPLE_RATE
 ): FloatArray {
-    if (samples.isEmpty() || sourceRate <= 0 || targetRate <= 0) {
+    if (samples.isEmpty() || sourceRate <= 0 || targetRate <= 0 ||
+        sourceRate > MAX_VOICE_SAMPLE_RATE ||
+        targetRate > MAX_VOICE_SAMPLE_RATE
+    ) {
         return FloatArray(0)
     }
     if (sourceRate == targetRate) return samples.copyOf()
@@ -426,7 +458,16 @@ private fun resampleKernel(sourceRate: Int, targetRate: Int): ResampleKernel {
 fun combineWindowEmbeddings(
     embeddings: List<FloatArray>
 ): Pair<FloatArray, Float>? {
-    val usable = embeddings.filter { it.isNotEmpty() }
+    // الجولة 31: بصمة نافذة تالفة (قيم غير منتهية/
+    // صفرية من محرك خذلته عيّنة) كانت تدخل التجميع
+    // فتخرج بصمة مقطع NaN تُخزَّن «ناجحة» ثم تُعاد
+    // مسحاً كل مسح كامل للأبد. تُستبعَد وحدها،
+    // وكلها تالفة = فشل صادق للمقطع.
+    val usable = embeddings.filter { vector ->
+        vector.isNotEmpty() &&
+            vector.all { it.isFinite() } &&
+            vector.any { it != 0f }
+    }
     if (usable.isEmpty()) return null
     if (usable.size == 1) return l2Normalize(usable[0]) to 0.5f
 

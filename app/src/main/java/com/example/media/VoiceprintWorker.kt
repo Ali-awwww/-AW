@@ -480,14 +480,15 @@ class VoiceprintWorker(
                     // البصمات): لا حفظ بعد الإلغاء، فلا
                     // تعود بصمة محذوفة.
                     if (isStopped) break
-                    storage.saveVoiceprint(
-                        extracted.toEntity(
-                            fileFingerprint = fingerprint,
-                            modelVersion = VOICEPRINT_MODEL_VERSION,
-                            nowMs = System.currentTimeMillis()
-                        )
+                    val entity = extracted.toEntity(
+                        fileFingerprint = fingerprint,
+                        modelVersion = VOICEPRINT_MODEL_VERSION,
+                        nowMs = System.currentTimeMillis()
                     )
-                    extracted
+                    storage.saveVoiceprint(entity)
+                    // الجولة 31: العدّاد لما خُزّن صالحاً
+                    // فعلاً لا لما أنتجه الاستخراج.
+                    entity.embedding != null
                 } catch (e: Exception) {
                     // الجولة 30 (انظر [scanItemExceptionFate]):
                     // مقطع سامّ يُعزَل ويكمل المسح،
@@ -512,7 +513,7 @@ class VoiceprintWorker(
                 }
                 consecutiveItemFailures = 0
                 doneThisRun++
-                if (result.embedding != null) {
+                if (result) {
                     embeddedThisRun++
                 } else {
                     failedThisRun++

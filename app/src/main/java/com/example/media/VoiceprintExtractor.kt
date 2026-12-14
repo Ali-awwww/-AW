@@ -58,7 +58,12 @@ class SherpaSpeakerEngine private constructor(
                 stream.inputFinished()
                 if (!extractor.isReady(stream)) return null
                 val embedding = extractor.compute(stream)
+                // الجولة 31: NaN/لانهاية من المحرك
+                // كانت تمرّ «غير صفرية» فتُخزَّن بصمة
+                // تالفة تُعاد مسحاً للأبد — فشل نافذة
+                // صادق بدلاً من ذلك.
                 if (embedding.size == VOICEPRINT_DIM &&
+                    embedding.all { it.isFinite() } &&
                     embedding.any { it != 0f }
                 ) {
                     l2Normalize(embedding)
@@ -268,17 +273,38 @@ fun VoiceprintEntity.toTrackVoiceprint(): TrackVoiceprint {
     )
 }
 
-/** نتيجة استخراج ← صف تخزين مختوم ببصمة الملف والنموذج. */
+/**
+ * نتيجة استخراج ← صف تخزين مختوم ببصمة الملف
+ * والنموذج. الجولة 31: بصمة/جودة غير منتهية لا
+ * تُخزَّن أبداً — كانت تُحسب «مبصومة» في عدّادات
+ * المسح ثم تُعاد كل مسح كامل لأن خطة المسح تعدّها
+ * تالفة. تُخزَّن فشلاً صادقاً بسببها.
+ */
 fun TrackVoiceprint.toEntity(
     fileFingerprint: String,
     modelVersion: String,
     nowMs: Long
-): VoiceprintEntity = VoiceprintEntity(
-    trackKey = trackKey,
-    fileFingerprint = fileFingerprint,
-    modelVersion = modelVersion,
-    embedding = embedding?.let { embeddingToFp16Bytes(it) },
-    quality = quality,
-    failureReason = failureReason,
-    updatedAtMs = nowMs
-)
+): VoiceprintEntity {
+    val usable = embedding?.takeIf { vector ->
+        vector.all { it.isFinite() } && vector.any { it != 0f }
+    }
+    return VoiceprintEntity(
+        trackKey = trackKey,
+        fileFingerprint = fileFingerprint,
+        modelVersion = modelVersion,
+        embedding = usable?.let { embeddingToFp16Bytes(it) },
+        quality = if (usable != null && quality.isFinite()) {
+            quality.coerceIn(0f, 1f)
+        } else {
+            0f
+        },
+        failureReason = failureReason ?: if (
+            embedding != null && usable == null
+        ) {
+            "تعذّر حساب بصمة صوت المقطع"
+        } else {
+            null
+        },
+        updatedAtMs = nowMs
+    )
+}
