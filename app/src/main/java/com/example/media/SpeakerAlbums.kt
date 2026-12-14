@@ -751,13 +751,16 @@ fun calibrationPairScores(
     // المستخدم تبقى كما هي: يقينه فوق الجودة.
     // الجولة 30: بصمة تالفة القيم لا تحجز خانة من
     // سقف أزواج المعايرة بدرجة NaN تُصفّى لاحقاً.
-    val usable = voiceprints.filter { print ->
-        val embedding = print.embedding
-        embedding != null &&
-            embedding.all { it.isFinite() } &&
-            embedding.any { it != 0f } &&
-            print.quality >= VOICE_SEED_MIN_QUALITY
-    }
+    // الجولة 32: بصمة مكررة بالمفتاح نفسه ليست
+    // زوج «نفس الشخص» بتشابه 1 يسمّم ذيل المعايرة.
+    val usable = voiceprints.distinctBy { it.trackKey }
+        .filter { print ->
+            val embedding = print.embedding
+            embedding != null &&
+                embedding.all { it.isFinite() } &&
+                embedding.any { it != 0f } &&
+                print.quality >= VOICE_SEED_MIN_QUALITY
+        }
     return if (usable.size <= CALIBRATION_SAMPLE_ITEMS) {
         calibrationPairScoresExact(
             usable, nameKeyOf, channelKeyOf, maxPairsPerSide, typeOfKey
@@ -954,11 +957,14 @@ fun clusterVoiceprints(
     // لا تدخل التجميع — في المسار التدريجي كانت
     // تحجز مركزاً من سقف المراكز بمركز NaN لا يطابق
     // أحداً وتزاحم متحدثاً حقيقياً في مكتبة كبيرة.
-    val usable = voiceprints.filter { print ->
-        val embedding = print.embedding
-        embedding != null && embedding.all { it.isFinite() } &&
-            embedding.any { it != 0f }
-    }
+    // الجولة 32: مفتاح مكرر لا يضخّم عنقوداً حتى
+    // يبلغ حد ألبوم من مقطع واحد منسوخ.
+    val usable = voiceprints.distinctBy { it.trackKey }
+        .filter { print ->
+            val embedding = print.embedding
+            embedding != null && embedding.all { it.isFinite() } &&
+                embedding.any { it != 0f }
+        }
     return if (usable.size <= EXACT_CLUSTER_LIMIT) {
         clusterVoiceprintsExact(usable, linkageThreshold)
     } else {
@@ -1272,6 +1278,7 @@ fun proposeSpeakerAlbums(
     idPrefix: String = "album"
 ): List<SpeakerAlbumDef> =
     clusters
+        .map { it.distinct() }
         .filter { it.size >= minClusterSize }
         .take(maxAlbums)
         .mapIndexed { index, members ->
@@ -1284,6 +1291,42 @@ fun proposeSpeakerAlbums(
                 mediaType = mediaType
             )
         }
+
+/**
+ * اسم مقترح لألبوم بدء بارد من أسماء/قنوات أعضائه
+ * (الجولة 32، درز نقي): الغالب وحده بمفتاح إشارته
+ * — كان أنظف صيغة إملائياً يغلب ولو لأقلية، واسم
+ * عام («الشيخ»/«محاضرات») أو قناة عامة («حالات
+ * واتساب») تُقترح اسماً للألبوم فتسمّيه بغير
+ * صاحبه. تعادل غالبين = لا اقتراح بعملة ترتيب،
+ * والقناة لا تُقترح إلا بغياب اسم غالب وحيد.
+ * الصيغة المعروضة أنظف صيغ الغالب الموجودة فعلاً.
+ */
+fun dominantSuggestedName(
+    names: List<String>,
+    channels: List<String>
+): String {
+    fun winner(
+        values: List<String>,
+        keyOf: (String) -> String
+    ): String {
+        val byKey = values
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .groupBy { keyOf(it) }
+            .filterKeys { it.isNotBlank() }
+        val best = byKey.values.maxOfOrNull { it.size }
+            ?: return ""
+        val winners = byKey.values.filter { it.size == best }
+        return if (winners.size == 1) {
+            cleanestDisplayName(winners.single())
+        } else {
+            ""
+        }
+    }
+    return winner(names) { personNameKey(it) }
+        .ifBlank { winner(channels) { personChannelKey(it) } }
+}
 
 /**
  * الجولة 14 — اقتراح ألبومات منفصلة لكل نوع: تجميع
@@ -1570,11 +1613,14 @@ fun assignSpeakerAlbums(
     // عند طلب نوع بعينه تُصفّى المقاطع والألبومات له،
     // وبلا طلب يبقى الإسناد ضمن النوع نفسه لكل مقطع
     // فلا ألبوم يخلط صوتاً وفيديو أبداً.
-    val scopedItems = if (mediaType == null) {
+    // الجولة 32: مقطع مكرر بالمفتاح والنوع لا
+    // يتضاعف في الإسناد والتشخيص؛ نسختا النوعين
+    // تبقيان منفصلتين.
+    val scopedItems = (if (mediaType == null) {
         items
     } else {
         items.filter { it.mediaType == mediaType }
-    }
+    }).distinctBy { personTrackKey(it) to it.mediaType }
     // الجولة 19: المفتاح نفسه قد يوجد نسختين بنوعين
     // (ملف واحد في قائمتي الصوت والفيديو) — عضوية
     // الألبوم تختار نسخة نوع الألبوم لا آخر نسخة في
@@ -1584,7 +1630,9 @@ fun assignSpeakerAlbums(
 
     fun nameKeyOf(item: MediaItemData): String {
         val (rawName, _) = resolveArtistName(item)
-        return if (rawName.isBlank()) "" else normalizePersonName(rawName)
+        // الجولة 32: لقب/عام وحده لا مكافأة اسم ولا
+        // إسناد «بالاسم» ولا اسم ألبوم غالب.
+        return personNameKey(rawName)
     }
 
     // الجولة 29 (حزمة D): قناة عامة («حالات واتساب»)
@@ -1593,10 +1641,18 @@ fun assignSpeakerAlbums(
     fun channelKeyOf(item: MediaItemData): String =
         personChannelKey(item.sourceChannel)
 
-    fun dominantKey(keys: List<String>): String =
-        keys.filter { it.isNotBlank() }
+    fun dominantKey(keys: List<String>): String {
+        // الجولة 32: تعادل الغالب لا يُحسم بترتيب
+        // البذور — اسم/قناة متعادلان في ملف ألبوم
+        // مختلط كانا يمنحان مكافأة وإسناد «بالاسم»
+        // لطرف بعملة ترتيب. لا غالب وحيد = لا إشارة.
+        val counts = keys.filter { it.isNotBlank() }
             .groupingBy { it }.eachCount()
-            .maxByOrNull { it.value }?.key ?: ""
+        val best = counts.values.maxOrNull() ?: return ""
+        return counts.entries
+            .filter { it.value == best }
+            .singleOrNull()?.key ?: ""
+    }
 
     val profiles = state.albums.mapNotNull { def ->
         // مؤكدات الألبوم بمفاتيح قرارها: المكتوب النوع
@@ -1705,7 +1761,7 @@ fun assignSpeakerAlbums(
             nameKeys = setOfNotNull(
                 def.displayName
                     .takeIf { it.isNotBlank() }
-                    ?.let { normalizePersonName(it) }
+                    ?.let { personNameKey(it) }
                     ?.takeIf { it.isNotBlank() },
                 dominantKey(memberItems.map { nameKeyOf(it) })
                     .takeIf { it.isNotBlank() }

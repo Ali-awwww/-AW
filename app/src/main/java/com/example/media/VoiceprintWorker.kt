@@ -111,7 +111,10 @@ fun planVoiceprintScan(
     val fingerprints = mutableMapOf<String, String>()
     var baseEmbedded = 0
     var baseFailed = 0
-    for (item in items) {
+    // الجولة 32: مقطع مكرر بالمفتاح نفسه كان يُمسح
+    // مرتين ويضخّم إجمالي التقدم وعدّاداته.
+    val uniqueItems = items.distinctBy { personTrackKey(it) }
+    for (item in uniqueItems) {
         val trackKey = personTrackKey(item)
         val stored = existing[trackKey]
         if (stored == null || stored.modelVersion != modelVersion) {
@@ -150,7 +153,7 @@ fun planVoiceprintScan(
         alreadyDone = baseEmbedded + baseFailed,
         baseEmbedded = baseEmbedded,
         baseFailed = baseFailed,
-        total = items.size
+        total = uniqueItems.size
     )
 }
 

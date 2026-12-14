@@ -152,7 +152,12 @@ class VoiceprintExtractor(
                         silentWindows++
                         continue
                     }
-                    val embedding = engine.embed(samples.samples16k)
+                    // الجولة 32: غير المنتهي القليل
+                    // يُصفَّر قبل المحرك فلا يسمّمه؛
+                    // الطاقة أعلاه حُسبت على الخام.
+                    val embedding = engine.embed(
+                        sanitizeVoiceSamples(samples.samples16k)
+                    )
                     if (embedding != null) {
                         if (energy.isHeavilyClipped) {
                             clippedEmbeddings.add(embedding)

@@ -265,6 +265,39 @@ fun selectWindowEmbeddings(
 fun decodeWindowStalled(elapsedMs: Long, sinceProgressMs: Long): Boolean =
     sinceProgressMs > 10_000L || elapsedMs > 30_000L
 
+/**
+ * هل صُرّف خرج مفكّ النافذة فعلاً (الجولة 32، درز
+ * نقي): أول «حاول لاحقاً» بعد إرسال نهاية التيار
+ * (مهلة 10ms) كان ينهي الفك فوراً، فمفكّ بطيء على
+ * جهاز مشغول يسلّم نافذة مقطوعة أو يفشل «أقصر من
+ * أن يُبصَم» وصوته سليم. التصريف يُنتظر حتى صمت
+ * خرج [DECODE_DRAIN_GRACE_MS] بعد آخر تقدم، ومهلة
+ * التوقف الأطول تبقى حارس المفكّ العالق.
+ */
+const val DECODE_DRAIN_GRACE_MS = 750L
+
+fun decodeOutputDrained(
+    inputDone: Boolean,
+    sinceProgressMs: Long
+): Boolean =
+    inputDone && sinceProgressMs > DECODE_DRAIN_GRACE_MS
+
+/**
+ * عيّنات جاهزة للمحرك (الجولة 32): قيمة غير
+ * منتهية قليلة (PCM عائم تالف جزئياً، دون عتبة
+ * القصّ الشديد) كانت تصل المحرك كما هي فتسمّم
+ * مرشحاته وتضيع نافذة 99% منها كلام سليم. تُصفَّر
+ * وحدها قبل الاستدلال، وبوابة الطاقة تبقى على
+ * الخام فتحسبها قصّاً وتبحث عن أنظف إن كثرت.
+ * عيّنات سليمة تعود كما هي بلا نسخ.
+ */
+fun sanitizeVoiceSamples(samples: FloatArray): FloatArray {
+    if (samples.all { it.isFinite() }) return samples
+    return FloatArray(samples.size) { index ->
+        samples[index].takeIf { it.isFinite() } ?: 0f
+    }
+}
+
 /** إحصاء طاقة عيّنة: RMS ونسبة القصّ (clipping). */
 data class WindowEnergy(val rms: Float, val clippingRatio: Float) {
     /** صامتة عملياً: لا كلام يُبصَم. */

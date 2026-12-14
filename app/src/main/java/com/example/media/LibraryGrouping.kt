@@ -590,13 +590,13 @@ fun personChannelKey(channel: String): String {
     // الفحص الآن على الموحَّد ضد العام موحَّداً
     // (أسماء عامة ومجلدات منصات/محتوى معاً: قناة
     // «محاضرات»/«Quran» تنشر لأشخاص كثيرين).
-    val normalized = normalizePersonName(trimmed)
-    if (normalized.isBlank() ||
-        normalized in GENERIC_CHANNEL_KEYS
-    ) {
-        return ""
-    }
-    return normalized
+    // الجولة 32: لقب/كلمة قناة وحدها («الشيخ»/
+    // «قناة»/«قناة رسمية»/«Official Channel») كانت
+    // تنجو من فحص العام لأنها ليست في قوائمه، فتجمع
+    // مقاطع غرباء في مجلد «شخص» واحد وتمنح مكافأة
+    // قناة في ألبومات الصوت. مفتاح الإشارة وحده
+    // يحكم هنا وفي الاسم معاً ([personNameKey]).
+    return personNameKey(trimmed)
 }
 
 /** مفاتيح قنوات عامة موحَّدة — كسولة بعد التوحيد. */
@@ -766,6 +766,50 @@ fun normalizePersonName(name: String): String {
         }
     }.joinToString(" ")
 }
+
+/**
+ * مفتاح اسم صالح إشارةَ شخص، أو "" لاسم عام لا يدل
+ * على شخص واحد (الجولة 32): لقب وحده («الشيخ»/
+ * «الدكتور») أو كلمة قناة وحدها («قناة»/«رسمية»/
+ * «Official Channel») أو اسم محتوى/منصة عام
+ * («محاضرات»/«حالات واتساب» بصيغة مزيّنة) كان
+ * مفتاحه الموحَّد غير فارغ فيجمع غرباء في مجلد
+ * «شخص» واحد بثقة الاسم، ويمنح مكافأة اسم/قناة
+ * وإسناد «بالاسم» في ألبومات الصوت، وأزواج
+ * «نفس الشخص» في المعايرة. [normalizePersonName]
+ * نفسه لم يتغيّر: هوية قرارات المستخدم اليدوية
+ * (دمج صريح في «الشيخ» مثلاً) تبقى بمفتاحها،
+ * والإشارة التخمينية وحدها تُفرَّغ هنا. لقب داخل
+ * اسم حقيقي («محمد الشيخ») لا يمسّه شيء.
+ */
+fun personNameKey(name: String): String =
+    if (name.isBlank()) {
+        ""
+    } else {
+        personSignalKey(normalizePersonName(name))
+    }
+
+/** [personNameKey] من مفتاح موحَّد جاهز بلا إعادة توحيد. */
+internal fun personSignalKey(normalized: String): String {
+    if (normalized.isBlank() ||
+        normalized in GENERIC_CHANNEL_KEYS
+    ) {
+        return ""
+    }
+    val tokens = normalized.split(' ')
+    return if (tokens.all { isGenericOnlyToken(it) }) {
+        ""
+    } else {
+        normalized
+    }
+}
+
+/** كلمة لا تدل وحدها على شخص: لقب أو كلمة قناة. */
+private fun isGenericOnlyToken(token: String): Boolean =
+    token in PERSON_TITLES || "ال$token" in PERSON_TITLES ||
+        token in CHANNEL_PREFIX_WORDS ||
+        token in CHANNEL_SUFFIX_WORDS ||
+        "ال$token" in CHANNEL_SUFFIX_WORDS
 
 /**
  * عقوبة «قذارة» صيغة الاسم المعروضة: الأقل أنظف. لقب

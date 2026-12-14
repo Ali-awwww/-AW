@@ -134,6 +134,27 @@ internal fun artworkClearDeletePercent(
         totalFiles).toInt()
 }
 
+/**
+ * إبلاغ تقدم مقصوص لحدوده الصادقة (الجولة 32، درز
+ * نقي): إجمالي يتقلّص أثناء العمل (مقاطع حُذفت
+ * أثناء مسح) أو عدّاد سالب من مستدعٍ كان يعرض
+ * «150 من 100» في الإشعار ويختم علامة ماء فوق
+ * الإجمالي. الإجمالي السالب مجهول (0)، والمنجز
+ * بين 0 والإجمالي المعروف.
+ */
+internal fun sanitizeBackgroundProgress(
+    done: Int,
+    total: Int
+): Pair<Int, Int> {
+    val cleanTotal = total.coerceAtLeast(0)
+    val cleanDone = if (cleanTotal > 0) {
+        done.coerceIn(0, cleanTotal)
+    } else {
+        done.coerceAtLeast(0)
+    }
+    return cleanDone to cleanTotal
+}
+
 /** نسبة تقدم مهمة 0..100، أو null إن كان الإجمالي مجهولاً. */
 internal fun backgroundTaskPercent(done: Int, total: Int): Int? =
     if (total > 0) {
@@ -526,7 +547,13 @@ object BackgroundTasks {
                 // متى لم تلتقط المهمة نفسها فشلها).
                 var clearRecord = false
                 try {
-                    block { done, total ->
+                    block { rawDone, rawTotal ->
+                        // الجولة 32: إبلاغ خارج حدوده
+                        // يُقصّ قبل علامة الماء والنشر.
+                        val (done, total) =
+                            sanitizeBackgroundProgress(
+                                rawDone, rawTotal
+                            )
                         // الجولة 31: إبلاغ متأخر بعد انتهاء
                         // هذا الإطلاق أو حلول أحدث محله
                         // لا يلوّث تقدم الأحدث ولا علامته.
@@ -650,7 +677,21 @@ object BackgroundTasks {
     fun launchDetached(
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         block: suspend CoroutineScope.() -> Unit
-    ): Job = scope.launch(dispatcher) { block() }
+    ): Job = scope.launch(dispatcher) {
+        // الجولة 32: عمل منفصل يرمي (مصغّر/غلاف/
+        // حفظ لقطة) كان يصل معالج الأعطال غير
+        // الملتقطة فيُسقط العملية كلها رغم
+        // SupervisorJob — نتيجته كسولة تُعاد عند
+        // الحاجة، ففشله يُحتوى هنا بصدق ولا يموت
+        // به التطبيق. الإلغاء وحده يمرّ.
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // يُعاد توليده كسولاً عند الحاجة التالية.
+        }
+    }
 
     /** إلغاء مهمة جارية بمعرّفها (إيقاف صريح من المستخدم). */
     fun cancel(id: String) {

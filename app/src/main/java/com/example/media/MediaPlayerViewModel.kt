@@ -1628,7 +1628,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         fun nameKey(trackKey: String): String {
             val item = itemByKey[trackKey] ?: return ""
             val (rawName, _) = resolveArtistName(item)
-            return if (rawName.isBlank()) "" else normalizePersonName(rawName)
+            // الجولة 32: لقب/عام وحده لا أزواج
+            // «نفس الشخص» في المعايرة.
+            return personNameKey(rawName)
         }
         fun channelKey(trackKey: String): String =
             // الجولة 29 (حزمة D): «حالات واتساب» قناة
@@ -3271,18 +3273,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val members = memberKeys.mapNotNull {
                     itemByKeyAndType[it to type]
                 }
-                val names = members
-                    .map { resolveArtistName(it).first }
-                    .filter { it.isNotBlank() }
-                if (names.isNotEmpty()) return cleanestDisplayName(names)
-                val channels = members
-                    .map { it.sourceChannel.trim() }
-                    .filter { it.isNotBlank() }
-                return if (channels.isEmpty()) {
-                    ""
-                } else {
-                    cleanestDisplayName(channels)
-                }
+                // الجولة 32: الغالب وحيداً وغير عام
+                // وحده يُقترح اسماً (انظر
+                // [dominantSuggestedName]).
+                return dominantSuggestedName(
+                    names = members.map {
+                        resolveArtistName(it).first
+                    },
+                    channels = members.map { it.sourceChannel }
+                )
             }
             // تجميع كل نوع وحده: لا عنقود يخلط صوتاً
             // وفيديو (ملاحظة علي، الجولة 14).

@@ -341,11 +341,15 @@ fun groupPersonFolders(
     coverHashes: Map<String, Long> = emptyMap(),
     mediaType: MediaType? = null
 ): PersonFolderResult {
-    val scopedItems = if (mediaType == null) {
+    // الجولة 32: مقطع مكرر في القائمة (نفس المفتاح
+    // والنوع) كان يتضاعف في مجلده وعدّاداته
+    // واقتراحاته؛ نسختا الصوت والفيديو تبقيان
+    // منفصلتين بمفتاح النوع.
+    val scopedItems = (if (mediaType == null) {
         items
     } else {
         items.filter { it.mediaType == mediaType }
-    }
+    }).distinctBy { personTrackKey(it) to it.mediaType }
     if (mediaType == null &&
         scopedItems.any { it.mediaType == MediaType.AUDIO } &&
         scopedItems.any { it.mediaType == MediaType.VIDEO }
@@ -377,15 +381,25 @@ fun groupPersonFolders(
         // كان الاسم الخام يُوحَّد ثلاث مرات (هدف يدوي/بذرة/
         // مفتاح) والهدف مرتين، لآلاف المقاطع.
         val trackKey = personTrackKey(item)
+        // هدف يدوي فارغ (سجل تالف/مستعاد) ليس قراراً:
+        // كان يبذر كل المنقولين إليه في عنقود واحد
+        // بلا اسم وبثقة يدوية عالية.
         val assigned = overrides.trackAssignments[trackKey]
+            ?.takeIf { it.isNotBlank() }
         val (rawName, rawSource) = resolveArtistName(item)
-        val rawNameKey = if (rawName.isBlank()) {
+        val rawNormalized = if (rawName.isBlank()) {
             ""
         } else {
             normalizePersonName(rawName)
         }
+        // الجولة 32: إشارة الاسم التخمينية وحدها
+        // تُفرَّغ إن كان لقباً/عاماً وحده؛ هوية
+        // القرار اليدوي تبقى بالمفتاح الموحَّد كاملاً
+        // فدمج صريح سابق في «الشيخ» لا يضيع.
+        val rawNameKey = personSignalKey(rawNormalized)
         val manualTarget = assigned ?: rawName.takeIf { it.isNotBlank() }
-            ?.let { manualMergeTarget(overrides, rawNameKey) }
+            ?.let { manualMergeTarget(overrides, rawNormalized) }
+            ?.takeIf { it.isNotBlank() }
         val manualTargetKey = manualTarget?.let { normalizePersonName(it) }
         // الجولة 29 (حزمة D): قناة عامة («حالات
         // واتساب») ليست إشارة شخص — مفتاحها فارغ
@@ -399,12 +413,22 @@ fun groupPersonFolders(
         val cluster = when {
             // مفتاح الهدف اليدوي هو مفتاح اسمه نفسه، فيجتمع
             // مع مقاطع الشخص المسمّاة أصلاً في عنقود واحد.
-            manualTarget != null -> seedCluster("name:" + manualTargetKey)
-            rawName.isNotBlank() -> seedCluster("name:" + rawNameKey)
+            // هدف توحيده فارغ (ترقيم/تطويل وحده) يبذر
+            // بصيغته الخام فلا يجمع أهدافاً مختلفة.
+            manualTarget != null -> seedCluster(
+                "name:" + manualTargetKey?.takeIf { it.isNotBlank() }
+                    .orEmpty()
+                    .ifBlank { manualTarget.trim().lowercase() }
+            )
+            // اسم إشارته فارغة (لقب/عام وحده، أو توحيده
+            // فارغ) لا يبذر عنقود «name:» يجمع كل
+            // أصحابه الغرباء — مقطع بلا اسم ينتظر
+            // قناة/صورة أو «غير معروف».
+            rawNameKey.isNotBlank() -> seedCluster("name:" + rawNameKey)
             else -> FolderCluster().also { clusters.add(it) }
         }
         cluster.tracks.add(item)
-        if (rawName.isNotBlank()) {
+        if (rawNameKey.isNotBlank()) {
             cluster.nameVariants.add(rawName)
             if (cluster.nameKey.isBlank()) cluster.nameKey = rawNameKey
             if (rawNameKey.isNotBlank()) cluster.nameKeys.add(rawNameKey)
@@ -829,7 +853,11 @@ fun groupPersonFolders(
             else -> PersonFolderConfidence.UNKNOWN
         }
         PersonFolderGroup(
-            key = cluster.nameKey.ifBlank { cluster.channelKey },
+            // هدف يدوي توحيده فارغ: مفتاحه اسمه
+            // المعروض نفسه فلا تتشارك مجموعتان
+            // مختلفتان مفتاح التوسيع الفارغ.
+            key = cluster.nameKey.ifBlank { cluster.channelKey }
+                .ifBlank { name },
             name = name,
             channelName = if (cluster.channelVariants.isEmpty()) {
                 ""

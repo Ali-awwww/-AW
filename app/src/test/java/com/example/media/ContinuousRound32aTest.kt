@@ -183,6 +183,92 @@ class ContinuousRound32aTest {
     }
 
     @Test
+    fun `person name key blanks generic only names`() {
+        assertEquals("", personNameKey("الشيخ"))
+        assertEquals("", personNameKey("قناة رسمية"))
+        assertEquals("", personNameKey("محاضرات"))
+        assertEquals("", personNameKey("قناة حالات واتساب"))
+        // لقب داخل اسم حقيقي لا يمسّه الحارس.
+        assertEquals(
+            normalizePersonName("محمد الشيخ"),
+            personNameKey("محمد الشيخ")
+        )
+        assertEquals(
+            normalizePersonName("سمير مصطفى"),
+            personNameKey("الشيخ سمير مصطفى")
+        )
+    }
+
+    @Test
+    fun `suggested album name is the unique non generic dominant`() {
+        // أقلية أنظف إملاءً لا تغلب غالباً حقيقياً.
+        assertEquals(
+            "سمير مصطفي",
+            dominantSuggestedName(
+                names = listOf(
+                    "سمير مصطفي", "سمير مصطفي", "صالح الفوزان"
+                ),
+                channels = emptyList()
+            )
+        )
+        // عام وحده لا يُقترح، وقناة حقيقية غالبة تُقترح.
+        assertEquals(
+            "قناة سمير مصطفى",
+            dominantSuggestedName(
+                names = listOf("الشيخ", "محاضرات"),
+                channels = listOf(
+                    "قناة سمير مصطفى", "قناة سمير مصطفى",
+                    "حالات واتساب"
+                )
+            )
+        )
+        // تعادل غالبين: صمت لا عملة ترتيب.
+        assertEquals(
+            "",
+            dominantSuggestedName(
+                names = listOf("سمير مصطفى", "صالح الفوزان"),
+                channels = emptyList()
+            )
+        )
+    }
+
+    @Test
+    fun `non finite samples are zeroed before the engine`() {
+        val samples = floatArrayOf(
+            0.2f, Float.NaN, -0.3f, Float.POSITIVE_INFINITY
+        )
+        val clean = sanitizeVoiceSamples(samples)
+        assertTrue(clean.all { it.isFinite() })
+        assertEquals(0.2f, clean[0], 0.001f)
+        assertEquals(0f, clean[1], 0.001f)
+        assertEquals(-0.3f, clean[2], 0.001f)
+        assertEquals(0f, clean[3], 0.001f)
+        // سليمة تعود كما هي بلا نسخ.
+        val good = floatArrayOf(0.1f, 0.2f)
+        assertTrue(sanitizeVoiceSamples(good) === good)
+    }
+
+    @Test
+    fun `decode drain waits past the first try again`() {
+        assertTrue(!decodeOutputDrained(inputDone = false, 5_000))
+        assertTrue(!decodeOutputDrained(inputDone = true, 10))
+        assertTrue(
+            decodeOutputDrained(
+                inputDone = true,
+                DECODE_DRAIN_GRACE_MS + 1
+            )
+        )
+    }
+
+    @Test
+    fun `background progress is clamped to honest bounds`() {
+        assertEquals(100 to 100, sanitizeBackgroundProgress(150, 100))
+        assertEquals(0 to 100, sanitizeBackgroundProgress(-5, 100))
+        assertEquals(7 to 0, sanitizeBackgroundProgress(7, -1))
+        assertEquals(0 to 0, sanitizeBackgroundProgress(-5, -1))
+    }
+
+    @Test
     fun `duplicate track is scanned once in the plan`() {
         val track = item("1")
         val plan = planVoiceprintScan(

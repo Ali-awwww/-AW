@@ -217,6 +217,9 @@ class AudioWindowDecoder(private val context: Context) {
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
                             inputDone = true
+                            // مهلة التصريف تبدأ من نهاية
+                            // التيار لا من آخر مدخل قبلها.
+                            lastProgressNs = System.nanoTime()
                         } else {
                             codec.queueInputBuffer(
                                 inputIndex, 0, read, sampleTimeUs, 0
@@ -304,8 +307,16 @@ class AudioWindowDecoder(private val context: Context) {
                         }
                         if (pcm.frameCount >= maxFrames) outputDone = true
                     }
+                    // الجولة 32: لا إنهاء عند أول
+                    // «حاول لاحقاً» بعد نهاية التيار —
+                    // تصريف الخرج يُنتظر بمهلته
+                    // (انظر [decodeOutputDrained]).
                     outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER &&
-                        inputDone -> outputDone = true
+                        decodeOutputDrained(
+                            inputDone,
+                            (System.nanoTime() - lastProgressNs) /
+                                1_000_000
+                        ) -> outputDone = true
                 }
             }
 
