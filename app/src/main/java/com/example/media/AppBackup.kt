@@ -1814,6 +1814,15 @@ object AppBackup {
         dir: File,
         name: String,
         bytes: ByteArray
+    ): Boolean =
+        stageRestoredFile(dir, name, bytes) &&
+            renameStagedRestoreFile(dir, name)
+
+    /** كتابة مؤقت الاستعادة متزامناً دون إعادة تسمية. */
+    private fun stageRestoredFile(
+        dir: File,
+        name: String,
+        bytes: ByteArray
     ): Boolean {
         val target = File(dir, name)
         if (target.canonicalFile.parentFile !=
@@ -1828,14 +1837,32 @@ object AppBackup {
                 out.flush()
                 runCatching { out.fd.sync() }
             }
+            true
+        }.getOrDefault(false)
+        if (!ok) runCatching { tmp.delete() }
+        return ok
+    }
+
+    /** إعادة تسمية مؤقت مستعاد إلى هدفه النهائي. */
+    private fun renameStagedRestoreFile(
+        dir: File,
+        name: String
+    ): Boolean {
+        val target = File(dir, name)
+        if (target.canonicalFile.parentFile !=
+            dir.canonicalFile
+        ) {
+            return false
+        }
+        val tmp = File(dir, "$name.restore-tmp")
+        if (!tmp.isFile) return false
+        return runCatching {
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
             true
         }.getOrDefault(false)
-        if (!ok) runCatching { tmp.delete() }
-        return ok
     }
 
     /** كنس مؤقتات استعادة يتيمة من موت عملية سابقة. */
@@ -1895,5 +1922,269 @@ object AppBackup {
             }
         }
         return written
+    }
+
+    // الجولة 28 (حزمة D) — سجلّ استعادة (journal) يضيّق
+    // نافذة «الإعدادات والأغلفة/الترجمات خارج معاملة
+    // المكتبة» (حدّ الجولة 27): قبلها كانت الملفات
+    // تُكتب نهائياً قبل المعاملة والإعدادات بعدها،
+    // فموت العملية بينهما يترك مكتبة قديمة بأغلفة
+    // جديدة أو مكتبة جديدة بإعدادات قديمة حتى يعيد
+    // الاستئناف الاستعادة كاملة. الآن:
+    // 1) تجهيز: ملفات بمؤقتات متزامنة بلا إعادة تسمية
+    //    + سجلّ «staged» يحمل أسماءها والإعدادات.
+    // 2) معاملة المكتبة، ثم السجلّ «committed» متزامناً.
+    // 3) إنهاء: إعادة تسمية الملفات + تطبيق الإعدادات
+    //    + حذف السجلّ.
+    // موت قبل الالتزام: الإقلاع التالي يرمي التجهيز
+    // فتبقى الحالة القديمة كاملة. موت بعده: الإقلاع
+    // يكمل الإنهاء من السجلّ. النافذة الباقية هي بين
+    // التزام المعاملة وكتابة «committed» وحدها
+    // (ميلي ثوانٍ) بدل مدة كتابة الملفات والإعدادات.
+    private const val RESTORE_JOURNAL_FILE =
+        "restore-journal.json"
+
+    /** ما جُهّز فعلاً من ملفات الاستعادة. */
+    data class StagedRestore(
+        val artworkNames: Set<String>,
+        val subtitleNames: Set<String>
+    )
+
+    /** نتيجة إنهاء استعادة ملتزمة. */
+    data class FinishedRestore(
+        val artworkWritten: Int,
+        val subtitleNames: Set<String>,
+        val settingsCommitted: Boolean
+    )
+
+    private fun restoreJournalFile(context: Context): File =
+        File(context.filesDir, RESTORE_JOURNAL_FILE)
+
+    private fun writeRestoreJournal(
+        context: Context,
+        phase: String,
+        artworkNames: Collection<String>,
+        subtitleNames: Collection<String>,
+        settings: Map<String, Map<String, Any>>
+    ): Boolean {
+        val root = JSONObject()
+        root.put("phase", phase)
+        root.put("artwork", JSONArray(artworkNames.toList()))
+        root.put("subtitles", JSONArray(subtitleNames.toList()))
+        val settingsObj = JSONObject()
+        for ((file, values) in settings) {
+            val fileObj = JSONObject()
+            for ((key, value) in values) {
+                encodeSetting(value)?.let { fileObj.put(key, it) }
+            }
+            settingsObj.put(file, fileObj)
+        }
+        root.put("settings", settingsObj)
+        val target = restoreJournalFile(context)
+        val tmp = File(
+            context.filesDir, "$RESTORE_JOURNAL_FILE.tmp"
+        )
+        return runCatching {
+            FileOutputStream(tmp).use { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private data class RestoreJournal(
+        val phase: String,
+        val artworkNames: List<String>,
+        val subtitleNames: List<String>,
+        val settings: Map<String, Map<String, Any>>
+    )
+
+    private fun readRestoreJournal(
+        context: Context
+    ): RestoreJournal? {
+        val file = restoreJournalFile(context)
+        if (!file.isFile) return null
+        return runCatching {
+            val root = JSONObject(
+                file.readText(Charsets.UTF_8)
+            )
+            fun names(key: String): List<String> {
+                val arr = root.optJSONArray(key)
+                    ?: return emptyList()
+                return (0 until arr.length())
+                    .mapNotNull { arr.opt(it) as? String }
+            }
+            val settings = mutableMapOf<String, Map<String, Any>>()
+            val settingsObj = root.optJSONObject("settings")
+            if (settingsObj != null) {
+                for (fileName in settingsObj.keys()) {
+                    val fileObj =
+                        settingsObj.optJSONObject(fileName)
+                            ?: continue
+                    val values = mutableMapOf<String, Any>()
+                    for (key in fileObj.keys()) {
+                        val encoded =
+                            fileObj.optJSONObject(key) ?: continue
+                        decodeSetting(encoded)?.let {
+                            values[key] = it
+                        }
+                    }
+                    settings[fileName] = values
+                }
+            }
+            RestoreJournal(
+                phase = root.optString("phase"),
+                artworkNames = names("artwork"),
+                subtitleNames = names("subtitles"),
+                settings = settings
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * تجهيز ملفات الاستعادة وإعداداتها في السجلّ دون
+     * لمس أي هدف نهائي. سجلّ سابق (استعادة ماتت ولم
+     * يُستردّ بعد) يُحسم أولاً كالإقلاع تماماً.
+     */
+    fun stageRestore(
+        context: Context,
+        artwork: Map<String, ByteArray>,
+        subtitles: Map<String, ByteArray>,
+        settings: Map<String, Map<String, Any>>
+    ): StagedRestore {
+        recoverRestoreJournal(context)
+        val artworkDir = manualArtworkDir(context)
+        sweepRestoreTmp(artworkDir)
+        val stagedArtwork = mutableSetOf<String>()
+        for ((name, bytes) in artwork) {
+            if (!isManualArtworkFileName(name)) continue
+            if (stageRestoredFile(artworkDir, name, bytes)) {
+                stagedArtwork += name
+            }
+        }
+        val subtitleDir = externalSubtitleDir(context)
+        sweepRestoreTmp(subtitleDir)
+        val stagedSubtitles = mutableSetOf<String>()
+        for ((name, bytes) in subtitles) {
+            if (!isExternalSubtitleFileName(name)) continue
+            val format = externalSubtitleFormatOfName(name)
+            val stored = if (format != null) {
+                storedExternalSubtitleBytes(format, bytes)
+            } else {
+                bytes
+            }
+            if (stageRestoredFile(subtitleDir, name, stored)) {
+                stagedSubtitles += name
+            }
+        }
+        writeRestoreJournal(
+            context, "staged",
+            stagedArtwork, stagedSubtitles, settings
+        )
+        return StagedRestore(stagedArtwork, stagedSubtitles)
+    }
+
+    /**
+     * تعليم السجلّ ملتزماً بعد معاملة المكتبة مباشرة —
+     * من هنا موت العملية يُكمل عند الإقلاع لا يُرمى.
+     */
+    fun markRestoreCommitted(context: Context) {
+        val journal = readRestoreJournal(context) ?: return
+        writeRestoreJournal(
+            context, "committed",
+            journal.artworkNames, journal.subtitleNames,
+            journal.settings
+        )
+    }
+
+    /**
+     * إنهاء استعادة ملتزمة: إعادة تسمية المجهّز وتطبيق
+     * الإعدادات وحذف السجلّ. يُحذف السجلّ حتى مع فشل
+     * جزئي يُعدّ ويُقال — بقاؤه كان يعيد تطبيق إعدادات
+     * قديمة فوق تغييرات المستخدم عند كل إقلاع.
+     */
+    fun finishStagedRestore(context: Context): FinishedRestore {
+        val journal = readRestoreJournal(context)
+            ?: return FinishedRestore(0, emptySet(), true)
+        val artworkDir = manualArtworkDir(context)
+        var artworkWritten = 0
+        for (name in journal.artworkNames) {
+            if (!isManualArtworkFileName(name)) continue
+            if (renameStagedRestoreFile(artworkDir, name)) {
+                artworkWritten++
+            }
+        }
+        val subtitleDir = externalSubtitleDir(context)
+        val subtitleNames = mutableSetOf<String>()
+        for (name in journal.subtitleNames) {
+            if (!isExternalSubtitleFileName(name)) continue
+            if (renameStagedRestoreFile(subtitleDir, name)) {
+                subtitleNames += name
+            }
+        }
+        val settingsCommitted =
+            applySettings(context, journal.settings)
+        runCatching { restoreJournalFile(context).delete() }
+        return FinishedRestore(
+            artworkWritten, subtitleNames, settingsCommitted
+        )
+    }
+
+    /**
+     * رمي تجهيز لم يلتزم (فشل/إلغاء قبل المعاملة أو
+     * موت قبلها): مؤقتات وسجلّ يُحذفان والحالة القائمة
+     * لم تُلمس أصلاً.
+     */
+    fun discardStagedRestore(context: Context) {
+        val journal = readRestoreJournal(context)
+        if (journal != null && journal.phase == "committed") {
+            // ملتزم لا يُرمى أبداً — يُنهى.
+            finishStagedRestore(context)
+            return
+        }
+        val artworkDir = manualArtworkDir(context)
+        journal?.artworkNames?.forEach { name ->
+            if (isManualArtworkFileName(name)) {
+                runCatching {
+                    File(artworkDir, "$name.restore-tmp").delete()
+                }
+            }
+        }
+        val subtitleDir = externalSubtitleDir(context)
+        journal?.subtitleNames?.forEach { name ->
+            if (isExternalSubtitleFileName(name)) {
+                runCatching {
+                    File(subtitleDir, "$name.restore-tmp").delete()
+                }
+            }
+        }
+        runCatching { restoreJournalFile(context).delete() }
+    }
+
+    /**
+     * حسم سجلّ استعادة عند الإقلاع قبل قراءة أي حالة:
+     * «staged» يُرمى (المعاملة لم تلتزم)، «committed»
+     * يُنهى (المعاملة التزمت والموت قطع الإنهاء)،
+     * وسجلّ تالف يُحذف مع مؤقتاته فلا يعلّق الإقلاع.
+     */
+    fun recoverRestoreJournal(context: Context) {
+        val file = restoreJournalFile(context)
+        if (!file.isFile) return
+        val journal = readRestoreJournal(context)
+        when (journal?.phase) {
+            "committed" -> finishStagedRestore(context)
+            "staged" -> discardStagedRestore(context)
+            else -> {
+                sweepRestoreTmp(manualArtworkDir(context))
+                sweepRestoreTmp(externalSubtitleDir(context))
+                runCatching { file.delete() }
+            }
+        }
     }
 }
