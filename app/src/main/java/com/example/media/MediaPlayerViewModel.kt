@@ -4802,6 +4802,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun importBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
         _backupBusy.value = true
+        // الجولة 25 (حزمة C): لقطة ما كان موجوداً لحظة
+        // بدء الاستعادة — ما يصل بعدها (تنزيل يكمل
+        // أثناءها) يُحفظ ولا تمحوه الاستعادة (انظر
+        // AppBackup.mergeArrivalsDuringRestore).
+        val snapshotIds = (_allAudios.value + _allVideos.value)
+            .mapTo(HashSet()) { it.id }
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -4910,15 +4916,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         parsed.hasWhatsAppSavedKeys
                 )
                 withContext(Dispatchers.Main) {
-                    // حالة الواجهة كما بعد إقلاع جديد تماماً.
-                    val mergedVideos = (videos + downloaded.filter {
-                        it.mediaType == MediaType.VIDEO
-                    }).distinctBy { it.id }
-                    val mergedAudios = (audios + downloaded.filter {
-                        it.mediaType == MediaType.AUDIO
-                    }).distinctBy { it.id }
-                    _allVideos.value = mergedVideos
-                    _allAudios.value = mergedAudios
+                    // حالة الواجهة كما بعد إقلاع جديد تماماً،
+                    // مع حفظ ما وصل أثناء الاستعادة (تنزيل
+                    // اكتمل بين كتابة التخزين وهذه اللحظة
+                    // كان يُمحى صامتاً — جولة 25 حزمة C).
+                    val arrivalMerge =
+                        AppBackup.mergeArrivalsDuringRestore(
+                            snapshotIds = snapshotIds,
+                            currentAudios = _allAudios.value,
+                            currentVideos = _allVideos.value,
+                            restoredAudios = audios,
+                            restoredVideos = videos,
+                            restoredDownloaded = downloaded
+                        )
+                    _allVideos.value = arrivalMerge.videos
+                    _allAudios.value = arrivalMerge.audios
                     _playbackHistory.value = history
                     if (parsed.hasPlayCounts) {
                         _playCounts.value = parsed.playCounts
@@ -4933,7 +4945,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // ما زال في القائمة.
                     _playlists.value =
                         AppBackup.ensureBuiltinPlaylistsForRestore(
-                            playlists, downloaded
+                            playlists, arrivalMerge.downloaded
                         ).map { playlist ->
                             val saved = loadSavedCheckpoint(
                                 playlist.id
@@ -4948,6 +4960,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 playlist
                             }
                         }
+                    // جولة 25: الواصل أثناء الاستعادة أُعيد
+                    // حفظه فوق كتابة الاستعادة نفسها —
+                    // حفظه المؤجل الأصلي أُلغي بكتابتها
+                    // المتزامنة أو قد يكتب فوقها، فالحالة
+                    // المدموجة هي آخر كتابة دائماً (جيل
+                    // الحفظ المؤجل الأحدث يغلب أي معلّق).
+                    if (arrivalMerge.preservedCount > 0) {
+                        persistVideos()
+                        persistAudios()
+                        persistPlaylists()
+                        storage.saveDownloadedMedia(
+                            arrivalMerge.downloaded
+                        )
+                    }
                     _videoSort.value = LibrarySort.fromName(
                         prefs.getString(KEY_VIDEO_SORT, null)
                     )
@@ -5010,6 +5036,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         .getStringSet(KEY_WHATSAPP_SAVED_KEYS, emptySet())
                         .orEmpty().toSet()
                     val artworkNote = buildString {
+                        if (arrivalMerge.preservedCount > 0) {
+                            append(
+                                " حُفظ ${arrivalMerge.preservedCount}" +
+                                    " عنصر وصل أثناء الاستعادة" +
+                                    " (تنزيل اكتمل غالباً) فلم" +
+                                    " تمحه الاستعادة."
+                            )
+                        }
                         if (writtenArtwork < parsed.manualArtwork.size) {
                             append(
                                 " تعذّرت كتابة " +

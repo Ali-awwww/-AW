@@ -1357,6 +1357,74 @@ object AppBackup {
             " حجم المكتبة ثم صدّر مجدداً."
     }
 
+    /** نتيجة دمج ما وصل أثناء الاستعادة (جولة 25). */
+    data class RestoreArrivalMerge(
+        /** صوت نهائي: الواصل أثناء الاستعادة ثم المستعاد. */
+        val audios: List<MediaItemData>,
+        /** فيديو نهائي بالترتيب نفسه. */
+        val videos: List<MediaItemData>,
+        /** منزّلة نهائية (واصل dl_ في المقدمة). */
+        val downloaded: List<MediaItemData>,
+        /** كم عنصراً حُفظ لأنه وصل أثناء الاستعادة. */
+        val preservedCount: Int
+    )
+
+    /**
+     * الجولة 25 (حزمة C، باقٍ موثق من الجولة 24):
+     * سباق اكتمال تنزيل جارٍ أثناء استعادة نسخة
+     * احتياطية. الاستعادة تكتب التخزين من خيط خلفي
+     * ثم تستبدل حالة الواجهة على الرئيسي؛ تنزيل
+     * يكمل بينهما كان يدخل المكتبة وقائمة التحميلات
+     * والتخزين ثم تمحوه الاستعادة كلها صامتاً رغم
+     * ملفه المحفوظ وحالته «مكتمل» — وحفظه المؤجل
+     * قد يكتب فوق المستعاد فيتباعد التخزين عن
+     * الواجهة حتى الإقلاع التالي.
+     *
+     * الحكم: الاستعادة تستبدل ما كان موجوداً لحظة
+     * بدئها ([snapshotIds])؛ ما وصل بعدها (تنزيل
+     * اكتمل، استيراد، مسح) ليس من النسخ ولا مما
+     * أكّد المستخدم استبداله، فيُحفظ في المقدمة
+     * ويُعاد حفظه بعد تطبيق الاستعادة. عنصر في
+     * النسخ نفسها لا يُكرَّر، وواصل حُذف قبل التطبيق
+     * لا يُبعث (غيابه من الحالة الجارية حكمُه).
+     */
+    fun mergeArrivalsDuringRestore(
+        snapshotIds: Set<String>,
+        currentAudios: List<MediaItemData>,
+        currentVideos: List<MediaItemData>,
+        restoredAudios: List<MediaItemData>,
+        restoredVideos: List<MediaItemData>,
+        restoredDownloaded: List<MediaItemData>
+    ): RestoreArrivalMerge {
+        val restoredIds = (restoredAudios + restoredVideos +
+            restoredDownloaded).mapTo(HashSet()) { it.id }
+        val arrivals = (currentAudios + currentVideos)
+            .filter { it.id !in snapshotIds && it.id !in restoredIds }
+            .distinctBy { it.id }
+        val arrivalAudios = arrivals.filter {
+            it.mediaType == MediaType.AUDIO
+        }
+        val arrivalVideos = arrivals.filter {
+            it.mediaType == MediaType.VIDEO
+        }
+        val arrivalDownloaded = arrivals.filter {
+            it.id.startsWith("dl_")
+        }
+        return RestoreArrivalMerge(
+            audios = (arrivalAudios + restoredAudios +
+                restoredDownloaded.filter {
+                    it.mediaType == MediaType.AUDIO
+                }).distinctBy { it.id },
+            videos = (arrivalVideos + restoredVideos +
+                restoredDownloaded.filter {
+                    it.mediaType == MediaType.VIDEO
+                }).distinctBy { it.id },
+            downloaded = (arrivalDownloaded + restoredDownloaded)
+                .distinctBy { it.id },
+            preservedCount = arrivals.size
+        )
+    }
+
     /**
      * قوائم بعد الاستعادة كما بعد إقلاع جديد: أسماء
      * القائمتين المدمجتين مصححة، وعناصر «التحميلات»
