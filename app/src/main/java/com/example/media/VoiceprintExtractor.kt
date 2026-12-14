@@ -143,13 +143,23 @@ class VoiceprintExtractor(
         val clippedEmbeddings = mutableListOf<FloatArray>()
         var firstFailure: String? = null
         var silentWindows = 0
+        // الجولة 33: نوافذ ساهمت ببصمة فعلاً —
+        // إزاحة بحث كلام هبطت فوق إحداها لا تُبصَم
+        // ثانية (انظر voiceWindowAlreadySampled).
+        val sampledWindows = mutableListOf<VoiceWindow>()
         for (window in windows) {
-            val (samples, energy) =
+            val (samples, energy, chosenWindow) =
                 decodeWithSpeechSearch(item, window, durationMs)
             when (samples) {
                 is AudioWindowDecoder.Result.Success -> {
                     if (energy == null || energy.isSilent) {
                         silentWindows++
+                        continue
+                    }
+                    if (voiceWindowAlreadySampled(
+                            chosenWindow, sampledWindows
+                        )
+                    ) {
                         continue
                     }
                     // الجولة 32: غير المنتهي القليل
@@ -159,6 +169,7 @@ class VoiceprintExtractor(
                         sanitizeVoiceSamples(samples.samples16k)
                     )
                     if (embedding != null) {
+                        sampledWindows.add(chosenWindow)
                         if (energy.isHeavilyClipped) {
                             clippedEmbeddings.add(embedding)
                         } else {
@@ -208,15 +219,17 @@ class VoiceprintExtractor(
         item: MediaItemData,
         window: VoiceWindow,
         durationMs: Long
-    ): Pair<AudioWindowDecoder.Result, WindowEnergy?> {
+    ): Triple<AudioWindowDecoder.Result, WindowEnergy?, VoiceWindow> {
         fun usable(energy: WindowEnergy): Boolean =
             !energy.isSilent && !energy.isHeavilyClipped
         val first = decoder.decodeWindow(item.mediaUri, window)
         if (first !is AudioWindowDecoder.Result.Success) {
-            return first to null
+            return Triple(first, null, window)
         }
-        val attempts = mutableListOf<Pair<AudioWindowDecoder.Result, WindowEnergy?>>(
-            first to windowEnergy(first.samples16k)
+        val attempts = mutableListOf<
+            Triple<AudioWindowDecoder.Result, WindowEnergy?, VoiceWindow>
+            >(
+            Triple(first, windowEnergy(first.samples16k), window)
         )
         if (usable(attempts[0].second!!)) return attempts[0]
         // الجولة 30: البحث نحو المنتصف أولاً — نافذة
@@ -227,8 +240,10 @@ class VoiceprintExtractor(
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)
             val energy = (attempt as? AudioWindowDecoder.Result.Success)
                 ?.let { windowEnergy(it.samples16k) }
-            attempts.add(attempt to energy)
-            if (energy != null && usable(energy)) return attempt to energy
+            attempts.add(Triple(attempt, energy, shifted))
+            if (energy != null && usable(energy)) {
+                return Triple(attempt, energy, shifted)
+            }
         }
         // الجولة 24: لا نظيفة — كلام مقصوص وُجد في
         // إزاحة خير من أصلية صامتة تُرمى بها النافذة.

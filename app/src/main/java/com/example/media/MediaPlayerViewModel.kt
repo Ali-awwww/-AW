@@ -3022,6 +3022,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private var coverHashJob: Job? = null
 
     /**
+     * مفاتيح أغلفة حُوولت في هذه الجلسة وخرجت عامة
+     * أو متعذرة (الجولة 33، حزمة A): لا تُعاد عند
+     * كل فتح للقسم بمهمة خلفية وإشعار بلا نتيجة
+     * جديدة. للجلسة وحدها — غلاف تغيّر أو صلاحية
+     * عادت يُلتقط عند إقلاع تالٍ. تُكتب من مهمة
+     * الخلفية وتُقرأ من الواجهة فهي متزامنة.
+     */
+    private val coverHashAttemptedKeys: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
+
+    /**
      * استكمال بصمات أغلفة المقاطع عند فتح قسم مجلد الشخص:
      * غلاف محفوظ/مضمّن (artworkUri) يُفكّ مصغّراً على IO
      * وتُحسَب بصمته وتُحفَظ؛ فيديو بلا غلاف يُطلَب مصغّره
@@ -3033,10 +3044,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             BackgroundTasks.isRunning("cover_hashes")
         ) return
         val items = _allAudios.value + _allVideos.value
-        val known = _coverHashes.value
-        val missing = items.filter {
-            personTrackKey(it) !in known && it.artworkUri.isNotBlank()
-        }
+        val missing = missingCoverHashItems(
+            items, _coverHashes.value.keys, coverHashAttemptedKeys
+        )
         items.filter {
             it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
         }.forEach { ensureVideoThumbnail(it) }
@@ -3068,11 +3078,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 report(index, missing.size)
                 val hash = runCatching {
                     computeCoverHash(app, item.artworkUri)
-                }.getOrNull() ?: continue
-                if (!isGenericCoverHash(hash)) {
-                    computed[personTrackKey(item)] = hash
-                    if (computed.size >= 50) flushComputed()
+                }.getOrNull()
+                if (hash == null || isGenericCoverHash(hash)) {
+                    // الجولة 33: عام/متعذّر يُذكَر
+                    // للجلسة فلا يُعاد فكّه عند كل فتح.
+                    coverHashAttemptedKeys.add(personTrackKey(item))
+                    continue
                 }
+                computed[personTrackKey(item)] = hash
+                if (computed.size >= 50) flushComputed()
             }
             report(missing.size, missing.size)
             flushComputed()

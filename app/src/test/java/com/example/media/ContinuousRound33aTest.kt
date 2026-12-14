@@ -177,4 +177,73 @@ class ContinuousRound33aTest {
             "بالاسم والصورة — القناة لا تؤكده", group.signalLabel
         )
     }
+
+    // ---- نافذة بحث كلام فوق نافذة عُيّنت ----
+
+    @Test
+    fun `shifted window over sampled window is not a second sample`() {
+        // مقطع 40ث: أولى صامتة 7–13ث أُزيحت +10ث إلى
+        // 17–23ث وهي الوسطى المخططة بعينها.
+        val sampled = listOf(VoiceWindow(17_000L, 23_000L))
+        assertTrue(
+            voiceWindowAlreadySampled(
+                VoiceWindow(17_000L, 23_000L), sampled
+            )
+        )
+        // مقطع 30ث: مزاحة 14.5–20.5ث والوسطى 12–18ث
+        // تداخلهما 3.5ث من 6 — معظمها صوت عُيّن.
+        assertTrue(
+            voiceWindowAlreadySampled(
+                VoiceWindow(12_000L, 18_000L),
+                listOf(VoiceWindow(14_500L, 20_500L))
+            )
+        )
+        // النوافذ المخططة المتجاورة لا تتداخل أبداً.
+        assertFalse(
+            voiceWindowAlreadySampled(
+                VoiceWindow(12_000L, 18_000L),
+                listOf(VoiceWindow(4_500L, 10_500L))
+            )
+        )
+        // تداخل ثلث النافذة عيّنة جديدة بأغلبيتها.
+        assertFalse(
+            voiceWindowAlreadySampled(
+                VoiceWindow(4_000L, 10_000L),
+                listOf(VoiceWindow(0L, 6_000L))
+            )
+        )
+        assertFalse(
+            voiceWindowAlreadySampled(
+                VoiceWindow(0L, 6_000L), emptyList()
+            )
+        )
+    }
+
+    // ---- بصمات أغلفة لا تُعاد كل فتح ----
+
+    @Test
+    fun `missing cover hashes skip known attempted and duplicates`() {
+        val known = item(
+            id = "k", artworkUri = "content://art/k"
+        )
+        val attempted = item(
+            id = "a", artworkUri = "content://art/a"
+        )
+        val freshAudio = item(
+            id = "f", artworkUri = "content://art/f"
+        )
+        // نسخة فيديو للمفتاح نفسه لا تُحسب ثانية.
+        val freshVideo = freshAudio.copy(
+            mediaType = MediaType.VIDEO
+        )
+        val noArtwork = item(id = "n")
+        val missing = missingCoverHashItems(
+            items = listOf(
+                known, attempted, freshAudio, freshVideo, noArtwork
+            ),
+            knownKeys = setOf(personTrackKey(known)),
+            attemptedKeys = setOf(personTrackKey(attempted))
+        )
+        assertEquals(listOf("f"), missing.map { it.id })
+    }
 }

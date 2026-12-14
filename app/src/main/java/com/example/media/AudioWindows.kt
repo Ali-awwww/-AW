@@ -150,6 +150,29 @@ fun speechSearchShifts(window: VoiceWindow, durationMs: Long): List<Long> =
     }
 
 /**
+ * هل عُيّنت هذه النافذة فعلاً ضمن [sampled]
+ * (الجولة 33، حزمة A، درز نقي)؟ بحث الكلام يزيح
+ * نافذة صامتة ±10ث، وفي مقطع 30–80ث قد تهبط
+ * الإزاحة فوق نافذة مخططة أخرى تماماً أو
+ * بمعظمها (40ث: أولى صامتة 7–13ث تُزاح إلى
+ * 17–23ث وهي الوسطى بعينها) — الصوت نفسه يُبصَم
+ * مرتين فيتضخم اتفاق النوافذ (الجودة) بعيّنة
+ * ليست مستقلة ويتضاعف وزن منطقة واحدة (قد تكون
+ * ضيفاً) في بصمة المقطع. تداخل نصف النافذة
+ * الأقصر فأكثر = عُيّنت؛ النوافذ المخططة نفسها
+ * لا تتداخل أبداً فلا يمسّها الحارس.
+ */
+fun voiceWindowAlreadySampled(
+    window: VoiceWindow,
+    sampled: List<VoiceWindow>
+): Boolean = sampled.any { other ->
+    val overlapMs = min(window.endMs, other.endMs) -
+        max(window.startMs, other.startMs)
+    overlapMs > 0 &&
+        overlapMs * 2 >= min(window.durationMs, other.durationMs)
+}
+
+/**
  * بايتات عيّنة PCM واحدة بترميز `AudioFormat`
  * (الجولة 30): 16-بت=2 و8-بت=3 وعائم=4 هي ما
  * يخرجه مفكّ أندرويد عادة؛ ترميز آخر (24/32-بت
