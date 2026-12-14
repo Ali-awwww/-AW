@@ -6,6 +6,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * الجولة 12 (P0-9) — نسخ احتياطي داخل التطبيق: ملف واحد
@@ -1803,6 +1804,52 @@ object AppBackup {
     }
 
     /**
+     * الجولة 27 (حزمة D): كتابة ملف مستعاد بمؤقت
+     * متزامن (`fd.sync`) ثم إعادة تسمية — موت العملية
+     * منتصفها يبقي الهدف إما القديم كاملاً أو الجديد
+     * كاملاً لا ممزقاً، والمؤقت اليتيم يُكنس عند بدء
+     * الاستعادة التالية ([sweepRestoreTmp]).
+     */
+    private fun writeRestoredFile(
+        dir: File,
+        name: String,
+        bytes: ByteArray
+    ): Boolean {
+        val target = File(dir, name)
+        if (target.canonicalFile.parentFile !=
+            dir.canonicalFile
+        ) {
+            return false
+        }
+        val tmp = File(dir, "$name.restore-tmp")
+        val ok = runCatching {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) runCatching { tmp.delete() }
+        return ok
+    }
+
+    /** كنس مؤقتات استعادة يتيمة من موت عملية سابقة. */
+    private fun sweepRestoreTmp(dir: File) {
+        dir.listFiles()?.forEach { orphan ->
+            if (orphan.isFile &&
+                orphan.name.endsWith(".restore-tmp")
+            ) {
+                runCatching { orphan.delete() }
+            }
+        }
+    }
+
+    /**
      * يكتب الأغلفة اليدوية المستعادة إلى ذاكرة هذا الجهاز
      * (مؤقت + إعادة تسمية) ويعيد عدد المكتوب فعلاً.
      */
@@ -1810,21 +1857,11 @@ object AppBackup {
         // الجولة 21: المستعاد يهبط في التخزين الدائم لا
         // الذاكرة المؤقتة، فيصمد بعد الاستعادة.
         val dir = manualArtworkDir(context)
+        sweepRestoreTmp(dir)
         var written = 0
         for ((name, bytes) in artwork) {
             if (!isManualArtworkFileName(name)) continue
-            val target = File(dir, name)
-            if (target.canonicalFile.parentFile != dir.canonicalFile) continue
-            val tmp = File(dir, "$name.restore-tmp")
-            val ok = runCatching {
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                true
-            }.getOrDefault(false)
-            if (ok) written++ else runCatching { tmp.delete() }
+            if (writeRestoredFile(dir, name, bytes)) written++
         }
         return written
     }
@@ -1839,23 +1876,13 @@ object AppBackup {
         subtitles: Map<String, ByteArray>
     ): Set<String> {
         val dir = externalSubtitleDir(context)
+        sweepRestoreTmp(dir)
         val written = mutableSetOf<String>()
         for ((name, bytes) in subtitles) {
             if (!isExternalSubtitleFileName(name)) continue
-            val target = File(dir, name)
-            if (target.canonicalFile.parentFile != dir.canonicalFile) {
-                continue
+            if (writeRestoredFile(dir, name, bytes)) {
+                written += name
             }
-            val tmp = File(dir, "$name.restore-tmp")
-            val ok = runCatching {
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                    tmp.delete()
-                }
-                true
-            }.getOrDefault(false)
-            if (ok) written += name else runCatching { tmp.delete() }
         }
         return written
     }

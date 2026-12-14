@@ -8,7 +8,35 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * الجولة 27 (حزمة D) — قراءة لقطة بجيل كتابة ثابت:
+ * إن تغيّر جيل كتابات المكتبة أثناء القراءة فاللقطة
+ * قد تكون ممزقة بين قائمتين كتبهما كاتب واحد تباعاً
+ * (مسح يكتب الصوت ثم الفيديو)، فتُعاد القراءة حتى
+ * تستقر أو تنفد المحاولات فيُقال ذلك بصدق للمستدعي
+ * ([Pair.second] = false) بدل ادّعاء اتساق لم يحدث.
+ * دالة نقية بالحقن لتُختبر حتمياً دون خيوط.
+ */
+internal fun <T> readWithStableGeneration(
+    generation: () -> Long,
+    maxAttempts: Int,
+    read: () -> T
+): Pair<T, Boolean> {
+    require(maxAttempts >= 1)
+    var last: T? = null
+    repeat(maxAttempts) {
+        val before = generation()
+        val value = read()
+        last = value
+        if (generation() == before) return value to true
+    }
+    @Suppress("UNCHECKED_CAST")
+    return (last as T) to false
+}
 
 /**
  * تحويل JSON → كائن، عنصراً واحداً، مع تحمّل الفساد: أي حقل مفقود
@@ -308,6 +336,24 @@ class LibraryPersistence(
     @Volatile
     private var migrationAttempted = false
 
+    /**
+     * الجولة 27 (حزمة D) — جيل كتابات المكتبة الداخلة
+     * في النسخ الاحتياطي (قوائم الوسائط/التشغيل/السجل/
+     * عدّادات التشغيل وتحديثات الغلاف الصفّية): يرتفع
+     * عند كل كتابة فعلية، فيكشف تصدير النسخ أن كاتباً
+     * (مسحاً غالباً) كتب أثناء لقطته فيعيدها بدل نسخ
+     * ممزق بين حالة قبل المسح وبعده. مهام التنزيل
+     * والبصمات ليست في النسخ فلا ترفعه.
+     */
+    private val libraryWriteGeneration = AtomicLong(0L)
+
+    fun libraryWriteGeneration(): Long =
+        libraryWriteGeneration.get()
+
+    private fun bumpLibraryWriteGeneration() {
+        libraryWriteGeneration.incrementAndGet()
+    }
+
     /** مفاتيح JSON الستة القديمة قبل Room. */
     private val legacyJsonKeys = listOf(
         KEY_HISTORY, KEY_DOWNLOADED_ITEMS, KEY_VIDEOS,
@@ -538,6 +584,130 @@ class LibraryPersistence(
         }
     }
 
+    /**
+     * الجولة 27 (حزمة D) — لقطة تصدير متسقة: قراءة
+     * متسلسلة داخل معاملة قراءة واحدة (لقطة SQLite
+     * واحدة لكل الجداول، لا استعلامات متوازية قد ترى
+     * كتابات مختلفة)، مع إعادة إن كتب كاتب مكتبة
+     * أثناءها (جيل الكتابة تغيّر). يعيد اللقطة وهل
+     * استقرت فعلاً — false تعني أن الكتابة لم تهدأ
+     * خلال [maxAttempts] فيُعلَن ذلك في ملخص التصدير
+     * بدل ادّعاء اتساق. الحفظ المعلّق يُفرَّغ قبل كل
+     * محاولة فلا تُقرأ حالة أقدم من آخر تعديل.
+     */
+    fun loadConsistentSnapshot(
+        maxAttempts: Int = 3
+    ): Pair<StartupSnapshot, Boolean> {
+        ensureMigrated()
+        return readWithStableGeneration(
+            generation = { libraryWriteGeneration() },
+            maxAttempts = maxAttempts
+        ) {
+            flushPendingSaves()
+            runBlocking(Dispatchers.IO) {
+                db.runInTransaction(Callable {
+                    StartupSnapshot(
+                        downloaded = db.mediaItemDao()
+                            .getByList(LIST_DOWNLOADED)
+                            .map { it.toMediaItem() },
+                        videos = db.mediaItemDao()
+                            .getByList(LIST_VIDEOS)
+                            .map { it.toMediaItem() },
+                        audios = db.mediaItemDao()
+                            .getByList(LIST_AUDIOS)
+                            .map { it.toMediaItem() },
+                        history = db.historyDao().getAll()
+                            .map { it.toEntry() },
+                        downloads = db.downloadTaskDao().getAll()
+                            .map { it.toDownloadItem() },
+                        playlists = db.playlistDao().getAll()
+                            .map { it.toPlaylist() },
+                        playCounts = db.playCountDao().getAll()
+                            .associate { row ->
+                                val type = runCatching {
+                                    MediaType.valueOf(row.mediaType)
+                                }.getOrDefault(MediaType.AUDIO)
+                                playCountKey(type, row.itemId) to
+                                    PlayCount(
+                                        itemId = row.itemId,
+                                        mediaType = type,
+                                        count = row.count,
+                                        lastPlayedAtMs =
+                                            row.lastPlayedAtMs
+                                    )
+                            }
+                    )
+                })
+            }
+        }
+    }
+
+    /**
+     * الجولة 27 (حزمة D) — كتابة الاستعادة كلها بمعاملة
+     * Room واحدة: القوائم الثلاث وقوائم التشغيل والسجل
+     * وعدّادات التشغيل (إن حملها النسخ) تُستبدل معاً
+     * أو لا يُستبدل شيء. موت العملية أو فشل منتصف
+     * الاستعادة كان يترك مكتبة ممزقة (صوت مستعاد
+     * وفيديو/قوائم قديمة) حتى يعيد الاستئناف المحاولة؛
+     * الآن نافذة الموت قبل الالتزام تبقي المكتبة
+     * القديمة كاملة، وبعده الجديدة كاملة. الحفظ
+     * المعلّق الأقدم يُلغى لكل قائمة فلا يكتب فوقها.
+     * الإعدادات والأغلفة/الترجمات ملفات وتفضيلات خارج
+     * المعاملة — حدّها موثق عند المستدعي.
+     */
+    fun replaceLibraryForRestore(
+        audios: List<MediaItemData>,
+        videos: List<MediaItemData>,
+        downloaded: List<MediaItemData>,
+        playlists: List<Playlist>,
+        history: List<PlaybackHistoryEntry>,
+        playCounts: Collection<PlayCount>?
+    ) = runBlocking(Dispatchers.IO) {
+        ensureMigrated()
+        cancelPendingSave(LIST_AUDIOS)
+        cancelPendingSave(LIST_VIDEOS)
+        cancelPendingSave(LIST_DOWNLOADED)
+        cancelPendingSave("playlists")
+        cancelPendingSave("history")
+        synchronized(saveWriteLock) {
+            db.runInTransaction {
+                db.mediaItemDao().replaceList(
+                    LIST_AUDIOS, audios.map { it.toEntity(LIST_AUDIOS) }
+                )
+                db.mediaItemDao().replaceList(
+                    LIST_VIDEOS, videos.map { it.toEntity(LIST_VIDEOS) }
+                )
+                db.mediaItemDao().replaceList(
+                    LIST_DOWNLOADED,
+                    downloaded.map { it.toEntity(LIST_DOWNLOADED) }
+                )
+                db.playlistDao().replaceAll(
+                    playlists.map { it.toEntity() }
+                )
+                db.historyDao().replaceAll(
+                    history.take(MAX_HISTORY).map { it.toEntity() }
+                )
+                if (playCounts != null) {
+                    db.playCountDao().replaceAll(
+                        playCounts
+                            .filter {
+                                it.itemId.isNotBlank() && it.count > 0
+                            }
+                            .map {
+                                PlayCountEntity(
+                                    mediaType = it.mediaType.name,
+                                    itemId = it.itemId,
+                                    count = it.count,
+                                    lastPlayedAtMs = it.lastPlayedAtMs
+                                )
+                            }
+                    )
+                }
+            }
+            bumpLibraryWriteGeneration()
+        }
+    }
+
     fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
         ensureMigrated()
         db.historyDao().getAll().map { it.toEntry() }
@@ -551,6 +721,7 @@ class LibraryPersistence(
         // إعادة كتابة كاملة فتدهسها أو تدهسها هي.
         synchronized(saveWriteLock) {
             db.historyDao().replaceAll(entries.take(MAX_HISTORY).map { it.toEntity() })
+            bumpLibraryWriteGeneration()
         }
     }
 
@@ -578,6 +749,7 @@ class LibraryPersistence(
         // عضو القائمة الصفّي (قراءة JSON الصف وتعديله).
         synchronized(saveWriteLock) {
             db.playlistDao().replaceAll(playlists.map { it.toEntity() })
+            bumpLibraryWriteGeneration()
         }
     }
 
@@ -663,6 +835,7 @@ class LibraryPersistence(
                         )
                     }
             )
+            bumpLibraryWriteGeneration()
         }
 
     /**
@@ -679,6 +852,7 @@ class LibraryPersistence(
             itemId = item.id,
             nowMs = nowMs
         )
+        bumpLibraryWriteGeneration()
         PlayCount(
             itemId = row.itemId,
             mediaType = item.mediaType,
@@ -697,6 +871,7 @@ class LibraryPersistence(
         cancelPendingSave(list)
         synchronized(saveWriteLock) {
             db.mediaItemDao().replaceList(list, items.map { it.toEntity(list) })
+            bumpLibraryWriteGeneration()
         }
     }
 
@@ -766,6 +941,7 @@ class LibraryPersistence(
                                     key,
                                     items.map { it.toEntity(key) }
                                 )
+                                bumpLibraryWriteGeneration()
                             }
                         }
                     }
@@ -824,7 +1000,10 @@ class LibraryPersistence(
                         }
                     }
                 }
-                db.mediaItemDao().updateArtworkUri(list, id, artworkUri)
+                val rows = db.mediaItemDao()
+                    .updateArtworkUri(list, id, artworkUri)
+                if (rows > 0) bumpLibraryWriteGeneration()
+                rows
             }
         }
 
@@ -857,6 +1036,7 @@ class LibraryPersistence(
                 db.playlistDao().updateItemsJson(
                     playlistId, itemsArr.toString()
                 )
+                bumpLibraryWriteGeneration()
                 true
             }
         }
@@ -893,6 +1073,7 @@ class LibraryPersistence(
                 val newJson = item.copy(artworkUri = uri).toJsonObject().toString()
                 changed += db.historyDao().updateItemJson(entity.rowId, newJson)
             }
+            if (changed > 0) bumpLibraryWriteGeneration()
             changed
             }
         }

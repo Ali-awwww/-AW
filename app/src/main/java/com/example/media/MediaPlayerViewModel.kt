@@ -978,6 +978,13 @@ private const val PENDING_BULK_TAG_EDIT = "bulk_tag_edit"
 private const val PENDING_BULK_TAG_RESET = "bulk_tag_reset"
 private const val PENDING_WHATSAPP_STATUS_SAVE = "whatsapp_status_save"
 
+/**
+ * الجولة 27 (حزمة D): أقصى انتظار تصدير النسخ لانتهاء
+ * كاتب مكتبة خلفي (مسح/استيراد…) قبل لقطته — بعده
+ * يمضي التصدير ويعلن في ملخصه أن الكتابة لم تهدأ.
+ */
+private const val EXPORT_WRITER_WAIT_MS = 5 * 60 * 1000L
+
 /** مفاتيح تفضيلات حالات واتساب ومعرّفا مهمتيها الخلفيتين. */
 private const val KEY_WHATSAPP_TREE_URIS = "tree_uris"
 private const val KEY_WHATSAPP_SAVED_KEYS = "saved_keys"
@@ -2365,9 +2372,94 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun persistVideos() = storage.saveVideosAsync(_allVideos.value)
-    private fun persistAudios() = storage.saveAudiosAsync(_allAudios.value)
-    private fun persistPlaylists() = storage.savePlaylists(_playlists.value)
+    // الجولة 27 (حزمة D): حفظ صغير متزامن أثناء استعادة
+    // كان يكتب قوائم/إعدادات ما قبلها فوق المستعاد
+    // (مفضلة تُقلب أو قائمة تُحذف بين معاملة الاستعادة
+    // وتبديل الذاكرة). الآن بتصريح بوابة ذري، وإن كانت
+    // استعادة جارية أُجّل الحفظ لبعدها فيكتب الحالة
+    // المستعادة كما هي — فعل المستخدم أثناء ثواني
+    // الاستعادة قد يضيع مع تبديل الذاكرة، لكنه لا
+    // يدهس مكتبة مستعادة كاملة صامتاً.
+    private var deferredPersistJob: Job? = null
+
+    private fun deferPersistAfterRestore() {
+        if (deferredPersistJob?.isActive == true) return
+        deferredPersistJob = viewModelScope.launch(Dispatchers.IO) {
+            restoreGate.awaitRestoreEnd()
+            withContext(Dispatchers.Main) {
+                persistVideos()
+                persistAudios()
+                persistPlaylists()
+                persistExclusions()
+                persistPersonOverrides()
+                persistSpeakerAlbumState()
+                persistHistory(_playbackHistory.value)
+            }
+        }
+    }
+
+    private fun persistVideos() {
+        if (!restoreGate.runIfNotRestoring {
+                storage.saveVideosAsync(_allVideos.value)
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
+    }
+
+    private fun persistAudios() {
+        if (!restoreGate.runIfNotRestoring {
+                storage.saveAudiosAsync(_allAudios.value)
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
+    }
+
+    private fun persistPlaylists() {
+        if (!restoreGate.runIfNotRestoring {
+                storage.savePlaylists(_playlists.value)
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
+    }
+
+    private fun persistHistory(
+        entries: List<PlaybackHistoryEntry>
+    ) {
+        if (!restoreGate.runIfNotRestoring {
+                storage.saveHistory(entries)
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
+    }
+
+    /**
+     * الجولة 27: تعديل قائمة «المنزّلة» المحفوظة
+     * بتحويل معرّفات (فصل ترجمة/وسوم/حذف تنزيل) —
+     * أثناء استعادة يُؤجَّل التحويل لبعدها ويُعاد
+     * تطبيقه على القائمة المستعادة الطازجة بدل كتابة
+     * قائمة ما قبلها فوقها.
+     */
+    private fun updateDownloadedMedia(
+        transform: (List<MediaItemData>) -> List<MediaItemData>
+    ) {
+        val applied = restoreGate.runIfNotRestoring {
+            val current = storage.loadDownloadedMedia()
+            val updated = transform(current)
+            if (updated != current) {
+                storage.saveDownloadedMedia(updated)
+            }
+        }
+        if (!applied) {
+            viewModelScope.launch(Dispatchers.IO) {
+                restoreGate.awaitRestoreEnd()
+                updateDownloadedMedia(transform)
+            }
+        }
+    }
 
     /**
      * v1.0.21 (الشريحة 5.3): الحفظ نفسه كما كان، لكنه الآن
@@ -2483,7 +2575,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             lastHistoryPersistMs = now
             lastHistoryPersistedPosMs = posMs
             viewModelScope.launch(Dispatchers.IO) {
-                storage.saveHistory(trimmed)
+                persistHistory(trimmed)
             }
         }
     }
@@ -2511,7 +2603,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun clearHistory(mediaType: MediaType? = null) {
         val remaining = clearHistoryEntries(_playbackHistory.value, mediaType)
         _playbackHistory.value = remaining
-        storage.saveHistory(remaining)
+        persistHistory(remaining)
     }
 
     private fun saveCheckpoint(
@@ -2710,7 +2802,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     // v1.0.18 (527): قائمة الاستبعاد — كلها هنا في مكان واحد.
     private fun persistExclusions() {
-        prefs.edit().putStringSet(KEY_LIBRARY_EXCLUSIONS, _exclusions.value).apply()
+        // جولة 27: كحفظ القوائم — لا بعث لمجموعة
+        // استبعادات ما قبل الاستعادة فوق المستعادة.
+        if (!restoreGate.runIfNotRestoring {
+                prefs.edit()
+                    .putStringSet(
+                        KEY_LIBRARY_EXCLUSIONS, _exclusions.value
+                    )
+                    .apply()
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
     }
 
     // الجولة 14: تراجع عن آخر قرار مجلد شخص (دمج/نقل/
@@ -2750,9 +2853,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun persistPersonOverrides() {
-        prefs.edit()
-            .putStringSet(KEY_PERSON_OVERRIDES, encodePersonOverrides(_personOverrides.value))
-            .apply()
+        if (!restoreGate.runIfNotRestoring {
+                prefs.edit()
+                    .putStringSet(
+                        KEY_PERSON_OVERRIDES,
+                        encodePersonOverrides(_personOverrides.value)
+                    )
+                    .apply()
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
     }
 
     /** دمج شخص في آخر من شاشة الأشخاص؛ يُحفَظ فوراً. */
@@ -2928,12 +3039,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // ---- الجولة 13 (حزمة A): أفعال ألبومات بصمة الصوت ----
 
     private fun persistSpeakerAlbumState() {
-        prefs.edit()
-            .putStringSet(
-                KEY_SPEAKER_ALBUM_STATE,
-                encodeSpeakerAlbumState(_speakerAlbumState.value)
-            )
-            .apply()
+        if (!restoreGate.runIfNotRestoring {
+                prefs.edit()
+                    .putStringSet(
+                        KEY_SPEAKER_ALBUM_STATE,
+                        encodeSpeakerAlbumState(
+                            _speakerAlbumState.value
+                        )
+                    )
+                    .apply()
+            }
+        ) {
+            deferPersistAfterRestore()
+        }
     }
 
     private fun updateSpeakerAlbumState(updated: SpeakerAlbumState) {
@@ -3818,19 +3936,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistVideos()
         persistAudios()
         persistPlaylists()
-        val savedDownloaded = storage.loadDownloadedMedia()
-        if (savedDownloaded.any {
-                it.id == videoId &&
-                    !it.subtitleUri.isNullOrBlank()
+        // جولة 27: بتحويل معرّف محروس ببوابة الاستعادة.
+        updateDownloadedMedia { savedDownloaded ->
+            savedDownloaded.map {
+                if (it.id == videoId) {
+                    it.copy(subtitleUri = null)
+                } else it
             }
-        ) {
-            storage.saveDownloadedMedia(
-                savedDownloaded.map {
-                    if (it.id == videoId) {
-                        it.copy(subtitleUri = null)
-                    } else it
-                }
-            )
         }
         playback.detachExternalSubtitle(videoId)
         // ملف الترجمة المخزّن بأي صيغة — حذف خلفي
@@ -3990,7 +4102,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (newHistory != _playbackHistory.value) {
             _playbackHistory.value = newHistory
             viewModelScope.launch(Dispatchers.IO) {
-                storage.saveHistory(newHistory)
+                persistHistory(newHistory)
             }
         }
         _selectedVideo.value?.let { selected ->
@@ -4004,10 +4116,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val saved = storage.loadDownloadedMedia()
-            if (saved.any { it.id == item.id }) {
-                storage.saveDownloadedMedia(saved.replaced())
-            }
+            updateDownloadedMedia { saved -> saved.replaced() }
         }
         return true
     }
@@ -4106,6 +4215,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             onExhausted = { _bulkTagBusy.value = false }
         ) { report ->
             try {
+              // الجولة 27 (حزمة D): الوسوم الجماعية كاتب
+              // قوائم كاملة لا «صغير بخرائط معرّفات» —
+              // نشرها/حفظها بعد استعادة بدأت أثناءها
+              // كان يدهس المستعاد. بجيل بوابة الاستعادة:
+              // انتظارها عند البدء، وإعادة العملية كلها
+              // بعدها إن بدأت أثناءها (الوسوم بالمعرّفات
+              // نفسها على المكتبة المستعادة).
+              while (true) {
+                val restoreGeneration =
+                    restoreGate.captureGeneration()
                 val app = getApplication<Application>()
                 // نسخ العنصر تعيش في المكتبة والقوائم
                 // والسجل — العدّ واللقطة من اتحادها
@@ -4163,6 +4282,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     0
                 }
+                if (restoreGate.isStale(restoreGeneration)) {
+                    continue
+                }
                 // النشر على الرئيسي من القوائم الحالية
                 // لحظتها — لا لقطة قديمة تلغي تغييراً
                 // جرى أثناء قراءة الأصول.
@@ -4178,7 +4300,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 lateinit var newHistory:
                     List<PlaybackHistoryEntry>
                 var newSelected: MediaItemData? = null
+                var publishStale = false
                 withContext(Dispatchers.Main) {
+                    // استعادة بدأت وبدّلت الذاكرة قبل
+                    // النشر: لا نشر فوق المستعاد.
+                    if (restoreGate.isStale(restoreGeneration)) {
+                        publishStale = true
+                        return@withContext
+                    }
                     preAudios = _allAudios.value
                     preVideos = _allVideos.value
                     prePlaylists = _playlists.value
@@ -4248,6 +4377,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         currentUnion, keys, transform
                     )
                 }
+                if (publishStale) continue
                 report(keys.size, keys.size)
                 // الحفظ متزامناً قائمة قائمة: فشل قائمة
                 // لا يُدَّعى نجاحه — حالتها المنشورة
@@ -4256,15 +4386,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // جزئية بصدق.
                 val failedKinds = mutableSetOf<String>()
                 var persistedChanged = 0
+                var persistStale = false
                 fun persist(
                     kind: String,
                     changed: Boolean,
                     block: () -> Unit
                 ) {
-                    if (!changed) return
+                    if (!changed || persistStale) return
                     try {
-                        block()
-                        persistedChanged++
+                        // تصريح ذري: فحص الجيل والحفظ تحت
+                        // قفل البوابة فلا تبدأ استعادة
+                        // بينهما وتُدهس كتابتها.
+                        val applied = restoreGate.runIfNotStale(
+                            restoreGeneration, block
+                        )
+                        if (applied) {
+                            persistedChanged++
+                        } else {
+                            persistStale = true
+                        }
                     } catch (_: Exception) {
                         failedKinds.add(kind)
                     }
@@ -4283,19 +4423,38 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 persist("history", newHistory != preHistory) {
                     storage.saveHistory(newHistory)
                 }
-                try {
-                    val downloaded = storage.loadDownloadedMedia()
-                    val newDownloaded =
-                        transformLibraryTagCopies(
-                            downloaded, keys, transform
-                        )
-                    if (newDownloaded != downloaded) {
-                        storage.saveDownloadedMedia(newDownloaded)
-                        persistedChanged++
+                if (!persistStale) {
+                    try {
+                        var downloadedChanged = false
+                        val applied = restoreGate.runIfNotStale(
+                            restoreGeneration
+                        ) {
+                            val downloaded =
+                                storage.loadDownloadedMedia()
+                            val newDownloaded =
+                                transformLibraryTagCopies(
+                                    downloaded, keys, transform
+                                )
+                            if (newDownloaded != downloaded) {
+                                storage.saveDownloadedMedia(
+                                    newDownloaded
+                                )
+                                downloadedChanged = true
+                            }
+                        }
+                        if (!applied) {
+                            persistStale = true
+                        } else if (downloadedChanged) {
+                            persistedChanged++
+                        }
+                    } catch (_: Exception) {
+                        failedKinds.add("downloaded")
                     }
-                } catch (_: Exception) {
-                    failedKinds.add("downloaded")
                 }
+                // استعادة بدأت أثناء الحفظ: ما حُفظ قبلها
+                // تدهسه معاملتها، والعملية تُعاد كلها
+                // بعدها على المكتبة المستعادة.
+                if (persistStale) continue
                 if (failedKinds.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         if ("audios" in failedKinds &&
@@ -4349,6 +4508,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     failedLists = failedKinds.size,
                     canUndo = canUndo
                 )
+                break
+              }
             } catch (_: Exception) {
                 // فشل غير متوقع قبل اكتمال النشر/الحفظ:
                 // نتيجة فشل صريحة لا صمت، والعملية
@@ -4688,69 +4849,97 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private suspend fun applyArtworkUpdates(updates: Map<String, String>): Boolean {
         if (updates.isEmpty()) return false
-        var found = false
-        val newVideos = _allVideos.value.map {
-            val uri = updates[it.id]
-            if (uri != null) {
-                found = true
-                it.copy(artworkUri = uri)
-            } else it
-        }
-        if (newVideos != _allVideos.value) {
-            _allVideos.value = newVideos
-            persistVideos()
-        }
-        val newAudios = _allAudios.value.map {
-            val uri = updates[it.id]
-            if (uri != null) {
-                found = true
-                it.copy(artworkUri = uri)
-            } else it
-        }
-        if (newAudios != _allAudios.value) {
-            _allAudios.value = newAudios
-            persistAudios()
-        }
-        val newPlaylists = _playlists.value.map { pl ->
-            if (pl.items.any { it.id in updates }) {
-                found = true
-                pl.copy(items = pl.items.map {
-                    val uri = updates[it.id]
-                    if (uri != null) it.copy(artworkUri = uri) else it
-                })
-            } else pl
-        }
-        if (newPlaylists != _playlists.value) {
-            _playlists.value = newPlaylists
-            persistPlaylists()
-        }
-        // v1.0.18 (O1): سجل التشغيل — الخريطة نفسها مطبَّقة
-        // على نسخه، فمسح الذاكرة يمسح رابط السجل أيضاً.
-        // v1.0.18 (A2): الحفظ هنا تحديث صف واحد لكل مدخل
-        // متغير (`updateHistoryArtwork`) بدل إعادة كتابة
-        // السجل كله. المسار الدفعي نفسه يبقى على الحفظ مرة
-        // لكل قائمة متغيرة للمكتبة/قوائم التشغيل/التنزيلات.
-        val newHistory = _playbackHistory.value.map { entry ->
-            val uri = updates[entry.item.id]
-            if (uri != null) {
-                found = true
-                entry.copy(item = entry.item.copy(artworkUri = uri))
-            } else entry
-        }
-        if (newHistory != _playbackHistory.value) {
-            _playbackHistory.value = newHistory
-            withContext(Dispatchers.IO) { storage.updateHistoryArtwork(updates) }
-        }
-        val savedList = withContext(Dispatchers.IO) { storage.loadDownloadedMedia() }
-        if (savedList.any { it.id in updates }) {
-            found = true
-            val updated = savedList.map {
-                val uri = updates[it.id]
-                if (uri != null) it.copy(artworkUri = uri) else it
+        // الجولة 27 (حزمة D): جلب/مسح الأغلفة كاتبا
+        // قوائم كاملة عبر هذه الدالة — خريطة حُسبت قبل
+        // استعادة وحُفظت قوائمها بعد معاملتها كانت
+        // تدهس المستعاد. بجيل البوابة: انتظار استعادة
+        // جارية، وإعادة التطبيق على القوائم الحالية
+        // إن بدأت استعادة أثناءه، وغلاف يدوي قائم لا
+        // يدهسه مستخرَج أقدم (artworkUpdateApplies).
+        while (true) {
+            val restoreGeneration =
+                restoreGate.captureGeneration()
+            var found = false
+            fun List<MediaItemData>.updated():
+                List<MediaItemData> = map { item ->
+                val uri = updates[item.id]
+                if (uri != null && artworkUpdateApplies(
+                        currentUri = item.artworkUri,
+                        updateUri = uri,
+                        currentMissing = artworkCacheFileMissing(
+                            item.artworkUri
+                        )
+                    )
+                ) {
+                    found = true
+                    item.copy(artworkUri = uri)
+                } else {
+                    item
+                }
             }
-            withContext(Dispatchers.IO) { storage.saveDownloadedMedia(updated) }
+            val newVideos = _allVideos.value.updated()
+            if (newVideos != _allVideos.value) {
+                _allVideos.value = newVideos
+                persistVideos()
+            }
+            val newAudios = _allAudios.value.updated()
+            if (newAudios != _allAudios.value) {
+                _allAudios.value = newAudios
+                persistAudios()
+            }
+            val newPlaylists = _playlists.value.map { pl ->
+                if (pl.items.any { it.id in updates }) {
+                    pl.copy(items = pl.items.updated())
+                } else {
+                    pl
+                }
+            }
+            if (newPlaylists != _playlists.value) {
+                _playlists.value = newPlaylists
+                persistPlaylists()
+            }
+            // v1.0.18 (O1/A2): سجل التشغيل — تحديث صف
+            // واحد لكل مدخل متغير لا إعادة كتابة كاملة،
+            // وبتصريح بوابة ذري كالمنزّلة أدناه.
+            val newHistory = _playbackHistory.value.map { entry ->
+                val uri = updates[entry.item.id]
+                if (uri != null && artworkUpdateApplies(
+                        currentUri = entry.item.artworkUri,
+                        updateUri = uri,
+                        currentMissing = artworkCacheFileMissing(
+                            entry.item.artworkUri
+                        )
+                    )
+                ) {
+                    found = true
+                    entry.copy(
+                        item = entry.item.copy(artworkUri = uri)
+                    )
+                } else {
+                    entry
+                }
+            }
+            if (newHistory != _playbackHistory.value) {
+                _playbackHistory.value = newHistory
+            }
+            var stale = false
+            withContext(Dispatchers.IO) {
+                val applied = restoreGate.runIfNotStale(
+                    restoreGeneration
+                ) {
+                    storage.updateHistoryArtwork(updates)
+                    val savedList = storage.loadDownloadedMedia()
+                    val updated = savedList.updated()
+                    if (updated != savedList) {
+                        storage.saveDownloadedMedia(updated)
+                    }
+                }
+                stale = !applied
+            }
+            if (!stale) return found
+            // استعادة بدأت أثناء التطبيق: الخريطة تُعاد
+            // على القوائم المستعادة بعد انتهائها.
         }
-        return found
     }
 
     /**
@@ -4795,6 +4984,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         ) { report ->
             try {
+                // جولة 27: انتظار استعادة جارية قبل حساب
+                // المرشحين (انظر applyArtworkUpdates).
+                restoreGate.captureGeneration()
                 val byId = mutableMapOf<String, MediaItemData>()
                 // v1.0.19 (F2): السجل والتنزيلات مشمولان —
                 // غلاف صوتي مُخلى في سجلٍ فقط أو تنزيلٍ فقط
@@ -4890,6 +5082,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
         ) {
             try {
+                // جولة 27: انتظار استعادة جارية قبل حذف
+                // ملفات الذاكرة وتطبيق خريطة المسح.
+                restoreGate.captureGeneration()
                 val deleted = clearArtworkCacheFiles(context)
                 // v1.0.18 (O1): عناصر السجل مشمولة في الخريطة —
                 // عنصر محذوف من المكتبة لكنه في السجل كان يبقى
@@ -4986,24 +5181,63 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             var destinationOpened = false
             try {
                 progress(2)
-                // جولة 24: حفظ صوت/فيديو معلّق (غير متزامن
-                // مجمّع) يُفرَّغ أولاً — النسخ من قاعدة
-                // البيانات وحدها كان يفوّت آخر تعديل لم
-                // يُكتب بعد فيضيع من النسخ صامتاً.
-                storage.flushPendingSaves()
-                val snapshot = storage.loadStartupSnapshot()
-                val artworkCollected =
-                    AppBackup.collectManualArtworkWithSkipped(
-                        context
-                    )
+                // الجولة 27 (حزمة D، باقي 26): تصدير أثناء
+                // مسح كان يلقط حالة ممزقة (صوت بعد المسح
+                // وفيديو/قوائم قبله، أو غلاف كُنس ملفه
+                // بعد جمع رابطه). الآن: انتظار كتّاب
+                // المكتبة الخلفيين داخل مهمة التصدير
+                // نفسها (خلفية بإشعار كالعادة)، ثم لقطة
+                // بمعاملة قراءة واحدة وجيل كتابة ثابت
+                // يشمل جمع الأغلفة/الترجمات/الإعدادات —
+                // أي كتابة أثناء الجمع تعيد المحاولة،
+                // وإن لم تهدأ الكتابة يُقال في الملخص
+                // بصدق بدل ادّعاء اتساق.
+                lateinit var snapshot:
+                    LibraryPersistence.StartupSnapshot
+                lateinit var artworkCollected:
+                    AppBackup.CollectedFiles
+                lateinit var subtitlesCollected:
+                    AppBackup.CollectedFiles
+                lateinit var collectedSettings:
+                    Map<String, Map<String, Any>>
+                var exportConsistent = false
+                var waitedForWriter = false
+                for (attempt in 1..3) {
+                    val generationBefore =
+                        storage.libraryWriteGeneration()
+                    // انتظار محدود: كاتب عالق لا يعلّق
+                    // التصدير للأبد — بعده نمضي ونعلن.
+                    var waitMs = 0L
+                    while (BackgroundTasks.runningTaskIds()
+                            .any { isLibraryWriterTask(it) } &&
+                        waitMs < EXPORT_WRITER_WAIT_MS
+                    ) {
+                        waitedForWriter = true
+                        delay(250)
+                        waitMs += 250
+                    }
+                    val (snap, stable) =
+                        storage.loadConsistentSnapshot()
+                    snapshot = snap
+                    artworkCollected =
+                        AppBackup.collectManualArtworkWithSkipped(
+                            context
+                        )
+                    subtitlesCollected =
+                        AppBackup.collectExternalSubtitlesWithSkipped(
+                            context
+                        )
+                    collectedSettings =
+                        AppBackup.collectSettings(context)
+                    exportConsistent = stable &&
+                        storage.libraryWriteGeneration() ==
+                        generationBefore &&
+                        BackgroundTasks.runningTaskIds()
+                            .none { isLibraryWriterTask(it) }
+                    if (exportConsistent) break
+                }
                 val manualArtwork = artworkCollected.files
-                val subtitlesCollected =
-                    AppBackup.collectExternalSubtitlesWithSkipped(
-                        context
-                    )
                 val externalSubtitles = subtitlesCollected.files
-                val collectedSettings =
-                    AppBackup.collectSettings(context)
                 progress(15)
                 val json = AppBackup.buildJson(
                     audios = snapshot.audios,
@@ -5119,6 +5353,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 // جولة 25: ما لم يدخل النسخ يُقال بعدده.
                 val skippedNote = buildString {
+                    // الجولة 27: صدق اتساق اللقطة — انتظار
+                    // كاتب يُقال، وعدم استقرار الكتابة
+                    // يُقال ولا يُدَّعى نسخ متسق.
+                    if (waitedForWriter && exportConsistent) {
+                        append(
+                            " انتظر التصدير انتهاء عملية" +
+                                " مكتبة جارية (مسح/استيراد" +
+                                " غالباً) فجاء النسخ من حالة" +
+                                " واحدة متسقة."
+                        )
+                    }
+                    if (!exportConsistent) {
+                        append(
+                            " تنبيه: كانت المكتبة تُكتب" +
+                                " أثناء التصدير ولم تهدأ —" +
+                                " قد لا تعكس أجزاء هذا النسخ" +
+                                " لحظة واحدة، فصدّر نسخة" +
+                                " أخرى حين تهدأ العمليات" +
+                                " قبل الاعتماد عليه."
+                        )
+                    }
                     if (artworkCollected.skipped > 0) {
                         append(
                             " تنبيه: ${artworkCollected.skipped}" +
@@ -5352,18 +5607,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     entry.copy(item = rewrite(listOf(entry.item)).first())
                 }
                 progress(60)
-                // كتابة دائمة متزامنة (لا حفظ مؤجل يضيع).
-                storage.saveAudios(audios)
-                storage.saveVideos(videos)
-                storage.saveDownloadedMedia(downloaded)
-                storage.savePlaylists(playlists)
-                storage.saveHistory(history)
-                // الجولة 20: عدّادات التشغيل تُستبدل إن
-                // حملها النسخ؛ نسخ قديم بلا بها يترك
-                // عدّادات الجهاز كما هي (يقولها الملخص).
-                if (parsed.hasPlayCounts) {
-                    storage.savePlayCounts(parsed.playCounts)
-                }
+                // الجولة 27 (حزمة D): كتابة الاستعادة
+                // كلها بمعاملة Room واحدة متزامنة — موت
+                // العملية أو فشل منتصفها لا يترك مكتبة
+                // ممزقة بين مستعاد وقديم (قبلها: خمس
+                // كتابات متتابعة). الجولة 20: عدّادات
+                // التشغيل تُستبدل إن حملها النسخ؛ نسخ
+                // قديم بلا بها يترك عدّادات الجهاز كما
+                // هي (يقولها الملخص).
+                storage.replaceLibraryForRestore(
+                    audios = audios,
+                    videos = videos,
+                    downloaded = downloaded,
+                    playlists = playlists,
+                    history = history,
+                    playCounts = if (parsed.hasPlayCounts) {
+                        parsed.playCounts
+                    } else {
+                        null
+                    }
+                )
                 progress(80)
                 settingsCommitted =
                     AppBackup.applySettings(context, parsed.settings)
@@ -9368,7 +9631,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             persistAudios()
         }
         if (removal.downloadedMedia != savedDownloads) {
-            storage.saveDownloadedMedia(removal.downloadedMedia)
+            // جولة 27: حذف بالمعرّف محروس بالبوابة —
+            // أثناء استعادة يُعاد على القائمة المستعادة.
+            updateDownloadedMedia { current ->
+                current.filterNot { it.id == "dl_$id" }
+            }
         }
         if (removal.playlists != _playlists.value) {
             _playlists.value = removal.playlists
