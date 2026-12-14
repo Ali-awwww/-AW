@@ -58,6 +58,37 @@ class Round32cPlayerQueueTest {
         )
     }
 
+    @Test
+    fun `stale track option of another language rejected`() {
+        val tapped = TrackOption(
+            groupIndex = 1, trackIndex = 0,
+            label = "English", language = "en",
+            isSelected = false
+        )
+        // الموضع نفسه صار لمسار آخر بعد تقدّم
+        // الطابور: لا يُطبَّق غير المنقور.
+        assertFalse(
+            isTrackOptionCurrent(
+                tapped,
+                tapped.copy(
+                    label = "العربية", language = "ar"
+                )
+            )
+        )
+        assertFalse(isTrackOptionCurrent(tapped, null))
+        assertFalse(
+            isTrackOptionCurrent(
+                tapped, tapped.copy(trackIndex = 1)
+            )
+        )
+        // المطابق يمرّ ولو تغيّرت علامة اختياره.
+        assertTrue(
+            isTrackOptionCurrent(
+                tapped, tapped.copy(isSelected = true)
+            )
+        )
+    }
+
     // --- جلسة خارجية ---
 
     /** مشغّل وكيل يسجّل الطرق ويعيد حدّة صوت جارية. */

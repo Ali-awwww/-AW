@@ -835,6 +835,26 @@ internal fun isTrackOptionValid(
         option.trackIndex in 0 until groupLength
 
 /**
+ * الجولة 32 (حزمة C) — خيار مسار قديم لمجموعة
+ * من النوع والطول نفسيهما لكن بلغة أخرى (تقدّم
+ * الطابور لحظة النقر): فحص النوع/الحدود وحده
+ * كان يطبّق مساراً غير الذي نقره المستخدم
+ * (دبلجة عربية بدل إنجليزية مثلاً). الخيار
+ * صالح فقط إن طابق اسمه ولغته المسار الجاري
+ * عند موضعه نفسه؛ isSelected لا يدخل المقارنة
+ * فاختياره هو المقصود أصلاً.
+ */
+internal fun isTrackOptionCurrent(
+    option: TrackOption,
+    current: TrackOption?
+): Boolean =
+    current != null &&
+        current.groupIndex == option.groupIndex &&
+        current.trackIndex == option.trackIndex &&
+        current.label == option.label &&
+        current.language == option.language
+
+/**
  * الجولة 23 (حزمة D) — «شغّله تالياً» من ورقة الطابور
  * بنقرة واحدة: وجهة نقل عنصر قادم ليصير بعد الجاري
  * مباشرة، بدل نقرات سهم لأعلى بعدد مواضعه. null إن
@@ -1857,6 +1877,19 @@ object PlaybackManager {
         ) {
             return
         }
+        // الجولة 32: الاسم/اللغة يطابقان الجاري عند
+        // الموضع نفسه لا النوع والحدود وحدهما.
+        parseTracks(latestTracks)
+        if (!isTrackOptionCurrent(
+                option,
+                _audioTracks.value.firstOrNull {
+                    it.groupIndex == option.groupIndex &&
+                        it.trackIndex == option.trackIndex
+                }
+            )
+        ) {
+            return
+        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
@@ -1876,6 +1909,17 @@ object PlaybackManager {
         if (!isTrackOptionValid(
                 option, group.type, group.length,
                 C.TRACK_TYPE_TEXT
+            )
+        ) {
+            return
+        }
+        parseTracks(latestTracks)
+        if (!isTrackOptionCurrent(
+                option,
+                _subtitleTracks.value.firstOrNull {
+                    it.groupIndex == option.groupIndex &&
+                        it.trackIndex == option.trackIndex
+                }
             )
         ) {
             return
