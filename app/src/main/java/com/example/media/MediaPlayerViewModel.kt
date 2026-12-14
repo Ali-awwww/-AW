@@ -3664,6 +3664,86 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * الجولة 25 (حزمة C): فصل ترجمة خارجية نهائياً —
+     * الرابط يُمسح من كل نسخ العنصر (مكتبة وقوائم
+     * ومحدد وجارٍ وطابور) ومن قائمة المنزّلة
+     * المحفوظة، وملفها المخزّن داخل التطبيق يُحذف
+     * فلا يبقى يتيماً يدخل النسخ الاحتياطي. بلا
+     * ترجمة مرفقة لا عمل ولا ادعاء.
+     */
+    fun removeVideoSubtitle(videoId: String) {
+        val hadSubtitle = (_allVideos.value + _allAudios.value)
+            .any {
+                it.id == videoId &&
+                    !it.subtitleUri.isNullOrBlank()
+            } || _playlists.value.any { pl ->
+                pl.items.any {
+                    it.id == videoId &&
+                        !it.subtitleUri.isNullOrBlank()
+                }
+            }
+        if (!hadSubtitle &&
+            playback.currentMediaItem.value?.id != videoId
+        ) {
+            return
+        }
+        _allVideos.value = _allVideos.value.map {
+            if (it.id == videoId) it.copy(subtitleUri = null)
+            else it
+        }
+        _allAudios.value = _allAudios.value.map {
+            if (it.id == videoId) it.copy(subtitleUri = null)
+            else it
+        }
+        _playlists.value = _playlists.value.map { pl ->
+            pl.copy(
+                items = pl.items.map {
+                    if (it.id == videoId) {
+                        it.copy(subtitleUri = null)
+                    } else it
+                }
+            )
+        }
+        if (_selectedVideo.value?.id == videoId) {
+            _selectedVideo.value =
+                _selectedVideo.value?.copy(subtitleUri = null)
+        }
+        persistVideos()
+        persistAudios()
+        persistPlaylists()
+        val savedDownloaded = storage.loadDownloadedMedia()
+        if (savedDownloaded.any {
+                it.id == videoId &&
+                    !it.subtitleUri.isNullOrBlank()
+            }
+        ) {
+            storage.saveDownloadedMedia(
+                savedDownloaded.map {
+                    if (it.id == videoId) {
+                        it.copy(subtitleUri = null)
+                    } else it
+                }
+            )
+        }
+        playback.detachExternalSubtitle(videoId)
+        // ملف الترجمة المخزّن بأي صيغة — حذف خلفي
+        // لا يحجب النقرة.
+        BackgroundTasks.launchDetached {
+            val dir = externalSubtitleDir(
+                getApplication<Application>()
+            )
+            for (format in ExternalSubtitleFormat.entries) {
+                runCatching {
+                    java.io.File(
+                        dir,
+                        externalSubtitleFileName(videoId, format)
+                    ).delete()
+                }
+            }
+        }
+    }
+
+    /**
      * الجولة 13 (تدقيق P1) — قلب المفضلة كان عالقاً:
      * القرار من نسخة المتصل القديمة، والتحديث للمكتبة
      * وقائمة المفضلة فقط، فقلب المشغّل/القوائم لا يتغير
@@ -4821,6 +4901,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun importBackup(uri: Uri, context: Context) {
         if (_backupBusy.value) return
         _backupBusy.value = true
+        // الجولة 25 (حزمة C): لقطة ما كان موجوداً لحظة
+        // بدء الاستعادة — ما يصل بعدها (تنزيل يكمل
+        // أثناءها) يُحفظ ولا تمحوه الاستعادة (انظر
+        // AppBackup.mergeArrivalsDuringRestore).
+        val snapshotIds = (_allAudios.value + _allVideos.value)
+            .mapTo(HashSet()) { it.id }
         runCatching {
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -4929,15 +5015,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         parsed.hasWhatsAppSavedKeys
                 )
                 withContext(Dispatchers.Main) {
-                    // حالة الواجهة كما بعد إقلاع جديد تماماً.
-                    val mergedVideos = (videos + downloaded.filter {
-                        it.mediaType == MediaType.VIDEO
-                    }).distinctBy { it.id }
-                    val mergedAudios = (audios + downloaded.filter {
-                        it.mediaType == MediaType.AUDIO
-                    }).distinctBy { it.id }
-                    _allVideos.value = mergedVideos
-                    _allAudios.value = mergedAudios
+                    // حالة الواجهة كما بعد إقلاع جديد تماماً،
+                    // مع حفظ ما وصل أثناء الاستعادة (تنزيل
+                    // اكتمل بين كتابة التخزين وهذه اللحظة
+                    // كان يُمحى صامتاً — جولة 25 حزمة C).
+                    val arrivalMerge =
+                        AppBackup.mergeArrivalsDuringRestore(
+                            snapshotIds = snapshotIds,
+                            currentAudios = _allAudios.value,
+                            currentVideos = _allVideos.value,
+                            restoredAudios = audios,
+                            restoredVideos = videos,
+                            restoredDownloaded = downloaded
+                        )
+                    _allVideos.value = arrivalMerge.videos
+                    _allAudios.value = arrivalMerge.audios
                     _playbackHistory.value = history
                     if (parsed.hasPlayCounts) {
                         _playCounts.value = parsed.playCounts
@@ -4952,7 +5044,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // ما زال في القائمة.
                     _playlists.value =
                         AppBackup.ensureBuiltinPlaylistsForRestore(
-                            playlists, downloaded
+                            playlists, arrivalMerge.downloaded
                         ).map { playlist ->
                             val saved = loadSavedCheckpoint(
                                 playlist.id
@@ -4967,6 +5059,20 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                                 playlist
                             }
                         }
+                    // جولة 25: الواصل أثناء الاستعادة أُعيد
+                    // حفظه فوق كتابة الاستعادة نفسها —
+                    // حفظه المؤجل الأصلي أُلغي بكتابتها
+                    // المتزامنة أو قد يكتب فوقها، فالحالة
+                    // المدموجة هي آخر كتابة دائماً (جيل
+                    // الحفظ المؤجل الأحدث يغلب أي معلّق).
+                    if (arrivalMerge.preservedCount > 0) {
+                        persistVideos()
+                        persistAudios()
+                        persistPlaylists()
+                        storage.saveDownloadedMedia(
+                            arrivalMerge.downloaded
+                        )
+                    }
                     _videoSort.value = LibrarySort.fromName(
                         prefs.getString(KEY_VIDEO_SORT, null)
                     )
@@ -5029,6 +5135,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         .getStringSet(KEY_WHATSAPP_SAVED_KEYS, emptySet())
                         .orEmpty().toSet()
                     val artworkNote = buildString {
+                        if (arrivalMerge.preservedCount > 0) {
+                            append(
+                                " حُفظ ${arrivalMerge.preservedCount}" +
+                                    " عنصر وصل أثناء الاستعادة" +
+                                    " (تنزيل اكتمل غالباً) فلم" +
+                                    " تمحه الاستعادة."
+                            )
+                        }
                         if (writtenArtwork < parsed.manualArtwork.size) {
                             append(
                                 " تعذّرت كتابة " +

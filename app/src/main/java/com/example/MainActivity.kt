@@ -722,6 +722,12 @@ fun MainAppContent(
                 videoId?.let {
                     viewModel.updateVideoSubtitleUri(it, uri, fileName)
                 }
+            },
+            onDetachSubtitle = {
+                val videoId = PlaybackManager.currentMediaItem.value
+                    ?.takeIf { it.mediaType == MediaType.VIDEO }?.id
+                    ?: selectedVideo?.id
+                videoId?.let { viewModel.removeVideoSubtitle(it) }
             }
         )
     } else {

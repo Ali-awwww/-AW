@@ -1514,6 +1514,80 @@ object PlaybackManager {
         return true
     }
 
+    /**
+     * الجولة 25 (حزمة C): فصل ترجمة خارجية أُرفقت
+     * خطأً — لم يكن له سبيل: «بدون ترجمة» يعطّل
+     * مسار النص لجلسة التشغيل وحدها، والرابط
+     * المحفوظ يعيدها عند كل تشغيل تالٍ. الفصل
+     * يمسح الرابط من الجاري وكل نسخ الطابور
+     * ويعيد بناء عناصرها بلا ترجمة مع حفظ الموضع
+     * وحالة التشغيل؛ هدف ليس الجاري تُمسح نسخ
+     * طابوره فقط فلا تظهر ترجمته عند وصوله.
+     * يعيد هل كان للهدف ترجمة أصلاً.
+     */
+    fun detachExternalSubtitle(targetItemId: String): Boolean {
+        val hadSubtitle = _queue.value.any {
+            it.id == targetItemId &&
+                !it.subtitleUri.isNullOrBlank()
+        } || (_currentMediaItem.value?.id == targetItemId &&
+            !_currentMediaItem.value?.subtitleUri.isNullOrBlank())
+        if (!hadSubtitle) return false
+        _queue.value = queueWithSubtitleAttached(
+            _queue.value, targetItemId, null
+        )
+        val item = _currentMediaItem.value
+        val isCurrent = item?.id == targetItemId
+        if (isCurrent) {
+            _currentMediaItem.value =
+                item.copy(subtitleUri = null)
+        }
+        val player = exoPlayer ?: return true
+        val currentPos = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.isPlaying || player.playWhenReady
+        val synced = _queue.value.size == player.mediaItemCount
+        var replacedCurrent = false
+        _queue.value.forEachIndexed { qIdx, qItem ->
+            if (qItem.id == targetItemId &&
+                synced &&
+                qIdx in 0 until player.mediaItemCount
+            ) {
+                player.replaceMediaItem(
+                    qIdx, toMedia3Item(qItem)
+                )
+                if (qIdx == _queueIndex.value) {
+                    replacedCurrent = true
+                }
+            }
+        }
+        if (isCurrent && !replacedCurrent) {
+            // طابور مشغّل غير متزامن مع الواجهة: تزامن
+            // كامل كمسار الإرفاق بدل عنصر وحيد يمسح
+            // الطابور.
+            val queueItems = _queue.value.map { toMedia3Item(it) }
+            if (queueItems.isEmpty()) {
+                _currentMediaItem.value?.let {
+                    player.setMediaItem(
+                        toMedia3Item(it), currentPos
+                    )
+                }
+            } else {
+                player.setMediaItems(
+                    queueItems,
+                    _queueIndex.value
+                        .coerceIn(0, queueItems.lastIndex),
+                    currentPos
+                )
+            }
+            replacedCurrent = true
+        }
+        if (replacedCurrent) {
+            player.seekTo(currentPos)
+            player.prepare()
+            if (wasPlaying) player.play()
+        }
+        return true
+    }
+
     private fun toMedia3Item(item: MediaItemData, subtitleLabel: String? = null): MediaItem {
         val artworkParsed = item.artworkUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
         val metadata = MediaMetadata.Builder()
@@ -2130,7 +2204,7 @@ fun shouldCloseVideoScreen(
 internal fun queueWithSubtitleAttached(
     queue: List<MediaItemData>,
     itemId: String,
-    subtitleUri: String
+    subtitleUri: String?
 ): List<MediaItemData> = queue.map { item ->
     if (item.id == itemId) item.copy(subtitleUri = subtitleUri)
     else item

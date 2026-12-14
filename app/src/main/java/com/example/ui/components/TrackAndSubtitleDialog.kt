@@ -73,9 +73,16 @@ import com.example.media.formatSubtitleDelayMs
 fun TrackAndSubtitleDialog(
     videoId: String,
     onAttachSubtitle: (uri: String, fileName: String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDetachSubtitle: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val currentItem by
+        PlaybackManager.currentMediaItem.collectAsState()
+    // الجولة 25 (حزمة C): ترجمة خارجية مرفقة بهذا
+    // الفيديو فعلاً — زر فصلها يظهر حينها فقط.
+    val hasExternalSubtitle = currentItem?.id == videoId &&
+        !currentItem?.subtitleUri.isNullOrBlank()
     val audioTracks by PlaybackManager.audioTracks.collectAsState()
     val subtitleTracks by PlaybackManager.subtitleTracks.collectAsState()
     val subtitleTextSizeScale by
@@ -236,6 +243,45 @@ fun TrackAndSubtitleDialog(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (hasExternalSubtitle) {
+                // الجولة 25: فصل نهائي لترجمة أُرفقت
+                // خطأً — «بدون ترجمة» تحت يعطّلها لهذه
+                // الجلسة فقط وتعود عند التشغيل التالي.
+                Surface(
+                    onClick = {
+                        onDetachSubtitle()
+                        Toast.makeText(
+                            context,
+                            "فُصلت الترجمة الخارجية عن هذا الفيديو",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onDismiss()
+                    },
+                    color = MaterialTheme.colorScheme
+                        .errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("detach_external_subtitle_button")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "فصل الترجمة الخارجية نهائياً",
+                            color = MaterialTheme.colorScheme
+                                .onErrorContainer,
+                            style = MaterialTheme
+                                .typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
 
             Text(
                 text = "مسارات الترجمة",

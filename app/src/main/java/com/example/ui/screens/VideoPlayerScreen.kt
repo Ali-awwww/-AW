@@ -163,6 +163,7 @@ fun VideoPlayerScreen(
     onPlayInBackgroundAudio: () -> Unit = {},
     onUpdatePipParams: (Rational?, Rect?) -> Unit = { _, _ -> },
     onAttachSubtitle: (uri: String, fileName: String?) -> Unit = { _, _ -> },
+    onDetachSubtitle: () -> Unit = {},
     // الجولة 17 (حزمة C): ورقة الطابور تحتاج ViewModel
     // (حفظ الطابور كقائمة) كما في مشغّل الصوت؛ اختياري
     // حتى لا تنكسر الاستدعاءات/الاختبارات بلا ViewModel،
@@ -256,7 +257,8 @@ fun VideoPlayerScreen(
         TrackAndSubtitleDialog(
             videoId = displayedVideo.id,
             onAttachSubtitle = onAttachSubtitle,
-            onDismiss = { showTracksDialog = false }
+            onDismiss = { showTracksDialog = false },
+            onDetachSubtitle = onDetachSubtitle
         )
     }
 
@@ -307,8 +309,12 @@ fun VideoPlayerScreen(
 
     BackHandler {
         if (isLocked) {
-            isLocked = false
+            // الجولة 25 (حزمة C، قفل أطفال MX): الرجوع
+            // كان يفك القفل نفسه فيُهزم القفل بأسهل
+            // زر يضغطه طفل. الآن يبقى مقفلاً ويُظهر
+            // زر الفك وتنبيهاً — الفك من القفل وحده.
             showControls = true
+            doubleTapFeedback = "الشاشة مقفلة"
         } else if (isLandscape) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             isLandscape = false
