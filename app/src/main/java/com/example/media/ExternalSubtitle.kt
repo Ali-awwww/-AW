@@ -452,11 +452,14 @@ internal fun enhanceAssSubtitle(text: String): String {
             val colored = color
                 ?: normalizeAssColor(clone[fieldIndex])
             if (colored != null) {
-                clone[fieldIndex] = if (alpha != null) {
+                // حقول لون النمط بلا & ختامية (تلك صيغة
+                // التجاوز) — إبقاؤها يكسر قراءة بعض
+                // المفكّكات للحقل.
+                clone[fieldIndex] = (if (alpha != null) {
                     "&H" + alpha + colored.substring(4)
                 } else {
                     colored
-                }
+                }).removeSuffix("&")
                 applied = true
             }
         }
