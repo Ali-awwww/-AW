@@ -177,15 +177,35 @@ class Round27cPlayerSubtitleTest {
 
     @Test
     fun `empty player under a displayed queue resyncs`() {
-        // بعد release وإعادة فتح: طابور 5 ومشغّل 0.
-        assertTrue(shouldResyncQueueToPlayer(5, 0))
-        // عنصر وحيد أُضيف لفارغ قبل الإصلاح: 6 مقابل 1.
-        assertTrue(shouldResyncQueueToPlayer(6, 1))
-        assertFalse(shouldResyncQueueToPlayer(5, 5))
-        assertFalse(shouldResyncQueueToPlayer(1, 1))
+        // بعد release وإعادة فتح: طابور ومشغّل فارغ.
+        assertTrue(
+            shouldResyncQueueToPlayer(
+                listOf("a", "b", "c"), emptyList()
+            )
+        )
+        // عنصر وحيد أُضيف لفارغ قبل الإصلاح.
+        assertTrue(
+            shouldResyncQueueToPlayer(
+                listOf("a", "b"), listOf("b")
+            )
+        )
+        assertFalse(
+            shouldResyncQueueToPlayer(
+                listOf("a", "b"), listOf("a", "b")
+            )
+        )
+        assertFalse(
+            shouldResyncQueueToPlayer(listOf("a"), listOf("a"))
+        )
         // لا طابور: لا مزامنة ولا مسح لما في المشغّل.
-        assertFalse(shouldResyncQueueToPlayer(0, 0))
-        assertFalse(shouldResyncQueueToPlayer(0, 3))
+        assertFalse(
+            shouldResyncQueueToPlayer(emptyList(), emptyList())
+        )
+        assertFalse(
+            shouldResyncQueueToPlayer(
+                emptyList(), listOf("a", "b", "c")
+            )
+        )
     }
 
     @Test

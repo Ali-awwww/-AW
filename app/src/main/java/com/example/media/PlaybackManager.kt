@@ -95,13 +95,55 @@ internal fun restoreSpeedAfterLongPress(previousSpeed: Float): Float =
  * نهائياً، وحذف/نقل صف عملية على مؤشرات لا وجود
  * لها في المشغّل. القرار درز نقي: طابور غير فارغ
  * وعدد عناصر المشغّل يخالفه = إعادة مزامنة من
- * الطابور قبل أي عملية. حدّ صادق: انفصال بعدد
- * متساوٍ وعناصر مختلفة لا يُكشف بهذا الفحص.
+ * الطابور قبل أي عملية.
+ *
+ * الجولة 28 (حزمة C) — أُغلق حدّ الجولة 27: الكشف
+ * بالهوية لا العدد. معرّفات عناصر المشغّل
+ * (mediaId = معرّف العنصر في toMedia3Item) تُقارن
+ * بمعرّفات الطابور المعروض بالترتيب نفسه، فانفصال
+ * بعدد متساوٍ وعناصر مختلفة أو بترتيب مختلف يُكشف
+ * أيضاً — كان يمرّ فيشغّل «التالي» عنصراً غير
+ * المعروض ويستبدل إرفاق الترجمة صفاً غير صفّه.
+ * التكرار بالمعرّف نفسه يُقارن موضعاً بموضع.
+ * حدّ صادق باقٍ: معرّفات متطابقة وبيانات عنصر
+ * مختلفة (ترجمة/غلاف) لا يكشفها هذا الفحص —
+ * مسارا الإرفاق/الفصل يعالجانها صراحة.
  */
 internal fun shouldResyncQueueToPlayer(
-    queueSize: Int,
-    playerItemCount: Int
-): Boolean = queueSize > 0 && playerItemCount != queueSize
+    queueIds: List<String>,
+    playerIds: List<String>
+): Boolean = queueIds.isNotEmpty() && queueIds != playerIds
+
+/**
+ * موضع إعادة المزامنة: موضع المشغّل الحي أدقّ من
+ * المحفوظ (نبضة 250ms) لكنه لا يخصّ الجاري المعروض
+ * إلا إن كان عنصر المشغّل الجاري هو نفسه؛ عند
+ * الانفصال يُستأنف من المحفوظ لا من موضع غريب.
+ */
+internal fun resolveResyncPositionMs(
+    playerCurrentId: String?,
+    queueCurrentId: String?,
+    playerPositionMs: Long,
+    savedPositionMs: Long
+): Long =
+    if (playerCurrentId != null &&
+        playerCurrentId == queueCurrentId
+    ) {
+        playerPositionMs.coerceAtLeast(0L)
+    } else {
+        savedPositionMs.coerceAtLeast(0L)
+    }
+
+/**
+ * نية التشغيل عند إعادة المزامنة: انفصال يُكشف
+ * أثناء التشغيل (نقرة «شغّله تالياً» مثلاً) لا
+ * يوقف ما يسمعه المستخدم؛ ومشغّل فارغ موقوف يبقى
+ * موقوفاً فلا تشغيل مفاجئ، ومنتهٍ لا يُبعث وحده.
+ */
+internal fun shouldKeepPlayingAfterResync(
+    playWhenReady: Boolean,
+    playbackEnded: Boolean
+): Boolean = playWhenReady && !playbackEnded
 
 /**
  * مؤقّت «نهاية المقطع» مسلَّح ومشغّل يُنشأ من جديد
@@ -160,13 +202,15 @@ internal fun shouldResetShuffleOnNewQueue(
 internal fun shouldSeekSameQueue(
     newQueueIds: List<String>,
     oldQueueIds: List<String>,
-    playerItemCount: Int,
+    playerIds: List<String>,
     targetItemUnchanged: Boolean
 ): Boolean =
     targetItemUnchanged &&
         newQueueIds.isNotEmpty() &&
         newQueueIds == oldQueueIds &&
-        playerItemCount == newQueueIds.size
+        // الجولة 28: هوية عناصر المشغّل نفسها لا عددها —
+        // عدد متساوٍ وعناصر مختلفة كان يقفز لعنصر غريب.
+        playerIds == newQueueIds
 
 /**
  * الجولة 15 (حزمة B، تدقيق P2 بند 27) — خيارات سرعة
@@ -1280,7 +1324,7 @@ object PlaybackManager {
         if (shouldSeekSameQueue(
                 newQueueIds = effectiveQueue.map { it.id },
                 oldQueueIds = oldQueueIds,
-                playerItemCount = player.mediaItemCount,
+                playerIds = playerMediaIds(player),
                 targetItemUnchanged = oldTarget == item
             )
         ) {
@@ -1332,30 +1376,57 @@ object PlaybackManager {
         persistPlaybackSettings(PlaybackSetting.SHUFFLE)
     }
 
+    /** معرّفات عناصر المشغّل بترتيبها (mediaId). */
+    private fun playerMediaIds(player: ExoPlayer): List<String> =
+        (0 until player.mediaItemCount).map {
+            player.getMediaItemAt(it).mediaId
+        }
+
+    /** هل عناصر المشغّل هي الطابور المعروض هوية وترتيباً؟ */
+    private fun playerMatchesQueue(player: ExoPlayer): Boolean =
+        !shouldResyncQueueToPlayer(
+            _queue.value.map { it.id }, playerMediaIds(player)
+        ) && _queue.value.isNotEmpty()
+
     /**
-     * الجولة 27: مشغّل موجود ومتزامن مع الطابور
-     * المعروض قبل أي عملية عليه (انظر
+     * الجولة 27+28: مشغّل موجود ومتزامن مع الطابور
+     * المعروض هوية وترتيباً قبل أي عملية عليه (انظر
      * [shouldResyncQueueToPlayer]). إعادة المزامنة
-     * تبقي الجاري وموضعه المحفوظ وحالة الإيقاف —
-     * لا تشغيل مفاجئ من عملية طابور. null فقط إن
-     * لا سياق لإنشاء مشغّل أصلاً.
+     * تبقي الجاري وموضعه ونية التشغيل: موقوف يبقى
+     * موقوفاً (لا تشغيل مفاجئ) ومشغِّل يكمل الجاري
+     * المعروض بدل أن توقفه نقرة طابور أو تنقلب
+     * نقرة إيقافه تشغيلاً. null فقط إن لا سياق
+     * لإنشاء مشغّل أصلاً.
      */
     private fun ensurePlayerSyncedToQueue(): ExoPlayer? {
         val player = exoPlayer
             ?: appContext?.let { getOrCreatePlayer(it) }
             ?: return null
         val q = _queue.value
-        if (shouldResyncQueueToPlayer(q.size, player.mediaItemCount)) {
+        if (shouldResyncQueueToPlayer(
+                q.map { it.id }, playerMediaIds(player)
+            )
+        ) {
             val idx = _queueIndex.value.coerceIn(0, q.lastIndex)
             _queueIndex.value = idx
+            val keepPlaying = shouldKeepPlayingAfterResync(
+                player.playWhenReady,
+                player.playbackState == Player.STATE_ENDED
+            )
+            val position = resolveResyncPositionMs(
+                playerCurrentId =
+                    player.currentMediaItem?.mediaId,
+                queueCurrentId = q[idx].id,
+                playerPositionMs = player.currentPosition,
+                savedPositionMs = _currentPositionMs.value
+            )
             player.setMediaItems(
-                q.map { toMedia3Item(it) },
-                idx,
-                _currentPositionMs.value.coerceAtLeast(0L)
+                q.map { toMedia3Item(it) }, idx, position
             )
             player.prepare()
-            player.playWhenReady = false
-            _isPlaying.value = false
+            player.playWhenReady = keepPlaying
+            if (!keepPlaying) _isPlaying.value = false
+            _currentPositionMs.value = position
         }
         return player
     }
@@ -1494,6 +1565,11 @@ object PlaybackManager {
     }
     // A-B Repeat Loop
     fun togglePointA() {
+        // الجولة 28: نقطة A من موضع الجاري المعروض —
+        // مشغّل فارغ بعد إعادة فتح كان يضعها عند 0.
+        if (_queue.value.isNotEmpty()) {
+            ensurePlayerSyncedToQueue()
+        }
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _currentPositionMs.value
         val cur = _abLoopState.value
         if (cur.pointAMs != null && cur.isActive) {
@@ -1504,6 +1580,9 @@ object PlaybackManager {
     }
 
     fun togglePointB() {
+        if (_queue.value.isNotEmpty()) {
+            ensurePlayerSyncedToQueue()
+        }
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _currentPositionMs.value
         val cur = _abLoopState.value
         // الجولة 15 (بند 40): B بلا A كانت تبدأ حلقة
@@ -1574,8 +1653,19 @@ object PlaybackManager {
             _queue.value, item.id, subtitleUri
         )
 
-        val currentPos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.isPlaying || player.playWhenReady
+        // الجولة 28: موضع/نية من الجاري المعروض — مشغّل
+        // فارغ أو منفصل بعدد متساوٍ موضعه 0 أو لعنصر
+        // غريب، فالإرفاق كان يعيد الجاري لبدايته.
+        val currentPos = resolveResyncPositionMs(
+            playerCurrentId = player.currentMediaItem?.mediaId,
+            queueCurrentId = item.id,
+            playerPositionMs = player.currentPosition,
+            savedPositionMs = _currentPositionMs.value
+        )
+        val wasPlaying = shouldKeepPlayingAfterResync(
+            player.playWhenReady,
+            player.playbackState == Player.STATE_ENDED
+        )
         // الجولة 20: تجاوز مسار ترجمة مدمج مختار سابقاً
         // كان يبقى مثبّتاً فيحجب الخارجية المرفقة رغم
         // نجاح الإرفاق ظاهرياً — يُمسح التجاوز فيُختار
@@ -1585,24 +1675,25 @@ object PlaybackManager {
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .build()
         val mediaItem = toMedia3Item(updatedItem, fileName)
-        if (idx in 0 until player.mediaItemCount) {
+        // الجولة 28: التزامن بالهوية لا العدد — منفصل
+        // بعدد متساوٍ كان يستبدل صفوفاً غير صفوفها
+        // ويبقي بقية عناصره الغريبة في المشغّل.
+        if (playerMatchesQueue(player) &&
+            idx in _queue.value.indices
+        ) {
             // كل نسخ المقطع في عناصر المشغّل أيضاً،
             // ببيانات كل نسخة كما هي في الطابور.
-            val synced = _queue.value.size == player.mediaItemCount
             _queue.value.forEachIndexed { qIdx, qItem ->
-                if (qItem.id == item.id &&
-                    (synced || qIdx == idx) &&
-                    qIdx in 0 until player.mediaItemCount
-                ) {
+                if (qItem.id == item.id) {
                     player.replaceMediaItem(
                         qIdx, toMedia3Item(qItem, fileName)
                     )
                 }
             }
         } else {
-            // الجولة 21: مؤشر خارج عناصر المشغّل كان
-            // يستبدل طابور المشغّل كله بعنصر واحد بينما
-            // طابور الواجهة باقٍ — تزامن كامل بدل مسح.
+            // الجولة 21+28: مؤشر خارج عناصر المشغّل أو
+            // انفصال هوية — تزامن كامل من الطابور
+            // المعروض بدل استبدال صف واحد أو مسحه.
             val queueItems = _queue.value.map {
                 if (it.id == updatedItem.id) mediaItem
                 else toMedia3Item(it)
@@ -1651,9 +1742,20 @@ object PlaybackManager {
                 item.copy(subtitleUri = null)
         }
         val player = exoPlayer ?: return true
-        val currentPos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.isPlaying || player.playWhenReady
-        val synced = _queue.value.size == player.mediaItemCount
+        val currentPos = resolveResyncPositionMs(
+            playerCurrentId = player.currentMediaItem?.mediaId,
+            queueCurrentId =
+                _queue.value.getOrNull(_queueIndex.value)?.id
+                    ?: item?.id,
+            playerPositionMs = player.currentPosition,
+            savedPositionMs = _currentPositionMs.value
+        )
+        val wasPlaying = shouldKeepPlayingAfterResync(
+            player.playWhenReady,
+            player.playbackState == Player.STATE_ENDED
+        )
+        // الجولة 28: بالهوية لا العدد (انظر الإرفاق).
+        val synced = playerMatchesQueue(player)
         var replacedCurrent = false
         _queue.value.forEachIndexed { qIdx, qItem ->
             if (qItem.id == targetItemId &&
@@ -1745,18 +1847,29 @@ object PlaybackManager {
         // إعادة فتح — يُزامَن الطابور بموضعه المحفوظ
         // فيستأنف الزر من حيث وقف بدل play على فارغ.
         val player = ensurePlayerSyncedToQueue() ?: return
-        if (player.isPlaying) {
-            player.pause()
-        } else {
-            if (player.playbackState == Player.STATE_ENDED) {
+        // الجولة 28: الحكم بنية التشغيل لا isPlaying —
+        // نقرة إيقاف أثناء التخزين المؤقت (أو بعد
+        // مزامنة حفظت النية) كانت تُقرأ «شغّل» فلا
+        // توقف شيئاً. المنتهي وحده يُعاد من بدايته.
+        when {
+            player.playbackState == Player.STATE_ENDED -> {
                 player.seekTo(0)
+                player.play()
             }
-            player.play()
+            player.playWhenReady -> player.pause()
+            else -> player.play()
         }
     }
 
     fun seekTo(positionMs: Long) {
-        val player = exoPlayer ?: return
+        // الجولة 28: بحث/تخطٍّ قبل أول تشغيل بعد إعادة
+        // فتح كان على مشغّل فارغ/منفصل — يُزامَن أولاً
+        // فيقع على الجاري المعروض وموضعه المحفوظ.
+        val player = if (_queue.value.isEmpty()) {
+            exoPlayer ?: return
+        } else {
+            ensurePlayerSyncedToQueue() ?: return
+        }
         // الجولة 15 (بند 41): مدة مجهولة قبل الجاهزية
         // لا تقيّد البحث بـ 1ms — الموضع يُمرَّر كما هو
         // والمشغّل يطبّقه عند الجاهزية.
@@ -1768,7 +1881,13 @@ object PlaybackManager {
     }
 
     fun skipForward(seconds: Long = 10) {
-        val player = exoPlayer ?: return
+        // بلا مزامنة: موضع مشغّل فارغ 0 فـ«+10» بعد
+        // إعادة فتح عند 30:00 كانت تقفز إلى 0:10.
+        val player = if (_queue.value.isEmpty()) {
+            exoPlayer ?: return
+        } else {
+            ensurePlayerSyncedToQueue() ?: return
+        }
         val dur = player.duration.takeIf { it > 0 } ?: _durationMs.value
         val maxTarget = if (dur > 0) dur else Long.MAX_VALUE
         val newPos = (player.currentPosition + seconds * 1000).coerceAtMost(maxTarget)
@@ -1777,16 +1896,24 @@ object PlaybackManager {
     }
 
     fun skipBackward(seconds: Long = 10) {
-        val player = exoPlayer ?: return
+        val player = if (_queue.value.isEmpty()) {
+            exoPlayer ?: return
+        } else {
+            ensurePlayerSyncedToQueue() ?: return
+        }
         val newPos = (player.currentPosition - seconds * 1000).coerceAtLeast(0L)
         player.seekTo(newPos)
         _currentPositionMs.value = newPos
     }
 
     fun next() {
-        val player = exoPlayer
         val q = _queue.value
         if (q.isEmpty()) return
+        // الجولة 28: مزامنة هوية أولاً — «التالي» على
+        // مشغّل منفصل بعدد متساوٍ كان يشغّل عنصراً
+        // غير التالي المعروض، وبلا مشغّل كان يفترض
+        // نية تشغيل فينطلق موقوفٌ من تلقائه.
+        val player = ensurePlayerSyncedToQueue()
         // الجولة 23 (حزمة D): حفظ حالة الإيقاف — تخطٍّ
         // يدوي أثناء الإيقاف لا يشغّل من تلقائه.
         val wasPlayWhenReady = player?.playWhenReady ?: true
@@ -1819,7 +1946,10 @@ object PlaybackManager {
     fun previous() {
         val q = _queue.value
         if (q.isEmpty()) return
-        val player = exoPlayer
+        // الجولة 28: كـnext — موضع/سابق المشغّل لا
+        // يُقرآن قبل مزامنة هويته مع المعروض، فموضع
+        // عنصر غريب لا يقرر «أعد من البداية».
+        val player = ensurePlayerSyncedToQueue()
         if (player != null && player.currentPosition > 3000L) {
             seekTo(0L)
             return
