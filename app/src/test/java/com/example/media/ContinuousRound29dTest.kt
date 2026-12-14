@@ -352,4 +352,45 @@ class ContinuousRound29dTest {
         // غلاف الصوت اليدوي لا يعبر إلى نسخة الفيديو.
         assertEquals("", covered.single().artworkUri)
     }
+
+    // ---- قياس مكتبة كبيرة (أرقام قبل/بعد في التقرير) ----
+
+    @Test
+    fun `library scale grouping search and sort stay fast`() {
+        val names = (0 until 50).map { "شخص رقم $it الحلبي" }
+        val items = (0 until 5000).map { index ->
+            item(
+                id = "$index",
+                title = "محاضرة الصبر واليقين $index",
+                artist = names[index % names.size],
+                channel = "قناة ${index % 20}"
+            )
+        }
+        var started = System.nanoTime()
+        val grouped = groupPersonFolders(items)
+        val groupMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(50, grouped.groups.size)
+
+        started = System.nanoTime()
+        val index = LibrarySearchIndex(items)
+        val indexMs = (System.nanoTime() - started) / 1_000_000
+        started = System.nanoTime()
+        var hits = 0
+        repeat(20) { hits += index.filter("محاضرة الصبر").size }
+        val searchMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(5000 * 20, hits)
+
+        started = System.nanoTime()
+        val sorted = sortLibraryItems(items, LibrarySort.TITLE)
+        val sortMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(5000, sorted.size)
+        println(
+            "R29D group5000=${groupMs}ms index5000=${indexMs}ms " +
+                "search20x5000=${searchMs}ms sort5000=${sortMs}ms"
+        )
+        // حدود واسعة ضد الانفجار التربيعي لا قياس جهاز.
+        assertTrue(groupMs < 10_000)
+        assertTrue(searchMs < 10_000)
+        assertTrue(sortMs < 10_000)
+    }
 }
