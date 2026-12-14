@@ -231,6 +231,21 @@ fun UpdateDownloadButton(
                 text = "جارٍ تنزيل تحديث ${current.version} في الخلفية…",
                 style = MaterialTheme.typography.bodyMedium
             )
+            // الجولة 27 (حزمة E): إيقاف السابق لبدء
+            // الأحدث — كان طريقاً مسدوداً بلا أي زر.
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    com.example.util.UpdateDownloader
+                        .cancelDownload(context)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("update_cancel_button")
+            ) {
+                Text(text = "إيقاف تنزيل ${current.version}")
+            }
             return@Column
         }
         when (val current = state.takeIf {
@@ -259,6 +274,21 @@ fun UpdateDownloadButton(
                     },
                     style = MaterialTheme.typography.bodyMedium
                 )
+                // الجولة 27 (حزمة E): إيقاف التنزيل الجاري
+                // متاح دائماً؛ الجزئي يبقى للاستئناف.
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        com.example.util.UpdateDownloader
+                            .cancelDownload(context)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("update_cancel_button")
+                ) {
+                    Text(text = "إيقاف التنزيل")
+                }
             }
             is com.example.util.UpdateDownloader.State.ReadyToInstall -> {
                 Button(

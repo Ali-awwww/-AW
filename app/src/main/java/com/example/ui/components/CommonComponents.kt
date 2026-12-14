@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -52,6 +53,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -291,7 +293,10 @@ fun CategoryFilterRow(
                     selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
                 ),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("category_chip_$category")
+                // الجولة 27 (حزمة E): هدف لمس ≥48dp.
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("category_chip_$category")
             )
         }
     }
@@ -321,12 +326,22 @@ fun LibrarySortMenu(
     onDirectionSelected: (Boolean) -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box(modifier = modifier) {
+    // الجولة 27 (حزمة E، مقارنة قمة الفئة): قلب اتجاه
+    // الفرز بنقرة واحدة بجانب الزر بدل فتح القائمة ثم
+    // اختيار الاتجاه (نقرتان)؛ خيار القائمة باقٍ كما هو.
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+    Box {
         FilledTonalButton(
             onClick = { expanded = true },
             shape = RoundedCornerShape(14.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("library_sort_button")
+            // الجولة 27: هدف لمس ≥48dp (كان ~36dp).
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("library_sort_button")
         ) {
             Icon(Icons.Default.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
@@ -386,6 +401,20 @@ fun LibrarySortMenu(
             )
         }
     }
+    IconButton(
+        onClick = { onDirectionSelected(!ascending) },
+        modifier = Modifier
+            .size(48.dp)
+            .testTag("library_sort_direction_button")
+    ) {
+        Icon(
+            Icons.Default.SwapVert,
+            contentDescription = "قلب اتجاه الفرز: " +
+                librarySortDirectionLabel(ascending),
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
+    }
 }
 @Composable
 fun AddStreamDialog(
@@ -431,7 +460,7 @@ fun AddStreamDialog(
                         leadingIcon = { Icon(Icons.Default.Videocam, null, modifier = Modifier.size(16.dp)) },
                         label = { Text("فيديو") },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     )
                     FilterChip(
                         selected = selectedType == MediaType.AUDIO,
@@ -439,7 +468,7 @@ fun AddStreamDialog(
                         leadingIcon = { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) },
                         label = { Text("صوت") },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     )
                 }
 

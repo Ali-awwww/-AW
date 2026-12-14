@@ -162,6 +162,21 @@ object UpdateDownloader {
     }
 
     /**
+     * الجولة 27 (حزمة E): إيقاف تنزيل تحديث جارٍ بطلب
+     * المستخدم — كان طريقاً مسدوداً: لا زر إيقاف في أي
+     * شاشة، وتنزيل إصدار سابق عالق يمنع بدء الأحدث حتى
+     * ينتهي أو يفشل. يلغي العمل الفريد ويعيد الخمول
+     * فوراً؛ الجزئي `.part` يبقى فيُستأنف إن عاد.
+     */
+    fun cancelDownload(context: Context) {
+        runCatching {
+            androidx.work.WorkManager.getInstance(context)
+                .cancelUniqueWork(UpdateDownloadWorker.UNIQUE_WORK)
+        }
+        reset()
+    }
+
+    /**
      * تعقيم الإصدار لاسم ملف: أحرف آمنة فقط، بلا نقاط
      * قيادية، وبديل صادق عند الفراغ — «../../999» تصير
      * اسماً عادياً داخل المجلد لا مساراً خارجه (درز نقي).
@@ -212,10 +227,14 @@ object UpdateDownloader {
         try {
             downloadInternal(context, update, onProgress)
         } catch (e: CancellationException) {
-            // إلغاء نطاق الواجهة وسط التنزيل: الحالة لا
-            // تبقى Downloading عالقة — إعادة للخمول ثم
-            // إعادة رمي الإلغاء كما يقتضي التعاون.
-            reset()
+            // إلغاء وسط التنزيل: الحالة لا تبقى
+            // Downloading عالقة — إعادة للخمول ثم إعادة
+            // رمي الإلغاء كما يقتضي التعاون. الجولة 27:
+            // إن بدأ المستخدم تنزيل إصدار آخر فور الإيقاف
+            // فإلغاء العامل القديم لا يدهس حالته الجديدة.
+            if (isStateForVersion(_state.value, update.version)) {
+                reset()
+            }
             throw e
         }
     }
