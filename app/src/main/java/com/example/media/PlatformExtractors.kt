@@ -271,12 +271,34 @@ sealed class PlatformMediaOutcome {
 internal const val PLATFORM_FETCH_TIMEOUT_MS: Long = 12_000
 internal const val PLATFORM_BODY_CAP_BYTES: Int = 4 * 1024 * 1024
 
-internal fun platformHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-    .readTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-    .callTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-    .followRedirects(true)
-    .build()
+/**
+ * الجولة 25 (حزمة B) — عميل OkHttp مشترك واحد لكل جلب
+ * المنصات بدل عميل جديد عند كل جلب: مجمّع الاتصالات
+ * وخيوط المرسِل تُشارَك فلا تُفتح اتصالات TLS جديدة لكل
+ * فحص/استخراج/فحص حجم على المضيف نفسه. السلوك كما كان
+ * حرفياً: المهلات وإعادة التوجيه نفسها، وبلا أي معترض
+ * يضيف `Accept-Encoding` يدوياً (درس Brotli — OkHttp
+ * يضيف gzip ويفكّه شفافاً ما دامت الترويسة غائبة من
+ * الطلب)، وبلا مخزن كوكيز (`CookieJar.NO_COOKIES`
+ * الافتراضي) فلا تُحفظ كوكيز ردّ ولا تُرسَل لطلب لاحق
+ * على أي نطاق — كوكيز فيسبوك اليدوية تبقى في عميل
+ * فيسبوك الخاص وبوابة مضيفه، ولا تمرّ من هنا أبداً.
+ * التهيئة كسولة متزامنة: نسخة واحدة آمنة للخيوط.
+ */
+private val sharedPlatformHttpClient: OkHttpClient by lazy(
+    LazyThreadSafetyMode.SYNCHRONIZED
+) {
+    OkHttpClient.Builder()
+        .connectTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+}
+
+/** العميل المشترك نفسه دائماً — لا عميل جديد لكل جلب. */
+internal fun platformHttpClient(): OkHttpClient =
+    sharedPlatformHttpClient
 
 /** نتيجة جلب خام: جسم نصي مع حالة HTTP، أو فشل شبكة. */
 internal sealed class PlatformFetch {
@@ -461,6 +483,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "Mastodon" -> extractMastodonVideo(url)
         "PeerTube" -> extractPeerTubeVideo(url)
         "Rutube" -> extractRutubeVideo(url)
+        "Coub" -> extractCoubVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

@@ -78,7 +78,7 @@ class ContinuousRound7Test {
             "OK.ru",
             detectExternalPlatform("https://ok.ru/video/1385206973937")
         )
-        assertEquals(27, ExtractorSite.values().size) // الجولة 24ب: Rutube
+        assertEquals(28, ExtractorSite.values().size) // الجولة 25ب: Coub
         // عينة بشكل صفحة التضمين الحقيقية (تحقق حي
         // 2026-12-12): data-options مهربّة HTML وmetadata
         // كائن بقائمة videos بالأسماء.

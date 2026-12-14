@@ -29,7 +29,7 @@ class ContinuousRound24bTest {
             ExtractorSite.RUTUBE, extractorSiteForPlatform("Rutube")
         )
         assertTrue(hasRegisteredExtractor("Rutube"))
-        assertEquals(27, ExtractorSite.values().size)
+        assertEquals(28, ExtractorSite.values().size) // الجولة 25ب: Coub
         assertTrue(isCanonicalVideoUrl("Rutube", videoUrl))
         assertTrue(shouldSkipRedirectResolve("Rutube", videoUrl))
         // أشكال حيّة: Shorts والتضمين بمعرّف 32 سداسياً نفسه.
