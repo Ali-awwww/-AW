@@ -139,8 +139,9 @@ class Round29eTest {
         System.getProperty("screenshotSuffix") ?: "after"
 
     private fun assertHeightAtLeast48(tag: String) {
+        // بلا assertIsDisplayed: زر في صف تمرير أفقي قد
+        // يكون خارج الشاشة وارتفاعه قابل للقياس مع ذلك.
         val node = composeRule.onNodeWithTag(tag)
-            .assertIsDisplayed()
             .fetchSemanticsNode()
         val heightDp = node.boundsInRoot.height / 2.625f
         assertTrue(
