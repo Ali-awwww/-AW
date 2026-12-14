@@ -73,7 +73,7 @@ fun resolveHlsUrl(baseUrl: String, reference: String): String {
 }
 
 private fun hlsAttribute(line: String, name: String): String? =
-    Regex("""$name="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+    Regex("""${Regex.escape(name)}="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
 
 /** تحليل قائمة HLS (رئيسية أو وسائط) — خالص. */
 fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
