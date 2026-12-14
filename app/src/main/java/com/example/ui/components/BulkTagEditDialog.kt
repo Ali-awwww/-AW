@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -257,9 +258,18 @@ fun BulkSelectionBar(
                     rememberScrollState()
                 )
             ) {
+                // الجولة 29 (حزمة E): لون الحاوية الافتراضي
+                // secondaryContainer يذوب في سطح الشريط
+                // نفسه فلا يبدو زراً (لقطة «بعد»).
                 FilledTonalButton(
                     onClick = onBulkEdit,
                     enabled = !busy && selectedCount > 0,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme
+                            .onSurface
+                    ),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("bulk_selection_edit")
                 ) {
                     Text("تحرير الوسوم")
