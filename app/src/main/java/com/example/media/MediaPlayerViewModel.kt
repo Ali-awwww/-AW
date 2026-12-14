@@ -7336,10 +7336,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     sourceLabel = source.label
                 )
             }
-            if (direct.isNotEmpty()) {
-                labels.add(source.label)
-                items.addAll(direct)
-            }
+            // الجولة 31: مجلد مباشر قُرئ فارغاً مصدر
+            // قائم بلا حالات — وسمه يدخل فلا تظهر
+            // «لا منح» كاذبة على أندرويد قديم بلا SAF.
+            labels.add(source.label)
+            items.addAll(direct)
         }
 
         val unique = filterUsableWhatsAppStatuses(
@@ -7429,26 +7430,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val relativePath = relativePathFromStatusDocId(treeDocId)
         val candidates = whatsAppStatusCandidatePaths(relativePath)
         val items = mutableListOf<WhatsAppStatusItem>()
-        var anyCandidateRead = false
-        var partialFailed = false
+        val outcomes = mutableListOf<WhatsAppCandidateOutcome>()
+        val probeFlags = mutableListOf<Boolean>()
         for ((candidateIndex, candidate) in
             candidates.withIndex()
         ) {
             val (candidatePath, label) = candidate
-            val (found, failed) = queryWhatsAppStatusChildren(
+            val (found, outcome) = queryWhatsAppStatusChildren(
                 context, treeUri, "$volume:$candidatePath", label
             )
-            if (!failed) {
-                anyCandidateRead = true
-            } else if (!(label == "مجلد ممنوح" &&
-                    candidates.size > 1 && candidateIndex == 0)
-            ) {
-                // الجولة 30: فشل مرشح حقيقي (واتساب أو
-                // أعمال) جزئي معلن إن نجح غيره؛ فشل
-                // مجسّ .Statuses تحت مجلد مخصص متوقع
-                // بالتصميم فلا يُعلَن.
-                partialFailed = true
-            }
+            outcomes.add(outcome)
+            // مجسّ .Statuses تحت مجلد مخصص: فشله
+            // متوقع بالتصميم فلا يُعلَن جزئياً.
+            probeFlags.add(
+                label == "مجلد ممنوح" &&
+                    candidates.size > 1 && candidateIndex == 0
+            )
             items.addAll(found)
             // مجلد مخصص: أول مرشح يعطي وسائط يفوز،
             // فلا تختلط وسائط المجلد بحالات تحته.
@@ -7459,14 +7456,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 break
             }
         }
-        // فشل كل المرشحين = إذن/مجلد ميت، لا «فارغ».
-        // مرشح واحد فاشل طبيعي (‏.Statuses غير موجود
-        // تحت مجلد مخصص) ما دام غيره قُرئ.
+        // الجولة 31: الحسم بالدرز النقي — غياب
+        // مرشح (أعمال غير مثبّت) ليس فشلاً جزئياً
+        // معلناً ولا كلياً؛ الفاشل وحده يُعلن،
+        // وفشل الكل إذن/مجلد ميت لا «فارغ».
+        val (allFailed, partialFailed) =
+            resolveWhatsAppCandidateOutcomes(
+                outcomes, probeFlags
+            )
         return WhatsAppTreeRead(
             items,
             candidates.map { it.second }.distinct(),
-            !anyCandidateRead,
-            partialFailed && anyCandidateRead
+            allFailed,
+            partialFailed
         )
     }
 
@@ -7475,7 +7477,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         treeUri: Uri,
         parentDocId: String,
         label: String
-    ): Pair<List<WhatsAppStatusItem>, Boolean> {
+    ): Pair<List<WhatsAppStatusItem>, WhatsAppCandidateOutcome> {
         val childrenUri = DocumentsContract
             .buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val items = mutableListOf<WhatsAppStatusItem>()
@@ -7557,15 +7559,24 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             }
+        } catch (_: java.io.FileNotFoundException) {
+            // الجولة 31: مجلد غير موجود أصلاً غياب
+            // صادق لا فشل إذن (أعمال غير مثبّت).
+            // ما قُرئ قبل الاستثناء يبقى كما كان.
+            return items to WhatsAppCandidateOutcome.ABSENT
         } catch (_: Exception) {
-            // مجلد غير موجود/إذن مسحوب: مرشح فاشل
-            // يُعلَّم، والحالة العامة تُحسم بصدق.
+            // إذن مسحوب/مزوّد ميت: مرشح فاشل يُعلَّم،
+            // والحالة العامة تُحسم بصدق.
             // الجولة 30: ما قُرئ قبل الاستثناء يبقى —
             // رميه كان يخفي حالات مقروءة فعلاً خلف
             // فشل منتصف القراءة.
-            return items to true
+            return items to WhatsAppCandidateOutcome.FAILED
         }
-        return items to !queried
+        return items to if (queried) {
+            WhatsAppCandidateOutcome.READ
+        } else {
+            WhatsAppCandidateOutcome.FAILED
+        }
     }
 
     /**

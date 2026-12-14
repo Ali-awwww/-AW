@@ -38,9 +38,39 @@ internal fun <T> readWithStableGeneration(
     return (last as T) to false
 }
 
+/** نوع وسائط باسمه الحرفي، أو null لغير المعروف. */
+internal fun mediaTypeOrNull(name: String): MediaType? =
+    MediaType.entries.firstOrNull { it.name == name }
+
+/**
+ * الجولة 31 (حزمة D): صفوف عدّادات التشغيل إلى خريطة
+ * بمفتاح النوع+المعرّف — صف بنوع تالف كان يقع على
+ * AUDIO فيندمج عدّاد فيديو في عدّاد صوت بالمعرّف
+ * نفسه أو يخترع عدّاد صوت لم يوجد. التالف يُسقَط
+ * وحده، والسليم كما كان حرفياً.
+ */
+internal fun List<PlayCountEntity>.toPlayCountMap():
+    Map<String, PlayCount> =
+    mapNotNull { row ->
+        val type = mediaTypeOrNull(row.mediaType)
+            ?: return@mapNotNull null
+        playCountKey(type, row.itemId) to PlayCount(
+            itemId = row.itemId,
+            mediaType = type,
+            count = row.count,
+            lastPlayedAtMs = row.lastPlayedAtMs
+        )
+    }.toMap()
+
 /**
  * تحويل JSON → كائن، عنصراً واحداً، مع تحمّل الفساد: أي حقل مفقود
- * يأخذ قيمته الافتراضية، ونوع وسائط غير معروف يقع على AUDIO.
+ * يأخذ قيمته الافتراضية. الجولة 31 (حزمة D، فصل صارم):
+ * نوع وسائط حاضر غير معروف (فساد/ملف معدَّل) كان يقع
+ * على AUDIO صامتاً — فيديو في قائمة تشغيل/سجل/نسخ
+ * يصير صوتاً، وعنصر «audios» بنوع غريب يُقبل صوتاً
+ * بينما توأمه في «videos» يُرفض. الآن رمي يلتقطه
+ * محلل القائمة فيُتخطى العنصر ويُعدّ؛ الغياب/الفراغ
+ * وحده (JSON قديم قبل الحقل) يبقى AUDIO كما كان.
  */
 internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     id = optString("id"),
@@ -49,7 +79,16 @@ internal fun JSONObject.toMediaItemData(): MediaItemData = MediaItemData(
     mediaUri = optString("mediaUri"),
     artworkUri = optString("artworkUri"),
     durationMs = optLong("durationMs", 0L),
-    mediaType = runCatching { MediaType.valueOf(optString("mediaType")) }.getOrDefault(MediaType.AUDIO),
+    mediaType = optString("mediaType").let { raw ->
+        if (raw.isBlank()) {
+            MediaType.AUDIO
+        } else {
+            mediaTypeOrNull(raw)
+                ?: throw IllegalArgumentException(
+                    "unknown mediaType: $raw"
+                )
+        }
+    },
     category = optString("category", "General"),
     isFavorite = optBoolean("isFavorite", false),
     isLocal = optBoolean("isLocal", false),
@@ -230,9 +269,21 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
                     totalBytes = obj.optLong("totalBytes", -1L),
                     speedBytesPerSec = 0L,
                     status = restoredStatus,
-                    mediaType = runCatching {
-                        MediaType.valueOf(obj.optString("mediaType"))
-                    }.getOrDefault(MediaType.VIDEO),
+                    // الجولة 31: نوع حاضر غير معروف
+                    // يُتخطى ويُعدّ (رمي يلتقطه محلل
+                    // القائمة) بدل تحويل تنزيل صوتي
+                    // فيديو صامتاً؛ الغائب قديماً VIDEO.
+                    mediaType = obj.optString("mediaType")
+                        .let { raw ->
+                            if (raw.isBlank()) {
+                                MediaType.VIDEO
+                            } else {
+                                mediaTypeOrNull(raw)
+                                    ?: throw IllegalArgumentException(
+                                        "unknown mediaType: $raw"
+                                    )
+                            }
+                        },
                     savedUri = obj.optString("savedUri").takeIf { it.isNotBlank() },
                     errorMessage = obj.optString("errorMessage").takeIf { it.isNotBlank() },
                     supportsResume = obj.optBoolean("supportsResume", true),
@@ -286,6 +337,30 @@ fun parseDownloadJsonArray(raw: String): Pair<List<DownloadItem>, Int> {
 internal fun legacyRawHasEntries(raw: String?): Boolean {
     val trimmed = raw?.trim().orEmpty()
     return trimmed.isNotEmpty() && trimmed != "[]"
+}
+
+/**
+ * الجولة 31 (حزمة D، صيد أخطاء): اختيار خام الترحيل
+ * أو نسخته الاحتياطية — خام حاضر تالف (ليس مصفوفة
+ * JSON أصلاً) كان يغلب `.bak_v1` الصالحة فيُرحَّل
+ * فراغٌ فوق مكتبة حقيقية، ثم تُدهس النسخة الصالحة
+ * بالخام التالف عند كتابة الاحتياط. الخام القابل
+ * للتحليل (ولو `[]` فارغاً بقرار المستخدم) يغلب
+ * دائماً؛ التالف وحده يسقط للنسخة إن صلحت.
+ */
+internal fun legacyRawOrBackup(
+    raw: String?,
+    backup: String?
+): String? {
+    fun parseable(value: String?): Boolean =
+        value != null && runCatching {
+            JSONArray(value.trim())
+        }.isSuccess
+    return when {
+        parseable(raw) -> raw
+        parseable(backup) -> backup
+        else -> raw ?: backup
+    }
 }
 
 internal fun countDownloadsTrimmed(
@@ -429,8 +504,10 @@ class LibraryPersistence(
         // (حذف يدوي/فساد جزئي) — النسخة الاحتياطية
         // لا تُهمل وهي تحمل البيانات وحدها.
         val rawByKey = legacyJsonKeys.associateWith { key ->
-            prefs.getString(key, null)
-                ?: prefs.getString("$key.bak_v1", null)
+            legacyRawOrBackup(
+                prefs.getString(key, null),
+                prefs.getString("$key.bak_v1", null)
+            )
         }
         if (rawByKey.values.all { it == null }) {
             prefs.edit().putBoolean(KEY_MIGRATED, true).commit()
@@ -440,7 +517,15 @@ class LibraryPersistence(
         // 1. النسخة الاحتياطية أولاً — قبل أي كتابة Room.
         val backupEdit = prefs.edit()
         rawByKey.forEach { (key, raw) ->
-            if (raw != null) backupEdit.putString("$key.bak_v1", raw)
+            // الجولة 31: خام تالف لا يدهس نسخة قائمة
+            // (قد تكون الصالحة الوحيدة) — الاحتياط
+            // يُكتب من مصدر قابل للتحليل فقط.
+            if (raw != null && runCatching {
+                    JSONArray(raw.trim())
+                }.isSuccess
+            ) {
+                backupEdit.putString("$key.bak_v1", raw)
+            }
         }
         backupEdit.commit()
 
@@ -559,17 +644,7 @@ class LibraryPersistence(
                     db.playlistDao().getAll().map { it.toPlaylist() }
                 }
                 val playCounts = async {
-                    db.playCountDao().getAll().associate { row ->
-                        val type = runCatching {
-                            MediaType.valueOf(row.mediaType)
-                        }.getOrDefault(MediaType.AUDIO)
-                        playCountKey(type, row.itemId) to PlayCount(
-                            itemId = row.itemId,
-                            mediaType = type,
-                            count = row.count,
-                            lastPlayedAtMs = row.lastPlayedAtMs
-                        )
-                    }
+                    db.playCountDao().getAll().toPlayCountMap()
                 }
                 StartupSnapshot(
                     downloaded = downloaded.await(),
@@ -623,19 +698,7 @@ class LibraryPersistence(
                         playlists = db.playlistDao().getAll()
                             .map { it.toPlaylist() },
                         playCounts = db.playCountDao().getAll()
-                            .associate { row ->
-                                val type = runCatching {
-                                    MediaType.valueOf(row.mediaType)
-                                }.getOrDefault(MediaType.AUDIO)
-                                playCountKey(type, row.itemId) to
-                                    PlayCount(
-                                        itemId = row.itemId,
-                                        mediaType = type,
-                                        count = row.count,
-                                        lastPlayedAtMs =
-                                            row.lastPlayedAtMs
-                                    )
-                            }
+                            .toPlayCountMap()
                     )
                 })
             }
@@ -803,17 +866,7 @@ class LibraryPersistence(
     fun loadPlayCounts(): Map<String, PlayCount> =
         runBlocking(Dispatchers.IO) {
             ensureMigrated()
-            db.playCountDao().getAll().associate { row ->
-                val type = runCatching {
-                    MediaType.valueOf(row.mediaType)
-                }.getOrDefault(MediaType.AUDIO)
-                playCountKey(type, row.itemId) to PlayCount(
-                    itemId = row.itemId,
-                    mediaType = type,
-                    count = row.count,
-                    lastPlayedAtMs = row.lastPlayedAtMs
-                )
-            }
+            db.playCountDao().getAll().toPlayCountMap()
         }
 
     /**
@@ -1055,7 +1108,13 @@ class LibraryPersistence(
             synchronized(saveWriteLock) {
                 val row = db.playlistDao().getById(playlistId)
                     ?: return@runBlocking false
-                val (items, _) = parseMediaItemJsonArray(row.itemsJson)
+                val (items, skipped) =
+                    parseMediaItemJsonArray(row.itemsJson)
+                // الجولة 31: إعادة كتابة JSON القائمة
+                // بعناصر متخطاة (تالفة/نوع مجهول) كانت
+                // تحذفها نهائياً بمناسبة تحديث غلاف —
+                // الصف يبقى كما هو ويُقال الفشل.
+                if (skipped > 0) return@runBlocking false
                 if (items.none { it.id == itemId }) {
                     return@runBlocking false
                 }
@@ -1151,7 +1210,15 @@ class LibraryPersistence(
         mediaUri = mediaUri,
         artworkUri = artworkUri,
         durationMs = durationMs,
-        mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.AUDIO),
+        // الجولة 31: نوع صف تالف يستمد من قائمته
+        // (فيديو في «videos» لا يصير صوتاً)؛ المنزّلة
+        // مختلطة فيُستدل بامتداد رابطها ثم AUDIO.
+        mediaType = mediaTypeOrNull(mediaType) ?: when (list) {
+            LIST_VIDEOS -> MediaType.VIDEO
+            LIST_AUDIOS -> MediaType.AUDIO
+            else -> classifyMedia(mediaUri, "")
+                ?: MediaType.AUDIO
+        },
         category = category,
         isFavorite = isFavorite,
         isLocal = isLocal,
@@ -1285,7 +1352,12 @@ internal fun DownloadTaskEntity.toDownloadItem(): DownloadItem {
         totalBytes = totalBytes,
         speedBytesPerSec = 0L,
         status = restoredStatus,
-        mediaType = runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO),
+        // الجولة 31: نوع تالف يُستدل بامتداد اسم
+        // الملف (تنزيل صوتي لا يصير فيديو صامتاً)،
+        // وبلا دليل يبقى VIDEO الافتراضي القديم.
+        mediaType = mediaTypeOrNull(mediaType)
+            ?: classifyMedia(fileName, "")
+            ?: MediaType.VIDEO,
         savedUri = savedUri,
         errorMessage = errorMessage,
         supportsResume = supportsResume,
