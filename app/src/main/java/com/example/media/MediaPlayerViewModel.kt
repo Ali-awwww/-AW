@@ -342,8 +342,10 @@ internal fun resolveDownloadPlayTarget(
  * وموضعها كما هي، واسمها يتبع اسم المجلد الحالي — فلا تُصنَع قائمة مكررة أبداً
  * (Musicolet 6.14: دمج/استبدال عند الاسم المكرر؛ وهنا
  * المزامنة هي السلوك الواحد المختار: تحديث الموجود).
- * مسح فارغ لقائمة فيها عناصر يُبقي عناصرها (المجلد قد
- * يكون غير مقروء لحظياً — الحارس نفسه في syncFolderPlaylist)؛
+ * مسح فارغ غير مكتمل لقائمة فيها عناصر يُبقي عناصرها
+ * (المجلد قد يكون غير مقروء لحظياً)؛ أما المكتمل
+ * الفارغ فالمجلد أُفرغ فعلاً فتُفرَّغ القائمة معه
+ * (الجولة 30 — الحارس نفسه في syncFolderPlaylist)؛
  * أما أول استيراد لمجلد فارغ فيُنشئ قائمة فارغة كما كان.
  */
 internal sealed interface FolderPlaylistImport {
@@ -501,7 +503,17 @@ internal fun resolveFolderPlaylistImport(
     playlists: List<Playlist>,
     treeUriString: String,
     folderName: String,
-    items: List<MediaItemData>
+    items: List<MediaItemData>,
+    // الجولة 30 (حزمة D، صيد أخطاء): اكتمال المسح
+    // صريح — الحارس القديم «مسح فارغ يُبقي العناصر»
+    // وُلد قبل علم الاكتمال (الجولات 24/25/29)، فصار
+    // حذف كل ملفات المجلد وحده لا يُزامَن أبداً:
+    // حذف 99 من 100 يزيلها وحذف المئة كلها يُبقي
+    // المئة الميتة في القائمة للأبد. مسح مكتمل فارغ
+    // يعني المجلد أُفرغ فعلاً (فشل القراءة/سحب المنح
+    // مسح جزئي لا مكتمل) فيُفرَّغ كأي حذف آخر؛
+    // ومسح غير مكتمل/مجهول الاكتمال يُبقي الحارس.
+    scanComplete: Boolean = false
 ): FolderPlaylistImport {
     val existing = playlists.find { it.sourceTreeUri == treeUriString }
     if (existing != null) {
@@ -512,7 +524,9 @@ internal fun resolveFolderPlaylistImport(
         // v1.0.19 (528): كما الأغلفة — وقت الإضافة الأول
         // يُحفَظ هو الآخر (المسح الجديد يختم عناصره كلها
         // بـ «الآن» فيصير كل شيء «الأحدث» لولا هذا).
-        val syncedItems = if (items.isEmpty() && existing.items.isNotEmpty()) existing.items
+        val syncedItems = if (items.isEmpty() &&
+            existing.items.isNotEmpty() && !scanComplete
+        ) existing.items
         else preserveManualTags(existing.items, preserveAddedAtMs(existing.items, preserveManualArtwork(existing.items, items)))
         return FolderPlaylistImport.Reused(
             existing.copy(
@@ -6603,7 +6617,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             playlists = _playlists.value,
                             treeUriString = treeUri.toString(),
                             folderName = folderName,
-                            items = items
+                            items = items,
+                            scanComplete = complete
                         )) {
                             is FolderPlaylistImport.Reused -> {
                                 _playlists.value = _playlists.value.map {
@@ -6661,7 +6676,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val (_, scanned, complete) = scanTreeFolderItems(
                     Uri.parse(currentTreeStr), getApplication(), report
                 )
-                if (scanned.isEmpty() && current.items.isNotEmpty()) {
+                // الجولة 30 (حزمة D): الفراغ المكتمل
+                // إفراغ حقيقي للمجلد يُزامَن (تُفرَّغ
+                // القائمة أدناه)؛ الحارس للجزئي وحده
+                // فلا يمسح فشلُ قراءةٍ قائمةً قائمة.
+                if (!complete && scanned.isEmpty() &&
+                    current.items.isNotEmpty()
+                ) {
                     if (restoreGate.isStale(restoreGeneration)) {
                         continue
                     }

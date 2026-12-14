@@ -122,12 +122,25 @@ fun collectFolderMediaDocs(
     // كل شيء. المجلد المزار والملف المجموع لا يُعادان.
     val visitedDirs = mutableSetOf<String>()
     val seenFiles = mutableSetOf<String>()
+    // الجولة 30: مجلدات وراء حد العمق تُجمَع ولا
+    // يُعلَن قصّها فوراً — قد تُزار لاحقاً من طريق
+    // أقصر (اختصار/رابط عند المزوّد) فيُجمع محتواها
+    // كاملاً ويكون إعلان القصّ كاذباً يمنع المزامنة.
+    val depthTruncatedDirs = mutableSetOf<String>()
 
     fun walk(docId: String, depth: Int) {
+        // الجولة 30 (حزمة D، صيد أخطاء): مجلد زُير
+        // أصلاً من طريق أقصر ثم ظهر ثانية وراء حد
+        // العمق/بعد بلوغ السقف كان يُعلن قصّاً رغم
+        // أن محتواه جُمع كاملاً — مسح كامل يُقال
+        // جزئياً فلا تُزامَن القائمة أبداً. المزار
+        // يُحسم قبل حدّي القصّ.
+        if (docId in visitedDirs) return
         if (depth > maxDepth) {
-            // مجلد حقيقي وراء حد العمق لم يُقرأ: قصّ
-            // معلن لا مسح كامل (الجولة 29).
-            onTruncated()
+            // مجلد حقيقي وراء حد العمق لم يُقرأ بعد:
+            // قصّ معلن في نهاية المسح إن لم يُزَر من
+            // طريق أقصر (الجولتان 29 و30).
+            depthTruncatedDirs.add(docId)
             return
         }
         if (found.size >= maxFiles) {
@@ -187,6 +200,9 @@ fun collectFolderMediaDocs(
     }
 
     walk(rootDocId, 0)
+    if (depthTruncatedDirs.any { it !in visitedDirs }) {
+        onTruncated()
+    }
     return found
 }
 
