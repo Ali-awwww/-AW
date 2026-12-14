@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -90,6 +91,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -936,10 +938,17 @@ modifier = Modifier.heightIn(min = 48.dp)
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.medium)
-                    .clickable {
-                        fadeOutState = !fadeOutState
-                        onToggleFadeOut()
-                    }
+                    // الجولة 33 (حزمة E): مفتاح واحد
+                    // بدل هدفين بلا حالة لقارئ الشاشة.
+                    .toggleable(
+                        value = fadeOutState,
+                        role = Role.Switch,
+                        onValueChange = { enabled ->
+                            fadeOutState = enabled
+                            onToggleFadeOut()
+                        }
+                    )
+                    .testTag("sleep_fade_row")
             ) {
                 Row(
                     modifier = Modifier
@@ -963,10 +972,7 @@ modifier = Modifier.heightIn(min = 48.dp)
 
                     Switch(
                         checked = fadeOutState,
-                        onCheckedChange = {
-                            fadeOutState = it
-                            onToggleFadeOut()
-                        },
+                        onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                             checkedTrackColor = MaterialTheme.colorScheme.primary
