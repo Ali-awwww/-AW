@@ -137,7 +137,7 @@ class ContinuousRound29dTest {
         val items = names.mapIndexed { index, name ->
             item(
                 id = "$index", artist = name,
-                channel = "قناة الدروس"
+                channel = "قناة سمير مصطفى"
             )
         }
         val result = groupPersonFolders(items)
@@ -168,11 +168,11 @@ class ContinuousRound29dTest {
         val items = listOf(
             item(
                 id = "1", artist = "سمير مصطفى",
-                channel = "قناة الدروس"
+                channel = "قناة سمير مصطفى"
             ),
             item(
                 id = "2", artist = "أبو معاذ",
-                channel = "قناة الدروس"
+                channel = "قناة سمير مصطفى"
             )
         )
         val hashes = items.associate { personTrackKey(it) to hash }

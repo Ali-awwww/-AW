@@ -221,15 +221,17 @@ class LibraryMigrationAndScanRobolectricTest {
             .commit()
         val storage = inMemoryPersistence()
         assertTrue(storage.loadAudios().isEmpty())
-        assertNotNull(
+        assertNull(
             prefs().getString("library_audios_json.bak_v1", null)
         )
     }
 
     @Test
     fun `corrupt top level json keeps its backup`() {
-        // خام غير فارغ لا يُحلَّل أصلاً: الترحيل يرفع
-        // العلم (Room المرجع) لكن النسخة تبقى.
+        // خام غير فارغ لا يُحلَّل أصلاً ولا نسخة صالحة:
+        // الترحيل يرفع العلم (Room المرجع) والخام يبقى،
+        // ولا تُكتب نسخة احتياط من مصدر تالف (الجولة 31)
+        // حتى لا تدهس نسخة صالحة لو وُجدت.
         prefs().edit()
             .putString("library_audios_json", "not json at all")
             .commit()
@@ -237,7 +239,7 @@ class LibraryMigrationAndScanRobolectricTest {
         assertTrue(storage.loadAudios().isEmpty())
         assertTrue(prefs().getBoolean("room_migrated_v1", false))
         assertNotNull(prefs().getString("library_audios_json", null))
-        assertNotNull(
+        assertNull(
             prefs().getString("library_audios_json.bak_v1", null)
         )
     }

@@ -105,7 +105,7 @@ class Round25eBackupSettingsDownloadTest {
     fun `empty external subtitle is counted skipped`() {
         val dir = externalSubtitleDir(app)
         dir.mkdirs()
-        File(dir, "sub_ok25.srt").writeBytes("1\n".toByteArray())
+        File(dir, "sub_ok25.srt").writeBytes("1\n00:00:01,000 --> 00:00:02,000\nنص\n".toByteArray())
         File(dir, "sub_empty25.srt").writeBytes(ByteArray(0))
         val collected =
             AppBackup.collectExternalSubtitlesWithSkipped(app)

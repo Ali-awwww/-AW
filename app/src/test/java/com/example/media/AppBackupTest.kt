@@ -151,10 +151,10 @@ class AppBackupTest {
         val parsed = AppBackup.parse(json)!!
         assertEquals(listOf("a1"), parsed.audios.map { it.id })
         assertTrue(parsed.manualArtwork.isEmpty())
-        // مكرر + معرّف فارغ + رابط فارغ + غلاف غير JPEG.
-        // (اسم «../evil.jpg» يُرشَّح عند التصدير أصلاً فلا
-        // يصل إلى الملف.)
-        assertEquals(4, parsed.skippedEntries)
+        // مكرر + معرّف فارغ + رابط فارغ. الغلاف غير JPEG
+        // واسم «../evil.jpg» يُرشَّحان عند التصدير أصلاً
+        // (الجولة 31) فلا يصلان إلى الملف ولا يُعدّان هنا.
+        assertEquals(3, parsed.skippedEntries)
     }
 
     @Test
