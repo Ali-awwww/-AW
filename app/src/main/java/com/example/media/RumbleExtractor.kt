@@ -40,7 +40,7 @@ private fun rumbleQualityForHeight(height: Int): FacebookVideoQuality =
 // يتغير (تدقيق P2: regex صارم الترتيب) — نلتقط كائن
 // الدرجة ثم url/size داخله بأي ترتيب.
 private val RUMBLE_MP4_ENTRY = Regex(
-    """"(\d{3,4})":\s*\{([^{}]*\{[^{}]*\}[^{}]*|[^{}]*)}"""
+    """"(\d{3,4})":\s*\{([^{}]*\{[^{}]*\}[^{}]*|[^{}]*)\}"""
 )
 private val RUMBLE_ENTRY_URL = Regex(""""url"\s*:\s*"([^"]+)"""")
 private val RUMBLE_ENTRY_SIZE = Regex(""""size"\s*:\s*(\d+)""")

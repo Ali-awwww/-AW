@@ -35,8 +35,8 @@ fun extractImgurId(url: String): String? {
 
 private fun metaContent(html: String, key: String): String? {
     val patterns = listOf(
-        Regex("""<meta[^>]+(?:property|name)="$key"[^>]+content="([^"]+)""""),
-        Regex("""<meta[^>]+content="([^"]+)"[^>]+(?:property|name)="$key"""")
+        Regex("""<meta[^>]+(?:property|name)="${Regex.escape(key)}"[^>]+content="([^"]+)""""),
+        Regex("""<meta[^>]+content="([^"]+)"[^>]+(?:property|name)="${Regex.escape(key)}"""")
     )
     for (pattern in patterns) {
         pattern.find(html)?.groupValues?.get(1)

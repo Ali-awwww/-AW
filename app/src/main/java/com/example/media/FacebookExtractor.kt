@@ -444,7 +444,7 @@ private val DASH_XML_REPRESENTATION_REGEX =
 private val DASH_XML_BASE_URL_REGEX =
     Regex("""<BaseURL>([^<]+)</BaseURL>""")
 private fun dashXmlAttr(attrs: String, name: String): String? =
-    Regex("""\b$name="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
+    Regex("""\b${Regex.escape(name)}="([^"]*)"""").find(attrs)?.groupValues?.getOrNull(1)
 
 private val DASH_REP_WIDTH_REGEX = Regex(""""width"\s*:\s*(\d+)""")
 private val DASH_REP_HEIGHT_REGEX = Regex(""""height"\s*:\s*(\d+)""")
@@ -1122,7 +1122,7 @@ internal fun decodeBase64UrlToString(encoded: String): String? {
 private fun efgJsonStringField(json: String, vararg names: String): String? {
     for (name in names) {
         val match = scanJsonStringField(
-            json, Regex("\"$name\"\\s*:\\s*\"")
+            json, Regex("\"${Regex.escape(name)}\"\\s*:\\s*\"")
         ).firstOrNull() ?: continue
         return match.value
             .replace("\\/", "/")
@@ -1135,7 +1135,7 @@ private fun efgJsonStringField(json: String, vararg names: String): String? {
 /** قراءة حقل عددي صحيح من JSON صغير؛ null عند الغياب أو عدم الرقمية — لا يرمي. */
 private fun efgJsonLongField(json: String, vararg names: String): Long? {
     for (name in names) {
-        val match = Regex("\"$name\"\\s*:\\s*(-?\\d+)").find(json) ?: continue
+        val match = Regex("\"${Regex.escape(name)}\"\\s*:\\s*(-?\\d+)").find(json) ?: continue
         return match.groupValues[1].toLongOrNull() ?: continue
     }
     return null

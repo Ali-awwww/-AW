@@ -236,7 +236,19 @@ internal class SessionPlayer(
         { PlaybackManager.isShuffle.value },
     private val externalPlaybackParameters:
         (Float, Float) -> Unit =
-        PlaybackManager::handleExternalPlaybackParameters
+        PlaybackManager::handleExternalPlaybackParameters,
+    private val externalSeekBySeconds: (Long) -> Unit =
+        { seconds ->
+            if (seconds >= 0) {
+                PlaybackManager.skipForward(seconds)
+            } else {
+                PlaybackManager.skipBackward(-seconds)
+            }
+        },
+    private val externalSeekTo: (Long) -> Unit =
+        PlaybackManager::seekTo,
+    private val externalSeekToIndex: (Int, Long) -> Boolean =
+        PlaybackManager::handleExternalSeekToIndex
 ) : ForwardingPlayer(player) {
 
     override fun seekToNextMediaItem() {
@@ -302,6 +314,42 @@ internal class SessionPlayer(
         externalPlaybackParameters(
             speed, playbackParameters.pitch
         )
+    }
+
+    /**
+     * الجولة 33 (حزمة C): بحث خارجي كان آخر باب
+     * للخام — تقديم/تأخير البلوتوث بخطوتي
+     * ExoPlayer الافتراضيتين (15+/5-) لا ±10
+     * التطبيق، وبلا مزامنة طابور فموضع عنصر غريب
+     * أساسه؛ وبحث لموضع (شريط الإشعار) أثناء
+     * الإيقاف لا يحدّث الموضع المعروض/المحفوظ؛
+     * وبحث لمؤشر عند انفصال يقفز لغير المعروض.
+     * الكل يمرّ بـPlaybackManager كأزرار التطبيق،
+     * والخطوة المعلنة للمتحكمات ±10 نفسها.
+     */
+    override fun seekBack() {
+        externalSeekBySeconds(-10L)
+    }
+
+    override fun seekForward() {
+        externalSeekBySeconds(10L)
+    }
+
+    override fun getSeekBackIncrement(): Long = 10_000L
+
+    override fun getSeekForwardIncrement(): Long = 10_000L
+
+    override fun seekTo(positionMs: Long) {
+        externalSeekTo(positionMs)
+    }
+
+    override fun seekTo(
+        mediaItemIndex: Int,
+        positionMs: Long
+    ) {
+        if (!externalSeekToIndex(mediaItemIndex, positionMs)) {
+            super.seekTo(mediaItemIndex, positionMs)
+        }
     }
 
     /**

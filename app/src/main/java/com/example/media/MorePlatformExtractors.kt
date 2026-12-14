@@ -17,8 +17,8 @@ import kotlin.math.PI
 /** قيمة وسم og: meta من HTML؛ null عند الغياب. */
 fun extractOgMeta(html: String, property: String): String? {
     val pattern = Regex(
-        """<meta[^>]+property=["']og:$property["'][^>]+content=["']([^"']*)["']""" +
-            """|<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:$property["']""",
+        """<meta[^>]+property=["']og:${Regex.escape(property)}["'][^>]+content=["']([^"']*)["']""" +
+            """|<meta[^>]+content=["']([^"']*)["'][^>]+property=["']og:${Regex.escape(property)}["']""",
         RegexOption.IGNORE_CASE
     )
     val match = pattern.find(html) ?: return null
