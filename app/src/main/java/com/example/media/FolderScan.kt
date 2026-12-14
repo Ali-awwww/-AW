@@ -144,7 +144,49 @@ fun collectFolderMediaDocs(
             return
         }
         if (found.size >= maxFiles) {
-            onTruncated()
+            // الجولة 32 (حزمة D، صيد أخطاء): بلوغ
+            // السقف تماماً ثم مجلد فرعي فارغ/بلا
+            // وسائط كان يُعلن قصّاً كاذباً فيُعامل
+            // المسح جزئياً ولا تُزامَن قائمة المجلد
+            // أبداً رغم اكتمالها. يُتحقق من أبناء
+            // المجلد مستوى واحداً: لا ذا صلة = لا
+            // قصّ، وذا صلة (وسائط جديدة أو مجلد
+            // فرعي غير مستبعَد) = قصّ حقيقي معلن.
+            // فشل القراءة نفسه جزئي معلن كالعادة.
+            if (shouldStop()) {
+                throw kotlin.coroutines.cancellation
+                    .CancellationException(
+                        "folder scan cancelled"
+                    )
+            }
+            visitedDirs.add(docId)
+            val children = try {
+                listChildren(docId)
+            } catch (e: kotlin.coroutines.cancellation
+                .CancellationException
+            ) {
+                throw e
+            } catch (_: Exception) {
+                onFolderFailure(docId)
+                onTruncated()
+                return
+            }
+            val matters = children.any { child ->
+                if (child.isDirectory) {
+                    !isHiddenFolderName(child.name) &&
+                        !isExcludedDir(child.docId) &&
+                        child.docId !in visitedDirs
+                } else {
+                    !isSystemTrashOrPendingFileName(
+                        child.name
+                    ) &&
+                        classifyFolderMedia(
+                            child.name, child.mimeType
+                        ) != null &&
+                        child.docId !in seenFiles
+                }
+            }
+            if (matters) onTruncated()
             return
         }
         if (!visitedDirs.add(docId)) return
@@ -164,25 +206,34 @@ fun collectFolderMediaDocs(
             }
             if (found.size >= maxFiles) {
                 // قصّ عدد معلن إن بقي ما كان سيُجمع
-                // فعلاً (مجلد غير مخفي/مستبعَد أو ملف
-                // وسائط جديد) — بلوغ السقف تماماً عند
-                // آخر ملف مسح كامل لا قصّ.
-                val remainingMatters = children
-                    .subList(childIndex, children.size)
-                    .any { rest ->
-                        if (rest.isDirectory) {
-                            !isHiddenFolderName(rest.name) &&
-                                !isExcludedDir(rest.docId) &&
-                                rest.docId !in visitedDirs
-                        } else {
-                            !isSystemTrashOrPendingFileName(rest.name) &&
-                                classifyFolderMedia(
-                                    rest.name, rest.mimeType
-                                ) != null &&
-                                rest.docId !in seenFiles
+                // فعلاً — بلوغ السقف تماماً عند آخر
+                // ملف مسح كامل لا قصّ. الجولة 32:
+                // مجلد باقٍ لا يُعلن قصّاً بمجرد
+                // وجوده (قد يكون فارغاً)؛ يُزار
+                // بمدخل walk فيتحقق من أبنائه، وملف
+                // وسائط جديد باقٍ قصّ حقيقي فوراً.
+                for (rest in children.subList(
+                    childIndex, children.size
+                )) {
+                    if (rest.isDirectory) {
+                        if (!isHiddenFolderName(rest.name) &&
+                            !isExcludedDir(rest.docId)
+                        ) {
+                            walk(rest.docId, depth + 1)
                         }
+                    } else if (
+                        !isSystemTrashOrPendingFileName(
+                            rest.name
+                        ) &&
+                        classifyFolderMedia(
+                            rest.name, rest.mimeType
+                        ) != null &&
+                        rest.docId !in seenFiles
+                    ) {
+                        onTruncated()
+                        return
                     }
-                if (remainingMatters) onTruncated()
+                }
                 return
             }
             if (child.isDirectory) {

@@ -309,6 +309,42 @@ fun whatsAppStatusLibraryItemId(item: WhatsAppStatusItem): String {
 }
 
 /**
+ * الجولة 32 (حزمة D، صيد أخطاء) — معرّفات مكتبة
+ * محتملة للحالة نفسها بصيغ ما عُرف عنها عند
+ * الحفظ: حُفظت بقراءة بلا حجم (SAF) فمعرّفها من
+ * `name|-1|modified`، وقراءة اليوم بالحجم الكامل
+ * تحسب معرّفاً آخر فلا تجدها علامة «محفوظة» في
+ * المكتبة — وإن غاب سجل المحفوظة (استعادة نسخ
+ * بلا مفاتيحه/تقليم) نُسخت ثانية نسخة «(1)» وعنصر
+ * مكتبة ثانٍ للملف نفسه. المرشحات: الصيغة الحالية،
+ * وكل صيغة بحقل مجهول مكان معروف، وصيغة الرابط
+ * وحدها. العكس (اليوم مجهول وعند الحفظ معروف)
+ * لا يُولَّد من بصمة — سجل المحفوظة المتسامح
+ * يغطيه، وحدّه موثق هنا.
+ */
+fun whatsAppStatusLibraryIdCandidates(
+    item: WhatsAppStatusItem
+): Set<String> {
+    val name = item.name.lowercase()
+    val keys = mutableSetOf(
+        whatsAppStatusIdentityKey(item),
+        "uri|${item.uri}"
+    )
+    if (item.sizeBytes > 0 || item.modifiedMs > 0) {
+        keys += "$name|-1|${item.modifiedMs}"
+        keys += "$name|${item.sizeBytes}|0"
+        keys += "$name|-1|0"
+    }
+    return keys.mapTo(mutableSetOf()) { key ->
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(10)
+            .joinToString("") { "%02x".format(it) }
+        "wa_$hex"
+    }
+}
+
+/**
  * هل الحالة محفوظة فعلاً؟ سجل المحفوظة (صور/الكل) أو
  * عنصر مكتبة بمعرّفها الحتمي (صوت/فيديو) — علامة صادقة
  * لا تُدّعى بلا دليل.
@@ -319,7 +355,8 @@ fun isWhatsAppStatusSaved(
     libraryItemIds: Set<String>
 ): Boolean {
     if (whatsAppStatusIdentityKey(item) in savedKeys ||
-        whatsAppStatusLibraryItemId(item) in libraryItemIds
+        whatsAppStatusLibraryIdCandidates(item)
+            .any { it in libraryItemIds }
     ) {
         return true
     }

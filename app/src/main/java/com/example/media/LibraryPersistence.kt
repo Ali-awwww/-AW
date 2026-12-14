@@ -187,7 +187,13 @@ fun parsePlaylistJsonArray(raw: String): Pair<List<Playlist>, Int> {
                 try {
                     items.add(itemsArr.getJSONObject(j).toMediaItemData())
                 } catch (_: Exception) {
-                    // عنصر تالف داخل قائمة يُتخطّى وحده، والقائمة تبقى.
+                    // عنصر تالف داخل قائمة يُتخطّى وحده،
+                    // والقائمة تبقى — الجولة 32 (حزمة D):
+                    // ويُعدّ في المتخطّى، فملخص استعادة
+                    // النسخ كان يدّعي سلامة كاملة وعناصر
+                    // قوائم سقطت صامتة، وترحيل المكتبة
+                    // يحذف خامها كأن شيئاً لم يُفقد.
+                    skipped++
                 }
             }
             val cpObj = obj.optJSONObject("checkpoint")
@@ -393,6 +399,15 @@ class LibraryPersistence(
         private const val KEY_PLAYLISTS = "playlists_json"
         private const val KEY_DOWNLOAD_TASKS = "download_tasks_json"
         private const val KEY_MIGRATED = "room_migrated_v1"
+        // الجولة 32 (حزمة D): ترحيل لم يتأكد (عناصر
+        // تُخطّيت/خام فُقد عند التحليل/أعداد لا
+        // تطابق) يُبقي الخام ونسخته للاسترداد
+        // اليدوي — وتنظيف الإقلاع التالي كان يحذفهما
+        // لمجرد أن Room مقروء، فيلغي قرار الإبقاء.
+        // العلامة تفرّق «بقايا ترحيل مؤكد قديم» من
+        // «نسخة وحيدة محفوظة عمداً».
+        private const val KEY_LEGACY_KEPT =
+            "room_legacy_kept_v1"
         // البند 145: الحدّ المسمّى الواحد لسجل التشغيل — يستخدمه
         // MediaPlayerViewModel بدل رقم مكرر (كان take(30)).
         internal const val MAX_HISTORY = 30
@@ -445,6 +460,7 @@ class LibraryPersistence(
      * العملية من [migrateFromJsonIfNeeded].
      */
     private fun cleanupLegacyJsonAfterConfirmedMigration() {
+        if (prefs.getBoolean(KEY_LEGACY_KEPT, false)) return
         val hasLegacy = legacyJsonKeys.any { key ->
             prefs.contains(key) || prefs.contains("$key.bak_v1")
         }
@@ -530,18 +546,29 @@ class LibraryPersistence(
         backupEdit.commit()
 
         // 2. تحليل متحمّل + إدراج (الجداول تُمسح أولاً لإعادة آمنة).
-        val (history, _) = rawByKey[KEY_HISTORY]?.let { parseHistoryJsonArray(it) }
+        val (history, historySkipped) = rawByKey[KEY_HISTORY]?.let { parseHistoryJsonArray(it) }
             ?: (emptyList<PlaybackHistoryEntry>() to 0)
-        val (downloaded, _) = rawByKey[KEY_DOWNLOADED_ITEMS]?.let { parseMediaItemJsonArray(it) }
+        val (downloaded, downloadedSkipped) = rawByKey[KEY_DOWNLOADED_ITEMS]?.let { parseMediaItemJsonArray(it) }
             ?: (emptyList<MediaItemData>() to 0)
-        val (videos, _) = rawByKey[KEY_VIDEOS]?.let { parseMediaItemJsonArray(it) }
+        val (videos, videosSkipped) = rawByKey[KEY_VIDEOS]?.let { parseMediaItemJsonArray(it) }
             ?: (emptyList<MediaItemData>() to 0)
-        val (audios, _) = rawByKey[KEY_AUDIOS]?.let { parseMediaItemJsonArray(it) }
+        val (audios, audiosSkipped) = rawByKey[KEY_AUDIOS]?.let { parseMediaItemJsonArray(it) }
             ?: (emptyList<MediaItemData>() to 0)
-        val (playlists, _) = rawByKey[KEY_PLAYLISTS]?.let { parsePlaylistJsonArray(it) }
+        val (playlists, playlistsSkipped) = rawByKey[KEY_PLAYLISTS]?.let { parsePlaylistJsonArray(it) }
             ?: (emptyList<Playlist>() to 0)
-        val (downloads, _) = rawByKey[KEY_DOWNLOAD_TASKS]?.let { parseDownloadJsonArray(it) }
+        val (downloads, downloadsSkipped) = rawByKey[KEY_DOWNLOAD_TASKS]?.let { parseDownloadJsonArray(it) }
             ?: (emptyList<DownloadItem>() to 0)
+        // الجولة 32 (حزمة D، صيد أخطاء): أي عنصر
+        // تُخطّي عند التحليل (تالف/نوع مجهول بعد
+        // صرامة الجولة 31) كان يُبتلع عدّه فيُعدّ
+        // الترحيل مؤكداً ويُحذف الخام ونسخته
+        // `.bak_v1` — النسخة الوحيدة الباقية من
+        // العنصر الساقط. التخطي وحده يمنع التأكيد:
+        // العلم يُرفع وRoom مرجع، والخام يبقى
+        // للاسترداد اليدوي كحالة عدم التطابق.
+        val parseSkipped = historySkipped + downloadedSkipped +
+            videosSkipped + audiosSkipped + playlistsSkipped +
+            downloadsSkipped
 
         db.historyDao().replaceAll(history.map { it.toEntity() })
         db.mediaItemDao().replaceList(LIST_DOWNLOADED, downloaded.map { it.toEntity(LIST_DOWNLOADED) })
@@ -567,7 +594,8 @@ class LibraryPersistence(
                     playlists.isEmpty()) ||
                 (legacyRawHasEntries(rawByKey[KEY_DOWNLOAD_TASKS]) &&
                     downloads.isEmpty())
-        val confirmed = !rawLostInParse && runCatching {
+        val confirmed = !rawLostInParse && parseSkipped == 0 &&
+            runCatching {
             db.historyDao().getAll().size == history.size &&
                 db.mediaItemDao().getByList(LIST_DOWNLOADED).size ==
                 downloaded.distinctBy { it.id }.size &&
@@ -589,6 +617,11 @@ class LibraryPersistence(
                 edit.remove(key)
                 edit.remove("$key.bak_v1")
             }
+            edit.remove(KEY_LEGACY_KEPT)
+        } else {
+            // الجولة 32: الإبقاء قرار معلَّم لا بقايا
+            // عابرة — تنظيف الإقلاع التالي يحترمه.
+            edit.putBoolean(KEY_LEGACY_KEPT, true)
         }
         edit.commit()
     }
@@ -634,7 +667,7 @@ class LibraryPersistence(
                         .map { it.toMediaItem() }
                 }
                 val history = async {
-                    db.historyDao().getAll().map { it.toEntry() }
+                    db.historyDao().getAll().mapNotNull { it.toEntry() }
                 }
                 val downloads = async {
                     db.downloadTaskDao().getAll()
@@ -692,7 +725,7 @@ class LibraryPersistence(
                             .getByList(LIST_AUDIOS)
                             .map { it.toMediaItem() },
                         history = db.historyDao().getAll()
-                            .map { it.toEntry() },
+                            .mapNotNull { it.toEntry() },
                         downloads = db.downloadTaskDao().getAll()
                             .map { it.toDownloadItem() },
                         playlists = db.playlistDao().getAll()
@@ -773,7 +806,7 @@ class LibraryPersistence(
 
     fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
         ensureMigrated()
-        db.historyDao().getAll().map { it.toEntry() }
+        db.historyDao().getAll().mapNotNull { it.toEntry() }
     }
 
     fun saveHistory(entries: List<PlaybackHistoryEntry>) = runBlocking(Dispatchers.IO) {
@@ -1286,15 +1319,20 @@ class LibraryPersistence(
         playedAt = playedAt
     )
 
-    private fun HistoryEntity.toEntry(): PlaybackHistoryEntry {
-        val item = runCatching { JSONObject(itemJson).toMediaItemData() }.getOrNull()
-            ?: MediaItemData(
-                id = "",
-                title = "",
-                artistOrDesc = "",
-                mediaUri = "",
-                artworkUri = ""
-            )
+    private fun HistoryEntity.toEntry(): PlaybackHistoryEntry? {
+        // الجولة 32 (حزمة D، صيد أخطاء): صف سجل
+        // تالف (JSON ممزق/نوع مجهول بعد صرامة
+        // الجولة 31/معرّف أو رابط فارغ) كان يصير
+        // مدخلاً شبحاً بلا عنوان ولا رابط يُعرض في
+        // «متابعة التشغيل» ويُصدَّر في النسخ ثم
+        // يُكتب فوق أصله عند أول حفظ سجل فيضيع
+        // الأصل نهائياً. التالف يُسقَط من العرض
+        // وحده؛ صفّه في Room لا يُمسّ هنا.
+        val item = runCatching {
+            JSONObject(itemJson).toMediaItemData()
+        }.getOrNull()?.takeIf {
+            it.id.isNotBlank() && it.mediaUri.isNotBlank()
+        } ?: return null
         return PlaybackHistoryEntry(
             item = item,
             lastPositionMs = lastPositionMs,
