@@ -154,10 +154,22 @@ fun planVoiceprintScan(
     )
 }
 
-/** بصمة مخزَّنة صالحة فعلاً: طول النموذج وقيم منتهية غير صفرية. */
+/**
+ * بصمة مخزَّنة صالحة فعلاً: طول النموذج وقيم منتهية
+ * غير صفرية. الجولة 30: جودة تالفة (NaN/خارج 0..1)
+ * تجعلها غير صالحة فتُعاد — كانت تُعدّ منجزة
+ * وجودتها تُصفَّر عند القراءة فيبقى المقطع محجوباً
+ * عن الإسناد والسؤال والبذر للأبد بلا إعادة مسح.
+ * جودة 0 شرعية (نوافذ متعارضة) تبقى منجزة.
+ */
 fun storedEmbeddingUsable(entity: VoiceprintEntity): Boolean {
     val bytes = entity.embedding ?: return false
     if (bytes.size != VOICEPRINT_DIM * 2) return false
+    if (!entity.quality.isFinite() ||
+        entity.quality < 0f || entity.quality > 1f
+    ) {
+        return false
+    }
     val decoded = fp16BytesToEmbedding(bytes) ?: return false
     return decoded.all { it.isFinite() } && decoded.any { it != 0f }
 }
@@ -278,6 +290,32 @@ internal fun scanExceptionFate(
     }
 
 /**
+ * مصير استثناء مقطع واحد أثناء المسح (الجولة 30،
+ * درز نقي): استثناء استخراج/حفظ مقطع بعينه كان
+ * يخرج من الحلقة كلها فيعيد WorkManager المسح من
+ * المقطع نفسه أولاً — مقطع سامّ واحد يحجب بقية
+ * المكتبة عن المسح حتى استنفاد البدءات. الآن
+ * يُعزَل: يُحسب فشلاً ويكمل المسح لغيره (ولا
+ * يُحفَظ له شيء فتعيده خطة المسح التالي)، إلا
+ * ثلاثة استثناءات متتالية فهي عطل نظامي (قرص
+ * ممتلئ/محرك ميت) يخرج لمصير استثناء المسح
+ * بإعادة التراجع والاستنفاد المعلن كما كان.
+ */
+internal enum class ScanItemExceptionFate {
+    SKIP_ITEM,
+    ABORT_SCAN
+}
+
+internal fun scanItemExceptionFate(
+    consecutiveItemFailures: Int
+): ScanItemExceptionFate =
+    if (consecutiveItemFailures >= 3) {
+        ScanItemExceptionFate.ABORT_SCAN
+    } else {
+        ScanItemExceptionFate.SKIP_ITEM
+    }
+
+/**
  * أي عمل في سلسلة المسح الفريد تعرضه الواجهة
  * (الجولة 27): السلسلة قد تحمل عملاً منتهياً
  * وتكملة مسلسلة خلفه (احتياطي تزايدي/بعث تقدم)،
@@ -319,10 +357,12 @@ class VoiceprintWorker(
     private suspend fun doScan(): Result {
         val storage = LibraryPersistence(applicationContext)
         val decoder = AudioWindowDecoder(applicationContext)
-        val engine = SherpaSpeakerEngine.create(applicationContext)
-            ?: return Result.failure(
-                workDataOf(KEY_ERROR to ERROR_ENGINE_UNAVAILABLE)
-            )
+        // الجولة 30: المحرك يُنشأ بعد الخطة إن وُجد
+        // عمل فعلاً — مسح بلا متبقٍّ (كل شيء محسوب)
+        // كان يحمّل النموذج عبثاً، وإن تعذّر إنشاؤه
+        // أعلن «محرك غير متاح» بعدّادات صفر ولو
+        // المكتبة كلها مبصومة أصلاً.
+        var engine: SherpaSpeakerEngine? = null
         // الجولة 28: آخر عدّادات معروفة خارج try
         // ليرافق الاستنفادَ بالاستثناء عدّاداتُه
         // الحقيقية لا صفراً.
@@ -331,7 +371,6 @@ class VoiceprintWorker(
         var lastEmbedded = 0
         var lastFailed = 0
         try {
-            val extractor = VoiceprintExtractor(decoder, engine)
             val onlyTrackKey = inputData.getString(KEY_ONLY_TRACK_KEY)
             // الجولة 26 (سباق مؤكد بالقراءة): مقطع
             // منزَّل يدخل قائمة التنزيلات بحفظ متزامن
@@ -409,21 +448,69 @@ class VoiceprintWorker(
                 promoteToForeground(done = done(), total = plan.total)
             }
             setProgress(progressData())
+            if (plan.pending.isEmpty()) {
+                return Result.success(progressData())
+            }
+            val createdEngine =
+                SherpaSpeakerEngine.create(applicationContext)
+                    ?: return Result.failure(
+                        workDataOf(
+                            KEY_ERROR to ERROR_ENGINE_UNAVAILABLE,
+                            KEY_DONE to done(),
+                            KEY_TOTAL to plan.total,
+                            KEY_EMBEDDED to embedded(),
+                            KEY_FAILED to failed()
+                        )
+                    )
+            engine = createdEngine
+            val extractor = VoiceprintExtractor(decoder, createdEngine)
+            var consecutiveItemFailures = 0
             for (item in plan.pending) {
                 if (isStopped) break
-                val result = extractor.extract(item)
-                // إلغاء أثناء الاستدلال (إيقاف/حذف البصمات):
-                // لا حفظ بعد الإلغاء، فلا تعود بصمة محذوفة.
-                if (isStopped) break
-                storage.saveVoiceprint(
-                    result.toEntity(
-                        fileFingerprint = plan.fingerprintByKey[
-                            personTrackKey(item)
-                        ] ?: decoder.fileFingerprint(item),
-                        modelVersion = VOICEPRINT_MODEL_VERSION,
-                        nowMs = System.currentTimeMillis()
+                // الجولة 30: بصمة الملف قبل الاستخراج لا
+                // بعده — ملف استُبدل أثناء الاستدلال
+                // كانت بصمته الجديدة تُختم على بصمة
+                // صوت الملف القديم فلا يُعاد مسحه أبداً.
+                val fingerprint = plan.fingerprintByKey[
+                    personTrackKey(item)
+                ] ?: decoder.fileFingerprint(item)
+                val result = try {
+                    val extracted = extractor.extract(item)
+                    // إلغاء أثناء الاستدلال (إيقاف/حذف
+                    // البصمات): لا حفظ بعد الإلغاء، فلا
+                    // تعود بصمة محذوفة.
+                    if (isStopped) break
+                    storage.saveVoiceprint(
+                        extracted.toEntity(
+                            fileFingerprint = fingerprint,
+                            modelVersion = VOICEPRINT_MODEL_VERSION,
+                            nowMs = System.currentTimeMillis()
+                        )
                     )
-                )
+                    extracted
+                } catch (e: Exception) {
+                    // الجولة 30 (انظر [scanItemExceptionFate]):
+                    // مقطع سامّ يُعزَل ويكمل المسح،
+                    // وثلاثة متتالية عطل نظامي يخرج.
+                    if (isStopped) break
+                    consecutiveItemFailures++
+                    if (scanItemExceptionFate(
+                            consecutiveItemFailures
+                        ) == ScanItemExceptionFate.ABORT_SCAN
+                    ) {
+                        throw e
+                    }
+                    doneThisRun++
+                    failedThisRun++
+                    if (onlyTrackKey == null &&
+                        shouldUpdateScanNotification(done(), plan.total)
+                    ) {
+                        promoteToForeground(done(), plan.total)
+                    }
+                    setProgress(progressData())
+                    continue
+                }
+                consecutiveItemFailures = 0
                 doneThisRun++
                 if (result.embedding != null) {
                     embeddedThisRun++
@@ -520,7 +607,7 @@ class VoiceprintWorker(
                 }
             }
         } finally {
-            engine.close()
+            engine?.close()
         }
     }
 

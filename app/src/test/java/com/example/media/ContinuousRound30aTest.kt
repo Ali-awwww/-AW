@@ -234,4 +234,55 @@ class ContinuousRound30aTest {
         assertTrue(voiceWindowMaxFrames(6_000L) >= 6 * 192_000)
         assertEquals(1_600_000, voiceWindowMaxFrames(12_000L))
     }
+
+    // ---- عامل المسح: عزل مقطع واستئناف صادق ----
+
+    @Test
+    fun `one poison track does not block the scan`() {
+        assertEquals(
+            ScanItemExceptionFate.SKIP_ITEM, scanItemExceptionFate(1)
+        )
+        assertEquals(
+            ScanItemExceptionFate.SKIP_ITEM, scanItemExceptionFate(2)
+        )
+        // ثلاثة متتالية: عطل نظامي يخرج لإعادة التراجع.
+        assertEquals(
+            ScanItemExceptionFate.ABORT_SCAN, scanItemExceptionFate(3)
+        )
+    }
+
+    @Test
+    fun `corrupt stored quality is rescanned not counted done`() {
+        val track = item("q1")
+        val key = personTrackKey(track)
+        fun entity(quality: Float) = VoiceprintEntity(
+            trackKey = key,
+            fileFingerprint = "100:${track.durationMs}",
+            modelVersion = VOICEPRINT_MODEL_VERSION,
+            embedding = embeddingToFp16Bytes(vec(0 to 1f)),
+            quality = quality,
+            failureReason = null,
+            updatedAtMs = 1L
+        )
+        // جودة NaN: بصمة سليمة الشكل محجوبة عن كل
+        // بوابة — تُعاد لا تُعدّ منجزة.
+        val corruptPlan = planVoiceprintScan(
+            items = listOf(track),
+            existing = mapOf(key to entity(Float.NaN)),
+            fingerprintOf = { "100:${it.durationMs}" },
+            retryFailed = false
+        )
+        assertEquals(1, corruptPlan.pending.size)
+        assertEquals(0, corruptPlan.alreadyDone)
+        // جودة 0 شرعية (نوافذ متعارضة): منجزة لا
+        // تُعاد كل مسح.
+        val zeroPlan = planVoiceprintScan(
+            items = listOf(track),
+            existing = mapOf(key to entity(0f)),
+            fingerprintOf = { "100:${it.durationMs}" },
+            retryFailed = false
+        )
+        assertEquals(0, zeroPlan.pending.size)
+        assertEquals(1, zeroPlan.alreadyDone)
+    }
 }
