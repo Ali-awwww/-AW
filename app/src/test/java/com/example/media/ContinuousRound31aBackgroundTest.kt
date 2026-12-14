@@ -49,6 +49,18 @@ class ContinuousRound31aBackgroundTest {
             report(5, 100)
             gate.await()
         }
+        // انتظر إبلاغ الأحدث نفسه قبل الإبلاغ المتأخر.
+        runBlocking {
+            withTimeout(10_000) {
+                while (BackgroundTasks.tasks.value
+                        .firstOrNull {
+                            it.id == "test31a_late_report"
+                        }?.done != 5
+                ) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+        }
         // إبلاغ من طفل متأخر للمهمة المنتهية:
         // لا يمسّ تقدم الأحدث ولا علامة مائها.
         lateReport?.invoke(90, 100)
