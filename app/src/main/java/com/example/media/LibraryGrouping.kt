@@ -512,7 +512,14 @@ enum class ArtistNameSource { MANUAL, METADATA, FOLDER, FILE_NAME, UNKNOWN }
 
 private val GENERIC_ARTIST_NAMES = setOf(
     "unknown", "<unknown>", "unknown artist", "various artists",
-    "غير معروف", "مجهول", "فنان غير معروف"
+    "غير معروف", "مجهول", "فنان غير معروف",
+    // الجولة 29 (حزمة D، صيد أخطاء): «حالات واتساب»
+    // وسمٌ يضعه التطبيق نفسه على كل حالة محفوظة
+    // (مجلداً وقناة مصدر) — كان يُحسَب اسم شخص فيجمع
+    // حالات أشخاص مختلفين في مجلد «شخص» واحد وهمي
+    // بثقة عالية (الاسم والقناة متطابقان لأنهما الوسم
+    // نفسه)، وهو عين خلط الأصوات الذي شكا منه علي.
+    "حالات واتساب"
 )
 
 private val GENERIC_FOLDER_NAMES = setOf(
@@ -531,8 +538,30 @@ private val GENERIC_FOLDER_NAMES = setOf(
     "telegram documents", "movies", "dcim", "camera", "pictures",
     "screenshots", "screen recordings", "mediaplayer", "aw player",
     "facebook", "instagram", "tiktok", "snapchat", "youtube",
-    "فيديوهات", "صور", "تنزيلات", "تحميلات", "التنزيلات", "جديد"
+    "فيديوهات", "صور", "تنزيلات", "تحميلات", "التنزيلات", "جديد",
+    // الجولة 29 (حزمة D): مجلد حفظ حالات واتساب
+    // (Download/MediaPlayer/حالات واتساب) مجلد تطبيق
+    // لا مجلد شخص — انظر GENERIC_ARTIST_NAMES.
+    "حالات واتساب"
 )
+
+/**
+ * مفتاح قناة مصدر صالحة إشارةَ شخص، أو "" لقناة عامة
+ * لا تدل على شخص واحد (الجولة 29، حزمة D): «حالات
+ * واتساب» وسم التطبيق لكل حالة محفوظة مهما كان
+ * صاحبها، فتجميعها قناةً يخلط أشخاصاً مختلفين في
+ * مجلد واحد ومكافأةَ قناة في ألبومات الصوت ومعايرةَ
+ * أزواج «نفس القناة». القناة الحقيقية تعود موحَّدة
+ * كما كانت حرفياً.
+ */
+fun personChannelKey(channel: String): String {
+    val trimmed = channel.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.lowercase(Locale.ROOT) in GENERIC_ARTIST_NAMES) {
+        return ""
+    }
+    return normalizePersonName(trimmed)
+}
 
 /**
  * توحيد صيغ اسم الشخص قبل التجميع (بأمر علي 2026-12-11:

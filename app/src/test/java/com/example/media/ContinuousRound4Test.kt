@@ -75,7 +75,9 @@ class ContinuousRound4Test {
     @Test
     fun `fuzzy merge and suggestion semantics survive candidate indexing`() {
         // زوج تقريبي وحيد يندمج، وتقريبي متعدد المرشحين
-        // يُقترح ولا يندمج — الدلالة نفسها بعد الفهرسة.
+        // لا يندمج ولا يُقترح (الجولة 29: سؤال غامض
+        // بتعريفه خلاف قاعدة علي — لا اقتراح إلا بثقة
+        // عالية) — الدلالة بعد الفهرسة.
         val items = listOf(
             item("1", "درس", artist = "مشاري العفاسي"),
             item("2", "درس", artist = "مشاري العفاسى"),
@@ -87,8 +89,10 @@ class ContinuousRound4Test {
         assertEquals(5, result.groups.sumOf { it.tracks.size })
         // العفاسي/العفاسى زوج وحيد → مجموعة واحدة بمقطعين.
         assertTrue(result.groups.any { it.tracks.size == 2 })
-        // ثلاثي السديس متعدد المرشحين → اقتراح لا دمج كامل.
-        assertTrue(result.suggestions.isNotEmpty())
+        // ثلاثي السديس متعدد المرشحين → منفصل صامت:
+        // لا دمج كامل ولا سؤال تخمين.
+        assertEquals(4, result.groups.size)
+        assertTrue(result.suggestions.isEmpty())
     }
 
     @Test

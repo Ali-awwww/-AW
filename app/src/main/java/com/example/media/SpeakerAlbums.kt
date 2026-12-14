@@ -1506,10 +1506,11 @@ fun assignSpeakerAlbums(
         return if (rawName.isBlank()) "" else normalizePersonName(rawName)
     }
 
-    fun channelKeyOf(item: MediaItemData): String {
-        val channel = item.sourceChannel.trim()
-        return if (channel.isBlank()) "" else normalizePersonName(channel)
-    }
+    // الجولة 29 (حزمة D): قناة عامة («حالات واتساب»)
+    // لا مكافأة قناة ولا قناة ألبوم غالبة — وسم
+    // تطبيق يجمع غرباء، لا قناة شخص.
+    fun channelKeyOf(item: MediaItemData): String =
+        personChannelKey(item.sourceChannel)
 
     fun dominantKey(keys: List<String>): String =
         keys.filter { it.isNotBlank() }
@@ -1902,9 +1903,15 @@ fun assignSpeakerAlbums(
                 .any { it in second.nameKeys }
             val voiceClose =
                 similarity >= VOICE_MERGE_SUGGEST_SIMILARITY
+            // الجولة 29 (حزمة D، قاعدة علي: لا سؤال
+            // إلا بثقة عالية): كان غياب مركز أحد
+            // الألبومين (بذوره بلا بصمات/حُذفت) يمرّر
+            // الاقتراح بالاسم وحده وتشابه 0 — اسمان
+            // متطابقان لشخصين مختلفين شائع، وبلا دليل
+            // صوتي السؤال تخمين. الاسم يحتاج تشابه
+            // صوت معتدلاً دائماً.
             val nameAndVoice = sameName &&
-                (similarity >= VOICE_MERGE_SUGGEST_SAME_NAME_SIMILARITY ||
-                    first.centroid == null || second.centroid == null)
+                similarity >= VOICE_MERGE_SUGGEST_SAME_NAME_SIMILARITY
             if (!voiceClose && !nameAndVoice) continue
             // الحجم بالبذور لا بالإسنادات: مقاطع الشخص
             // المنقسم تتأرجح بين الألبومين فتقلب العدّ.
@@ -1931,11 +1938,9 @@ fun assignSpeakerAlbums(
                         voiceClose ->
                             "صوتا الألبومين متقاربان جداً — " +
                                 "قد يكون الشخص نفسه انقسم ألبومين"
-                        similarity > 0f ->
+                        else ->
                             "يحملان الاسم نفسه وصوتاهما متقاربان — " +
                                 "قد يكون الشخص نفسه"
-                        else ->
-                            "يحملان الاسم نفسه — قد يكون الشخص نفسه"
                     }
                 )
             )

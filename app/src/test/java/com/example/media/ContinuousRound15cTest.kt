@@ -238,7 +238,10 @@ class ContinuousRound15cTest {
             group.tracks.any { it.id == "3" }
         }
         assertEquals(listOf("3"), third.tracks.map { it.id })
-        assertTrue(result.suggestions.isNotEmpty())
+        // الجولة 29: تعارض غلاف وحده بلا قناة مؤكدة
+        // لا سؤال — المنع من الدمج هو الإصلاح، والسؤال
+        // الغريب أسوأ من غيابه.
+        assertTrue(result.suggestions.isEmpty())
     }
 
     @Test

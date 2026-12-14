@@ -672,3 +672,87 @@ fun decodeWhatsAppStatusParam(encoded: String): WhatsAppStatusItem? {
             .coerceAtLeast(0L)
     )
 }
+
+/**
+ * نسبة تقدم حفظ دفعة حالات (الجولة 29، حزمة D):
+ * كان التقدم بعدد الحالات وحده، فحفظ فيديو واحد
+ * كبير يقف الإشعار عند 0% طوال النسخ ثم يقفز
+ * 100 — عملية طويلة بلا تقدم حقيقي خلاف قاعدة
+ * علي. الآن داخل الحالة الواحدة بنسبة بايتاتها
+ * المنسوخة إن عُرف حجمها، والدفعة كلها مقياس
+ * 0..100 واحد. حجم مجهول: حصة الحالة لا تتقدم
+ * حتى تكتمل (لا نسبة مخترعة).
+ */
+fun whatsAppSavePercent(
+    itemIndex: Int,
+    itemCount: Int,
+    copiedBytes: Long,
+    knownSizeBytes: Long
+): Int {
+    if (itemCount <= 0) return 100
+    val index = itemIndex.coerceIn(0, itemCount)
+    if (index >= itemCount) return 100
+    val itemFraction = if (knownSizeBytes > 0) {
+        (copiedBytes.coerceIn(0L, knownSizeBytes).toDouble() /
+            knownSizeBytes.toDouble())
+    } else {
+        0.0
+    }
+    val percent = ((index + itemFraction) * 100.0 / itemCount)
+        .toInt()
+    return percent.coerceIn(0, 100)
+}
+
+/**
+ * نسخ دفق حالة مع إبلاغ بايتات منسوخة (الجولة 29):
+ * قطع 64KB وإبلاغ عند كل قطعة — التخنيق على
+ * المستدعي (نسبة الإشعار لا تتغير إلا 100 مرة).
+ * يعيد مجموع المنسوخ؛ الاستثناءات للمستدعي كما هي.
+ */
+fun copyWhatsAppStreamWithProgress(
+    input: java.io.InputStream,
+    output: java.io.OutputStream,
+    onCopiedBytes: (Long) -> Unit
+): Long {
+    val buffer = ByteArray(64 * 1024)
+    var copied = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        if (read == 0) continue
+        output.write(buffer, 0, read)
+        copied += read
+        onCopiedBytes(copied)
+    }
+    output.flush()
+    return copied
+}
+
+/**
+ * نسبة مرحلة قراءة حالات واتساب (الجولة 29):
+ * قراءة المجلدات الممنوحة النصف الأول واستخراج
+ * المدد النصف الثاني، فلا يقف الإشعار غير محدد
+ * طوال قراءة مجلدات بطيئة ثم يقفز. بلا مجلدات
+ * ممنوحة القراءة المباشرة وحدها في النصف الأول.
+ */
+fun whatsAppScanPercent(
+    foldersDone: Int,
+    folderCount: Int,
+    durationsDone: Int,
+    durationCount: Int
+): Int {
+    val folderFraction = if (folderCount > 0) {
+        foldersDone.coerceIn(0, folderCount).toDouble() /
+            folderCount.toDouble()
+    } else {
+        1.0
+    }
+    val durationFraction = if (durationCount > 0) {
+        durationsDone.coerceIn(0, durationCount).toDouble() /
+            durationCount.toDouble()
+    } else {
+        1.0
+    }
+    return ((folderFraction * 50.0) +
+        (durationFraction * 50.0)).toInt().coerceIn(0, 100)
+}

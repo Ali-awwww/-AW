@@ -1609,11 +1609,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             val (rawName, _) = resolveArtistName(item)
             return if (rawName.isBlank()) "" else normalizePersonName(rawName)
         }
-        fun channelKey(trackKey: String): String {
-            val channel = itemByKey[trackKey]?.sourceChannel?.trim()
-                ?: return ""
-            return if (channel.isBlank()) "" else normalizePersonName(channel)
-        }
+        fun channelKey(trackKey: String): String =
+            // الجولة 29 (حزمة D): «حالات واتساب» قناة
+            // عامة — أزواجها ليست «نفس الشخص» للمعايرة.
+            personChannelKey(
+                itemByKey[trackKey]?.sourceChannel ?: ""
+            )
         // الجولة 21: مفتاح بنسختين لا نوع واحد له —
         // تصنيفه صوتاً (أول نسخة) كان يستبعد أزواج
         // معايرة صالحة لنسخته الفيديو؛ مجهول النوع هنا
@@ -6377,7 +6378,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // جولة 25: فشل مجلد فرعي = مسح جزئي
                 // صريح، فلا تستبدل المزامنة القائمة
                 // بناقصة (كان يُبتلع كمجلد فارغ).
-                onFolderFailure = { complete = false }
+                onFolderFailure = { complete = false },
+                // جولة 29 (حزمة D): قصّ عمق/عدد كفشل
+                // مجلد — مسح جزئي لا يستبدل القائمة.
+                onTruncated = { complete = false }
             ) { parentDocId ->
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
                 val entries = mutableListOf<FolderDocEntry>()
@@ -7249,11 +7253,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val labels = mutableListOf<String>()
 
         val trees = grantedWhatsAppTreeUris(app)
+        // الجولة 29 (حزمة D): تقدم مرحلي حقيقي —
+        // قراءة المجلدات نصف واستخراج المدد نصف،
+        // فلا إشعار غير محدد طوال قراءة بطيئة.
+        report(0, 100)
         // الجولة 24 (حزمة D، صيد أخطاء): فشل قراءة كل
         // المجلدات الممنوحة (إذن سُحب) كان يظهر «لا
         // حالات» كاذباً؛ الآن يُقال فشلاً باسمه.
         var failedTrees = 0
-        for (treeUri in trees) {
+        for ((treeIndex, treeUri) in trees.withIndex()) {
             val (found, treeLabels, allFailed) =
                 readWhatsAppStatusesFromTree(app, treeUri)
             if (allFailed) {
@@ -7262,6 +7270,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 labels.addAll(treeLabels)
             }
             items.addAll(found)
+            report(
+                whatsAppScanPercent(
+                    treeIndex + 1, trees.size, 0, 1
+                ),
+                100
+            )
         }
 
         // قراءة مباشرة: تنفع على أندرويد قديم فقط؛
@@ -7334,12 +7348,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             item.copy(durationMs = duration)
                         }
                     }
-                    report(doneCounter.incrementAndGet(), unique.size)
+                    report(
+                        whatsAppScanPercent(
+                            trees.size, trees.size,
+                            doneCounter.incrementAndGet(),
+                            unique.size
+                        ),
+                        100
+                    )
                     result
                 }
             }.awaitAll()
         }
-        report(unique.size, unique.size)
+        report(100, 100)
 
         // جولة 25: الحسم درز نقي — فشل بعض المجلدات
         // يُعلَن عدده جزئياً بدل ابتلاعه في «لا حالات».
@@ -7617,11 +7638,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     continue
                 }
             }
-            report(index, plan.toSave.size)
+            // الجولة 29 (حزمة D): تقدم الإشعار بنسبة
+            // بايتات داخل الحالة الواحدة، وعدّاد
+            // الواجهة يبقى حالات من حالات كما كان.
+            report(
+                whatsAppSavePercent(
+                    index, plan.toSave.size, 0L, item.sizeBytes
+                ),
+                100
+            )
             _whatsAppSaveProgress.value =
                 index to plan.toSave.size
             val (savedUri, failure) =
-                copyWhatsAppStatusToDownloads(app, item)
+                copyWhatsAppStatusToDownloads(app, item) { copied ->
+                    report(
+                        whatsAppSavePercent(
+                            index, plan.toSave.size,
+                            copied, item.sizeBytes
+                        ),
+                        100
+                    )
+                }
             if (savedUri == null) {
                 when (failure) {
                     WhatsAppCopyFailure.GONE -> failedGone++
@@ -7636,7 +7673,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        report(plan.toSave.size, plan.toSave.size)
+        report(100, 100)
         _whatsAppSaveProgress.value =
             plan.toSave.size to plan.toSave.size
         _whatsAppStatusNotice.value = whatsAppStatusSaveNotice(
@@ -7740,7 +7777,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private fun copyWhatsAppStatusToDownloads(
         context: Context,
-        item: WhatsAppStatusItem
+        item: WhatsAppStatusItem,
+        // الجولة 29 (حزمة D): بايتات منسوخة لتقدم
+        // إشعار حقيقي داخل نسخ حالة كبيرة واحدة.
+        onCopiedBytes: (Long) -> Unit = {}
     ): Pair<String?, WhatsAppCopyFailure> {
         val fileName = whatsAppStatusSaveFileName(item)
         val mimeType = whatsAppStatusMimeType(item)
@@ -7773,7 +7813,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     ) ?: return@use null to WhatsAppCopyFailure.OTHER
                     try {
                         val copied = resolver.openOutputStream(uri)
-                            ?.use { output -> source.copyTo(output) }
+                            ?.use { output ->
+                                copyWhatsAppStreamWithProgress(
+                                    source, output, onCopiedBytes
+                                )
+                            }
                             ?: -1L
                         // الجولة 24: منسوخ أكبر من الحجم
                         // المسجل حالة اكتملت تنزيلها —
@@ -7833,7 +7877,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         suffix++
                     }
                     val copied = dest.outputStream().use { output ->
-                        source.copyTo(output)
+                        copyWhatsAppStreamWithProgress(
+                            source, output, onCopiedBytes
+                        )
                     }
                     if (!whatsAppCopySizeAcceptable(
                             copied, item.sizeBytes
