@@ -444,7 +444,14 @@ fun calibrateVoiceThresholds(
     sameSpeakerScores: List<Float>,
     differentSpeakerScores: List<Float>
 ): VoiceThresholds {
-    if (sameSpeakerScores.size < 20 || differentSpeakerScores.size < 20) {
+    // الجولة 26: درجة غير منتهية (بصمة تالفة وصلت
+    // أزواج القرارات) كانت تسمّم المئويات فتخرج
+    // عتبتان NaN تقارن كل بوابة بهما فشلاً صامتاً —
+    // تُستبعد، وإن نقص طرف عن حدّه فالافتراضيتان.
+    val sameScores = sameSpeakerScores.filter { it.isFinite() }
+    val differentScores =
+        differentSpeakerScores.filter { it.isFinite() }
+    if (sameScores.size < 20 || differentScores.size < 20) {
         return VoiceThresholds()
     }
     fun percentile(sorted: List<Float>, fraction: Float): Float {
@@ -452,8 +459,8 @@ fun calibrateVoiceThresholds(
             .coerceIn(0, sorted.size - 1)
         return sorted[index]
     }
-    val sameLow = percentile(sameSpeakerScores.sorted(), 0.10f)
-    val diffHigh = percentile(differentSpeakerScores.sorted(), 0.95f)
+    val sameLow = percentile(sameScores.sorted(), 0.10f)
+    val diffHigh = percentile(differentScores.sorted(), 0.95f)
     // الجولة 25: الأرضيتان هما الافتراضيتان نفسهما —
     // المعايرة ترفع فقط (انظر قياس رأس الدالة).
     val auto = ((sameLow + diffHigh) / 2f)

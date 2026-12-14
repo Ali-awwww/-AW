@@ -198,6 +198,31 @@ fun shouldRetryVoiceprintScan(stopReason: Int): Boolean =
 fun voiceprintScanRetriesExhausted(runAttemptCount: Int): Boolean =
     runAttemptCount + 1 >= VoiceprintWorker.MAX_SCAN_ATTEMPTS
 
+/**
+ * مصير مسح مقطع تزايدي تعذّر إكماله (الجولة 26،
+ * حدّ الجولة 25 الموثّق «يبقى بلا بصمة حتى مسح
+ * كامل»): قبل السقف إعادة محاولة بتراجع، وعند
+ * الاستنفاد مسح مكتبة كامل تلقائي — خطته تتخطى
+ * المنجز وتعيد المتعذّر أخيراً، وبطاقة المسح تعلن
+ * نتيجته أو استنفاده بصدق — فلا يبقى المقطع بلا
+ * بصمة صامتاً بانتظار أن يطلب المستخدم مسحاً كاملاً
+ * بنفسه. المسح الكامل المستنفد لا يبعث شيئاً:
+ * إعلانه في البطاقة هو النهاية الصادقة.
+ */
+internal enum class IncrementalScanFate {
+    RETRY,
+    FULL_SCAN_FALLBACK
+}
+
+internal fun incrementalScanFate(
+    runAttemptCount: Int
+): IncrementalScanFate =
+    if (voiceprintScanRetriesExhausted(runAttemptCount)) {
+        IncrementalScanFate.FULL_SCAN_FALLBACK
+    } else {
+        IncrementalScanFate.RETRY
+    }
+
 class VoiceprintWorker(
     context: Context,
     params: WorkerParameters
@@ -225,9 +250,45 @@ class VoiceprintWorker(
         try {
             val extractor = VoiceprintExtractor(decoder, engine)
             val onlyTrackKey = inputData.getString(KEY_ONLY_TRACK_KEY)
-            val items = (storage.loadAudios() + storage.loadVideos())
+            // الجولة 26 (سباق مؤكد بالقراءة): مقطع
+            // منزَّل يدخل قائمة التنزيلات بحفظ متزامن
+            // وقائمتي المكتبة بحفظ غير متزامن قد لا
+            // يهبط قبل بدء العامل، فكان التزايدي يجد
+            // صفر مقاطع وينجح صامتاً بلا بصمة أبداً.
+            // التزايدي يضم قائمة التنزيلات؛ الكامل لا
+            // يضمها فلا تُمسح مقاطع خرجت من المكتبة
+            // وبقيت في سجل التنزيلات.
+            val libraryItems = storage.loadAudios() +
+                storage.loadVideos() +
+                if (onlyTrackKey != null) {
+                    storage.loadDownloadedMedia()
+                } else {
+                    emptyList()
+                }
+            val items = libraryItems
                 .distinctBy { personTrackKey(it) }
                 .filter { onlyTrackKey == null || personTrackKey(it) == onlyTrackKey }
+            if (onlyTrackKey != null && items.isEmpty()) {
+                // المقطع ليس في أي قائمة بعد (حفظ لم
+                // يهبط/حُذف فور تنزيله): إعادة بتراجع
+                // حتى السقف ثم مسح كامل معلن، لا نجاح
+                // فارغ يضيع بصمته صامتاً.
+                return when (incrementalScanFate(runAttemptCount)) {
+                    IncrementalScanFate.RETRY -> Result.retry()
+                    IncrementalScanFate.FULL_SCAN_FALLBACK -> {
+                        enqueueScanFallback(applicationContext)
+                        Result.failure(
+                            workDataOf(
+                                KEY_ERROR to ERROR_RETRIES_EXHAUSTED,
+                                KEY_DONE to 0,
+                                KEY_TOTAL to 1,
+                                KEY_EMBEDDED to 0,
+                                KEY_FAILED to 1
+                            )
+                        )
+                    }
+                }
+            }
             val existing = storage.loadVoiceprints()
                 .associateBy { it.trackKey }
             // مسح كامل بطلب المستخدم يعيد محاولة المتعذّر
@@ -303,6 +364,13 @@ class VoiceprintWorker(
                         runAttemptCount
                     )
                 ) {
+                    // الجولة 26: تزايدي مستنفد يبعث مسحاً
+                    // كاملاً تلقائياً (يعلن في بطاقة
+                    // المسح) فلا يبقى مقطعه بلا بصمة
+                    // صامتاً حتى يطلب المستخدم مسحاً.
+                    if (onlyTrackKey != null) {
+                        enqueueScanFallback(applicationContext)
+                    }
                     Result.failure(
                         workDataOf(
                             KEY_ERROR to ERROR_RETRIES_EXHAUSTED,
@@ -440,19 +508,44 @@ class VoiceprintWorker(
         const val MAX_SCAN_ATTEMPTS = 8
 
         /**
+         * مسح كامل احتياطي بعد استنفاد تزايدي
+         * (الجولة 26): يُلحق بمسح جارٍ ولا يُبتلع به
+         * (KEEP كان يضيّعه إن خطّط الجاري قبل وصول
+         * المقطع)، ولا يلغيه — خطته عند بدئه تتخطى
+         * المنجز وتشمل المقطع المتعذّر أخيراً.
+         */
+        fun enqueueScanFallback(context: Context) {
+            // غير معجَّل: العمل المعجَّل لا يُسلسل خلف
+            // عمل جارٍ، والاحتياطي ينتظر دوره على أي
+            // حال ويرقّي نفسه أمامياً عند بدئه.
+            enqueueScan(
+                context,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                expedited = false
+            )
+        }
+
+        /**
          * بدء/استئناف مسح المكتبة: عمل فريد، طلب جديد
          * أثناء مسح جارٍ يُبقي الجاري (KEEP) فلا مسحان
          * يتنافسان على المحرك.
          */
-        fun enqueueScan(context: Context) {
-            val request = OneTimeWorkRequestBuilder<VoiceprintWorker>()
+        fun enqueueScan(
+            context: Context,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+            expedited: Boolean = true
+        ) {
+            val builder = OneTimeWorkRequestBuilder<VoiceprintWorker>()
                 .addTag(UNIQUE_SCAN_WORK)
+            if (expedited) {
                 // معجَّل كالتحميل: يبدأ فوراً بخدمة أمامية
                 // ولا يؤجَّل لحصص الخلفية؛ نفاد الحصة
                 // يسقط لعمل عادي لا لفشل.
-                .setExpedited(
+                builder.setExpedited(
                     OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST
                 )
+            }
+            val request = builder
                 // إيقاف نظام يعيد المحاولة بتراجع متصاعد
                 // فيستأنف المسح وحده من المحفوظ.
                 .setBackoffCriteria(
@@ -460,7 +553,7 @@ class VoiceprintWorker(
                 )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_SCAN_WORK, ExistingWorkPolicy.KEEP, request
+                UNIQUE_SCAN_WORK, policy, request
             )
         }
 
@@ -502,10 +595,27 @@ class VoiceprintWorker(
          */
         suspend fun cancelAllAndAwaitStopped(context: Context) {
             val wm = WorkManager.getInstance(context)
-            wm.cancelUniqueWork(UNIQUE_SCAN_WORK)
-            wm.cancelUniqueWork(UNIQUE_INCREMENTAL_WORK)
-            awaitUniqueWorkFinished(wm, UNIQUE_SCAN_WORK)
-            awaitUniqueWorkFinished(wm, UNIQUE_INCREMENTAL_WORK)
+            // الجولة 26: تزايدي مستنفد قد يبعث مسحاً
+            // كاملاً احتياطياً لحظة الإلغاء — حلقة
+            // إلغاء/انتظار حتى يستقر العملان منتهيين
+            // معاً، فلا ينجو احتياطي وُلد أثناء الانتظار
+            // ويعيد بصمات بعد مسح الجدول.
+            while (true) {
+                wm.cancelUniqueWork(UNIQUE_SCAN_WORK)
+                wm.cancelUniqueWork(UNIQUE_INCREMENTAL_WORK)
+                awaitUniqueWorkFinished(wm, UNIQUE_SCAN_WORK)
+                awaitUniqueWorkFinished(wm, UNIQUE_INCREMENTAL_WORK)
+                val scanFinished = allWorkFinished(
+                    wm.getWorkInfosForUniqueWorkFlow(UNIQUE_SCAN_WORK)
+                        .first().map { it.state }
+                )
+                val incrementalFinished = allWorkFinished(
+                    wm.getWorkInfosForUniqueWorkFlow(
+                        UNIQUE_INCREMENTAL_WORK
+                    ).first().map { it.state }
+                )
+                if (scanFinished && incrementalFinished) return
+            }
         }
 
         private suspend fun awaitUniqueWorkFinished(

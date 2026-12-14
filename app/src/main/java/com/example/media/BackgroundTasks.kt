@@ -66,6 +66,19 @@ import java.util.concurrent.ConcurrentHashMap
  * يبدأ عدّاً جديداً. فشل المهمة نفسه يُعلَن بإشعار
  * (ستُعاد/توقفت) ولا يُسقط العملية باستثناء غير
  * ملتقط كما كان ممكناً.
+ *
+ * الجولة 26 (حزمة A، حدّ الجولة 25 الموثّق): العدّاد
+ * كان يعدّ البدءات لا الأسباب — مهمة طويلة تتقدم
+ * فعلاً وتقتلها العملية (إغلاق/نظام) ثلاث مرات
+ * تتوقف معلنة ولو لم تفشل قط. الآن علامة ماء تقدم
+ * محفوظة مع السجل: محاولة أحرزت نسبة تقدم جديدة
+ * فوق ما بدأت عنده ثم ماتت العملية تُعفى عند
+ * الاستئناف التالي (عدّ جديد) لأن سبب عدم اكتمالها
+ * خارجي مثبت بالتقدم، ومحاولة فشلت باستثناء تستهلك
+ * تقدمها فلا عفو لها، ومحاولة بلا تقدم جديد تُحسب
+ * كما قبل — حلقة انهيار بلا تقدم ما زالت تتوقف عند
+ * السقف معلنة. مهمة بلا تقدم محدد النسبة لا علامة
+ * لها فتبقى على عدّ البدءات (حدّ صادق باقٍ).
  */
 
 /** مهمة طويلة جارية كما يعرضها إشعار التقدم. */
@@ -145,6 +158,13 @@ data class PendingBackgroundTask(
  * معلناً لا إعادة أبدية. [attempts] بدءات سابقة بلا
  * اكتمال (0 لسجل قديم بلا عدّاد يُعامل كبدء واحد
  * سابق عند أول استئناف).
+ *
+ * الجولة 26: [progressedSinceLastStart] محاولة سابقة
+ * أحرزت تقدماً جديداً ثم ماتت العملية قبل اكتمالها
+ * أو فشلها المعلن — عدم اكتمالها سببه خارجي لا
+ * عطلها، فيُعفى عدّها ويبدأ من 1 ولو بلغ السقف.
+ * تقدمٌ انتهى باستثناء لا يصل هنا: الفشل يستهلك
+ * علامته قبل الاستئناف التالي.
  */
 internal sealed interface PendingAttemptDecision {
     /** شغّل المهمة واختم عدّادها [attempts]. */
@@ -157,9 +177,11 @@ internal sealed interface PendingAttemptDecision {
 internal fun pendingAttemptDecision(
     attempts: Int,
     resumed: Boolean,
-    maxAttempts: Int = BackgroundTasks.MAX_PENDING_ATTEMPTS
+    maxAttempts: Int = BackgroundTasks.MAX_PENDING_ATTEMPTS,
+    progressedSinceLastStart: Boolean = false
 ): PendingAttemptDecision = when {
     !resumed -> PendingAttemptDecision.Run(1)
+    progressedSinceLastStart -> PendingAttemptDecision.Run(1)
     attempts >= maxAttempts -> PendingAttemptDecision.Exhausted
     else -> PendingAttemptDecision.Run(attempts.coerceAtLeast(1) + 1)
 }
@@ -196,6 +218,9 @@ object BackgroundTasks {
     private const val KEY_PENDING = "pending_tasks"
     private const val KEY_ATTEMPTS = "pending_attempts"
 
+    /** علامات ماء تقدم المهام المعلقة (الجولة 26). */
+    private const val KEY_PROGRESS = "pending_progress"
+
     /**
      * نطاق التطبيق: يعيش بعمر العملية لا بعمر شاشة أو
      * ViewModel — مغادرة الواجهة لا تلغي شيئاً هنا.
@@ -217,6 +242,15 @@ object BackgroundTasks {
      * — يعاد عملها الجاري نفسه.
      *
      * [block] يتلقى دالة إبلاغ تقدم (أُنجز، الإجمالي).
+     *
+     * الجولة 26 (عيب كونان): استئناف مستنفد لا ينفّذ
+     * [block] أصلاً ويعيد عملاً مكتملاً، فمن ضبط حالة
+     * «جارٍ» قبل الإطلاق وصفّرها في `finally` البلوك
+     * وحده علقت حالته حتى موت العملية. [onExhausted]
+     * إشارة صريحة تُستدعى متزامنة قبل الإعادة في تلك
+     * الحالة وحدها ليصفّر المستدعي ما ضبطه — سريعة
+     * (تصفير حالة) لا عمل طويل. بلا [pending] أو بطلب
+     * جديد لا استنفاد أصلاً فلا تُستدعى أبداً.
      */
     fun launch(
         context: Context,
@@ -224,6 +258,7 @@ object BackgroundTasks {
         title: String,
         pending: PendingBackgroundTask? = null,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onExhausted: (() -> Unit)? = null,
         block: suspend CoroutineScope.(report: (done: Int, total: Int) -> Unit) -> Unit
     ): Job {
         val app = context.applicationContext
@@ -237,17 +272,45 @@ object BackgroundTasks {
                 // سجله ويُعلَن توقفه، وعمل منتهٍ يعاد
                 // حتى لا ينتظر المستدعي مهمة لن تجري.
                 val resumed = resumedMarks.remove(pending.encode())
+                // الجولة 26: تقدم جديد منذ آخر بدء يعفي
+                // العدّاد — العملية ماتت والمهمة تتقدم،
+                // فسبب عدم الاكتمال خارجي لا عطلها.
+                val watermark = storedProgress(app, pending)
+                val progressed = resumed &&
+                    watermark.bestPercent >
+                    watermark.percentAtLastStart
                 when (val decision = pendingAttemptDecision(
                     attempts = storedAttempts(app, pending),
-                    resumed = resumed
+                    resumed = resumed,
+                    progressedSinceLastStart = progressed
                 )) {
                     is PendingAttemptDecision.Run ->
-                        recordPending(app, pending, decision.attempts)
+                        recordPending(
+                            app, pending, decision.attempts,
+                            // بدء جديد بطلب المستخدم يصفّر
+                            // العلامة مع العدّاد؛ استئناف
+                            // يختم نقطة بدئه عند أعلى ما
+                            // بُلغ فلا يُعفى تقدم قديم مرتين.
+                            progress = if (resumed) {
+                                watermark.copy(
+                                    percentAtLastStart =
+                                        watermark.bestPercent
+                                )
+                            } else {
+                                ProgressWatermark()
+                            }
+                        )
                     PendingAttemptDecision.Exhausted -> {
                         clearPending(app, pending)
                         notifyTaskFailure(
                             app, pending, title, MAX_PENDING_ATTEMPTS
                         )
+                        // البلوك لن يجري: المستدعي يصفّر
+                        // حالة «جارٍ» التي ضبطها قبل
+                        // الإطلاق هنا، لا في finally لن
+                        // تُنفَّذ. فشل التصفير لا يمنع
+                        // إعلان الاستنفاد ولا الإعادة.
+                        runCatching { onExhausted?.invoke() }
                         return Job().apply { complete() }
                     }
                 }
@@ -269,6 +332,18 @@ object BackgroundTasks {
                 var clearRecord = false
                 try {
                     block { done, total ->
+                        // الجولة 26: علامة ماء التقدم تُحفظ
+                        // عند كل نسبة جديدة (≤100 كتابة
+                        // للمهمة) فتنجو من موت عملية
+                        // فوري وتشهد أن المهمة كانت تتقدم.
+                        if (pending != null) {
+                            backgroundTaskPercent(done, total)
+                                ?.let { percent ->
+                                    recordProgressPercent(
+                                        app, pending, percent
+                                    )
+                                }
+                        }
                         updateTasks { current ->
                             current.map { task ->
                                 if (task.id == id) {
@@ -285,6 +360,11 @@ object BackgroundTasks {
                     throw e
                 } catch (_: Exception) {
                     if (pending != null) {
+                        // الجولة 26: فشل باستثناء يستهلك
+                        // تقدمه — العفو لموت عملية أثناء
+                        // تقدم، لا لمهمة تتقدم قليلاً ثم
+                        // ترمي دائماً عند النقطة نفسها.
+                        consumeProgress(app, pending)
                         val attempts = storedAttempts(app, pending)
                         if (attempts >= MAX_PENDING_ATTEMPTS) {
                             // آخر محاولة فشلت: لا سجل يبعثها
@@ -386,29 +466,131 @@ object BackgroundTasks {
     private fun attemptEntry(attempts: Int, task: PendingBackgroundTask) =
         "$attempts$ATTEMPT_SEPARATOR${task.encode()}"
 
+    /**
+     * علامة ماء تقدم مهمة معلقة (الجولة 26):
+     * [bestPercent] أعلى نسبة بُلغت، و
+     * [percentAtLastStart] النسبة عند آخر بدء — تجاوز
+     * الأولى للثانية عند استئناف يعني محاولة تقدمت
+     * ثم ماتت العملية قبل اكتمالها أو فشلها.
+     */
+    private data class ProgressWatermark(
+        val bestPercent: Int = 0,
+        val percentAtLastStart: Int = 0
+    )
+
+    private fun progressEntry(
+        watermark: ProgressWatermark,
+        task: PendingBackgroundTask
+    ) = "${watermark.bestPercent}:${watermark.percentAtLastStart}" +
+        "$ATTEMPT_SEPARATOR${task.encode()}"
+
+    private fun storedProgress(
+        context: Context,
+        task: PendingBackgroundTask
+    ): ProgressWatermark = synchronized(pendingLock) {
+        val raw = prefs(context)
+            .getStringSet(KEY_PROGRESS, emptySet())
+            .orEmpty()
+            .firstOrNull {
+                it.substringAfter(ATTEMPT_SEPARATOR, "") == task.encode()
+            }
+            ?.substringBefore(ATTEMPT_SEPARATOR)
+            ?: return@synchronized ProgressWatermark()
+        val best = raw.substringBefore(':').toIntOrNull()
+            ?.coerceIn(0, 100) ?: 0
+        val atStart = raw.substringAfter(':', "0").toIntOrNull()
+            ?.coerceIn(0, 100) ?: 0
+        ProgressWatermark(best, atStart)
+    }
+
+    /** مداخل مجموعة مخزَّنة بلا مدخل [task] (قابل للاستبدال). */
+    private fun entriesWithout(
+        context: Context,
+        key: String,
+        task: PendingBackgroundTask
+    ): MutableSet<String> =
+        prefs(context).getStringSet(key, emptySet())
+            ?.filterNot {
+                it.substringAfter(ATTEMPT_SEPARATOR, "") ==
+                    task.encode()
+            }?.toMutableSet() ?: mutableSetOf()
+
     private fun recordPending(
         context: Context,
         task: PendingBackgroundTask,
-        attempts: Int
+        attempts: Int,
+        progress: ProgressWatermark = ProgressWatermark()
     ) {
         synchronized(pendingLock) {
             val prefs = prefs(context)
             val current = prefs.getStringSet(KEY_PENDING, emptySet())
                 ?.toMutableSet() ?: mutableSetOf()
             current.add(task.encode())
-            // عدّاد المهمة يُستبدل لا يُراكم: مدخل واحد
-            // لكل مهمة بعدّادها الحالي.
-            val counters = prefs.getStringSet(KEY_ATTEMPTS, emptySet())
-                ?.filterNot {
-                    it.substringAfter(ATTEMPT_SEPARATOR, "") ==
-                        task.encode()
-                }?.toMutableSet() ?: mutableSetOf()
+            // عدّاد المهمة وعلامتها يُستبدلان لا يُراكمان:
+            // مدخل واحد لكل مهمة بقيمتها الحالية.
+            val counters = entriesWithout(context, KEY_ATTEMPTS, task)
             counters.add(attemptEntry(attempts, task))
+            val marks = entriesWithout(context, KEY_PROGRESS, task)
+            marks.add(progressEntry(progress, task))
             // commit لا apply: السجل يجب أن ينجو من موت
             // عملية فوري بعد بدء المهمة، وإلا ضاع الاستئناف.
             prefs.edit()
                 .putStringSet(KEY_PENDING, current)
                 .putStringSet(KEY_ATTEMPTS, counters)
+                .putStringSet(KEY_PROGRESS, marks)
+                .commit()
+        }
+    }
+
+    /**
+     * حفظ نسبة تقدم جديدة إن تجاوزت علامة الماء
+     * (الجولة 26) — commit فتنجو من موت عملية فوري،
+     * وبلا كتابة إن لم تتجاوزها فلا إغراق للقرص.
+     */
+    private fun recordProgressPercent(
+        context: Context,
+        task: PendingBackgroundTask,
+        percent: Int
+    ) {
+        synchronized(pendingLock) {
+            val current = storedProgress(context, task)
+            if (percent <= current.bestPercent) return
+            val marks = entriesWithout(context, KEY_PROGRESS, task)
+            marks.add(
+                progressEntry(
+                    current.copy(
+                        bestPercent = percent.coerceIn(0, 100)
+                    ),
+                    task
+                )
+            )
+            prefs(context).edit()
+                .putStringSet(KEY_PROGRESS, marks)
+                .commit()
+        }
+    }
+
+    /** فشل معلن يستهلك تقدمه فلا عفو عند الاستئناف. */
+    private fun consumeProgress(
+        context: Context,
+        task: PendingBackgroundTask
+    ) {
+        synchronized(pendingLock) {
+            val current = storedProgress(context, task)
+            if (current.bestPercent <= current.percentAtLastStart) {
+                return
+            }
+            val marks = entriesWithout(context, KEY_PROGRESS, task)
+            marks.add(
+                progressEntry(
+                    current.copy(
+                        percentAtLastStart = current.bestPercent
+                    ),
+                    task
+                )
+            )
+            prefs(context).edit()
+                .putStringSet(KEY_PROGRESS, marks)
                 .commit()
         }
     }
@@ -440,10 +622,16 @@ object BackgroundTasks {
             val counterRemoved = counters.removeAll {
                 it.substringAfter(ATTEMPT_SEPARATOR, "") == task.encode()
             }
-            if (removed || counterRemoved) {
+            val marks = prefs.getStringSet(KEY_PROGRESS, emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            val markRemoved = marks.removeAll {
+                it.substringAfter(ATTEMPT_SEPARATOR, "") == task.encode()
+            }
+            if (removed || counterRemoved || markRemoved) {
                 prefs.edit()
                     .putStringSet(KEY_PENDING, current)
                     .putStringSet(KEY_ATTEMPTS, counters)
+                    .putStringSet(KEY_PROGRESS, marks)
                     .commit()
             }
         }

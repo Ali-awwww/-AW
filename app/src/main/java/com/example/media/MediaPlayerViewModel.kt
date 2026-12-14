@@ -1008,6 +1008,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         pending: PendingBackgroundTask? = null,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher =
             Dispatchers.IO,
+        // الجولة 26 (عيب كونان): استئناف مستنفد لا
+        // ينفّذ البلوك — من ضبط حالة «جارٍ» قبل
+        // الإطلاق يصفّرها هنا لا في finally البلوك.
+        onExhausted: (() -> Unit)? = null,
         block: suspend kotlinx.coroutines.CoroutineScope.(report: (done: Int, total: Int) -> Unit) -> Unit
     ): Job = BackgroundTasks.launch(
         context = getApplication<Application>(),
@@ -1015,6 +1019,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         title = title,
         pending = pending,
         dispatcher = dispatcher,
+        onExhausted = onExhausted,
         block = block
     )
 
@@ -4060,7 +4065,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 BulkTagOperation.RESET -> "إعادة الوسوم الأصلية"
                 BulkTagOperation.UNDO -> "التراجع عن الوسوم"
             },
-            pending = pending
+            pending = pending,
+            onExhausted = { _bulkTagBusy.value = false }
         ) { report ->
             try {
                 val app = getApplication<Application>()
@@ -4742,7 +4748,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "artwork_fetch",
             title = "جلب الأغلفة المفقودة",
-            pending = PendingBackgroundTask(PENDING_ARTWORK_FETCH)
+            pending = PendingBackgroundTask(PENDING_ARTWORK_FETCH),
+            onExhausted = {
+                _artworkFetchState.value = ArtworkFetchState.Failed
+            }
         ) { report ->
             try {
                 val byId = mutableMapOf<String, MediaItemData>()
@@ -4829,7 +4838,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "artwork_clear",
             title = "مسح ذاكرة الأغلفة",
-            pending = PendingBackgroundTask(PENDING_ARTWORK_CLEAR)
+            pending = PendingBackgroundTask(PENDING_ARTWORK_CLEAR),
+            onExhausted = {
+                artworkClearGuard.release()
+                _artworkCacheClearing.value = false
+            }
         ) {
             try {
                 val deleted = clearArtworkCacheFiles(context)
@@ -6027,7 +6040,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         launchLongTask(
             id = "mediastore_scan",
             title = "مسح ملفات الجهاز",
-            pending = PendingBackgroundTask(PENDING_MEDIASTORE_SCAN)
+            pending = PendingBackgroundTask(PENDING_MEDIASTORE_SCAN),
+            onExhausted = {
+                _mediaStoreScanState.value =
+                    MediaStoreScanState.Failed(
+                        "توقفت إعادة المسح تلقائياً بعد محاولات لم تكتمل"
+                    )
+            }
         ) { report ->
             try {
                 val outcome = scanMediaStore(
@@ -6739,7 +6758,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     emptyList()
                 }) + items.map { encodeWhatsAppStatusParam(it) }
-            )
+            ),
+            onExhausted = {
+                _whatsAppSavingKeys.value =
+                    whatsAppSavingKeysTracker.release(batchKeys)
+                if (whatsAppActiveSaveBatches.decrementAndGet() <= 0) {
+                    _whatsAppSaveProgress.value = null
+                }
+            }
         ) { report ->
             try {
                 whatsAppSaveMutex.withLock {
