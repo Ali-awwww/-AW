@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -655,16 +656,19 @@ fun VideoPlayerScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
                 shape = RoundedCornerShape(50),
                 border = BorderStroke(1.dp, primaryColor),
+                // الجولة 29 (حزمة E): رقاقة إعادة الزوم
+                // كانت ~28dp ارتفاعاً — هدف لمس 48dp.
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
                     .padding(top = 66.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("video_zoom_reset_chip")
             ) {
                 Text(
                     text = "${String.format(Locale.US, "%.1fx", zoomScale)} • اضغط للعودة إلى 1x",
                     color = primaryColor,
-                    style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
@@ -1310,7 +1314,7 @@ fun VideoPlayerScreen(
                                             ),
                                         color = secondaryColor,
                                         style = MonoTextStyle.copy(
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     )
@@ -1354,7 +1358,7 @@ fun VideoPlayerScreen(
                                 Text(
                                     text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
                                     color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
-                                    style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 )
                             }
                         }
@@ -1384,7 +1388,7 @@ fun VideoPlayerScreen(
                                 Text(
                                     text = if (abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "نقطة B",
                                     color = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
-                                    style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 )
                             }
                         }

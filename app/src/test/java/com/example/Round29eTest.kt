@@ -27,6 +27,7 @@ import com.example.media.PlaybackHistoryEntry
 import com.example.media.Playlist
 import com.example.media.SleepTimerMode
 import com.example.ui.components.BulkSelectionBar
+import com.example.ui.components.BulkTagEditFields
 import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.screens.PlaylistDetailView
@@ -352,6 +353,30 @@ class Round29eTest {
         }
         assertHeightAtLeast48("cancel_sleep_timer_button")
         assertHeightAtLeast48("sleep_add_five_button")
+    }
+
+    // صف «تعيين الشخص» كله يبدّل: نقر النص لا المربع وحده.
+    @Test
+    fun bulkTagCheckboxRowTogglesFromLabel() {
+        var setArtist by androidx.compose.runtime.mutableStateOf(false)
+        setContent {
+            BulkTagEditFields(
+                count = 3,
+                mediaType = MediaType.VIDEO,
+                setArtist = setArtist,
+                onSetArtist = { setArtist = it },
+                artist = "",
+                onArtist = {},
+                setAlbum = false,
+                onSetAlbum = {},
+                album = "",
+                onAlbum = {}
+            )
+        }
+        composeRule.onNodeWithText("تعيين الشخص / الفنان")
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(setArtist)
     }
 
     private fun contrast(a: Color, b: Color): Double {

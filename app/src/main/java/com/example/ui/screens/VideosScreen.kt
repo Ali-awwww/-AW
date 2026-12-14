@@ -374,7 +374,7 @@ fun VideosScreen(
                         onClick = { showAddDialog = true },
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
+                        modifier = Modifier.heightIn(min = 48.dp)
                             .padding(end = 6.dp)
                             .testTag("add_video_stream_button")
                     ) {
@@ -585,7 +585,7 @@ fun VideosScreen(
                                     onClick = {
                                         bulkSelectionMode = true
                                     },
-                                    modifier = Modifier
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                         .testTag(
                                             "videos_bulk_select_button"
                                         )
@@ -964,7 +964,10 @@ fun RecentPlaybackStrip(
                     style = MaterialTheme.typography.titleSmall
                 )
             }
-            TextButton(onClick = { showClearConfirm = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+            TextButton(onClick = { showClearConfirm = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+modifier = Modifier.heightIn(min = 48.dp)
+                    .testTag("recent_clear_history_button")
+            ) {
                 Text("مسح السجل", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }

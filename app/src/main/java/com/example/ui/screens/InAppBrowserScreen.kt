@@ -8,6 +8,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -171,7 +172,7 @@ fun InAppBrowserScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = { detectedVideoUrl?.let { onVideoLinkFound(it) } },
-                    modifier = Modifier.testTag("in_app_browser_download_button")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("in_app_browser_download_button")
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
@@ -202,7 +203,9 @@ fun InAppBrowserScreen(
                 Button(onClick = {
                     loadError = null
                     webViewRef?.reload()
-                }) {
+                },
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                     Text("إعادة المحاولة")
                 }
             }

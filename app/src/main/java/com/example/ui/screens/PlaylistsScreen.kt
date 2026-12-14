@@ -115,6 +115,7 @@ import com.example.media.PlaybackManager
 import com.example.media.Playlist
 import com.example.media.SMART_MOST_PLAYED_ID
 import com.example.media.canManuallyAddToPlaylist
+import com.example.media.manualPlaylistAddRejectionNote
 import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.media.isSmartPlaylistId
 import com.example.ui.components.BulkTagOutcomeBar
@@ -354,7 +355,7 @@ fun PlaylistsScreen(
                                 onClick = { folderPickerLauncher.launch(null) },
                                 shape = RoundedCornerShape(14.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
-                                modifier = Modifier
+                                modifier = Modifier.heightIn(min = 48.dp)
                                     .weight(1f)
                                     .testTag("import_folder_button")
                             ) {
@@ -368,7 +369,7 @@ fun PlaylistsScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
-                                modifier = Modifier
+                                modifier = Modifier.heightIn(min = 48.dp)
                                     .weight(1f)
                                     .testTag("import_multiple_files_button")
                             ) {
@@ -666,7 +667,7 @@ fun PlaylistCardItem(
                                 onClick = onResume,
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("resume_button_${playlist.id}")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("resume_button_${playlist.id}")
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1023,6 +1024,43 @@ fun PlaylistDetailView(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium
                         )
+                        // الجولة 29 (حزمة E): البطاقة الفارغة
+                        // كانت طريقاً مسدوداً — الإضافة أيقونة
+                        // ترويسة فقط بلا شرح. الآن زر صريح
+                        // داخلها، أو سبب صادق لقائمة لا تقبل
+                        // إضافة يدوية (تحميلات/ذكية/متزامنة).
+                        val rejectionNote =
+                            manualPlaylistAddRejectionNote(playlist)
+                        if (rejectionNote == null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    showAddFromLibraryDialog = true
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "playlist_empty_add_button"
+                                    )
+                            ) {
+                                Icon(
+                                    Icons.Default.LibraryAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إضافة من المكتبة")
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = rejectionNote,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                style = MaterialTheme.typography
+                                    .bodySmall
+                            )
+                        }
                     }
                 }
             }
@@ -1439,7 +1477,7 @@ private fun AddFromLibrarySheet(
                 OutlinedButton(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp).weight(1f)
                 ) {
                     Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -1453,7 +1491,7 @@ private fun AddFromLibrarySheet(
                         contentColor = MaterialTheme.colorScheme.onTertiary
                     ),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp).weight(1f)
                 ) {
                     Text("إضافة (${selectedIds.size})", fontWeight = FontWeight.Bold)
                 }
@@ -1564,13 +1602,16 @@ private fun RenamePlaylistDialog(
         confirmButton = {
             Button(
                 onClick = { if (name.isNotBlank()) onRename(name.trim()) },
-                shape = RoundedCornerShape(14.dp)
-            ) {
+                shape = RoundedCornerShape(14.dp),
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("حفظ", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss,
+modifier = Modifier.heightIn(min = 48.dp)
+) {
                 Text("إلغاء", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

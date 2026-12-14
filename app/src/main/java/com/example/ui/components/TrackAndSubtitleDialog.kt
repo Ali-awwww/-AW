@@ -230,7 +230,7 @@ fun TrackAndSubtitleDialog(
                     subtitlePicker.launch(arrayOf("application/x-subrip", "text/vtt", "text/*", "*/*"))
                 },
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
+                modifier = Modifier.heightIn(min = 48.dp)
                     .fillMaxWidth()
                     .testTag("pick_external_subtitle_button")
             ) {
