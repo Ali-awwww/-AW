@@ -125,8 +125,8 @@ class ContinuousRound30bTest {
         // رابط قائمة لا يحمل معرّف المقطع: تثبيت مكسور.
         val foreign = parseKickClip(
             clipJson.replace(
-                "/d5/$clipId/master.m3u8",
-                "/d5/clip_01M9T7CJAWKSH6QEJ7N6Z1NQ39/master.m3u8"
+                "\\/d5\\/$clipId\\/master.m3u8",
+                "\\/d5\\/clip_01M9T7CJAWKSH6QEJ7N6Z1NQ39\\/master.m3u8"
             ),
             clipId
         )
