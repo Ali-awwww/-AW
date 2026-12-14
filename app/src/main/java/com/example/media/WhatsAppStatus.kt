@@ -238,14 +238,51 @@ fun whatsAppStatusIdentityKey(item: WhatsAppStatusItem): String =
     }
 
 /**
+ * الجولة 30 (حزمة D، صيد أخطاء) — هل الحالتان
+ * الحالة نفسها رغم اختلاف ما عُرف عنهما؟ مفتاح
+ * الهوية يحمل الحجم/الوقت كما قُرئا: قراءة SAF بلا
+ * حجم (-1) وقراءة مباشرة بالحجم للملف نفسه كانتا
+ * هويتين مختلفتين فتظهر الحالة مكررة وتُحفظ
+ * مرتين. المطابقة المتسامحة: الاسم نفسه، والحجم
+ * متفق أو أحدهما مجهول، والوقت متفق أو أحدهما
+ * مجهول — معلومتان متعارضتان معروفتان = حالتان.
+ */
+fun whatsAppStatusSameIdentity(
+    a: WhatsAppStatusItem,
+    b: WhatsAppStatusItem
+): Boolean =
+    a.name.lowercase() == b.name.lowercase() &&
+        (a.sizeBytes <= 0 || b.sizeBytes <= 0 ||
+            a.sizeBytes == b.sizeBytes) &&
+        (a.modifiedMs <= 0 || b.modifiedMs <= 0 ||
+            a.modifiedMs == b.modifiedMs)
+
+/**
  * إزالة مكرر داخل قائمة واحدة (الحالة نفسها من واتساب
- * وواتساب أعمال، أو مجلد ممنوح مرتين): أول ظهور يبقى.
+ * وواتساب أعمال، أو مجلد ممنوح مرتين، أو SAF وقراءة
+ * مباشرة بحقول معروفة مختلفة — الجولة 30): أول
+ * موضع يبقى، لكن النسخة الأغنى بالحقول المعروفة
+ * تحلّ فيه (حجم/وقت/مدة) فلا يضيع ما عُرف.
  */
 fun dedupeWhatsAppStatuses(
     items: List<WhatsAppStatusItem>
 ): List<WhatsAppStatusItem> {
-    val seen = mutableSetOf<String>()
-    return items.filter { seen.add(whatsAppStatusIdentityKey(it)) }
+    fun richness(item: WhatsAppStatusItem): Int =
+        (if (item.sizeBytes > 0) 1 else 0) +
+            (if (item.modifiedMs > 0) 1 else 0) +
+            (if (item.durationMs > 0) 1 else 0)
+    val kept = mutableListOf<WhatsAppStatusItem>()
+    for (item in items) {
+        val index = kept.indexOfFirst {
+            whatsAppStatusSameIdentity(it, item)
+        }
+        if (index < 0) {
+            kept.add(item)
+        } else if (richness(item) > richness(kept[index])) {
+            kept[index] = item
+        }
+    }
+    return kept
 }
 
 /**
@@ -268,9 +305,45 @@ fun isWhatsAppStatusSaved(
     item: WhatsAppStatusItem,
     savedKeys: Set<String>,
     libraryItemIds: Set<String>
-): Boolean =
-    whatsAppStatusIdentityKey(item) in savedKeys ||
+): Boolean {
+    if (whatsAppStatusIdentityKey(item) in savedKeys ||
         whatsAppStatusLibraryItemId(item) in libraryItemIds
+    ) {
+        return true
+    }
+    // الجولة 30: مفتاح محفوظ بحقل مجهول (-1/0) من
+    // قراءة سابقة لا يطابق مفتاح اليوم المعروف
+    // حرفياً فتضيع علامة «محفوظة» ويُعاد النسخ.
+    // مطابقة متسامحة على مفاتيح الاسم نفسه وحده:
+    // الحجم/الوقت متفقان أو أحدهما مجهول.
+    val namePrefix = item.name.lowercase() + "|"
+    return savedKeys.any { key ->
+        if (!key.startsWith(namePrefix)) {
+            false
+        } else {
+            val modifiedSep = key.lastIndexOf('|')
+            val sizeSep = if (modifiedSep > 0) {
+                key.lastIndexOf('|', modifiedSep - 1)
+            } else {
+                -1
+            }
+            if (sizeSep <= 0) {
+                false
+            } else {
+                val size = key.substring(
+                    sizeSep + 1, modifiedSep
+                ).toLongOrNull()
+                val modified = key.substring(modifiedSep + 1)
+                    .toLongOrNull()
+                size != null && modified != null &&
+                    (size <= 0 || item.sizeBytes <= 0 ||
+                        size == item.sizeBytes) &&
+                    (modified <= 0 || item.modifiedMs <= 0 ||
+                        modified == item.modifiedMs)
+            }
+        }
+    }
+}
 
 /** خطة حفظ جماعي: ما يُنسخ فعلاً وما هو محفوظ أصلاً. */
 data class WhatsAppStatusSavePlan(
@@ -600,6 +673,19 @@ sealed interface WhatsAppStatusState {
 }
 
 /**
+ * نتيجة قراءة مجلد ممنوح واحد بمرشحيه (الجولة 30):
+ * [allFailed] فشل كل المرشحين، و[partialFailed]
+ * فشل مرشح حقيقي ونجاح غيره — قائمة ناقصة تُعلَن
+ * لا تُبتلع.
+ */
+data class WhatsAppTreeRead(
+    val items: List<WhatsAppStatusItem>,
+    val labels: List<String>,
+    val allFailed: Boolean,
+    val partialFailed: Boolean
+)
+
+/**
  * الجولة 25 (حزمة D) — حسم حالة الشاشة من نتيجة
  * قراءة واحدة، درز نقي: فشل كل المجلدات الممنوحة
  * بلا أي حالة = فشل صريح؛ فشل بعضها يُحمل عدده
@@ -610,7 +696,14 @@ fun whatsAppStatusStateFor(
     grantedTreeCount: Int,
     failedTreeCount: Int,
     grantedLabels: List<String>,
-    items: List<WhatsAppStatusItem>
+    items: List<WhatsAppStatusItem>,
+    // الجولة 30 (حزمة D، صيد أخطاء): مجلد ممنوح
+    // واحد قد يحمل مرشحين (واتساب + واتساب أعمال
+    // تحت Android/media) — فشل أحدهما ونجاح الآخر
+    // كان يُبتلع كلياً فتظهر قائمة ناقصة كأنها
+    // كاملة. الجزئي يُعدّ في failedFolderCount
+    // المعلن دون أن يقلب الحالة فشلاً كلياً.
+    partialFailedTreeCount: Int = 0
 ): WhatsAppStatusState = when {
     grantedTreeCount > 0 &&
         failedTreeCount >= grantedTreeCount &&
@@ -623,12 +716,14 @@ fun whatsAppStatusStateFor(
         WhatsAppStatusState.NoGrant
     items.isEmpty() -> WhatsAppStatusState.Empty(
         grantedLabels.distinct(),
-        failedFolderCount = failedTreeCount.coerceAtLeast(0)
+        failedFolderCount = (failedTreeCount +
+            partialFailedTreeCount).coerceAtLeast(0)
     )
     else -> WhatsAppStatusState.Ready(
         items,
         grantedLabels.distinct(),
-        failedFolderCount = failedTreeCount.coerceAtLeast(0)
+        failedFolderCount = (failedTreeCount +
+            partialFailedTreeCount).coerceAtLeast(0)
     )
 }
 
@@ -726,6 +821,37 @@ fun copyWhatsAppStreamWithProgress(
     }
     output.flush()
     return copied
+}
+
+/**
+ * نسخ حالة إلى ملف وجهة (مسار ما قبل أندرويد 10 —
+ * الجولة 30، صيد أخطاء): استثناء منتصف النسخ (انتهت
+ * الحالة أثناءه) كان يترك ملفاً ناقصاً في التنزيلات
+ * يبدو محفوظاً، وإعادة المحاولة تصنع «(2)» بجواره.
+ * أي فشل/نقص يحذف الوجهة — لا نسخة ناقصة متنكرة،
+ * كمسار MediaStore تماماً. يعيد نجاح النسخ الكامل.
+ */
+fun copyWhatsAppStatusToFile(
+    dest: java.io.File,
+    source: java.io.InputStream,
+    knownSizeBytes: Long,
+    onCopiedBytes: (Long) -> Unit = {}
+): Boolean {
+    val copied = try {
+        dest.outputStream().use { output ->
+            copyWhatsAppStreamWithProgress(
+                source, output, onCopiedBytes
+            )
+        }
+    } catch (_: Exception) {
+        runCatching { dest.delete() }
+        return false
+    }
+    if (!whatsAppCopySizeAcceptable(copied, knownSizeBytes)) {
+        runCatching { dest.delete() }
+        return false
+    }
+    return true
 }
 
 /**

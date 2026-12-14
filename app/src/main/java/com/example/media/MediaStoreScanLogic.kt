@@ -588,12 +588,22 @@ fun resolveImportedItems(
     existingLibrary: List<MediaItemData>,
     imported: List<MediaItemData>
 ): List<MediaItemData> {
-    val byKey = mutableMapOf<String, MediaItemData>()
+    // الجولة 30 (حزمة D، فصل صارم): المطابقة بنوع
+    // الوسائط نفسه حصراً — ملف صُنّف صوتاً في
+    // المكتبة ثم جاء فيديو من مسح مجلد (اختلاف
+    // MIME عند المزوّد) كان يأخذ معرّف عنصر الصوت
+    // فيعيش المعرّف نفسه في قائمتي الصوت والفيديو
+    // وتختلط مراجعه (غلاف/سجل/قوائم).
+    val byKey = mutableMapOf<Pair<MediaType, String>, MediaItemData>()
     for (item in existingLibrary) {
-        for (key in dedupeKeys(item)) byKey.putIfAbsent(key, item)
+        for (key in dedupeKeys(item)) {
+            byKey.putIfAbsent(item.mediaType to key, item)
+        }
     }
     return imported.map { item ->
-        val match = dedupeKeys(item).firstNotNullOfOrNull { byKey[it] }
+        val match = dedupeKeys(item).firstNotNullOfOrNull {
+            byKey[item.mediaType to it]
+        }
         if (match == null) {
             item
         } else {

@@ -217,8 +217,15 @@ fun sortLibraryItems(
     // مستقر، فالترتيب لا يتغير — التوقيت فقط.
     // الجولة 23: المفاتيح من ذاكرة عابرة للفرزات
     // (انظر CollationKeyCache) لا خريطة لكل فرز.
+    // الجولة 30 (أداء): مذكرة محلية داخل الفرز
+    // الواحد — فنان/ألبوم/مجلد يتكرر على آلاف
+    // العناصر، وكل طلب مفتاح كان بحثاً متزامناً في
+    // ذاكرة التجميع المشتركة. المذكرة تُرمى بعد
+    // الفرز فلا نمو ولا قِدم، والترتيب حرفياً نفسه.
+    val keyMemo = HashMap<String, java.text.CollationKey>()
     fun keyOf(text: String): java.text.CollationKey =
-        cachedCollationKey(text)
+        keyMemo.getOrPut(text) { cachedCollationKey(text) }
+    val folderMemo = HashMap<String, String>()
     fun directed(c: Int): Int = if (ascending) c else -c
     fun longCompare(a: Long, b: Long): Int =
         directed(a.compareTo(b))
@@ -299,7 +306,9 @@ fun sortLibraryItems(
             .map { it.first }
         LibrarySort.FOLDER -> items
             .map {
-                val folder = normalizedFolderPath(it)
+                val folder = folderMemo.getOrPut(it.folderPath) {
+                    normalizedFolderPath(it)
+                }
                 Triple(it, folder, keyOf(folder) to keyOf(it.title))
             }
             .sortedWith { a, b ->
