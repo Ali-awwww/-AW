@@ -83,6 +83,37 @@ internal fun restoreSpeedAfterLongPress(previousSpeed: Float): Float =
     resolvePlaybackSpeed(previousSpeed)
 
 /**
+ * الجولة 27 (حزمة C) — طابور معروض ومشغّل فارغ:
+ * إنهاء النشاط أثناء الإيقاف يحرّر المشغّل
+ * (MainActivity.onDestroy) وتبقى حالة الطابور
+ * والجاري في التدفقات، وإعادة الفتح في العملية
+ * نفسها تنشئ مشغّلاً جديداً فارغاً (init) فوق
+ * الطابور المعروض نفسه. عندها كان زر التشغيل ميتاً
+ * (play على خط زمني فارغ)، ونقر صف في الطابور
+ * seekTo على فارغ، و«شغّله تالياً» يضيف عنصراً
+ * وحيداً للمشغّل فينفصل عدده عن الطابور المعروض
+ * نهائياً، وحذف/نقل صف عملية على مؤشرات لا وجود
+ * لها في المشغّل. القرار درز نقي: طابور غير فارغ
+ * وعدد عناصر المشغّل يخالفه = إعادة مزامنة من
+ * الطابور قبل أي عملية. حدّ صادق: انفصال بعدد
+ * متساوٍ وعناصر مختلفة لا يُكشف بهذا الفحص.
+ */
+internal fun shouldResyncQueueToPlayer(
+    queueSize: Int,
+    playerItemCount: Int
+): Boolean = queueSize > 0 && playerItemCount != queueSize
+
+/**
+ * مؤقّت «نهاية المقطع» مسلَّح ومشغّل يُنشأ من جديد
+ * (بعد release): pauseAtEndOfMediaItems كان يُضبط
+ * على المشغّل القديم وحده فيضيع معه، ولا يبقى إلا
+ * مستمع الانتقال الاحتياطي. يُعاد ضبطه عند الإنشاء.
+ */
+internal fun shouldPauseAtEndOfTrackOnCreate(
+    mode: SleepTimerMode
+): Boolean = mode == SleepTimerMode.END_OF_TRACK
+
+/**
  * v1.0.12 (181) — ترتيب مخلوط لطابور: يُبقي المقاطع حتى الحالي
  * (بما فيه) في مواضعها ويخلط ما بعد الحالي فقط، فالمقطع الجاري
  * لا يقفز والطابور المعروض هو ترتيب التشغيل الفعلي. طابور فارغ
@@ -1078,6 +1109,16 @@ object PlaybackManager {
                 RepeatState.ALL -> Player.REPEAT_MODE_ALL
                 RepeatState.ONE -> Player.REPEAT_MODE_ONE
             }
+            // الجولة 27: مؤقّت نهاية مقطع مسلَّح قبل موت
+            // المشغّل القديم يُعاد ضبطه على الجديد.
+            if (shouldPauseAtEndOfTrackOnCreate(
+                    SleepTimerManager.mode.value
+                )
+            ) {
+                runCatching {
+                    player.setPauseAtEndOfMediaItems(true)
+                }
+            }
         }
         return exoPlayer
     }
@@ -1291,11 +1332,45 @@ object PlaybackManager {
         persistPlaybackSettings(PlaybackSetting.SHUFFLE)
     }
 
+    /**
+     * الجولة 27: مشغّل موجود ومتزامن مع الطابور
+     * المعروض قبل أي عملية عليه (انظر
+     * [shouldResyncQueueToPlayer]). إعادة المزامنة
+     * تبقي الجاري وموضعه المحفوظ وحالة الإيقاف —
+     * لا تشغيل مفاجئ من عملية طابور. null فقط إن
+     * لا سياق لإنشاء مشغّل أصلاً.
+     */
+    private fun ensurePlayerSyncedToQueue(): ExoPlayer? {
+        val player = exoPlayer
+            ?: appContext?.let { getOrCreatePlayer(it) }
+            ?: return null
+        val q = _queue.value
+        if (shouldResyncQueueToPlayer(q.size, player.mediaItemCount)) {
+            val idx = _queueIndex.value.coerceIn(0, q.lastIndex)
+            _queueIndex.value = idx
+            player.setMediaItems(
+                q.map { toMedia3Item(it) },
+                idx,
+                _currentPositionMs.value.coerceAtLeast(0L)
+            )
+            player.prepare()
+            player.playWhenReady = false
+            _isPlaying.value = false
+        }
+        return player
+    }
+
     // Dynamic Queue Operations (Musicolet / Poweramp style)
     /** يعيد true إن أُضيف للطابور، false إن شُغِّل فوراً لفراغه. */
     fun addToQueueNext(item: MediaItemData): Boolean {
-        val player = exoPlayer
         val currentQueue = _queue.value.toMutableList()
+        // طابور معروض ومشغّل فارغ/محذوف: يُزامَن أولاً
+        // فتُضاف النسخة لطابورها لا تُستبدل به وحيدة.
+        val player = if (currentQueue.isEmpty()) {
+            null
+        } else {
+            ensurePlayerSyncedToQueue()
+        }
         if (currentQueue.isEmpty() || player == null) {
             play(item)
             return false
@@ -1309,8 +1384,12 @@ object PlaybackManager {
 
     /** يعيد true إن أُضيف للطابور، false إن شُغِّل فوراً لفراغه. */
     fun addToQueueEnd(item: MediaItemData): Boolean {
-        val player = exoPlayer
         val currentQueue = _queue.value.toMutableList()
+        val player = if (currentQueue.isEmpty()) {
+            null
+        } else {
+            ensurePlayerSyncedToQueue()
+        }
         if (currentQueue.isEmpty() || player == null) {
             play(item)
             return false
@@ -1332,7 +1411,9 @@ object PlaybackManager {
             togglePlayPause()
             return
         }
-        val player = exoPlayer ?: return
+        // مشغّل فارغ بعد إعادة فتح: يُزامَن من الطابور
+        // المعروض فلا يكون النقر seekTo على خط فارغ.
+        val player = ensurePlayerSyncedToQueue() ?: return
         _queueIndex.value = index
         _currentMediaItem.value = q[index]
         player.seekTo(index, 0L)
@@ -1342,6 +1423,7 @@ object PlaybackManager {
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val q = _queue.value.toMutableList()
         if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
+        ensurePlayerSyncedToQueue()
         val item = q.removeAt(fromIndex)
         q.add(toIndex, item)
         _queue.value = q
@@ -1368,6 +1450,7 @@ object PlaybackManager {
     fun removeFromQueue(index: Int) {
         val q = _queue.value.toMutableList()
         if (index !in q.indices || q.size <= 1) return
+        ensurePlayerSyncedToQueue()
         q.removeAt(index)
         _queue.value = q
 
@@ -1398,6 +1481,7 @@ object PlaybackManager {
         // ويبقى السابق والجاري ومؤشره كما هي.
         val remaining = queueAfterClearUpcoming(q, curIdx)
         if (remaining.size == q.size) return
+        ensurePlayerSyncedToQueue()
         exoPlayer?.removeMediaItems(curIdx + 1, q.size)
         _queue.value = remaining
         // الترتيب الأصلي قبل الخلط صار بالياً (يحوي مقاطع
@@ -1657,7 +1741,10 @@ object PlaybackManager {
     }
 
     fun togglePlayPause() {
-        val player = exoPlayer ?: return
+        // الجولة 27: جارٍ معروض ومشغّل فارغ/محذوف بعد
+        // إعادة فتح — يُزامَن الطابور بموضعه المحفوظ
+        // فيستأنف الزر من حيث وقف بدل play على فارغ.
+        val player = ensurePlayerSyncedToQueue() ?: return
         if (player.isPlaying) {
             player.pause()
         } else {

@@ -1848,7 +1848,18 @@ object AppBackup {
             }
             val tmp = File(dir, "$name.restore-tmp")
             val ok = runCatching {
-                tmp.writeBytes(bytes)
+                // الجولة 27: المستعاد يمرّ بمعالجة الحفظ
+                // نفسها (ترميز UTF-8 ورفع تنسيق ASS) —
+                // كان يُكتب خاماً فنسخة من قبل الجولة 26
+                // تعيد ترجمة مجرّدة/مشوّهة رغم إصلاحهما.
+                val format = externalSubtitleFormatOfName(name)
+                tmp.writeBytes(
+                    if (format != null) {
+                        storedExternalSubtitleBytes(format, bytes)
+                    } else {
+                        bytes
+                    }
+                )
                 if (!tmp.renameTo(target)) {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()

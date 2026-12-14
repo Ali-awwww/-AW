@@ -2179,6 +2179,22 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             migrateLegacyManualArtwork(app)
+            // الجولة 27: ترجمات أُرفقت قبل معالجة ASS
+            // (26) وتطبيع الترميز (24) تُعالج في مكانها
+            // عند الإقلاع بدل انتظار إعادة إرفاق يدوية.
+            // خلفية وبوابة الاستعادة تحرس كتاباتها: إن
+            // بدأت استعادة أثناءها توقفت الكتابة وأُعيد
+            // الترحيل بعدها (المعالجة ثابتة عند التكرار
+            // فالإعادة لا تعبث بما عولج).
+            var subtitleMigrationAttempts = 0
+            while (subtitleMigrationAttempts < 3) {
+                val generation = restoreGate.captureGeneration()
+                migrateStoredExternalSubtitlesInDir(
+                    externalSubtitleDir(app)
+                ) { !restoreGate.isStale(generation) }
+                if (!restoreGate.isStale(generation)) break
+                subtitleMigrationAttempts++
+            }
             val updates = danglingArtworkUpdates(
                 _allAudios.value + _allVideos.value +
                     _playlists.value.flatMap { it.items } +
