@@ -63,7 +63,7 @@ class ContinuousRound32bTest {
             extractorSiteForPlatform("Spreaker")
         )
         assertTrue(hasRegisteredExtractor("Spreaker"))
-        assertEquals(40, ExtractorSite.values().size)
+        assertEquals(41, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("Spreaker", episodeUrl))
         assertTrue(isCanonicalVideoUrl("Spreaker", englishUrl))
         assertTrue(shouldSkipRedirectResolve("Spreaker", episodeUrl))

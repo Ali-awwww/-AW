@@ -206,6 +206,21 @@ fun parsePeerTubeVideo(
     )
 }
 
+/**
+ * تصنيف حالة HTTP من واجهة PeerTube — درز نقي.
+ * الجولة 33 (حزمة B): معرّف قصير مشوّه البنية
+ * (22 محرفاً base58 لا يفكّ uuid) يردّ حياً 400
+ * «Should have a valid video id» فهو غياب بصدق
+ * لا حجب منصة؛ والوهمي بصيغة سليمة 404.
+ */
+internal fun peerTubeFailureKindForCode(
+    code: Int
+): PlatformFailureKind = when (code) {
+    400, 404 -> PlatformFailureKind.NO_VIDEO_FOUND
+    401, 403 -> PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
+    else -> PlatformFailureKind.PLATFORM_BLOCKED
+}
+
 /** استخراج فيديو PeerTube العام من واجهة نسخته. */
 fun extractPeerTubeVideo(url: String): PlatformMediaOutcome {
     val ref = extractPeerTubeVideoRef(url)
@@ -221,15 +236,8 @@ fun extractPeerTubeVideo(url: String): PlatformMediaOutcome {
             PlatformFailureKind.NETWORK_FAILURE
         )
         is PlatformFetch.Body -> when {
-            fetch.code == 404 -> PlatformMediaOutcome.Failed(
-                PlatformFailureKind.NO_VIDEO_FOUND
-            )
-            fetch.code == 401 || fetch.code == 403 ->
-                PlatformMediaOutcome.Failed(
-                    PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
-                )
             fetch.code !in 200..299 -> PlatformMediaOutcome.Failed(
-                PlatformFailureKind.PLATFORM_BLOCKED
+                peerTubeFailureKindForCode(fetch.code)
             )
             else -> parsePeerTubeVideo(fetch.text, ref)
         }

@@ -34,7 +34,7 @@ class ContinuousRound26bTest {
             extractorSiteForPlatform("HearThis")
         )
         assertTrue(hasRegisteredExtractor("HearThis"))
-        assertEquals(40, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
+        assertEquals(41, ExtractorSite.values().size) // الجولة 27ب: VK Video وVocaroo وiFunny
         assertTrue(isCanonicalVideoUrl("HearThis", hearThisUrl))
         assertTrue(shouldSkipRedirectResolve("HearThis", hearThisUrl))
         assertEquals(hearThisRef, extractHearThisRef(hearThisUrl))
