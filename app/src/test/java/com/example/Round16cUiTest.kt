@@ -93,7 +93,7 @@ class Round16cUiTest {
             composeRule.waitForIdle()
             assertEquals(1.5f, PlaybackManager.playbackSpeed.value)
 
-            val switch = composeRule.onNodeWithTag("keep_screen_on_switch")
+            val switch = composeRule.onNodeWithTag("keep_screen_on_row")
             switch.performScrollTo().assertIsDisplayed()
             switch.performClick()
             composeRule.waitForIdle()

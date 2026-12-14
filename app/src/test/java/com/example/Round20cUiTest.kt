@@ -141,7 +141,7 @@ class Round20cUiTest {
         composeRule.mainClock.advanceTimeBy(1_000)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(
-            "إضافة ملف ترجمة (.srt / .vtt / .ass)"
+            "إضافة ملف ترجمة (.srt / .vtt / .ass / .ttml)"
         ).assertIsDisplayed()
     }
 }
