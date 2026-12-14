@@ -34,7 +34,7 @@ class ContinuousRound28bTest {
             extractorSiteForPlatform("Tenor")
         )
         assertTrue(hasRegisteredExtractor("Tenor"))
-        assertEquals(36, ExtractorSite.values().size)
+        assertEquals(37, ExtractorSite.values().size)
         assertTrue(isCanonicalVideoUrl("Tenor", tenorUrl))
         assertTrue(shouldSkipRedirectResolve("Tenor", tenorUrl))
         assertEquals(tenorRef, extractTenorRef(tenorUrl))

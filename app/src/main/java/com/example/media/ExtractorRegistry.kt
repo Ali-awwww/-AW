@@ -52,7 +52,8 @@ enum class ExtractorSite {
     VOCAROO,
     IFUNNY,
     TENOR,
-    APARAT
+    APARAT,
+    BILIBILI
 }
 
 /** موقع الرابط من المنصة المكتشَفة؛ null لغير المدعومة. */
@@ -93,6 +94,7 @@ fun extractorSiteForPlatform(platform: String?): ExtractorSite? = when (platform
     "iFunny" -> ExtractorSite.IFUNNY
     "Tenor" -> ExtractorSite.TENOR
     "Aparat" -> ExtractorSite.APARAT
+    "Bilibili" -> ExtractorSite.BILIBILI
     else -> null
 }
 

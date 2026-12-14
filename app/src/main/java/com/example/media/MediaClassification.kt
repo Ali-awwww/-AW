@@ -644,6 +644,13 @@ fun detectExternalPlatform(url: String): String? {
         // ملفات مستخرَجة لا صفحات فلا تُصنَّف.
         host == "tenor.com" || host == "www.tenor.com" -> "Tenor"
         host == "aparat.com" || host == "www.aparat.com" -> "Aparat"
+        // الجولة 29 (حزمة B): توسعة المنصات — Bilibili.
+        // مضيف صفحته نفسه حصراً وb23.tv المختصر يُحلّ
+        // توجيهه (ليس قانونياً)؛ نطاقات وسائطه
+        // (*.bilivideo.com وhdslb.com) ملفات مستخرَجة
+        // لا صفحات فلا تُصنَّف (BilibiliExtractor).
+        host == "bilibili.com" || host == "www.bilibili.com" ||
+            host == "m.bilibili.com" || host == "b23.tv" -> "Bilibili"
         else -> null
     }
 }
@@ -809,6 +816,7 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "iFunny" -> isIFunnyPostUrl(url)
         "Tenor" -> isTenorGifUrl(url)
         "Aparat" -> isAparatVideoUrl(url)
+        "Bilibili" -> isBilibiliVideoUrl(url)
         else -> false
     }
 }

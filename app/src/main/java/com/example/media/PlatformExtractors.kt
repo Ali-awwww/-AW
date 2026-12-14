@@ -381,6 +381,13 @@ fun mediaRefererForUrl(url: String): String? {
             "https://rumble.com/"
         host.endsWith(".dailymotion.com") || host.endsWith(".dmcdn.net") ->
             "https://www.dailymotion.com/"
+        // الجولة 29 (حزمة B): CDN Bilibili يردّ 403 بلا
+        // مرجع و206 به (مثبت حياً)؛ مرآة akamaized
+        // العامة تُقيَّد بمسار upgcxcode الخاص به.
+        host.endsWith(".bilivideo.com") ||
+            (host.endsWith(".akamaized.net") &&
+                extractUrlPath(url).contains("/upgcxcode/")) ->
+            "https://www.bilibili.com/"
         else -> null
     }
 }
@@ -492,6 +499,7 @@ fun extractGenericPlatform(platform: String, url: String): PlatformMediaOutcome 
         "iFunny" -> extractIFunnyVideo(url)
         "Tenor" -> extractTenorVideo(url)
         "Aparat" -> extractAparatVideo(url)
+        "Bilibili" -> extractBilibiliVideo(url)
         else -> PlatformMediaOutcome.Failed(PlatformFailureKind.NO_VIDEO_FOUND)
     })
 

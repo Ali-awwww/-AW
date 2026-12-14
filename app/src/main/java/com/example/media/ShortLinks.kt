@@ -165,7 +165,9 @@ fun extractMediaUrlExpiryMs(url: String): Long? {
             plausibleExpiryMs(seconds * 1000L)?.let { return it }
         }
     }
-    for (name in listOf("expire", "expires", "Expires", "exp")) {
+    // deadline: انتهاء روابط CDN Bilibili الموقَّعة
+    // (الجولة 29) — النطاق المعقول يحسم أي قيمة غريبة.
+    for (name in listOf("expire", "expires", "Expires", "exp", "deadline")) {
         val raw = rawQueryParam(url, name) ?: continue
         val value = raw.toLongOrNull() ?: continue
         // ثوانٍ epoch (~1.7e9) أو مللي (~1.7e12) — التمييز
