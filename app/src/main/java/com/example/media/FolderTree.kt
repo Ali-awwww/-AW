@@ -83,12 +83,19 @@ fun folderSegmentsForItem(item: MediaItemData): List<String>? {
         // folderPath (نسخة احتياطية/استيراد قديم) كان
         // يبني شجرة storage/emulated/0 منفصلة عن
         // مجلدات المسح النسبية للملفات نفسها.
-        return stripStorageRoot(segments)
+        // الجولة 25: القصّ للمطلق وحده — مجلد نسبي
+        // حقيقي اسمه storage/Music في جذر التخزين
+        // كان يُقصّ إلى Music فيندمج بمجلد آخر صامتاً.
+        return if (relative.startsWith("/")) {
+            stripStorageRoot(segments)
+        } else {
+            segments
+        }
     }
     val path = extractMediaPath(item.mediaUri)
         ?: item.mediaUri.trim().takeIf { it.startsWith("/") }
         ?: return null
-    val segments = percentDecodePath(path).split('/')
+    val segments = percentDecodeUtf8(path).split('/')
         .map { it.trim() }
         .filter { it.isNotEmpty() && it != "." && it != ".." }
     if (segments.isEmpty()) return null
@@ -105,27 +112,6 @@ private fun stripStorageRoot(dir: List<String>): List<String> = when {
         // وحدة أخرى: اسمها جزء أول صريح.
         listOf(dir[1]) + dir.drop(2)
     else -> dir
-}
-
-/** فكّ ترميز %XX في مسار `file://` (لا `+` — اسم ملف لا نموذج). */
-private fun percentDecodePath(path: String): String {
-    if ('%' !in path) return path
-    val bytes = java.io.ByteArrayOutputStream(path.length)
-    var i = 0
-    while (i < path.length) {
-        val c = path[i]
-        if (c == '%' && i + 2 < path.length) {
-            val hex = path.substring(i + 1, i + 3).toIntOrNull(16)
-            if (hex != null) {
-                bytes.write(hex)
-                i += 3
-                continue
-            }
-        }
-        bytes.write(c.toString().toByteArray(Charsets.UTF_8))
-        i++
-    }
-    return String(bytes.toByteArray(), Charsets.UTF_8)
 }
 
 /** بانٍ مؤقت أثناء الإدراج — يُجمَّد عقدةً ثابتة في النهاية. */

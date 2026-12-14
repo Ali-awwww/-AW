@@ -5307,12 +5307,21 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 isExcludedDir = { childDocId ->
                     isExcludedFolder(relativePathFromDocId(childDocId), _exclusions.value)
                 },
-                onProgress = { found -> report(found, 0) },
-                shouldStop = { job?.isActive == false }
+                // جولة 25 (أداء): تقرير التقدم مخنّق —
+                // كان كل ملف يحدّث حالة المهمة وإشعارها
+                // (5000 تحديث لمجلد كبير بلا فائدة بصرية).
+                onProgress = { found ->
+                    if (found % 32 == 0) report(found, 0)
+                },
+                shouldStop = { job?.isActive == false },
+                // جولة 25: فشل مجلد فرعي = مسح جزئي
+                // صريح، فلا تستبدل المزامنة القائمة
+                // بناقصة (كان يُبتلع كمجلد فارغ).
+                onFolderFailure = { complete = false }
             ) { parentDocId ->
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
                 val entries = mutableListOf<FolderDocEntry>()
-                context.contentResolver.query(
+                val cursor = context.contentResolver.query(
                     childrenUri,
                     arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -5322,14 +5331,34 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     null,
                     null,
                     null
-                )?.use { cursor ->
+                )
+                // جولة 25: مؤشر فارغ من المزوّد فشل
+                // قراءة لا مجلد فارغ — كان يبدو مسحاً
+                // كاملاً فارغاً فيمسح قائمة المجلد.
+                ?: throw IllegalStateException(
+                    "folder query returned no cursor"
+                )
+                cursor.use { cursor ->
                     val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    if (idCol < 0) {
+                        throw IllegalStateException(
+                            "folder query missing document id"
+                        )
+                    }
                     while (cursor.moveToNext()) {
                         val childDocId = cursor.getString(idCol) ?: continue
-                        val name = cursor.getString(nameCol) ?: "Media"
-                        val mime = cursor.getString(mimeCol) ?: ""
+                        val name = if (nameCol >= 0) {
+                            cursor.getString(nameCol)
+                        } else {
+                            null
+                        } ?: "Media"
+                        val mime = if (mimeCol >= 0) {
+                            cursor.getString(mimeCol)
+                        } else {
+                            null
+                        } ?: ""
                         entries.add(
                             FolderDocEntry(
                                 docId = childDocId,
@@ -5345,7 +5374,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
             for ((index, doc) in docs.withIndex()) {
                 currentCoroutineContext().ensureActive()
-                report(index, docs.size)
+                // جولة 25 (أداء): تقرير مخنّق كما أعلاه؛
+                // الأخير يُبلَّغ بعد الحلقة دائماً.
+                if (index % 16 == 0) report(index, docs.size)
                 val type = classifyFolderMedia(doc.name, doc.mimeType) ?: continue
                 val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.docId)
                 // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
@@ -5795,7 +5826,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             outcome.audioOmittedByLimit,
                         videoOmittedByLimit =
                             outcome.videoOmittedByLimit,
-                        videoPartial = access.videoPartial
+                        videoPartial = access.videoPartial,
+                        // جولة 25: فشل استعلام نوع ممنوح
+                        // يُعلَن جزئياً لا «كل شيء موجود».
+                        audioQueryFailed = audioGranted &&
+                            !outcome.audioQueryOk,
+                        videoQueryFailed = videoGranted &&
+                            !outcome.videoQueryOk
                     )
                 }
                 report(2, 2)
@@ -6139,21 +6176,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         report(unique.size, unique.size)
 
-        _whatsAppStatusState.value = when {
-            trees.isNotEmpty() && failedTrees == trees.size &&
-                withDurations.isEmpty() ->
-                WhatsAppStatusState.Failed(
-                    "تعذّرت قراءة مجلد الحالات الممنوح — " +
-                        "ربما سُحب الإذن؛ امنح المجلد من جديد"
-                )
-            trees.isEmpty() && labels.isEmpty() ->
-                WhatsAppStatusState.NoGrant
-            withDurations.isEmpty() ->
-                WhatsAppStatusState.Empty(labels.distinct())
-            else -> WhatsAppStatusState.Ready(
-                withDurations, labels.distinct()
-            )
-        }
+        // جولة 25: الحسم درز نقي — فشل بعض المجلدات
+        // يُعلَن عدده جزئياً بدل ابتلاعه في «لا حالات».
+        _whatsAppStatusState.value = whatsAppStatusStateFor(
+            grantedTreeCount = trees.size,
+            failedTreeCount = failedTrees,
+            grantedLabels = labels,
+            items = withDurations
+        )
     }
 
     /**

@@ -390,6 +390,18 @@ fun WhatsAppStatusScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            if (current.failedFolderCount > 0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "تنبيه: تعذّرت قراءة " +
+                                        "${current.failedFolderCount} " +
+                                        "من مجلدات الحالات الممنوحة — " +
+                                        "ربما سُحب إذنها؛ امنحها من " +
+                                        "جديد، فقد تكون الحالات فيها.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                     Button(
@@ -586,6 +598,18 @@ fun WhatsAppStatusScreen(
                         ) {
                             Text("إلغاء المنح")
                         }
+                    }
+                    if (current.failedFolderCount > 0) {
+                        Text(
+                            text = "تنبيه: تعذّرت قراءة " +
+                                "${current.failedFolderCount} من " +
+                                "مجلدات الحالات الممنوحة — " +
+                                "القائمة قد تكون ناقصة؛ امنحها " +
+                                "من جديد.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
                     }
                     if (visible.isEmpty()) {
                         Box(

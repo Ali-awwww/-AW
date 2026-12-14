@@ -26,7 +26,8 @@ fun normalizeExclusionPath(path: String): String =
     path.trim()
         .replace('\\', '/')
         .split('/')
-        .filter { it.isNotBlank() }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
         .joinToString("/") { it.lowercase(Locale.ROOT) }
 
 /** مفتاح استبعاد مجلد من مساره النسبي. */
@@ -47,9 +48,17 @@ fun isExcludedFolder(relativePath: String?, exclusions: Set<String>): Boolean {
         ?.takeIf { it.isNotBlank() }
         ?: return false
     return exclusions.any { entry ->
+        // الجولة 25: القيد نفسه يُطبَّع كما في
+        // PreparedExclusions — قيد مستعاد من نسخ
+        // احتياطي بأحرف كبيرة/شرطة أخيرة كان يطابق
+        // في مسح MediaStore ولا يطابق في مسح مجلد SAF.
         entry.startsWith("folder:") &&
-            entry.removePrefix("folder:").let { excluded ->
-                normalized == excluded || normalized.startsWith("$excluded/")
+            normalizeExclusionPath(
+                entry.removePrefix("folder:")
+            ).let { excluded ->
+                excluded.isNotEmpty() &&
+                    (normalized == excluded ||
+                        normalized.startsWith("$excluded/"))
             }
     }
 }
@@ -124,8 +133,13 @@ fun relativePathFromDocId(docId: String): String? =
 fun folderRelativePathOfMediaPath(filePath: String): String? {
     val path = filePath.trim()
     val relative = when {
-        path.startsWith("/storage/emulated/0/") ->
-            path.removePrefix("/storage/emulated/0/")
+        // الجولة 25: مستخدم آخر غير 0 (emulated/10)
+        // كان يسقط للفرع العام فيبقى emulated/10 في
+        // المسار النسبي فلا يطابق أي استبعاد/مجلد.
+        path.startsWith("/storage/emulated/") ->
+            Regex("^/storage/emulated/\\d+/(.+)$")
+                .matchEntire(path)?.groupValues?.getOrNull(1)
+                ?: return null
         else ->
             Regex("^/storage/[^/]+/(.+)$").matchEntire(path)
                 ?.groupValues?.getOrNull(1)
@@ -146,9 +160,8 @@ fun describeExclusion(entry: String): Pair<String, String> = when {
         val uri = entry.removePrefix("track:")
         val tail = uri.substringAfterLast("/").substringAfterLast("%2F")
             .takeIf { it.isNotBlank() } ?: uri
-        val decoded = runCatching {
-            java.net.URLDecoder.decode(tail, "UTF-8")
-        }.getOrDefault(tail)
+        // فكّ مئوي صرف: «+» في اسم الملف تبقى كما هي.
+        val decoded = percentDecodeUtf8(tail)
         "مقطع" to decoded
     }
     else -> "مستبعَد" to entry
