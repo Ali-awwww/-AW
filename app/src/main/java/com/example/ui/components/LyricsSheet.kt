@@ -206,8 +206,12 @@ fun LyricsSheet(
                         ) { index, line ->
                             val isActive = lyrics.isSynced &&
                                 index == activeIndex
+                            // الجولة 30 (حزمة E): سطر موقوت
+                            // قابل للنقر ≥48dp حتى بخط 1.0
+                            // (كان ~44dp).
                             val lineModifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("lyrics_line_$index")
                                 .then(
                                     if (lyrics.isSynced && line.isTimed) {

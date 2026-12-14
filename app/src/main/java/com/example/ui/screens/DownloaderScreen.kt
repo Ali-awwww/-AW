@@ -286,7 +286,18 @@ fun DownloaderScreen(
                 },
                 trailingIcon = {
                     IconButton(onClick = {
-                        clipboardManager.getText()?.let { viewModel.setDownloadUrl(it.text) }
+                        // الجولة 30 (حزمة E): حافظة فارغة
+                        // كانت نقرة صامتة بلا أثر.
+                        val pasted = clipboardManager.getText()?.text
+                        if (pasted.isNullOrBlank()) {
+                            Toast.makeText(
+                                context,
+                                "الحافظة فارغة — انسخ رابطاً أولاً",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            viewModel.setDownloadUrl(pasted)
+                        }
                     }) {
                         Icon(Icons.Default.ContentPaste, contentDescription = "لصق الرابط", tint = MaterialTheme.colorScheme.primary)
                     }

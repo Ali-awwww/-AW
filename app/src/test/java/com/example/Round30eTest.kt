@@ -348,6 +348,29 @@ class Round30eTest {
         assertHeightAtLeast48("audio_duration_toggle")
     }
 
+    // حدود الحقول/الرقائق (outlineVariant) على أدنى
+    // سطح بطاقة: كانت 1.47 فتكاد تختفي.
+    @Test
+    fun outlineVariantContrastOnCardSurface() {
+        fun lum(c: androidx.compose.ui.graphics.Color): Double {
+            fun ch(v: Float): Double {
+                val d = v.toDouble()
+                return if (d <= 0.03928) d / 12.92
+                else Math.pow((d + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * ch(c.red) + 0.7152 * ch(c.green) +
+                0.0722 * ch(c.blue)
+        }
+        val a = lum(
+            com.example.ui.theme.OutlineSubtle
+        )
+        val b = lum(
+            com.example.ui.theme.SurfaceContainerLow
+        )
+        val ratio = (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+        assertTrue("outlineVariant contrast $ratio", ratio >= 2.8)
+    }
+
     // لصق وحافظة فارغة: رسالة صادقة لا نقرة صامتة.
     @Test
     fun pasteEmptyClipboardExplains() {

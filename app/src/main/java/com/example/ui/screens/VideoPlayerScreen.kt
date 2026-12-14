@@ -1512,7 +1512,10 @@ fun VideoPlayerScreen(
                                     FontWeight.Normal
                                 }
                             ),
+                            // الجولة 30 (حزمة E): هدف لمس
+                            // ≥48dp كما في الصوت.
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     showRemainingTime =
                                         !showRemainingTime

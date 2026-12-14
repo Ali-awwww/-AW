@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
@@ -50,6 +48,7 @@ import com.example.media.AlbumGroup
 import com.example.media.MediaItemData
 import com.example.media.formatCountWithDurationSuffix
 import com.example.media.toggleAlbumExpansion
+import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.MediaArtworkThumb
 
 /**
@@ -119,6 +118,9 @@ fun AlbumsScreen(
     onEditTags: ((MediaItemData) -> Unit)? = null,
     onResetTags: ((MediaItemData) -> Unit)? = null,
     onStartBulkSelect: ((MediaItemData) -> Unit)? = null,
+    // الجولة 30 (حزمة E): زر استيراد في بطاقة الفراغ
+    // بدل نص يصف فعلاً بلا طريق؛ null بلا زر.
+    onImportAudio: (() -> Unit)? = null,
     /** حشوة القائمة الكسولة — المضيفة تحجز أسفلها للمشغّل المصغّر. */
     contentPadding: PaddingValues = PaddingValues(bottom = 148.dp)
 ) {
@@ -151,45 +153,20 @@ fun AlbumsScreen(
     ) {
         if (albums.isEmpty()) {
             item(key = "albums_empty") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = MaterialTheme.shapes.large,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "لا توجد ألبومات بعد",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "استورد موسيقى بوسوم الألبوم أو امسح الجهاز",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
+                LibraryEmptyCard(
+                    icon = Icons.Default.MusicNote,
+                    title = "لا توجد ألبومات بعد",
+                    subtitle = "استورد مقاطع صوتية وستُجمع " +
+                        "في ألبوماتها، أو امسح الجهاز " +
+                        "من الإعدادات",
+                    actionLabel = if (onImportAudio != null) {
+                        "استيراد من الهاتف"
+                    } else {
+                        null
+                    },
+                    onAction = onImportAudio,
+                    actionTestTag = "albums_empty_action"
+                )
             }
         }
 

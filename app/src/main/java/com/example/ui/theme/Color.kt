@@ -31,7 +31,10 @@ val SurfaceContainer = Color(0xFF1E1E1E)
 val SurfaceContainerHigh = Color(0xFF2A2A2A)
 val SurfaceContainerHighest = Color(0xFF383838)
 
-val OutlineSubtle = Color(0xFF3A3A3A)
+// الجولة 30 (حزمة E): كان #3A3A3A — حدود الحقول
+// والرقائق على سطح #141414 بتباين 1.47 فتكاد تختفي؛
+// #5F5F5F يعطي ~2.9 ويبقى أخفت من outline (#666666).
+val OutlineSubtle = Color(0xFF5F5F5F)
 val OutlineStrong = Color(0xFF666666)
 
 val OnSurfacePrimary = Color(0xFFFAFAFA)
