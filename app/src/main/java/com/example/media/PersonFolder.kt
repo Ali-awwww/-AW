@@ -449,16 +449,21 @@ fun groupPersonFolders(
 
     // غلاف منتشر عند أربعة أشخاص مسمّين فأكثر غلاف عام
     // (شعار منصة/صورة افتراضية) — تُسقَط إشارته كلها.
-    val namedKeysByHash = mutableMapOf<Long, MutableSet<String>>()
+    // الجولة 31: العدّ بالعناقيد المسمّاة لا بمفاتيح
+    // الأسماء — شخص واحد بأربعة أسماء مستعارة مدموجة
+    // يدوياً كان غلافه يُحسب عاماً فتُسقَط إشارته
+    // ولا ينضم مجهول بنفس غلافه إلى مجلده.
+    val namedClustersByHash =
+        mutableMapOf<Long, MutableSet<FolderCluster>>()
     for (cluster in clusters) {
         if (cluster.allNameKeys().isEmpty()) continue
         for (hash in cluster.coverHashes) {
-            // كل أسماء العنقود لا أولها (تدقيق 20).
-            namedKeysByHash.getOrPut(hash) { mutableSetOf() }
-                .addAll(cluster.allNameKeys())
+            namedClustersByHash.getOrPut(hash) { mutableSetOf() }
+                .add(cluster)
         }
     }
-    val genericHashes = namedKeysByHash.filterValues { it.size >= 4 }.keys
+    val genericHashes =
+        namedClustersByHash.filterValues { it.size >= 4 }.keys
     if (genericHashes.isNotEmpty()) {
         // الجولة 4: مرشحو الكتل فقط بدل كل بصمة × كل عامة.
         val genericByBlock = mutableMapOf<Long, MutableList<Long>>()

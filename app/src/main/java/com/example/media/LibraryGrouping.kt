@@ -581,10 +581,30 @@ private val GENERIC_FOLDER_NAMES = setOf(
 fun personChannelKey(channel: String): String {
     val trimmed = channel.trim()
     if (trimmed.isBlank()) return ""
-    if (trimmed.lowercase(Locale.ROOT) in GENERIC_ARTIST_NAMES) {
+    // الجولة 31: الفحص كان على الخام قبل التوحيد،
+    // فصيغة مزيّنة تتسلل: «قناة حالات واتساب» و
+    // «حالات واتساب الرسمية» توحيدهما «حالات
+    // واتساب» نفسه، و«YouTube Channel» توحيدها
+    // منصة لا شخص — تجمع مقاطع غرباء في مجلد
+    // «شخص» واحد ومكافأة قناة في ألبومات الصوت.
+    // الفحص الآن على الموحَّد ضد العام موحَّداً
+    // (أسماء عامة ومجلدات منصات/محتوى معاً: قناة
+    // «محاضرات»/«Quran» تنشر لأشخاص كثيرين).
+    val normalized = normalizePersonName(trimmed)
+    if (normalized.isBlank() ||
+        normalized in GENERIC_CHANNEL_KEYS
+    ) {
         return ""
     }
-    return normalizePersonName(trimmed)
+    return normalized
+}
+
+/** مفاتيح قنوات عامة موحَّدة — كسولة بعد التوحيد. */
+private val GENERIC_CHANNEL_KEYS: Set<String> by lazy {
+    (GENERIC_ARTIST_NAMES + GENERIC_FOLDER_NAMES)
+        .map { normalizePersonName(it) }
+        .filter { it.isNotBlank() }
+        .toSet()
 }
 
 /**
