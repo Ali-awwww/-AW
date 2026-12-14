@@ -73,15 +73,27 @@ class AudioWindowDecoder(private val context: Context) {
         return try {
             setDataSource(extractor, Uri.parse(mediaUri))
             var durationUs = 0L
+            var audioDurationUs = 0L
             for (track in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(track)
                 if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                    durationUs = maxOf(
-                        durationUs, format.getLong(MediaFormat.KEY_DURATION)
-                    )
+                    val trackDuration =
+                        format.getLong(MediaFormat.KEY_DURATION)
+                    durationUs = maxOf(durationUs, trackDuration)
+                    // الجولة 30: مدة المسار الصوتي أولاً —
+                    // فيديو أطول من صوته (شاشة ختامية
+                    // صامتة) كان يضع النوافذ بعد نهاية
+                    // الصوت فيفشل الفك بلا سبب حقيقي.
+                    val mime = format.getString(MediaFormat.KEY_MIME)
+                    if (mime?.startsWith("audio/") == true) {
+                        audioDurationUs =
+                            maxOf(audioDurationUs, trackDuration)
+                    }
                 }
             }
-            if (durationUs > 0) durationUs / 1000 else null
+            val chosenUs =
+                if (audioDurationUs > 0) audioDurationUs else durationUs
+            if (chosenUs > 0) chosenUs / 1000 else null
         } catch (_: Exception) {
             null
         } finally {
@@ -143,9 +155,10 @@ class AudioWindowDecoder(private val context: Context) {
                 window.startMs * 1000, MediaExtractor.SEEK_TO_CLOSEST_SYNC
             )
             val endUs = window.endMs * 1000
-            // سقف عيّنات النافذة + هامش إطار مزامنة سابق.
-            val maxFrames = ((window.durationMs + 2_000) *
-                MAX_SOURCE_RATE / 1000).toInt()
+            // سقف عيّنات النافذة + هامش إطار مزامنة
+            // سابق (الجولة 30: بمعدل مصدر حتى
+            // 192kHz وبحد مطلق — انظر الدالة).
+            val maxFrames = voiceWindowMaxFrames(window.durationMs)
             val pcm = PcmCollector(maxFrames)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
@@ -239,14 +252,18 @@ class AudioWindowDecoder(private val context: Context) {
                             )
                             // قصّ ما قبل النافذة (إطار مزامنة
                             // سابق) وما بعدها بإطارات دقيقة.
-                            val bytesPerFrame = channels.coerceAtLeast(1) *
-                                when (pcmEncoding) {
-                                    android.media.AudioFormat
-                                        .ENCODING_PCM_FLOAT -> 4
-                                    android.media.AudioFormat
-                                        .ENCODING_PCM_8BIT -> 1
-                                    else -> 2
-                                }
+                            // الجولة 30: ترميز PCM لا نعرفه
+                            // (24/32-بت) فشل صادق لهذا
+                            // المقطع، لا قراءته 16-بت
+                            // ضجيجاً تُبصَم بصمته.
+                            val bytesPerSample =
+                                pcmBytesPerSample(pcmEncoding)
+                                    ?: return Result.Failure(
+                                        "صيغة صوت لا يفكّها الجهاز"
+                                    )
+                            val bytesPerFrame =
+                                channels.coerceAtLeast(1) *
+                                    bytesPerSample
                             val frameCount =
                                 bufferInfo.size / bytesPerFrame
                             val trim = windowFrameTrim(
@@ -381,8 +398,5 @@ class AudioWindowDecoder(private val context: Context) {
 
     private companion object {
         const val TIMEOUT_US = 10_000L
-
-        /** أعلى معدل مصدر متوقع لحساب سقف الإطارات. */
-        const val MAX_SOURCE_RATE = 48_000
     }
 }

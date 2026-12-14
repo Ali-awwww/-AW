@@ -1,6 +1,7 @@
 package com.example.media
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sin
@@ -175,5 +176,62 @@ class ContinuousRound30aTest {
         val result = groupPersonFolders(items)
         assertEquals(1, result.suggestions.size)
         assertEquals("مشاري العفاسي", result.suggestions.single().intoName)
+    }
+
+    // ---- نوافذ مقاطع قصيرة وبحث كلام ----
+
+    @Test
+    fun `short clip windows stay off the intro and outro`() {
+        // قبل الجولة 30: مقطع 30ث نوافذه 0–6 و12–18
+        // و24–30 (المقدمة والخاتمة بعينهما).
+        val thirty = planVoiceWindows(30_000L)
+        assertEquals(
+            listOf(7_500L, 15_000L, 22_500L),
+            thirty.map { it.centerMs }
+        )
+        assertEquals(4_500L, thirty.first().startMs)
+        assertEquals(25_500L, thirty.last().endMs)
+        // 60ث: مراكز 15/30/45 لا 10/30/50.
+        assertEquals(
+            listOf(15_000L, 30_000L, 45_000L),
+            planVoiceWindows(60_000L).map { it.centerMs }
+        )
+        // من 80ث فأعلى الخطة كما كانت حرفياً.
+        assertEquals(
+            listOf(20_000L, 40_000L, 60_000L),
+            planVoiceWindows(80_000L).map { it.centerMs }
+        )
+        assertEquals(
+            listOf(70_000L, 90_000L, 110_000L),
+            planVoiceWindows(180_000L).map { it.centerMs }
+        )
+    }
+
+    @Test
+    fun `speech search heads toward the middle first`() {
+        // نافذة أخيرة: الداخل (-10ث) قبل الخاتمة.
+        assertEquals(
+            listOf(-10_000L, 10_000L),
+            speechSearchShifts(VoiceWindow(47_000L, 53_000L), 60_000L)
+        )
+        // نافذة أولى: الداخل (+10ث) قبل المقدمة.
+        assertEquals(
+            listOf(10_000L, -10_000L),
+            speechSearchShifts(VoiceWindow(7_000L, 13_000L), 60_000L)
+        )
+    }
+
+    @Test
+    fun `unknown pcm encoding fails honestly and frame cap fits hires`() {
+        assertEquals(2, pcmBytesPerSample(2))
+        assertEquals(1, pcmBytesPerSample(3))
+        assertEquals(4, pcmBytesPerSample(4))
+        // 24/32-بت لا تُقرأ 16-بت ضجيجاً.
+        assertNull(pcmBytesPerSample(21))
+        assertNull(pcmBytesPerSample(22))
+        // نافذة 6ث كاملة عند 192kHz (قبلاً تُقطع عند
+        // ثانيتين بسقف 48kHz)، وبحد مطلق للذاكرة.
+        assertTrue(voiceWindowMaxFrames(6_000L) >= 6 * 192_000)
+        assertEquals(1_600_000, voiceWindowMaxFrames(12_000L))
     }
 }

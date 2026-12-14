@@ -209,7 +209,9 @@ class VoiceprintExtractor(
             first to windowEnergy(first.samples16k)
         )
         if (usable(attempts[0].second!!)) return attempts[0]
-        for (shift in listOf(VOICE_WINDOW_SHIFT_MS, -VOICE_WINDOW_SHIFT_MS)) {
+        // الجولة 30: البحث نحو المنتصف أولاً — نافذة
+        // أخيرة لا تبحث في الخاتمة قبل الداخل.
+        for (shift in speechSearchShifts(window, durationMs)) {
             val shifted = shiftedVoiceWindow(window, shift, durationMs)
             if (shifted.startMs == window.startMs) continue
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)

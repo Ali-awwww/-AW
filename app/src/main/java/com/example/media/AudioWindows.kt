@@ -52,7 +52,21 @@ fun planVoiceWindows(durationMs: Long): List<VoiceWindow> {
     }
     val mid = durationMs / 2
     if (durationMs < 30_000L) return listOf(windowAt(mid))
-    val offset = (durationMs * 6 / 100).coerceIn(20_000L, 180_000L)
+    // الجولة 30 (عيب مقاس): حد الإزاحة الأدنى 20ث
+    // كان يدفع نافذتي مقطع 30–80ث إلى حافتيه —
+    // مقطع 30ث نوافذه 0–6 و12–18 و24–30، أي
+    // المقدمة والخاتمة بعينهما اللتين قرر علي
+    // تجنّبهما (نشيد/ضيف/إعلان قناة يلوّث البصمة
+    // أو يُستبعد شاذاً فيضيع ثلث العيّنة). الإزاحة
+    // الآن لا تتجاوز ربع المدة فتبقى المراكز داخل
+    // النصف الأوسط: 30ث ← مراكز 7.5/15/22.5ث
+    // ونوافذ 4.5–25.5ث، و60ث ← 15/30/45ث، ومن
+    // 80ث فأعلى الخطة كما كانت حرفياً (20ث حداً
+    // أدنى و180ث سقفاً للمحاضرات).
+    val offset = minOf(
+        (durationMs * 6 / 100).coerceIn(20_000L, 180_000L),
+        durationMs / 4
+    )
     return listOf(windowAt(mid - offset), windowAt(mid), windowAt(mid + offset))
         .distinctBy { it.startMs }
 }
@@ -118,6 +132,51 @@ fun windowFrameTrim(
     val until = keepUntil.toInt().coerceIn(from, frameCount)
     return if (until > from) from until until else null
 }
+
+/**
+ * ترتيب إزاحات بحث الكلام لنافذة (الجولة 30):
+ * نحو منتصف المقطع أولاً لا بعيداً عنه — البحث كان
+ * يجرّب +10ث دائماً أولاً، فنافذة أخيرة صامتة
+ * تبحث في الخاتمة قبل الداخل ونافذة أولى مقصوصة
+ * قد تنتهي عند المقدمة، خلاف قرار علي تجنّب
+ * المقدمات والخواتيم. الإزاحة الثانية عكسها كما
+ * كانت إن لم يوجد كلام نظيف داخلاً.
+ */
+fun speechSearchShifts(window: VoiceWindow, durationMs: Long): List<Long> =
+    if (window.centerMs > durationMs / 2) {
+        listOf(-VOICE_WINDOW_SHIFT_MS, VOICE_WINDOW_SHIFT_MS)
+    } else {
+        listOf(VOICE_WINDOW_SHIFT_MS, -VOICE_WINDOW_SHIFT_MS)
+    }
+
+/**
+ * بايتات عيّنة PCM واحدة بترميز `AudioFormat`
+ * (الجولة 30): 16-بت=2 و8-بت=3 وعائم=4 هي ما
+ * يخرجه مفكّ أندرويد عادة؛ ترميز آخر (24/32-بت
+ * من مفكّ غريب) كان يُقرأ 16-بت فيخرج ضجيج
+ * بصمته بصمة لا تخص أحداً — null هنا تعني فشلاً
+ * صادقاً للمقطع وحده لا بصمة مشوّهة.
+ */
+fun pcmBytesPerSample(pcmEncoding: Int): Int? = when (pcmEncoding) {
+    2 -> 2 // ENCODING_PCM_16BIT
+    3 -> 1 // ENCODING_PCM_8BIT
+    4 -> 4 // ENCODING_PCM_FLOAT
+    else -> null
+}
+
+/**
+ * سقف إطارات فك نافذة (الجولة 30): كان محسوباً
+ * بمعدل مصدر أقصى 48kHz فنافذة 6ث من مصدر
+ * 96/192kHz (FLAC) تُقطع عند 4/2ث بصمت وجودتها
+ * كاملة كأنها ست. السقف الآن بمعدل 192kHz وبحد
+ * مطلق للإطارات فلا تنفجر الذاكرة بنافذة مقطع
+ * قصير كامل عالي المعدل متعدد القنوات.
+ */
+fun voiceWindowMaxFrames(windowDurationMs: Long): Int =
+    minOf(
+        ((windowDurationMs + 2_000L) * 192_000L / 1_000L),
+        1_600_000L
+    ).toInt().coerceAtLeast(1)
 
 /**
  * اختيار محاولة نافذة من محاولات فُكّت فعلاً
