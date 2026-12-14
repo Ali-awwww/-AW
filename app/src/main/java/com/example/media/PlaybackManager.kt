@@ -237,9 +237,14 @@ internal val SUBTITLE_TEXT_SIZE_OPTIONS: List<Float> =
 
 internal const val SUBTITLE_DEFAULT_TEXT_SIZE_FRACTION: Float = 0.0533f
 
-/** قيمة محفوظة فاسدة/خارج النطاق لا تُستعاد كما هي. */
+/**
+ * قيمة محفوظة فاسدة/خارج النطاق لا تُستعاد كما هي.
+ * الجولة 30: NaN كان يمرّ من coerceIn كما هو
+ * (مقارناته كلها خاطئة) فيصل SubtitleView حجماً
+ * NaN يخفي الترجمة؛ يعود للافتراضي كالسرعة.
+ */
 internal fun resolveSubtitleTextSizeScale(stored: Float?): Float =
-    (stored ?: 1.0f).coerceIn(
+    (stored?.takeIf { it.isFinite() } ?: 1.0f).coerceIn(
         SUBTITLE_TEXT_SIZE_OPTIONS.first(),
         SUBTITLE_TEXT_SIZE_OPTIONS.last()
     )
@@ -565,11 +570,20 @@ internal fun resolvePlaybackErrorSkip(
     playerIds: List<String>,
     playerIndex: Int,
     queueIndex: Int,
-    repeat: RepeatState
+    repeat: RepeatState,
+    // الجولة 30: مؤقّت نوم «نهاية المقطع» مسلَّح
+    // للفاشل نفسه — تخطّيه للتالي كان يشغّل مقطعاً
+    // جديداً طوال الليل ويهزم المؤقّت؛ الفشل نهاية
+    // المقطع فعلياً فيقف التشغيل عنده.
+    endOfTrackArmedForFailed: Boolean = false
 ): PlaybackErrorSkipPlan {
-    val target = errorSkipTargetIndex(
-        playerIndex, playerIds.size, repeat
-    )
+    val target = if (endOfTrackArmedForFailed) {
+        null
+    } else {
+        errorSkipTargetIndex(
+            playerIndex, playerIds.size, repeat
+        )
+    }
     val failedQueueIndex = when {
         playerIndex in playerIds.indices &&
             queueIds == playerIds -> playerIndex
@@ -693,6 +707,45 @@ internal fun manualSkipTargetIndex(
 internal fun shouldPlayAfterManualSkip(
     wasPlayWhenReady: Boolean
 ): Boolean = wasPlayWhenReady
+
+/**
+ * الجولة 30 (حزمة C) — «التالي/السابق» مع تكرار
+ * المقطع الواحد: قفز المشغّل الداخلي
+ * (seekToNext/PreviousMediaItem) يتبع وضع التكرار
+ * فيعيد الجاري نفسه بدل الانتقال لجاره، فلا سبيل
+ * لتخطي مقطع ما دام التكرار الواحد مفعّلاً إلا
+ * نقر صف الطابور. عندها يُقفز لمؤشر صريح من
+ * [manualSkipTargetIndex]؛ وبقية الأوضاع تبقى
+ * على قفز المشغّل (تكرار الكل يلتف به أصلاً).
+ */
+internal fun manualSkipUsesPlayerItemSkip(
+    repeat: RepeatState,
+    playerHasItem: Boolean
+): Boolean = playerHasItem && repeat != RepeatState.ONE
+
+/**
+ * مستوى صوت المشغّل (تلاشي مؤقّت النوم): قيمة
+ * فاسدة (NaN/لانهاية) تُتجاهل بدل أن تسمّم صوت
+ * المشغّل، والصالحة تُقصّ لنطاقها. null = تجاهل.
+ */
+internal fun resolvePlayerVolume(volume: Float): Float? =
+    volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+
+/**
+ * الجولة 30: خيار مسار من حوار فُتح قبل تقدّم
+ * الطابور أو تحرير المشغّل قد يشير لمجموعة لم تعد
+ * في المسارات الحالية أو لنوع آخر — تطبيقه كما
+ * هو تجاوزٌ لمجموعة غريبة. يُتحقق من النوع
+ * وحدود المؤشر قبل أي تجاوز.
+ */
+internal fun isTrackOptionValid(
+    option: TrackOption,
+    groupType: Int,
+    groupLength: Int,
+    expectedType: Int
+): Boolean =
+    groupType == expectedType &&
+        option.trackIndex in 0 until groupLength
 
 /**
  * الجولة 23 (حزمة D) — «شغّله تالياً» من ورقة الطابور
@@ -1152,14 +1205,32 @@ object PlaybackManager {
                         // لا المعروض (انظر الدرز النقي) —
                         // انفصال كان يقفز لغير التالي أو
                         // خارج الحدود فينهار المستمع.
+                        val playerIds = exoPlayer?.let {
+                            playerMediaIds(it)
+                        } ?: emptyList()
+                        // الجولة 30: فشل المقطع المسلَّح له
+                        // مؤقّت «نهاية المقطع» نهايته
+                        // فعلياً — لا تخطٍّ لمقطع جديد
+                        // يلعب طوال الليل (انظر الدرز).
+                        val armedTrackId =
+                            SleepTimerManager
+                                .endOfTrackArmedTrackId
+                        val endOfTrackArmedForFailed =
+                            SleepTimerManager.mode.value ==
+                                SleepTimerMode.END_OF_TRACK &&
+                                armedTrackId != null &&
+                                armedTrackId ==
+                                playerIds.getOrNull(
+                                    currentMediaItemIndex
+                                )
                         val plan = resolvePlaybackErrorSkip(
                             queueIds = q.map { it.id },
-                            playerIds = exoPlayer?.let {
-                                playerMediaIds(it)
-                            } ?: emptyList(),
+                            playerIds = playerIds,
                             playerIndex = currentMediaItemIndex,
                             queueIndex = _queueIndex.value,
-                            repeat = _repeatMode.value
+                            repeat = _repeatMode.value,
+                            endOfTrackArmedForFailed =
+                                endOfTrackArmedForFailed
                         )
                         val failedItem = plan.failedQueueIndex
                             ?.let { q.getOrNull(it) }
@@ -1194,6 +1265,14 @@ object PlaybackManager {
                                     itemTitle = failedItem?.title,
                                     itemUri = failedItem?.mediaUri
                                 )
+                            if (endOfTrackArmedForFailed) {
+                                // المؤقّت أطلق بفشل مقطعه:
+                                // يُلغى ويُوقَف صراحة فلا
+                                // يبقى مسلَّحاً معلّقاً ولا
+                                // نية تشغيل تنطلق وحدها.
+                                SleepTimerManager.cancel()
+                                pause()
+                            }
                             _isPlaying.value = false
                         }
                     }
@@ -1677,6 +1756,15 @@ object PlaybackManager {
     fun selectAudioTrack(option: TrackOption) {
         val player = exoPlayer ?: return
         val group = latestTracks.groups.getOrNull(option.groupIndex) ?: return
+        // الجولة 30: خيار قديم لمجموعة تغيّرت (تقدّم
+        // الطابور والحوار مفتوح) لا يُطبَّق على غيرها.
+        if (!isTrackOptionValid(
+                option, group.type, group.length,
+                C.TRACK_TYPE_AUDIO
+            )
+        ) {
+            return
+        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
@@ -1693,6 +1781,13 @@ object PlaybackManager {
             return
         }
         val group = latestTracks.groups.getOrNull(option.groupIndex) ?: return
+        if (!isTrackOptionValid(
+                option, group.type, group.length,
+                C.TRACK_TYPE_TEXT
+            )
+        ) {
+            return
+        }
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
@@ -1994,7 +2089,13 @@ object PlaybackManager {
         val player = ensurePlayerSyncedToQueue()
         // الجولة 23 (حزمة D): حفظ حالة الإيقاف — تخطٍّ
         // يدوي أثناء الإيقاف لا يشغّل من تلقائه.
-        if (player != null && player.hasNextMediaItem()) {
+        // الجولة 30: تكرار المقطع الواحد يستثنى من
+        // قفز المشغّل الداخلي (يعيد الجاري) إلى قفز
+        // صريح أدناه (انظر manualSkipUsesPlayerItemSkip).
+        if (player != null && manualSkipUsesPlayerItemSkip(
+                _repeatMode.value, player.hasNextMediaItem()
+            )
+        ) {
             player.seekToNextMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
                 player.play()
@@ -2002,6 +2103,31 @@ object PlaybackManager {
                 player.pause()
             }
             return
+        }
+        if (player != null &&
+            _repeatMode.value == RepeatState.ONE
+        ) {
+            val targetIdx = manualSkipTargetIndex(
+                _queueIndex.value, q.size, forward = true
+            )
+            if (targetIdx != null &&
+                targetIdx in 0 until player.mediaItemCount
+            ) {
+                player.seekTo(targetIdx, 0L)
+                _queueIndex.value = targetIdx
+                _currentMediaItem.value = q[targetIdx]
+                _currentPositionMs.value = 0L
+                if (shouldPlayAfterManualSkip(
+                        wasPlayWhenReady
+                    )
+                ) {
+                    player.play()
+                } else {
+                    player.pause()
+                    _isPlaying.value = false
+                }
+                return
+            }
         }
         // v1.0.12 (181): لا اختيار عشوائي هنا بعد اليوم — الخلط
         // يعيش في ترتيب _queue نفسه (toggleShuffle)، وnext()
@@ -2031,7 +2157,11 @@ object PlaybackManager {
             seekTo(0L)
             return
         }
-        if (player != null && player.hasPreviousMediaItem()) {
+        if (player != null && manualSkipUsesPlayerItemSkip(
+                _repeatMode.value,
+                player.hasPreviousMediaItem()
+            )
+        ) {
             player.seekToPreviousMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
                 player.play()
@@ -2039,6 +2169,33 @@ object PlaybackManager {
                 player.pause()
             }
             return
+        }
+        // الجولة 30: كـnext — تكرار الواحد يقفز
+        // صراحة للسابق بدل إعادة الجاري.
+        if (player != null &&
+            _repeatMode.value == RepeatState.ONE
+        ) {
+            val targetIdx = manualSkipTargetIndex(
+                _queueIndex.value, q.size, forward = false
+            )
+            if (targetIdx != null &&
+                targetIdx in 0 until player.mediaItemCount
+            ) {
+                player.seekTo(targetIdx, 0L)
+                _queueIndex.value = targetIdx
+                _currentMediaItem.value = q[targetIdx]
+                _currentPositionMs.value = 0L
+                if (shouldPlayAfterManualSkip(
+                        wasPlayWhenReady
+                    )
+                ) {
+                    player.play()
+                } else {
+                    player.pause()
+                    _isPlaying.value = false
+                }
+                return
+            }
         }
         val prevIdx = manualSkipTargetIndex(
             _queueIndex.value, q.size, forward = false
@@ -2278,7 +2435,11 @@ object PlaybackManager {
     }
 
     fun setVolume(volume: Float) {
-        exoPlayer?.volume = volume.coerceIn(0f, 1f)
+        // الجولة 30: NaN كان يمرّ من coerceIn فيسمّم
+        // صوت المشغّل؛ الفاسد يُتجاهل (انظر الدرز).
+        resolvePlayerVolume(volume)?.let {
+            exoPlayer?.volume = it
+        }
     }
 
     /** مستوى الصوت الحالي (1.0f إن لم يكن هناك مشغّل بعد) — البند 155. */
@@ -2385,6 +2546,14 @@ object PlaybackManager {
         // تشغيلاً لا وجود له عند إعادة الفتح.
         _isPlaying.value = false
         _isBuffering.value = false
+        // الجولة 30: مسارات المقطع السابق لا تبقى
+        // معروضة بعد التحرير — حوار يُفتح عند إعادة
+        // الفتح قبل تحميل مسارات الجديد كان يعرض
+        // صوت/ترجمة مقطع لم يعد جارياً ويطبّق
+        // تجاوزها على المشغّل الجديد.
+        _audioTracks.value = emptyList()
+        _subtitleTracks.value = emptyList()
+        latestTracks = Tracks.EMPTY
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

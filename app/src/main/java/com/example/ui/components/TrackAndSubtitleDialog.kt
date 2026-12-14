@@ -754,6 +754,9 @@ private fun TrackChoiceItem(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            // الجولة 30: هدف لمس ≥48dp — الحشوة وحدها
+            // كانت ~44dp لصف اختيار مسار.
+            .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick)
     ) {

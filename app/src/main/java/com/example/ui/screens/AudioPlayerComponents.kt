@@ -110,7 +110,14 @@ import kotlinx.coroutines.withContext
  * من البداية — عيب كونان، الجولة 19.
  */
 internal fun audioSliderSeekTargetMs(dragValue: Float, durationMs: Long): Long? =
-    if (durationMs > 0) (dragValue.coerceIn(0f, 1f) * durationMs).toLong() else null
+    // الجولة 30: قيمة فاسدة (NaN) كانت تمرّ من
+    // coerceIn وتتحول toLong إلى 0 — بحث لبداية
+    // المقطع بلا طلب؛ الفاسد لا بحث أصلاً.
+    if (durationMs > 0 && dragValue.isFinite()) {
+        (dragValue.coerceIn(0f, 1f) * durationMs).toLong()
+    } else {
+        null
+    }
 
 /**
  * الجولة 23 (حزمة D) — الوقت المتبقي من المقطع:
@@ -920,7 +927,7 @@ fun FullScreenAudioPlayer(
                                 }
                                 .padding(
                                     horizontal = 8.dp,
-                                    vertical = 12.dp
+                                    vertical = 16.dp
                                 )
                                 .testTag("audio_duration_toggle")
                         )
