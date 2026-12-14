@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -209,7 +211,7 @@ class Round29eTest {
                     entries = listOf(
                         PlaybackHistoryEntry(
                             item = track("2", "درس الأمس"),
-                            positionMs = 60_000L,
+                            lastPositionMs = 60_000L,
                             durationMs = 1_800_000L,
                             playedAt = 1L
                         )
@@ -319,7 +321,7 @@ class Round29eTest {
                 entries = listOf(
                     PlaybackHistoryEntry(
                         item = track("2", "درس الأمس"),
-                        positionMs = 60_000L,
+                        lastPositionMs = 60_000L,
                         durationMs = 1_800_000L,
                         playedAt = 1L
                     )
