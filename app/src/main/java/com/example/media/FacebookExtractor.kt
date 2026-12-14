@@ -1575,7 +1575,47 @@ fun probeFacebookOptionSizes(
  * بلا صوت ويُظهر تنبيه الفصل، ولا يُسقِط التنزيل أبداً
  * بسبب الدمج. مخزن الإخراج المؤقت 1 م.ب لإطار العينة.
  */
-fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputFile: File): Boolean {
+/**
+ * الجولة 29 (حزمة C) — نسبة تقدم دمج/فصل الصوت:
+ * كانت مهمة خلفية بلا نسبة (حدّ موثق) رغم أن زمن
+ * العيّنة الجارية ومدة المسار يعطيان نسبة حقيقية.
+ * مرحلة [phaseStart]..[phaseEnd] من الكل (فيديو
+ * الدمج نصفه الأول وصوته الثاني)، ومدة مجهولة
+ * تعيد null فيبقى التقدم غير محدد بصدق لا نسبة
+ * مخترعة. السقف دون نهاية المرحلة: 100 لا تُقال
+ * إلا باكتمال المهمة نفسها.
+ */
+internal fun muxPhasePercent(
+    sampleTimeUs: Long,
+    durationUs: Long,
+    phaseStart: Int,
+    phaseEnd: Int
+): Int? {
+    if (durationUs <= 0L || phaseEnd <= phaseStart) return null
+    val fraction = (sampleTimeUs.coerceIn(0L, durationUs)
+        .toDouble() / durationUs)
+    val percent = phaseStart +
+        ((phaseEnd - phaseStart) * fraction).toInt()
+    return percent.coerceIn(phaseStart, phaseEnd - 1)
+}
+
+/** مدة مسار من تنسيقه، أو 0 إن غابت/فسدت. */
+private fun trackDurationUs(format: MediaFormat): Long =
+    runCatching {
+        if (format.containsKey(MediaFormat.KEY_DURATION)) {
+            format.getLong(MediaFormat.KEY_DURATION)
+        } else {
+            0L
+        }
+    }.getOrDefault(0L).coerceAtLeast(0L)
+
+fun muxVideoAudioToMp4(
+    context: Context,
+    videoUri: Uri,
+    audioFile: File,
+    outputFile: File,
+    onProgress: ((Int) -> Unit)? = null
+): Boolean {
     val videoExtractor = MediaExtractor()
     val audioExtractor = MediaExtractor()
     try {
@@ -1612,6 +1652,16 @@ fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputF
             muxer.start()
             val buffer = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
+            // إبلاغ عند تغيّر النسبة فقط، لا لكل عيّنة.
+            var lastPercent = -1
+            fun report(percent: Int?) {
+                if (percent != null && percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress?.invoke(percent)
+                }
+            }
+            val videoDurationUs = trackDurationUs(videoFormat)
+            val audioDurationUs = trackDurationUs(audioFormat)
             while (true) {
                 val size = videoExtractor.readSampleData(buffer, 0)
                 if (size < 0) break
@@ -1620,6 +1670,12 @@ fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputF
                 info.presentationTimeUs = videoExtractor.sampleTime
                 info.flags = videoExtractor.sampleFlags
                 muxer.writeSampleData(outVideoTrack, buffer, info)
+                report(
+                    muxPhasePercent(
+                        videoExtractor.sampleTime,
+                        videoDurationUs, 0, 50
+                    )
+                )
                 videoExtractor.advance()
             }
             while (true) {
@@ -1630,6 +1686,12 @@ fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputF
                 info.presentationTimeUs = audioExtractor.sampleTime
                 info.flags = audioExtractor.sampleFlags
                 muxer.writeSampleData(outAudioTrack, buffer, info)
+                report(
+                    muxPhasePercent(
+                        audioExtractor.sampleTime,
+                        audioDurationUs, 50, 100
+                    )
+                )
                 audioExtractor.advance()
             }
             muxer.stop()
@@ -1644,7 +1706,12 @@ fun muxVideoAudioToMp4(context: Context, videoUri: Uri, audioFile: File, outputF
         audioExtractor.release()
     }
 }
-fun extractAacToM4a(context: Context, sourceUri: Uri, outputFile: File): Boolean {
+fun extractAacToM4a(
+    context: Context,
+    sourceUri: Uri,
+    outputFile: File,
+    onProgress: ((Int) -> Unit)? = null
+): Boolean {
     val extractor = MediaExtractor()
     try {
         extractor.setDataSource(context, sourceUri, null)
@@ -1666,6 +1733,8 @@ fun extractAacToM4a(context: Context, sourceUri: Uri, outputFile: File): Boolean
             muxer.start()
             val buffer = ByteBuffer.allocate(1024 * 1024)
             val info = MediaCodec.BufferInfo()
+            var lastPercent = -1
+            val durationUs = trackDurationUs(audioFormat)
             while (true) {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
@@ -1674,6 +1743,13 @@ fun extractAacToM4a(context: Context, sourceUri: Uri, outputFile: File): Boolean
                 info.presentationTimeUs = extractor.sampleTime
                 info.flags = extractor.sampleFlags
                 muxer.writeSampleData(outTrack, buffer, info)
+                val percent = muxPhasePercent(
+                    extractor.sampleTime, durationUs, 0, 100
+                )
+                if (percent != null && percent != lastPercent) {
+                    lastPercent = percent
+                    onProgress?.invoke(percent)
+                }
                 extractor.advance()
             }
             muxer.stop()

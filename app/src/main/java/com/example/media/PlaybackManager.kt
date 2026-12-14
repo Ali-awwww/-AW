@@ -540,6 +540,55 @@ internal fun errorSkipTargetIndex(
 }
 
 /**
+ * الجولة 29 (حزمة C) — معالج خطأ التشغيل كان خارج
+ * مزامنة الطابور: يقرأ مؤشر الطابور المعروض ويقفز
+ * به في المشغّل، فانفصال هوية/عدد (مشغّل بعناصر
+ * أخرى أو أقصر) كان يقفز لعنصر غير التالي الفعلي
+ * أو لمؤشر خارج عناصر المشغّل فيرمي
+ * IllegalSeekPositionException داخل المستمع نفسه،
+ * ويسمّي في الرسالة مقطعاً غير الذي فشل. الخطة
+ * درز نقي: وجهة القفز تُحسب دائماً في فضاء عناصر
+ * المشغّل (حدودها آمنة بالبناء)، والمقطع الفاشل
+ * يُترجم لموضعه في الطابور المعروض بالهوية ورقم
+ * الظهور عند الانفصال، فيبقى ما يسمعه المستخدم
+ * هو ما يتقدم ولا انهيار.
+ */
+internal data class PlaybackErrorSkipPlan(
+    /** موضع الفاشل في الطابور المعروض، أو null إن غاب. */
+    val failedQueueIndex: Int?,
+    /** وجهة القفز في عناصر المشغّل، أو null إن لا تخطي. */
+    val playerTargetIndex: Int?
+)
+
+internal fun resolvePlaybackErrorSkip(
+    queueIds: List<String>,
+    playerIds: List<String>,
+    playerIndex: Int,
+    queueIndex: Int,
+    repeat: RepeatState
+): PlaybackErrorSkipPlan {
+    val target = errorSkipTargetIndex(
+        playerIndex, playerIds.size, repeat
+    )
+    val failedQueueIndex = when {
+        playerIndex in playerIds.indices &&
+            queueIds == playerIds -> playerIndex
+        playerIndex in playerIds.indices -> {
+            val id = playerIds[playerIndex]
+            val occurrence =
+                occurrenceOrdinalAt(playerIds, playerIndex)
+            indexOfOccurrence(queueIds, id, occurrence)
+                .takeIf { it >= 0 }
+                ?: queueIds.indexOfFirst { it == id }
+                    .takeIf { it >= 0 }
+        }
+        queueIndex in queueIds.indices -> queueIndex
+        else -> null
+    }
+    return PlaybackErrorSkipPlan(failedQueueIndex, target)
+}
+
+/**
  * الجولة 15 (بند 40) — ضغط B بلا A لا يبدأ حلقة من 0
  * صامتاً، وB ليست بعد A بفارق كافٍ تُرفض أيضاً؛
  * null تعني رفضاً يُعلَن للمستخدم لا ابتلاعاً.
@@ -1089,21 +1138,32 @@ object PlaybackManager {
                         consecutivePlaybackErrors++
                         _isBuffering.value = false
                         val q = _queue.value
-                        val idx = _queueIndex.value
                         // الجولة 22: نية التشغيل قبل الخطأ —
                         // تخطٍّ بعد خطأ أثناء الإيقاف كان
                         // يشغّل التالي من تلقائه بلا طلب.
                         val wasPlayWhenReady = playWhenReady
-                        val failedItem = q.getOrNull(idx)
                         // الجولة 15 (بند 42): وجهة التخطي
                         // صريحة بالمؤشر — آخر مقطع مع تكرار
                         // الكل يلتف للبداية حتى لو لم يكن
                         // وضع تكرار المشغّل الداخلي مضبوطاً
                         // (مشغّل أُعيد إنشاؤه مثلاً)، فلا
                         // seekToNextMediaItem صامت بلا حركة.
-                        val skipTarget = errorSkipTargetIndex(
-                            idx, q.size, _repeatMode.value
+                        // الجولة 29: الوجهة في فضاء المشغّل
+                        // لا المعروض (انظر الدرز النقي) —
+                        // انفصال كان يقفز لغير التالي أو
+                        // خارج الحدود فينهار المستمع.
+                        val plan = resolvePlaybackErrorSkip(
+                            queueIds = q.map { it.id },
+                            playerIds = exoPlayer?.let {
+                                playerMediaIds(it)
+                            } ?: emptyList(),
+                            playerIndex = currentMediaItemIndex,
+                            queueIndex = _queueIndex.value,
+                            repeat = _repeatMode.value
                         )
+                        val failedItem = plan.failedQueueIndex
+                            ?.let { q.getOrNull(it) }
+                        val skipTarget = plan.playerTargetIndex
                         if (consecutivePlaybackErrors <= MAX_ERROR_SKIPS &&
                             skipTarget != null
                         ) {
@@ -1247,7 +1307,12 @@ object PlaybackManager {
         // الجولة 15 (بند 26): موضع الظهور المقصود عند
         // تكرار المقطع نفسه في القائمة — بلا موضع كان
         // التشغيل يقفز لأول ظهور دائماً.
-        startIndex: Int? = null
+        startIndex: Int? = null,
+        // الجولة 29: التفاف التالي/السابق أثناء
+        // الإيقاف كان play() ثم pause() — نبضة صوت
+        // وعدّ «بدء تشغيل» كاذب لمقطع لم يُسمَع.
+        // false يبنيه موقوفاً من الأصل بلا بثّ عدّ.
+        autoPlay: Boolean = true
     ) {
         val ctx = appContext
         val player = exoPlayer ?: (ctx?.let { getOrCreatePlayer(it) }) ?: return
@@ -1334,18 +1399,25 @@ object PlaybackManager {
             ) {
                 player.prepare()
             }
-            player.play()
+            if (autoPlay) {
+                player.play()
+            } else {
+                player.pause()
+                _isPlaying.value = false
+            }
             return
         }
         val mediaItems = effectiveQueue.map { toMedia3Item(it) }
         player.setMediaItems(mediaItems, index, safeStartPositionMs)
         player.prepare()
-        player.play()
+        player.playWhenReady = autoPlay
+        if (!autoPlay) _isPlaying.value = false
         // الجولة 17 (بند 50): بدء صريح بطابور جديد —
         // انتقاله PLAYLIST_CHANGED لا يُعَدّ في المستمع،
         // فالبثّ هنا وحده. مسار القفز داخل الطابور
-        // نفسه أعلاه يمرّ بانتقال SEEK فيُعَدّ هناك.
-        _playStarted.tryEmit(item)
+        // نفسه أعلاه يمرّ بانتقال SEEK فيُعَدّ هناك
+        // بشرط نية التشغيل، فالموقوف لا يُعَدّ في أيٍّ.
+        if (autoPlay) _playStarted.tryEmit(item)
     }
 
     /**
@@ -1909,14 +1981,19 @@ object PlaybackManager {
     fun next() {
         val q = _queue.value
         if (q.isEmpty()) return
+        // الجولة 29: النية قبل المزامنة — مزامنة
+        // منتهٍ منفصل تصفّر playWhenReady فكان
+        // «التالي» بعد انتهاء الطابور يبقى موقوفاً،
+        // ومشغّل فارغ معروض موقوفاً نيته false فلا
+        // ينطلق وحده (جولة 28).
+        val wasPlayWhenReady = exoPlayer?.playWhenReady
+            ?: _isPlaying.value
         // الجولة 28: مزامنة هوية أولاً — «التالي» على
         // مشغّل منفصل بعدد متساوٍ كان يشغّل عنصراً
-        // غير التالي المعروض، وبلا مشغّل كان يفترض
-        // نية تشغيل فينطلق موقوفٌ من تلقائه.
+        // غير التالي المعروض.
         val player = ensurePlayerSyncedToQueue()
         // الجولة 23 (حزمة D): حفظ حالة الإيقاف — تخطٍّ
         // يدوي أثناء الإيقاف لا يشغّل من تلقائه.
-        val wasPlayWhenReady = player?.playWhenReady ?: true
         if (player != null && player.hasNextMediaItem()) {
             player.seekToNextMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
@@ -1935,17 +2012,17 @@ object PlaybackManager {
         ) ?: return
         play(
             q[nextIdx], playlistId = _activePlaylistId.value,
-            startIndex = nextIdx
+            startIndex = nextIdx,
+            autoPlay = shouldPlayAfterManualSkip(wasPlayWhenReady)
         )
-        if (!shouldPlayAfterManualSkip(wasPlayWhenReady)) {
-            exoPlayer?.pause()
-            _isPlaying.value = false
-        }
     }
 
     fun previous() {
         val q = _queue.value
         if (q.isEmpty()) return
+        // الجولة 29: النية قبل المزامنة كـnext.
+        val wasPlayWhenReady = exoPlayer?.playWhenReady
+            ?: _isPlaying.value
         // الجولة 28: كـnext — موضع/سابق المشغّل لا
         // يُقرآن قبل مزامنة هويته مع المعروض، فموضع
         // عنصر غريب لا يقرر «أعد من البداية».
@@ -1954,7 +2031,6 @@ object PlaybackManager {
             seekTo(0L)
             return
         }
-        val wasPlayWhenReady = player?.playWhenReady ?: true
         if (player != null && player.hasPreviousMediaItem()) {
             player.seekToPreviousMediaItem()
             if (shouldPlayAfterManualSkip(wasPlayWhenReady)) {
@@ -1969,12 +2045,9 @@ object PlaybackManager {
         ) ?: return
         play(
             q[prevIdx], playlistId = _activePlaylistId.value,
-            startIndex = prevIdx
+            startIndex = prevIdx,
+            autoPlay = shouldPlayAfterManualSkip(wasPlayWhenReady)
         )
-        if (!shouldPlayAfterManualSkip(wasPlayWhenReady)) {
-            exoPlayer?.pause()
-            _isPlaying.value = false
-        }
     }
 
     /**
@@ -2179,12 +2252,29 @@ object PlaybackManager {
         val player = exoPlayer ?: return
         val q = _queue.value
         if (q.isEmpty()) return
-        val wasPlaying = player.isPlaying || player.playWhenReady
-        val position = player.currentPosition.coerceAtLeast(0L)
+        val idx = _queueIndex.value.coerceIn(0, q.lastIndex)
+        // الجولة 29: موضع/نية الجاري المعروض لا موضع
+        // المشغّل الخام — تبديل خلط بعد إعادة فتح
+        // (مشغّل فارغ، موضع 0) كان يفقد موضع استئناف
+        // 30:00، وانفصال هوية كان يطبّق موضع عنصر
+        // غريب على الجاري، ومنتهٍ بنية تشغيل باقية
+        // كان يُبعث وحده عند تبديل الخلط.
+        val wasPlaying = shouldKeepPlayingAfterResync(
+            player.playWhenReady,
+            player.playbackState == Player.STATE_ENDED
+        )
+        val position = resolveResyncPositionMs(
+            playerCurrentId = player.currentMediaItem?.mediaId,
+            queueCurrentId = q[idx].id,
+            playerPositionMs = player.currentPosition,
+            savedPositionMs = _currentPositionMs.value
+        )
         player.shuffleModeEnabled = false
-        player.setMediaItems(q.map { toMedia3Item(it) }, _queueIndex.value.coerceIn(0, q.lastIndex), position)
+        player.setMediaItems(q.map { toMedia3Item(it) }, idx, position)
         player.prepare()
         player.playWhenReady = wasPlaying
+        if (!wasPlaying) _isPlaying.value = false
+        _currentPositionMs.value = position
     }
 
     fun setVolume(volume: Float) {
@@ -2290,6 +2380,11 @@ object PlaybackManager {
 
     fun release() {
         stopProgressUpdates()
+        // الجولة 29: حالة معروضة صادقة بعد التحرير —
+        // isPlaying/buffering باقيان كانا يظهران
+        // تشغيلاً لا وجود له عند إعادة الفتح.
+        _isPlaying.value = false
+        _isBuffering.value = false
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null
