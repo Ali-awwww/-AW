@@ -3645,6 +3645,86 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
+     * الجولة 25 (حزمة C): فصل ترجمة خارجية نهائياً —
+     * الرابط يُمسح من كل نسخ العنصر (مكتبة وقوائم
+     * ومحدد وجارٍ وطابور) ومن قائمة المنزّلة
+     * المحفوظة، وملفها المخزّن داخل التطبيق يُحذف
+     * فلا يبقى يتيماً يدخل النسخ الاحتياطي. بلا
+     * ترجمة مرفقة لا عمل ولا ادعاء.
+     */
+    fun removeVideoSubtitle(videoId: String) {
+        val hadSubtitle = (_allVideos.value + _allAudios.value)
+            .any {
+                it.id == videoId &&
+                    !it.subtitleUri.isNullOrBlank()
+            } || _playlists.value.any { pl ->
+                pl.items.any {
+                    it.id == videoId &&
+                        !it.subtitleUri.isNullOrBlank()
+                }
+            }
+        if (!hadSubtitle &&
+            playback.currentMediaItem.value?.id != videoId
+        ) {
+            return
+        }
+        _allVideos.value = _allVideos.value.map {
+            if (it.id == videoId) it.copy(subtitleUri = null)
+            else it
+        }
+        _allAudios.value = _allAudios.value.map {
+            if (it.id == videoId) it.copy(subtitleUri = null)
+            else it
+        }
+        _playlists.value = _playlists.value.map { pl ->
+            pl.copy(
+                items = pl.items.map {
+                    if (it.id == videoId) {
+                        it.copy(subtitleUri = null)
+                    } else it
+                }
+            )
+        }
+        if (_selectedVideo.value?.id == videoId) {
+            _selectedVideo.value =
+                _selectedVideo.value?.copy(subtitleUri = null)
+        }
+        persistVideos()
+        persistAudios()
+        persistPlaylists()
+        val savedDownloaded = storage.loadDownloadedMedia()
+        if (savedDownloaded.any {
+                it.id == videoId &&
+                    !it.subtitleUri.isNullOrBlank()
+            }
+        ) {
+            storage.saveDownloadedMedia(
+                savedDownloaded.map {
+                    if (it.id == videoId) {
+                        it.copy(subtitleUri = null)
+                    } else it
+                }
+            )
+        }
+        playback.detachExternalSubtitle(videoId)
+        // ملف الترجمة المخزّن بأي صيغة — حذف خلفي
+        // لا يحجب النقرة.
+        BackgroundTasks.launchDetached {
+            val dir = externalSubtitleDir(
+                getApplication<Application>()
+            )
+            for (format in ExternalSubtitleFormat.entries) {
+                runCatching {
+                    java.io.File(
+                        dir,
+                        externalSubtitleFileName(videoId, format)
+                    ).delete()
+                }
+            }
+        }
+    }
+
+    /**
      * الجولة 13 (تدقيق P1) — قلب المفضلة كان عالقاً:
      * القرار من نسخة المتصل القديمة، والتحديث للمكتبة
      * وقائمة المفضلة فقط، فقلب المشغّل/القوائم لا يتغير
