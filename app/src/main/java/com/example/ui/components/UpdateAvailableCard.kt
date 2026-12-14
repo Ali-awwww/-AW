@@ -80,6 +80,27 @@ fun UpdateCheckHost() {
  * و«لا تذكرني اليوم». تظهر عند كل فتح ما دام التحديث غير مثبّت،
  * و«لا تذكرني اليوم» يخفيها حتى اليوم التالي فقط.
  */
+/**
+ * الجولة 26 (حزمة E): «لا تذكرني اليوم» يختفي أثناء
+ * تنزيل هذا الإصدار أو جاهزيته للتثبيت — إخفاء البطاقة
+ * حينها يقطع طريق التثبيت حتى الغد رغم أن المستخدم
+ * اختار التحديث فعلاً (درز نقي).
+ */
+internal fun shouldShowUpdateDismiss(
+    state: com.example.util.UpdateDownloader.State,
+    version: String
+): Boolean {
+    if (!com.example.util.UpdateDownloader
+            .isStateForVersion(state, version)
+    ) {
+        return true
+    }
+    return state !is
+        com.example.util.UpdateDownloader.State.Downloading &&
+        state !is
+        com.example.util.UpdateDownloader.State.ReadyToInstall
+}
+
 @Composable
 fun UpdateAvailableCard(
     update: UpdateChecker.UpdateInfo,
@@ -87,6 +108,8 @@ fun UpdateAvailableCard(
 ) {
     val context = LocalContext.current
     val newsLine = UpdateChecker.firstNewsLine(update.body)
+    val downloadState by com.example.util.UpdateDownloader.state
+        .collectAsState()
 
     Card(
         modifier = Modifier
@@ -107,7 +130,7 @@ fun UpdateAvailableCard(
                 )
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(
-                    text = "يوجد تحديث جديد ${update.version}",
+                    text = "يوجد تحديث جديد \u2066${update.version}\u2069",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -133,14 +156,19 @@ fun UpdateAvailableCard(
                     modifier = Modifier.weight(1f),
                     testTag = "update_card_update_button"
                 )
-                OutlinedButton(
-                    onClick = onDismissToday,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("update_card_dismiss_button")
+                if (shouldShowUpdateDismiss(
+                        downloadState, update.version
+                    )
                 ) {
-                    Text(text = "لا تذكرني اليوم")
+                    OutlinedButton(
+                        onClick = onDismissToday,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("update_card_dismiss_button")
+                    ) {
+                        Text(text = "لا تذكرني اليوم")
+                    }
                 }
             }
         }
@@ -162,6 +190,28 @@ fun UpdateDownloadButton(
     val context = LocalContext.current
     val state by com.example.util.UpdateDownloader.state
         .collectAsState()
+    // الجولة 26 (حزمة E): العودة من إعدادات إذن التثبيت
+    // لا تغيّر حالة التنزيل فلا إعادة تركيب — كان نص الزر
+    // يبقى «السماح بالتثبيت…» بعد منح الإذن. نبضة عند
+    // كل استئناف تعيد قراءة canInstall بصدق.
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner =
+        androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver {
+                _, event ->
+            if (event ==
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME
+            ) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    @Suppress("UNUSED_EXPRESSION") resumeTick
     Column(modifier = modifier) {
         // جولة 25 (حزمة E): حالة إصدار آخر لا تُعرض
         // كأنها لهذا الإصدار — تنزيل جارٍ لإصدار سابق

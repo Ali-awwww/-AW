@@ -107,7 +107,7 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                     is UpdateSectionState.Available -> {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "يوجد تحديث جديد ${currentState.update.version}",
+                            text = "يوجد تحديث جديد \u2066${currentState.update.version}\u2069",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold
                         )

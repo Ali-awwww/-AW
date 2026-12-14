@@ -77,7 +77,16 @@ internal fun openAppSettings(context: Context) {
         data = Uri.fromParts("package", context.packageName, null)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(intent)
+    // الجولة 26 (حزمة E): غياب شاشة إعدادات التطبيق
+    // كان ينهار بدل رسالة صادقة.
+    runCatching { context.startActivity(intent) }
+        .onFailure {
+            android.widget.Toast.makeText(
+                context,
+                "افتح إعدادات التطبيق وامنح إذن الوسائط",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
 }
 
 /**
