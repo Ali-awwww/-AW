@@ -221,7 +221,8 @@ class LibraryMigrationAndScanRobolectricTest {
             .commit()
         val storage = inMemoryPersistence()
         assertTrue(storage.loadAudios().isEmpty())
-        assertNull(
+        // النسخة الوحيدة تبقى — لا حذف وRoom فارغ.
+        assertNotNull(
             prefs().getString("library_audios_json.bak_v1", null)
         )
     }
