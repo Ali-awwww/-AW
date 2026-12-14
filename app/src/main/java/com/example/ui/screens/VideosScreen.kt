@@ -573,7 +573,14 @@ fun VideosScreen(
                             showPersonFolder = showPersonFolder,
                             onSelect = { showPersonFolder = it }
                         )
-                        if (!bulkSelectionMode) {
+                        // الجولة 30 (حزمة E): كما في
+                        // الاستماع — لا زر تحديد في
+                        // مجلد الشخص (وضع بلا شريط)
+                        // ولا بقائمة فارغة.
+                        if (!bulkSelectionMode &&
+                            !showPersonFolder &&
+                            videos.isNotEmpty()
+                        ) {
                             // الجولة 22 (حزمة C): دخول
                             // التحديد المتعدد للوسوم
                             // الجماعية من قائمة الفيديوهات.

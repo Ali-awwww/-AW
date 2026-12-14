@@ -985,7 +985,16 @@ fun MusicScreen(
                             onViewSelected = { musicView = it }
                         )
 
-                        if (!bulkSelectionMode) {
+                        // الجولة 30 (حزمة E): الزر لعرض
+                        // الأغاني وحده وبعناصر ظاهرة —
+                        // في مجلد الشخص/المجلدات كان
+                        // يدخل وضعاً بلا شريط تحديد
+                        // (طريق مسدود)، وبقائمة فارغة
+                        // لا شيء يُحدَّد.
+                        if (!bulkSelectionMode &&
+                            musicView == MusicLibraryView.SONGS &&
+                            audios.isNotEmpty()
+                        ) {
                             // الجولة 22 (حزمة C): دخول
                             // التحديد المتعدد للوسوم
                             // الجماعية من قائمة الأغاني.
@@ -999,6 +1008,7 @@ fun MusicScreen(
                                         bulkSelectionMode = true
                                     },
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .testTag(
                                             "music_bulk_select_button"
                                         )

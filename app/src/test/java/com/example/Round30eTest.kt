@@ -348,6 +348,27 @@ class Round30eTest {
         assertHeightAtLeast48("audio_duration_toggle")
     }
 
+    // زر «تحديد متعدد» بقائمة فارغة طريق مسدود،
+    // وبارتفاعه في الاستماع كان دون 48dp.
+    @Test
+    fun bulkSelectButtonHiddenWhenEmptyAnd48dpWhenShown() {
+        val emptyVm = viewModel()
+        setContent { MusicScreen(viewModel = emptyVm) }
+        composeRule.onNodeWithTag("music_bulk_select_button")
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun bulkSelectButton48dpWithItems() {
+        val vm = viewModel()
+        seed(
+            vm, "_allAudios",
+            listOf(audio("a1", "محاضرة في الصبر"))
+        )
+        setContent { MusicScreen(viewModel = vm) }
+        assertHeightAtLeast48("music_bulk_select_button")
+    }
+
     // حدود الحقول/الرقائق (outlineVariant) على أدنى
     // سطح بطاقة: كانت 1.47 فتكاد تختفي.
     @Test
