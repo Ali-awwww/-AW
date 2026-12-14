@@ -143,7 +143,7 @@ class Round29eTest {
         // يكون خارج الشاشة وارتفاعه قابل للقياس مع ذلك.
         val node = composeRule.onNodeWithTag(tag)
             .fetchSemanticsNode()
-        val heightDp = node.boundsInRoot.height / 2.625f
+        val heightDp = node.size.height / 2.625f
         assertTrue(
             "$tag height ${heightDp}dp < 48dp",
             heightDp >= 47.5f
