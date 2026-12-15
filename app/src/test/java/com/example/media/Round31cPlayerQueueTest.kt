@@ -24,23 +24,29 @@ class Round31cPlayerQueueTest {
     // --- درزات نقية ---
 
     @Test
-    fun `external skip uses manager only for repeat one with queue`() {
+    fun `external skip uses manager in every repeat mode with queue`() {
+        // إصلاح أزرار التقليب 2026-12-15: الزرّان
+        // معلنان دائماً في الإشعار، فيعملان كأزرار
+        // التطبيق (التفاف عند الطرفين) في كل وضع
+        // تكرار، لا مع تكرار الواحد وحده كما كان.
         assertTrue(
             externalSkipUsesManager(RepeatState.ONE, 3)
         )
         assertTrue(
             externalSkipUsesManager(RepeatState.ONE, 1)
         )
-        // بقية الأوضاع: قفز المشغّل كما كان حرفياً.
-        assertFalse(
+        assertTrue(
             externalSkipUsesManager(RepeatState.OFF, 3)
         )
-        assertFalse(
+        assertTrue(
             externalSkipUsesManager(RepeatState.ALL, 3)
         )
         // طابور فارغ: تفويض للمشغّل فلا زر ميت.
         assertFalse(
             externalSkipUsesManager(RepeatState.ONE, 0)
+        )
+        assertFalse(
+            externalSkipUsesManager(RepeatState.OFF, 0)
         )
     }
 

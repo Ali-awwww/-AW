@@ -363,10 +363,28 @@ internal class SessionPlayer(
      * فلا تُعلَن للمتحكمات أصلاً. التشغيل/الإيقاف/
      * القفز/البحث كما كانت حرفياً.
      */
+    /**
+     * إصلاح 2026-12-15 (أمر علي «ازرار تقليب»):
+     * ExoPlayer لا يعلن أمري القفز للتالي/السابق
+     * إلا بوجود مقطع تالٍ/سابق فعلي، فعند أول
+     * الطابور أو آخره أو طابور المقطع الواحد
+     * يختفي الزرّان من إشعار الوسائط وشاشة القفل
+     * (لقطة علي: بحث ±10 وإيقاف فقط). قفز التطبيق
+     * يلتفّ عند الطرفين (manualSkipTargetIndex)
+     * فالزرّان صالحان دائماً ما دام طابور معروضاً؛
+     * تُعلَن الأوامر الأربعة هنا دائماً فيبنيهما
+     * مزوّد الإشعار وتتعرف عليهما سماعات
+     * البلوتوث، ونقرتهما تمرّ بـexternalSkip إلى
+     * PlaybackManager لا للمشغّل الخام.
+     */
     override fun getAvailableCommands(): Player.Commands =
         super.getAvailableCommands().buildUpon()
             .remove(Player.COMMAND_SET_MEDIA_ITEM)
             .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
             .build()
 
     override fun setMediaItem(mediaItem: MediaItem) = Unit
