@@ -1,0 +1,62 @@
+package com.example.media
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * الجولة 34 (حزمة B) — إصلاح عيوب مستخرجات من طابور
+ * كونان: كل اختبار هنا يقابل عيباً مرقماً في المهمة.
+ */
+class Round34bExtractorsTest {
+
+    // ---- 1: رابط TikTok القصير لا ينزّل مقترحاً ----
+
+    @Test
+    fun `tiktok short link id comes from redirect target`() {
+        assertEquals(
+            "7300000000000000002",
+            tikTokResolvedVideoId(
+                "https://vm.tiktok.com/ZMabc123/",
+                "https://www.tiktok.com/@owner/video/7300000000000000002"
+            )
+        )
+        // معرّف الأصلي يسبق النهائي، وغيابهما null صادق.
+        assertEquals(
+            "7300000000000000001",
+            tikTokResolvedVideoId(
+                "https://www.tiktok.com/@a/video/7300000000000000001",
+                "https://www.tiktok.com/@b/video/7300000000000000002"
+            )
+        )
+        assertNull(
+            tikTokResolvedVideoId(
+                "https://vm.tiktok.com/ZMabc123/",
+                "https://www.tiktok.com/foryou"
+            )
+        )
+    }
+
+    @Test
+    fun `tiktok redirected page downloads wanted not suggested`() {
+        // مقترح قبل المطلوب في الصفحة؛ التثبيت بمعرّف
+        // رابط ما بعد التوجيه يختار المطلوب وحده.
+        val html = """
+            {"ItemModule":{"7300000000000000001":{"id":"7300000000000000001",
+              "video":{"playAddr":"https://v16.tiktok.com/suggested.mp4"}}},
+             "itemStruct":{"id":"7300000000000000002",
+              "video":{"playAddr":"https://v16.tiktok.com/wanted.mp4"}}}
+        """.trimIndent()
+        val videoId = tikTokResolvedVideoId(
+            "https://vm.tiktok.com/ZMabc123/",
+            "https://www.tiktok.com/@owner/video/7300000000000000002"
+        )
+        val outcome = tikTokPageOutcome(
+            html, videoId,
+            "https://www.tiktok.com/@owner/video/7300000000000000002"
+        ) as TikTokPageOutcome.Resolved
+        assertEquals(1, outcome.options.size)
+        assertTrue(outcome.options[0].url.contains("wanted.mp4"))
+    }
+}

@@ -87,6 +87,15 @@ fun tikTokVideoIdFromUrl(url: String): String? {
     return null
 }
 
+/**
+ * الجولة 34 (حزمة B) — معرّف الفيديو من الرابط الأصلي
+ * أو من رابط ما بعد التوجيه عند غيابه منه (رابط قصير
+ * vm.tiktok.com/tt.site يوجّه إلى /@user/video/<id>).
+ * بلا معرّف من الاثنين يبقى null حدّاً صادقاً كما كان.
+ */
+fun tikTokResolvedVideoId(originalUrl: String, finalUrl: String): String? =
+    tikTokVideoIdFromUrl(originalUrl) ?: tikTokVideoIdFromUrl(finalUrl)
+
 private val TIKTOK_ITEM_STRUCT_MARKER_REGEX =
     Regex(""""itemStruct"\s*:\s*\{\s*"id"\s*:\s*"(\d+)"""")
 private val TIKTOK_ITEM_MODULE_MARKER_REGEX =
@@ -120,7 +129,11 @@ private fun tikTokOwnerMarkers(
  * ردّ غير ناجح → `Blocked`؛ استثناء → `NetworkError`.
  */
 private sealed class TikTokFetch {
-    data class Html(val html: String) : TikTokFetch()
+    // الجولة 34 (حزمة B): رابط ما بعد التوجيه يرافق HTML —
+    // الرابط القصير (vm.tiktok.com) لا يحمل معرّف الفيديو،
+    // ورمي النهائي كان يترك التثبيت بلا معرّف فيقع على
+    // أول فيديو مقترح في الصفحة.
+    data class Html(val html: String, val finalUrl: String) : TikTokFetch()
     object Blocked : TikTokFetch()
     object NetworkError : TikTokFetch()
 }
@@ -142,7 +155,10 @@ private fun fetchTikTokPage(url: String): TikTokFetch {
             if (!response.isSuccessful) return TikTokFetch.Blocked
             val stream = response.body?.byteStream() ?: return TikTokFetch.Blocked
             val capped = stream.use { readCappedBytes(it, TIKTOK_BODY_CAP_BYTES) }
-            TikTokFetch.Html(String(capped, Charsets.UTF_8))
+            TikTokFetch.Html(
+                String(capped, Charsets.UTF_8),
+                response.request.url.toString()
+            )
         } finally {
             response.close()
         }
@@ -239,11 +255,12 @@ fun extractTikTokVideoOptions(
 /** تصنيف HTML صفحة تيك توك: خيارات أو فشل مصنَّف. */
 fun tikTokPageOutcome(
     html: String,
-    videoId: String? = null
+    videoId: String? = null,
+    url: String = ""
 ): TikTokPageOutcome {
     val options = extractTikTokVideoOptions(html, videoId)
     if (options.isNotEmpty()) {
-        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html), extractOgMeta(html, "image"))
+        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html, url), extractOgMeta(html, "image"))
     }
     // فيديوهات موجودة لكنها لغير المطلوب — فشل صادق لا
     // تنزيل مقترح ولا ادعاء تغيّر بنية.
@@ -288,7 +305,12 @@ fun extractTikTokVideo(url: String): TikTokPageOutcome {
             TikTokPageOutcome.Failed(TikTokFailureKind.NETWORK_FAILURE)
         is TikTokFetch.Blocked ->
             TikTokPageOutcome.Failed(TikTokFailureKind.TIKTOK_BLOCKED)
-        is TikTokFetch.Html ->
-            tikTokPageOutcome(fetch.html, tikTokVideoIdFromUrl(normalized))
+        is TikTokFetch.Html -> tikTokPageOutcome(
+            fetch.html,
+            tikTokResolvedVideoId(normalized, fetch.finalUrl),
+            // اسم المستخدم من الرابط النهائي (فيه @user)
+            // وإلا الأصلي.
+            fetch.finalUrl.ifBlank { normalized }
+        )
     }
 }
