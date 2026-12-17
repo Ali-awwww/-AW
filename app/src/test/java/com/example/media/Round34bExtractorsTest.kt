@@ -59,4 +59,22 @@ class Round34bExtractorsTest {
         assertEquals(1, outcome.options.size)
         assertTrue(outcome.options[0].url.contains("wanted.mp4"))
     }
+
+    // ---- 2: اسم قناة إنستغرام من og:title لا أول full_name ----
+
+    @Test
+    fun `instagram channel og title beats earlier full name`() {
+        val html = """
+            {"full_name":"شخص آخر","username":"other.person"}
+            <meta property="og:title" content="سمير مصطفى (@samir.mustafa) • Instagram photos and videos">
+        """.trimIndent()
+        assertEquals("سمير مصطفى", extractInstagramChannelName(html))
+        // بلا og:title يبقى full_name احتياطاً.
+        assertEquals(
+            "شخص آخر",
+            extractInstagramChannelName(
+                "{\"full_name\":\"شخص آخر\",\"username\":\"other.person\"}"
+            )
+        )
+    }
 }

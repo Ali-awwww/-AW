@@ -80,14 +80,15 @@ private val IG_OG_TITLE_REGEX = Regex(
 )
 
 /**
- * اسم حساب إنستغرام: الاسم الكامل (`full_name`) أولاً،
- * ثم اسم المستخدم (`username`)، ثم صيغة `og:title`
- * الموثقة «الاسم (@user) • Instagram…» أو
- * «user on Instagram: …».
+ * اسم حساب إنستغرام: صيغة `og:title` الموثقة أولاً
+ * («الاسم (@user) • Instagram…» أو «user on Instagram: …»)
+ * لأنها مثبَّتة على صاحب المنشور نفسه — الجولة 34
+ * (حزمة B): أول `full_name` في الصفحة قد يكون لمعلّق أو
+ * مقترح يسبق صاحب المنشور فيُحفظ التنزيل في مجلد شخص
+ * خاطئ. بلا og:title صالح يبقى `full_name` ثم
+ * `username` احتياطاً كما كان.
  */
 fun extractInstagramChannelName(html: String): String? {
-    cleanChannelName(IG_FULL_NAME_REGEX.find(html)?.groupValues?.getOrNull(1))
-        ?.let { return it }
     val ogTitle = IG_OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
         ?.let { unescapeHtmlEntities(it) }
     if (ogTitle != null) {
@@ -100,6 +101,8 @@ fun extractInstagramChannelName(html: String): String? {
             cleanChannelName(beforeOn)?.let { return it }
         }
     }
+    cleanChannelName(IG_FULL_NAME_REGEX.find(html)?.groupValues?.getOrNull(1))
+        ?.let { return it }
     return cleanChannelName(
         IG_USERNAME_REGEX.find(html)?.groupValues?.getOrNull(1)
     )
