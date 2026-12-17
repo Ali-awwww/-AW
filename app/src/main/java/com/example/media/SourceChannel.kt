@@ -160,11 +160,13 @@ internal fun pinnedChannelName(
     matches: List<MatchResult>,
     markers: List<Pair<Int, String>>,
     wantedId: String,
-    window: Int = 40_000
+    window: Int = 40_000,
+    precedingFirst: Boolean = false
 ): String? {
     for (match in matches) {
         val pos = match.range.first
         var nearest: Pair<Int, String>? = null
+        var nearestPreceding: Pair<Int, String>? = null
         for ((markerPos, markerId) in markers) {
             val distance = kotlin.math.abs(pos - markerPos)
             if (distance <= window &&
@@ -172,8 +174,23 @@ internal fun pinnedChannelName(
             ) {
                 nearest = distance to markerId
             }
+            if (markerPos <= pos && pos - markerPos <= window &&
+                (nearestPreceding == null ||
+                    pos - markerPos < nearestPreceding.first)
+            ) {
+                nearestPreceding = (pos - markerPos) to markerId
+            }
         }
-        if (nearest?.second == wantedId) {
+        // تيك توك: كائن المؤلف يلي علامة فيديوه دائماً
+        // (itemStruct.id أولاً) فالسابقة تحسم ولو كانت
+        // علامة الفيديو التالي أقرب مسافة؛ فيسبوك قد
+        // يسبق المالك علامته فالأقرب بأي اتجاه.
+        val owner = if (precedingFirst) {
+            nearestPreceding ?: nearest
+        } else {
+            nearest
+        }
+        if (owner?.second == wantedId) {
             cleanChannelName(match.groupValues.getOrNull(1))
                 ?.let { return it }
         }
@@ -201,11 +218,11 @@ fun extractTikTokChannelName(
         if (markers.isNotEmpty()) {
             pinnedChannelName(
                 TIKTOK_NICKNAME_REGEX.findAll(html).toList(),
-                markers, videoId
+                markers, videoId, precedingFirst = true
             )?.let { return it }
             pinnedChannelName(
                 TIKTOK_UNIQUE_ID_REGEX.findAll(html).toList(),
-                markers, videoId
+                markers, videoId, precedingFirst = true
             )?.let { return it }
             return tikTokChannelFromUrl(url)
         }
