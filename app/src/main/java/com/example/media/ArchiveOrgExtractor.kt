@@ -92,8 +92,11 @@ fun parseArchiveOrgMetadata(
         val encodedPath = name.split('/').joinToString("/") { segment ->
             URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
         }
+        // الجولة 34 (حزمة B): الجذع بالمسار الكامل
+        // (المجلد+الاسم) مفتاح تجميع — إسقاط المجلد كان
+        // يدمج disc1/01 وdisc2/01 عملاً واحداً فيختفي
+        // قرص كامل، والتسمية بالمسار تميّزهما أيضاً.
         val stem = name.substringBeforeLast('.')
-            .substringAfterLast('/')
         val label = file.optString("title").takeIf { it.isNotBlank() }
             ?: stem
         candidates += Candidate(
@@ -179,11 +182,10 @@ fun archiveOrgRequestedFile(url: String): String? {
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
     if (segments.size < 3 || segments[0] != "download") return null
     val joined = segments.drop(2).joinToString("/")
-    return try {
-        java.net.URLDecoder.decode(joined, "UTF-8")
-    } catch (_: Exception) {
-        joined
-    }.takeIf { it.isNotBlank() }
+    // الجولة 34: فكّ مئوي فقط — «+» في مسار الرابط
+    // حرفية، وفكّ النماذج (URLDecoder) كان يحوّلها
+    // مسافة فيُرفض ملف موجود اسمه a+b.mp4.
+    return percentDecodeUtf8(joined).takeIf { it.isNotBlank() }
 }
 
 /** استخراج عنصر Archive.org من واجهة بياناته العامة. */

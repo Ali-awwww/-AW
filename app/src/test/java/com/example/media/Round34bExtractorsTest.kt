@@ -237,4 +237,84 @@ class Round34bExtractorsTest {
             outcome.thumbnailUrl!!.contains("resourcekey=$key")
         )
     }
+
+    // ---- 6: Archive بالمجلد و«+» حرفية ----
+
+    @Test
+    fun `archive same stem in different folders stays two works`() {
+        val json = """
+            {"metadata":{"title":"ألبوم"},
+             "files":[
+               {"name":"disc1/01.mp3","size":"1000","track":"1"},
+               {"name":"disc2/01.mp3","size":"2000","track":"1"}]}
+        """.trimIndent()
+        val outcome = parseArchiveOrgMetadata("album1", json)
+            as PlatformMediaOutcome.Resolved
+        assertEquals(2, outcome.options.size)
+        assertTrue(
+            outcome.options.any { it.url.contains("disc1") }
+        )
+        assertTrue(
+            outcome.options.any { it.url.contains("disc2") }
+        )
+    }
+
+    @Test
+    fun `literal plus survives archive drive and dropbox names`() {
+        assertEquals(
+            "a+b.mp4",
+            archiveOrgRequestedFile(
+                "https://archive.org/download/item1/a+b.mp4"
+            )
+        )
+        assertEquals(
+            "a b.mp4",
+            archiveOrgRequestedFile(
+                "https://archive.org/download/item1/a%20b.mp4"
+            )
+        )
+        // ملف الأرشيف بـ+ يُطابَق في البيانات لا يُرفض.
+        val json = """
+            {"metadata":{"title":"عنصر"},
+             "files":[{"name":"a+b.mp4","size":"1000","height":"720"}]}
+        """.trimIndent()
+        val outcome = parseArchiveOrgMetadata(
+            "item1", json,
+            archiveOrgRequestedFile(
+                "https://archive.org/download/item1/a+b.mp4"
+            )
+        ) as PlatformMediaOutcome.Resolved
+        assertEquals(1, outcome.options.size)
+
+        assertEquals(
+            "a+b.mp4",
+            driveFileNameFromDisposition(
+                "attachment; filename*=UTF-8''a+b.mp4"
+            )
+        )
+        assertEquals(
+            "a+b.mp4",
+            driveFileNameFromDisposition(
+                "attachment; filename=\"a+b.mp4\""
+            )
+        )
+        assertEquals(
+            "a b.mp4",
+            driveFileNameFromDisposition(
+                "attachment; filename*=UTF-8''a%20b.mp4"
+            )
+        )
+        assertEquals(
+            "a+b.mp4",
+            dropboxFileNameFromUrl(
+                "https://www.dropbox.com/scl/fi/abc/a+b.mp4?rlkey=x&dl=1"
+            )
+        )
+        assertEquals(
+            "a b.mp4",
+            dropboxFileNameFromUrl(
+                "https://www.dropbox.com/scl/fi/abc/a%20b.mp4?rlkey=x&dl=1"
+            )
+        )
+    }
 }

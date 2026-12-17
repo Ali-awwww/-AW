@@ -119,12 +119,16 @@ fun driveFileNameFromDisposition(disposition: String?): String? {
         .find(disposition)?.groupValues?.get(1)
         ?: Regex("""filename=([^;]+)""").find(disposition)
             ?.groupValues?.get(1)?.trim()
-    val raw = star ?: plain ?: return null
-    return try {
-        java.net.URLDecoder.decode(raw, "UTF-8")
-    } catch (_: Exception) {
-        raw
-    }.trim().takeIf { it.isNotBlank() }
+    // الجولة 34 (حزمة B): filename* مرمَّز مئوياً
+    // (RFC 5987) فيُفكّ مئوياً فقط و«+» فيه حرفية؛
+    // والاسم العادي لا يُفكّ أصلاً — فكّ النماذج كان
+    // يحوّل «a+b.mp4» إلى «a b.mp4».
+    val decoded = when {
+        star != null -> percentDecodeUtf8(star)
+        plain != null -> plain
+        else -> return null
+    }
+    return decoded.trim().takeIf { it.isNotBlank() }
 }
 
 /** الحجم الكامل من Content-Range: bytes 0-0/<total> (درز نقي). */

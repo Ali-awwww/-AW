@@ -56,11 +56,9 @@ fun dropboxDirectUrl(url: String): String {
 fun dropboxFileNameFromUrl(url: String): String? {
     val last = extractUrlPath(url).split('/')
         .lastOrNull { it.isNotEmpty() } ?: return null
-    val decoded = try {
-        java.net.URLDecoder.decode(last, "UTF-8")
-    } catch (_: Exception) {
-        last
-    }
+    // الجولة 34 (حزمة B): فكّ مئوي فقط — «+» في مسار
+    // الرابط حرفية لا مسافة نموذج.
+    val decoded = percentDecodeUtf8(last)
     return decoded.trim().takeIf { it.contains('.') }
 }
 
