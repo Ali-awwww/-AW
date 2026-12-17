@@ -121,6 +121,31 @@ object SleepTimerManager {
     private var timerGeneration = 0
 
     /**
+     * الجولة 34 (حزمة ج، عيب كونان): قفل حسم
+     * التمديد/الانتهاء — تمديد +5 لحظة الانتهاء كان
+     * يحرّك الموعد ويعرض متبقياً جديداً، ثم تكمل
+     * كتلة انتهاء خرجت من حلقتها أصلاً فتصفّر
+     * الموعد وتنادي onExpire وتفرض OFF لأن الجيل
+     * لم يتغير. الآن التمديد وحسم الانتهاء ذريان
+     * تحت قفل واحد: تمديد سبق الحسم يُعاد فحص
+     * موعده فيستمر العدّ، وتمديد بعد الحسم لا
+     * يعرض متبقياً كاذباً (الوضع صار OFF أصلاً).
+     */
+    private val timerLock = Any()
+
+    /** ضبط إيقاف نهاية المقطع، قابل للحقن للاختبار. */
+    private var onSetPauseAtEndOfTrack: (Boolean) -> Unit = {
+        PlaybackManager.setPauseAtEndOfTrack(it)
+    }
+
+    /**
+     * درز اختبار: يُنادى بعد خروج حلقة العدّ وقبل
+     * حسم الانتهاء، لمحاكاة نقرة +5 في تلك اللحظة.
+     */
+    @Volatile
+    internal var beforeExpireClaimForTest: (() -> Unit)? = null
+
+    /**
      * الجولة 15 (بند 47): موعد الانتهاء بساعة الحائط
      * (epoch ms) — المتبقي يُحسَب منه عند كل استيقاظ
      * فلا انحراف متراكم من نبضات delay، ونوم الجهاز
@@ -155,7 +180,8 @@ object SleepTimerManager {
         onFadeVolume: ((Float) -> Unit)? = null,
         getCurrentVolume: (() -> Float)? = null,
         onExpirePause: (() -> Unit)? = null,
-        nowMs: (() -> Long)? = null
+        nowMs: (() -> Long)? = null,
+        onSetPauseAtEndOfTrack: ((Boolean) -> Unit)? = null
     ) {
         countdownScope = scope
         if (onExpire != null) this.onExpire = onExpire
@@ -163,6 +189,9 @@ object SleepTimerManager {
         if (getCurrentVolume != null) this.getCurrentVolume = getCurrentVolume
         if (onExpirePause != null) this.onExpirePause = onExpirePause
         if (nowMs != null) this.nowMs = nowMs
+        if (onSetPauseAtEndOfTrack != null) {
+            this.onSetPauseAtEndOfTrack = onSetPauseAtEndOfTrack
+        }
     }
 
     /**
@@ -170,7 +199,17 @@ object SleepTimerManager {
      * الردّين الافتراضيين، دون مناداة أي ردّ أثناء تفكيك الخدمة.
      */
     fun detach() {
-        timerGeneration++
+        synchronized(timerLock) { timerGeneration++ }
+        // الجولة 34 (عيب كونان): فك الربط كان يصفّر
+        // الوضع والمقطع المسلّح دون رفع علم إيقاف
+        // نهاية المقطع في المشغّل الأحادي الباقي بعد
+        // موت الخدمة، فيقف عند نهاية أول مقطع بعد
+        // إعادة التشغيل والمؤقّت OFF. يُرفع هنا كما
+        // في cancel تماماً، قبل إعادة الردّ الافتراضي.
+        onSetPauseAtEndOfTrack(false)
+        onSetPauseAtEndOfTrack = {
+            PlaybackManager.setPauseAtEndOfTrack(it)
+        }
         countdownScope = null
         // الجولة 32: فك الربط وسط تلاشي كان ينسى
         // مستوى ما قبل التلاشي بلا إعادة، فيبقى
@@ -204,9 +243,14 @@ object SleepTimerManager {
         // يحسب المتبقي منه، فتأخير نبضة لا يرحّل
         // الانتهاء (بند 47).
         deadlineMs = nowMs() + minutes * 60_000L
+        launchCountdown(generation)
+    }
+
+    /** حلقة العدّ لجيل واحد؛ التمديد لحظة الانتهاء يعيدها للعدّ. */
+    private fun launchCountdown(generation: Int) {
         val scope = countdownScope ?: fallbackScope
         timerJob = scope.launch {
-            while (true) {
+            countdownLoop@ while (true) {
                 if (generation != timerGeneration) {
                     return@launch
                 }
@@ -214,7 +258,32 @@ object SleepTimerManager {
                 // (addFiveMinutes) يحرّكه والحلقة تراه.
                 val deadline = deadlineMs ?: break
                 val remainingMs = deadline - nowMs()
-                if (remainingMs <= 0L) break
+                if (remainingMs <= 0L) {
+                    // خرجنا من العدّ: درز الاختبار يحاكي
+                    // نقرة +5 في هذه اللحظة بالذات.
+                    beforeExpireClaimForTest?.invoke()
+                    // حسم ذري: تمديد سبق الحسم حرّك
+                    // الموعد للمستقبل فيستمر العدّ بدل
+                    // الانتهاء؛ وإلا يُحسم الانتهاء
+                    // بتصفير الموعد والوضع تحت القفل
+                    // نفسه فلا تمديد لاحق يعرض كاذباً.
+                    val extended = synchronized(timerLock) {
+                        if (generation != timerGeneration) {
+                            return@launch
+                        }
+                        val current = deadlineMs
+                        if (current != null && current > nowMs()) {
+                            true
+                        } else {
+                            deadlineMs = null
+                            _mode.value = SleepTimerMode.OFF
+                            _remainingSeconds.value = 0
+                            false
+                        }
+                    }
+                    if (extended) continue@countdownLoop
+                    break
+                }
                 _remainingSeconds.value =
                     sleepTimerRemainingSeconds(deadline, nowMs())
                 delay(minOf(1000L, remainingMs))
@@ -242,8 +311,8 @@ object SleepTimerManager {
             if (generation != timerGeneration) {
                 return@launch
             }
-            // انتهى الوقت: أوقف التشغيل وأعد الصوت المحفوظ ثم صفّر الحالة.
-            deadlineMs = null
+            // انتهى الوقت وحُسم تحت القفل أعلاه:
+            // أوقف التشغيل وأعد الصوت المحفوظ.
             onExpire()
             // ردّ الانتهاء نفسه قد يبدأ مؤقّتاً جديداً
             // (أو يلغيه): تصفير الحالة بعده كان يدهس
@@ -277,7 +346,7 @@ object SleepTimerManager {
         _remainingSeconds.value = 0
         // الجولة 5: بلا هذا لا يصل STATE_ENDED مع التكرار
         // ولا وسط الطابور فيستمر الصوت طوال الليل.
-        PlaybackManager.setPauseAtEndOfTrack(true)
+        onSetPauseAtEndOfTrack(true)
         return true
     }
 
@@ -296,12 +365,12 @@ object SleepTimerManager {
 
     /** يلغي أي مؤقّت ويعيد الصوت المحفوظ قبل التلاشي ويصفّر الحالة. */
     fun cancel() {
-        timerGeneration++
+        synchronized(timerLock) { timerGeneration++ }
         timerJob?.cancel()
         timerJob = null
         deadlineMs = null
         endOfTrackArmedTrackId = null
-        PlaybackManager.setPauseAtEndOfTrack(false)
+        onSetPauseAtEndOfTrack(false)
         // البند 155: يُعاد المستوى المحفوظ فقط؛ إن لم يبدأ أي تلاشي
         // لم يُمسّ الصوت أصلاً فلا قفزة إلى 1.0f عند الإلغاء.
         restoreSavedVolume()
@@ -311,7 +380,13 @@ object SleepTimerManager {
 
     /** يضيف 5 دقائق لمؤقّت مدة جارٍ فقط، ويعيد الصوت المحفوظ قبل التلاشي. */
     fun addFiveMinutes() {
-        if (_mode.value == SleepTimerMode.DURATION) {
+        // ذري مع حسم الانتهاء (انظر timerLock): إما
+        // يسبق الحسم فيُعاد فحص موعده ويستمر العدّ،
+        // أو يليه فالوضع OFF ولا متبقي كاذب يُعرض.
+        val relaunchGeneration = synchronized(timerLock) {
+            if (_mode.value != SleepTimerMode.DURATION) {
+                return
+            }
             // التمديد يحرّك موعد الانتهاء نفسه (بند 47)
             // لا عدّاداً منفصلاً قد يخالفه. الجولة 20:
             // موعد تجاوزه نوم الجهاز بأكثر من 5 دقائق
@@ -326,6 +401,17 @@ object SleepTimerManager {
             // البند 155: التمديد يخرج من نافذة التلاشي فيُعاد المستوى
             // المحفوظ، ويُلتقط من جديد عند دخول التلاشي التالي.
             restoreSavedVolume()
+            // عدّاد مات (نطاقه أُلغي) والوضع ما زال
+            // مدة: التمديد يحييه بدل موعد بلا عدّاد
+            // ينتهي عنده أبداً.
+            if (timerJob?.isActive == true) {
+                null
+            } else {
+                timerGeneration
+            }
+        }
+        if (relaunchGeneration != null) {
+            launchCountdown(relaunchGeneration)
         }
     }
 

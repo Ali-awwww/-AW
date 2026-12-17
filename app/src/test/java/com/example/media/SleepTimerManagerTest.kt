@@ -135,6 +135,58 @@ class SleepTimerManagerTest {
         assertEquals(0, SleepTimerManager.remainingSeconds.value)
     }
 
+    // الجولة 34 (حزمة ج): detach يرفع علم نهاية المقطع.
+    @Test
+    fun `detach clears pause at end of track`() {
+        val pauseFlags = mutableListOf<Boolean>()
+        SleepTimerManager.attach(
+            scope = testScope,
+            onSetPauseAtEndOfTrack = { pauseFlags.add(it) }
+        )
+        assertTrue(SleepTimerManager.setEndOfTrack("track-1"))
+        assertEquals(listOf(true), pauseFlags)
+        SleepTimerManager.detach()
+        assertEquals(listOf(true, false), pauseFlags)
+        assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
+    }
+
+    // الجولة 34 (حزمة ج): +5 لحظة حسم الانتهاء لا يضيع.
+    @Test
+    fun `add five at expiry moment keeps timer alive`() {
+        var extended = false
+        SleepTimerManager.beforeExpireClaimForTest = {
+            if (!extended) {
+                extended = true
+                SleepTimerManager.addFiveMinutes()
+            }
+        }
+        try {
+            SleepTimerManager.start(1, fadeOut = false)
+            testScope.advanceTimeBy(61_000)
+            testScope.runCurrent()
+            // التمديد سبق الحسم: لا انتهاء ولا إيقاف.
+            assertTrue(extended)
+            assertEquals(0, expireCount)
+            assertEquals(
+                SleepTimerMode.DURATION,
+                SleepTimerManager.mode.value
+            )
+            assertTrue(
+                SleepTimerManager.remainingSeconds.value in 290..300
+            )
+            // وينتهي فعلاً بعد التمديد.
+            testScope.advanceTimeBy(301_000)
+            testScope.runCurrent()
+            assertEquals(1, expireCount)
+            assertEquals(
+                SleepTimerMode.OFF,
+                SleepTimerManager.mode.value
+            )
+        } finally {
+            SleepTimerManager.beforeExpireClaimForTest = null
+        }
+    }
+
     @Test
     fun `end of track cancels a running duration timer`() {
         SleepTimerManager.start(10, fadeOut = false)
