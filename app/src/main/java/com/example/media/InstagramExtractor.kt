@@ -293,6 +293,90 @@ fun extractInstagramMediaOptions(
     }
     val videoMatches = pinnedMatches(INSTAGRAM_VIDEO_URL_REGEX)
         .ifEmpty { pinnedMatches(INSTAGRAM_VIDEO_VERSIONS_REGEX) }
+    // الجولة 34 (حزمة B): كاروسيل مختلط مثبَّت للمنشور
+    // نفسه كان يرجع بالفيديوهات فقط وتختفي صوره صامتاً.
+    // الصور المثبَّتة تُدمج مع الفيديوهات بترتيب ظهورها
+    // وتسمية واضحة، بعد استبعاد غلاف كل فيديو: أقرب
+    // display سابقة له هي غلافه (display_url/display_uri
+    // تسبق رابط الفيديو في كائنه)، فإن لم توجد سابقة
+    // وكانت الصور بعدد الفيديوهات أو أقل فأقرب لاحقة
+    // غلافه — فيديو وحيد بغلافه يبقى خياراً واحداً كما
+    // كان، وما زاد عن الأغلفة صور كاروسيل حقيقية.
+    // بلا تثبيت يبقى السلوك القديم (الأول فقط، فيديو
+    // قبل صورة) حتى لا تدخل وسائط مقترحة.
+    if (pinned && videoMatches.isNotEmpty()) {
+        val displayMatches = (
+            pinnedMatches(INSTAGRAM_DISPLAY_URL_REGEX) +
+                pinnedMatches(INSTAGRAM_DISPLAY_URI_REGEX)
+            )
+            .distinctBy { it.second }
+            .sortedBy { it.first.range.first }
+        if (displayMatches.isNotEmpty()) {
+            val posters = mutableSetOf<String>()
+            for ((videoMatch, _) in videoMatches) {
+                val preceding = displayMatches
+                    .filter {
+                        it.second !in posters &&
+                            it.first.range.first <
+                            videoMatch.range.first
+                    }
+                    .maxByOrNull { it.first.range.first }
+                val poster = preceding ?: if (
+                    displayMatches.size <= videoMatches.size
+                ) {
+                    displayMatches
+                        .filter { it.second !in posters }
+                        .minByOrNull {
+                            kotlin.math.abs(
+                                it.first.range.first -
+                                    videoMatch.range.first
+                            )
+                        }
+                } else {
+                    null
+                }
+                poster?.let { posters += it.second }
+            }
+            val imageMatches = displayMatches
+                .filter { it.second !in posters }
+            if (imageMatches.isNotEmpty()) {
+                data class Entry(
+                    val match: MatchResult,
+                    val url: String,
+                    val isVideo: Boolean
+                )
+                val entries = (
+                    videoMatches.map { Entry(it.first, it.second, true) } +
+                        imageMatches.map {
+                            Entry(it.first, it.second, false)
+                        }
+                    ).sortedBy { it.match.range.first }
+                val anchors = entries.map { it.match to it.url }
+                var videoIndex = 0
+                var imageIndex = 0
+                return entries.mapIndexed { index, entry ->
+                    val dimensions = dimensionsOf(anchors, index)
+                    ResolvedMediaOption(
+                        quality = if (entry.isVideo) {
+                            qualityForMeasuredDimensions(dimensions)
+                        } else {
+                            FacebookVideoQuality.UNKNOWN
+                        },
+                        url = entry.url,
+                        expiresAtMs =
+                            extractMediaUrlExpiryMs(entry.url) ?: 0L,
+                        label = if (entry.isVideo) {
+                            "فيديو ${++videoIndex}"
+                        } else {
+                            "صورة ${++imageIndex}"
+                        },
+                        width = dimensions?.width ?: 0,
+                        height = dimensions?.height ?: 0
+                    )
+                }
+            }
+        }
+    }
     if (videoMatches.isNotEmpty()) {
         val ogDimensions =
             if (videoMatches.size == 1) ogVideoDimensions(html) else null

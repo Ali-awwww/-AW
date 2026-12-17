@@ -408,4 +408,42 @@ class Round34bExtractorsTest {
             "صاحب المقترح", extractFacebookChannelName(html)
         )
     }
+
+    // ---- 10: كاروسيل إنستغرام المختلط لا يفقد صوره ----
+
+    @Test
+    fun `instagram mixed carousel keeps images beside video`() {
+        // فيديو بغلافه ثم صورتان، كلها مثبَّتة للمنشور.
+        val html = """
+            {"shortcode":"WantedPost1",
+             "display_url":"https://scontent.cdninstagram.com/cover.jpg",
+             "video_url":"https://scontent.cdninstagram.com/v/one.mp4",
+             "display_url":"https://scontent.cdninstagram.com/p/two.jpg",
+             "display_url":"https://scontent.cdninstagram.com/p/three.jpg"}
+        """.trimIndent()
+        val options = extractInstagramMediaOptions(html, "WantedPost1")
+        assertEquals(3, options.size)
+        assertEquals("فيديو 1", options[0].label)
+        assertTrue(options[0].url.contains("one.mp4"))
+        assertEquals("صورة 1", options[1].label)
+        assertTrue(options[1].url.contains("two.jpg"))
+        assertEquals("صورة 2", options[2].label)
+        assertTrue(options[2].url.contains("three.jpg"))
+        // الغلاف نفسه ليس خيار صورة مكرراً.
+        assertTrue(options.none { it.url.contains("cover.jpg") })
+    }
+
+    @Test
+    fun `instagram single video poster is not an image option`() {
+        val html = """
+            {"shortcode":"WantedPost1",
+             "display_url":"https://scontent.cdninstagram.com/cover.jpg",
+             "video_url":"https://scontent.cdninstagram.com/v/one.mp4"}
+        """.trimIndent()
+        val options = extractInstagramMediaOptions(html, "WantedPost1")
+        assertEquals(1, options.size)
+        assertTrue(options[0].url.contains("one.mp4"))
+        // بلا تثبيت يبقى الأول فقط (فيديو قبل صورة).
+        assertEquals(1, extractInstagramMediaOptions(html).size)
+    }
 }
