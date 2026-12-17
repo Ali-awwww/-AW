@@ -53,7 +53,12 @@ fun BulkTagEditDialog(
     onDismiss: () -> Unit,
     onApply: (BulkLibraryTagEdit) -> Unit
 ) {
-    var setArtist by remember { mutableStateOf(true) }
+    // الجولة 34 (حزمة ج، عيب كونان): المفتاحان
+    // معطّلان عند الفتح — الشخص كان مفعَّلاً فارغاً
+    // فالمفعَّل الفارغ مسح صريح، ونقرة تطبيق واحدة
+    // (أو تعيين الألبوم وحده) تمسح الشخص من المحدد
+    // كله. التطبيق معطّل حتى يفعّل المستخدم حقلاً.
+    var setArtist by remember { mutableStateOf(false) }
     var artist by remember { mutableStateOf("") }
     var setAlbum by remember { mutableStateOf(false) }
     var album by remember { mutableStateOf("") }

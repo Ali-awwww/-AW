@@ -121,6 +121,29 @@ class Round34cTest {
         }
     }
 
+    // ---- 6) الوسوم الجماعية: الألبوم وحده لا يمس الشخص ----
+
+    @Test
+    fun `bulk album only edit leaves artist untouched`() {
+        val track = item("1", MediaType.AUDIO, "محاضرة").copy(
+            artist = "سمير مصطفى",
+            album = "قديم",
+            manualArtist = "سمير مصطفى"
+        )
+        // حالة الحوار بعد تفعيل الألبوم وحده (الشخص
+        // معطّل كما يفتح الحوار الآن).
+        val edit = bulkEditFromFields(
+            setArtist = false, artist = "",
+            setAlbum = true, album = "جديد",
+            mediaType = MediaType.AUDIO
+        )
+        assertEquals(null, edit.artist)
+        val edited = bulkEditedLibraryItem(track, edit)
+        assertEquals("سمير مصطفى", edited.artist)
+        assertEquals("سمير مصطفى", edited.manualArtist)
+        assertEquals("جديد", edited.album)
+    }
+
     @Test
     fun `removal removes only the named type`() {
         val audio = item("42", MediaType.AUDIO, "صوت")
