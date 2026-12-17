@@ -184,6 +184,81 @@ class Round34cTest {
         assertTrue(outGood.contains("Style: AWGen1,Arial,60,"))
     }
 
+    // ---- 9) HLS: نطاق الخريطة + تراجع الصوت المضمّن ----
+
+    @Test
+    fun `hls init map byte range is preserved`() {
+        val media = """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-MAP:URI="movie.mp4",BYTERANGE="720@0"
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:100000@720
+            movie.mp4
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:90000@100720
+            movie.mp4
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val parsed = parseHlsPlaylist(
+            "https://c/v/index.m3u8", media
+        )
+        assertFalse(parsed.initRangeMalformed)
+        assertEquals(
+            HlsSegment("https://c/v/movie.mp4", 720L, 0L),
+            parsed.initSegment
+        )
+        assertEquals(2, parsed.segments.size)
+        assertEquals(100000L, parsed.segments[0].byteRangeLength)
+    }
+
+    @Test
+    fun `hls malformed init byte range is flagged`() {
+        val media = """
+            #EXTM3U
+            #EXT-X-MAP:URI="movie.mp4",BYTERANGE="abc"
+            #EXTINF:6.0,
+            seg1.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val parsed = parseHlsPlaylist(
+            "https://c/v/index.m3u8", media
+        )
+        assertTrue(parsed.initRangeMalformed)
+    }
+
+    @Test
+    fun `hls selection falls back to embedded audio variant`() {
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",URI="audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="aud"
+            v720.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480
+            v480.m3u8
+        """.trimIndent()
+        val parsed = parseHlsPlaylist(
+            "https://c/master.m3u8", master
+        )
+        val chosen = selectHlsVariant(
+            parsed.variants, 720, parsed.separateAudioGroups
+        )
+        assertEquals(480, chosen?.height)
+        assertFalse(
+            hlsVariantNeedsSeparateAudio(parsed, chosen!!)
+        )
+        // كلها منفصلة: تُختار الأفضل ليرفضها العامل بصدق.
+        val onlySeparate = selectHlsVariant(
+            parsed.variants.filter { it.height == 720 },
+            720,
+            parsed.separateAudioGroups
+        )
+        assertEquals(720, onlySeparate?.height)
+        assertTrue(
+            hlsVariantNeedsSeparateAudio(parsed, onlySeparate!!)
+        )
+    }
+
     @Test
     fun `removal removes only the named type`() {
         val audio = item("42", MediaType.AUDIO, "صوت")
