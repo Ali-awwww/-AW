@@ -190,4 +190,51 @@ class Round34bExtractorsTest {
             outcome.thumbnailUrl
         )
     }
+
+    // ---- 5: رابط Drive يحفظ resourcekey ----
+
+    @Test
+    fun `drive resourcekey reaches download and thumbnail urls`() {
+        val id = "1AbC_dEfGhIjKlMnOpQrStUv"
+        val key = "0-AbC_dEfGhIjKlMnOpQrSt"
+        val share =
+            "https://drive.google.com/file/d/$id/view?resourcekey=$key"
+        assertEquals(key, extractGoogleDriveResourceKey(share))
+        assertTrue(
+            googleDriveDownloadUrl(id, key)
+                .contains("resourcekey=$key")
+        )
+        assertTrue(
+            googleDriveThumbnailUrl(id, key)
+                .contains("resourcekey=$key")
+        )
+        // بلا مفتاح يبقى الرابطان كما كانا، والمشوّه يُسقط.
+        assertNull(
+            extractGoogleDriveResourceKey(
+                "https://drive.google.com/file/d/$id/view"
+            )
+        )
+        assertEquals(
+            "https://drive.usercontent.google.com/download" +
+                "?id=$id&export=download",
+            googleDriveDownloadUrl(id)
+        )
+        assertNull(
+            extractGoogleDriveResourceKey(
+                "https://drive.google.com/file/d/$id/view" +
+                    "?resourcekey=bad%20key%26x%3D1"
+            )
+        )
+        // نتيجة الفحص تحمل المفتاح في خيارها وغلافها.
+        val outcome = parseGoogleDriveProbe(
+            fileId = id, code = 206, contentType = "video/mp4",
+            contentDisposition = "attachment; filename=\"a.mp4\"",
+            contentRange = "bytes 0-0/1000",
+            resourceKey = key
+        ) as PlatformMediaOutcome.Resolved
+        assertTrue(outcome.options[0].url.contains("resourcekey=$key"))
+        assertTrue(
+            outcome.thumbnailUrl!!.contains("resourcekey=$key")
+        )
+    }
 }

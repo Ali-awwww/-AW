@@ -55,13 +55,42 @@ private fun isDriveFileId(value: String): Boolean =
     }
 
 /**
+ * الجولة 34 (حزمة B) — مفتاح مورد Drive من رابط
+ * المشاركة (`resourcekey`): ملف عام بمفتاح مورد يفشل
+ * فحصه/تنزيله كأنه خاص إن سقط المفتاح من رابطي
+ * التنزيل والغلاف (Dropbox يحفظ rlkey أصلاً). يُقبل
+ * بشكل متحقق منه فقط (أبجدية المفاتيح نفسها) بعد فكّ
+ * ترميز مئوي، وغيره يُسقط فلا يُحقن معامل غريب.
+ */
+fun extractGoogleDriveResourceKey(url: String): String? {
+    val query = url.substringAfter('?', "").substringBefore('#')
+    for (pair in query.split('&')) {
+        if (pair.startsWith("resourcekey=")) {
+            val decoded = percentDecodeUtf8(
+                pair.substringAfter('=')
+            )
+            return decoded.takeIf {
+                it.length in 5..200 && it.all { c ->
+                    c.isLetterOrDigit() || c == '-' || c == '_'
+                }
+            }
+        }
+    }
+    return null
+}
+
+/**
  * رابط التنزيل المباشر لملف Drive عام — بلا `confirm=t`
  * قصداً (الجولة 15): لا نتجاوز تأكيد فحص الفيروسات
  * للملفات الكبيرة نيابة عن المستخدم.
  */
-fun googleDriveDownloadUrl(fileId: String): String =
+fun googleDriveDownloadUrl(
+    fileId: String,
+    resourceKey: String? = null
+): String =
     "https://drive.usercontent.google.com/download" +
-        "?id=$fileId&export=download"
+        "?id=$fileId&export=download" +
+        (resourceKey?.let { "&resourcekey=$it" } ?: "")
 
 /** هل صفحة HTML هذه صفحة تحذير فحص الفيروسات؟ (درز نقي) */
 fun isDriveVirusScanPage(html: String): Boolean {
@@ -74,8 +103,12 @@ fun isDriveVirusScanPage(html: String): Boolean {
 }
 
 /** غلاف ملف Drive العام (فيديو). */
-fun googleDriveThumbnailUrl(fileId: String): String =
-    "https://drive.google.com/thumbnail?id=$fileId&sz=w640"
+fun googleDriveThumbnailUrl(
+    fileId: String,
+    resourceKey: String? = null
+): String =
+    "https://drive.google.com/thumbnail?id=$fileId&sz=w640" +
+        (resourceKey?.let { "&resourcekey=$it" } ?: "")
 
 /** اسم الملف من Content-Disposition (درز نقي). */
 fun driveFileNameFromDisposition(disposition: String?): String? {
@@ -113,7 +146,8 @@ fun parseGoogleDriveProbe(
     contentDisposition: String?,
     contentRange: String?,
     htmlBody: String? = null,
-    contentLength: Long = -1L
+    contentLength: Long = -1L,
+    resourceKey: String? = null
 ): PlatformMediaOutcome {
     if (code == 404) {
         return PlatformMediaOutcome.Failed(
@@ -164,7 +198,7 @@ fun parseGoogleDriveProbe(
                 } else {
                     FacebookVideoQuality.UNKNOWN
                 },
-                url = googleDriveDownloadUrl(fileId),
+                url = googleDriveDownloadUrl(fileId, resourceKey),
                 // الجولة 19: ردّ 200 (تجاهل Range) بلا
                 // Content-Range — الحجم الفعلي من
                 // Content-Length بدل مجهول، وهو طول الملف
@@ -178,7 +212,7 @@ fun parseGoogleDriveProbe(
         title = title,
         author = null,
         thumbnailUrl = if (isVideo) {
-            googleDriveThumbnailUrl(fileId)
+            googleDriveThumbnailUrl(fileId, resourceKey)
         } else {
             null
         }
@@ -191,9 +225,10 @@ fun extractGoogleDriveMedia(url: String): PlatformMediaOutcome {
         ?: return PlatformMediaOutcome.Failed(
             PlatformFailureKind.NOT_SINGLE_VIDEO
         )
+    val resourceKey = extractGoogleDriveResourceKey(url)
     return try {
         val builder = Request.Builder()
-            .url(googleDriveDownloadUrl(fileId))
+            .url(googleDriveDownloadUrl(fileId, resourceKey))
             .header("Range", "bytes=0-0")
         for ((name, value) in browserRequestHeaders()) {
             builder.header(name, value)
@@ -224,7 +259,8 @@ fun extractGoogleDriveMedia(url: String): PlatformMediaOutcome {
                 contentRange = response.header("Content-Range"),
                 htmlBody = htmlBody,
                 contentLength = response.header("Content-Length")
-                    ?.toLongOrNull() ?: -1L
+                    ?.toLongOrNull() ?: -1L,
+                resourceKey = resourceKey
             )
         } finally {
             response.close()
