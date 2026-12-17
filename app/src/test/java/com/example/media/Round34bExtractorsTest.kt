@@ -368,4 +368,44 @@ class Round34bExtractorsTest {
             1766000000000L, outcome.options[0].expiresAtMs
         )
     }
+
+    // ---- 9: قناة فيسبوك مثبَّتة على الفيديو المطلوب ----
+
+    @Test
+    fun `facebook channel pinned to wanted video owner`() {
+        val html = """
+            {"video_id":"111","owner":{"id":"1","name":"صاحب المقترح"}}
+            {"video_id":"222","owner":{"id":"2","name":"صاحب الفيديو"}}
+        """.trimIndent()
+        assertEquals(
+            "صاحب الفيديو",
+            extractFacebookChannelName(html, "222")
+        )
+        assertEquals(
+            "صاحب المقترح",
+            extractFacebookChannelName(html, "111")
+        )
+        // مالك قبل علامة فيديوه في الكائن نفسه يُثبَّت
+        // أيضاً متى كان أقرب إليها من علامة المقترح
+        // (بقية كائن المقترح تفصل بينهما في الصفحة).
+        val filler = "\"x\":\"" + "y".repeat(3000) + "\","
+        val ownerFirst = """
+            {"owner":{"id":"1","name":"صاحب المقترح"},"video_id":"111",$filler}
+            {"owner":{"id":"2","name":"صاحب الفيديو"},"video_id":"222"}
+        """.trimIndent()
+        assertEquals(
+            "صاحب الفيديو",
+            extractFacebookChannelName(ownerFirst, "222")
+        )
+        // علامات بلا اسم للمطلوب: null لا اسم المقترح.
+        val noOwner = """
+            {"video_id":"111","owner":{"id":"1","name":"صاحب المقترح"}}
+            {"video_id":"222","playable_url":"https://video.fbcdn.net/x.mp4"}
+        """.trimIndent()
+        assertNull(extractFacebookChannelName(noOwner, "222"))
+        // بلا معرّف يبقى السلوك القديم.
+        assertEquals(
+            "صاحب المقترح", extractFacebookChannelName(html)
+        )
+    }
 }

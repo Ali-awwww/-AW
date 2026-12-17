@@ -52,17 +52,43 @@ private val FB_PAGE_NAME_REGEX = Regex(
     """"page"\s*:\s*\{[^{}]*"name"\s*:\s*"((?:[^"\\]|\\.)*)""""
 )
 
+private val FB_VIDEO_ID_MARKER_REGEX =
+    Regex(""""video_?[iI][dD]"\s*:\s*"?(\d+)"?""")
+
 /**
  * اسم صفحة/حساب فيسبوك الناشر من HTML الفيديو: مالك
  * المنشور (`owner`) ثم الفاعل (`actors`) ثم المؤلف
  * (`author`) ثم الصفحة (`page`). عنوان `og:title` نفسه
  * لا يُخمَّن قناة — قد يكون نص المنشور لا اسم الصفحة.
+ *
+ * الجولة 34 (حزمة B): بمعرّف فيديو معروف يُثبَّت الاسم
+ * على كائن الفيديو المطلوب بعلامات `video_id` نفسها
+ * التي تثبّت خياراته — أول مالك في الصفحة قد يكون
+ * لصاحب مقترح أو تعليق يسبق صاحب المطلوب. علامات
+ * موجودة ولا اسم مثبَّت → null صادق لا مجلد شخص خاطئ؛
+ * بلا معرّف/علامات يبقى الترتيب القديم.
  */
-fun extractFacebookChannelName(html: String): String? {
-    for (regex in listOf(
+fun extractFacebookChannelName(
+    html: String,
+    videoId: String? = null
+): String? {
+    val regexes = listOf(
         FB_OWNER_NAME_REGEX, FB_ACTOR_NAME_REGEX,
         FB_AUTHOR_NAME_REGEX, FB_PAGE_NAME_REGEX
-    )) {
+    )
+    if (!videoId.isNullOrBlank()) {
+        val markers = FB_VIDEO_ID_MARKER_REGEX.findAll(html)
+            .map { it.range.first to it.groupValues[1] }.toList()
+        if (markers.isNotEmpty()) {
+            for (regex in regexes) {
+                pinnedChannelName(
+                    regex.findAll(html).toList(), markers, videoId
+                )?.let { return it }
+            }
+            return null
+        }
+    }
+    for (regex in regexes) {
         cleanChannelName(regex.find(html)?.groupValues?.getOrNull(1))
             ?.let { return it }
     }
