@@ -1321,7 +1321,16 @@ fun DownloadCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (download.status == DownloadStatus.DOWNLOADING && download.totalBytes <= 0L) {
+                // الجولة 34: شريط غير محدد فقط حين لا
+                // نسبة معروفة أصلاً — HLS نسبته
+                // بالمقاطع معروفة ولو غاب الحجم
+                // الكلي، فشريطه محدد يمتلئ بها ونصه
+                // يقولها مع البايتات (كان شريطاً
+                // متحركاً ونصاً 0B).
+                if (download.status == DownloadStatus.DOWNLOADING &&
+                    download.totalBytes <= 0L &&
+                    download.progress <= 0f
+                ) {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .weight(1f)
@@ -1343,11 +1352,7 @@ fun DownloadCard(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = if (download.totalBytes > 0 || download.status == DownloadStatus.COMPLETED) {
-                        "${(download.progress * 100).toInt()}%"
-                    } else {
-                        formatSize(download.bytesDownloaded)
-                    },
+                    text = downloadCardProgressText(download),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 )
@@ -1484,6 +1489,25 @@ internal fun displayDownloadFileName(fileName: String): String {
     while (start > 0 && fileName[start - 1].isDigit()) start--
     return fileName.substring(0, start) +
         "\u2066" + fileName.substring(start) + "\u2069"
+}
+
+/**
+ * الجولة 34 — نص مؤشر بطاقة التحميل درزاً نقياً:
+ * حجم كلي معروف أو اكتمال = نسبة؛ نسبة معروفة
+ * بلا حجم كلي (HLS بالمقاطع) = نسبة وبايتات معاً
+ * فلا يبقى «0B» والشريط يمتلئ؛ لا نسبة ولا حجم
+ * (chunked) = بايتات حقيقية وحدها بلا «0%» كاذبة.
+ */
+internal fun downloadCardProgressText(
+    download: DownloadItem
+): String = when {
+    download.totalBytes > 0 ||
+        download.status == DownloadStatus.COMPLETED ->
+        "${(download.progress.coerceIn(0f, 1f) * 100).toInt()}%"
+    download.progress > 0f ->
+        "${(download.progress.coerceIn(0f, 1f) * 100).toInt()}% • " +
+            formatSize(download.bytesDownloaded)
+    else -> formatSize(download.bytesDownloaded)
 }
 
 internal fun downloadCardStatusText(

@@ -606,7 +606,15 @@ object BackgroundTasks {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     clearRecord = true
                     throw e
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
+                    // الجولة 34 (انهيارات فيجيتا): خطأ
+                    // من نوع Error (لا Exception) في
+                    // مهمة طويلة — قراءة حالات واتساب،
+                    // بصمات أغلفة، معالجة تحميل — كان
+                    // يخرج من النطاق فيسقط العملية كلها
+                    // رغم SupervisorJob. يُحتوى كفشل
+                    // مهمة معلن بعدّاد محاولاته، والإلغاء
+                    // وحده يمرّ أعلاه.
                     if (pending != null) {
                         // الجولة 26: فشل باستثناء يستهلك
                         // تقدمه — العفو لموت عملية أثناء
@@ -688,8 +696,10 @@ object BackgroundTasks {
             block()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // يُعاد توليده كسولاً عند الحاجة التالية.
+        } catch (_: Throwable) {
+            // الجولة 34: Error أيضاً يُحتوى كما
+            // Exception — يُعاد توليده كسولاً عند
+            // الحاجة التالية ولا يسقط العملية.
         }
     }
 
@@ -1098,9 +1108,13 @@ class BackgroundTaskService : Service() {
         startId: Int
     ): Int {
         latestStartId = startId
-        createChannel()
-        val notification = buildNotification(BackgroundTasks.tasks.value)
+        // الجولة 34: بناء القناة/الإشعار كان خارج
+        // أي احتواء — فشله يسقط العملية والمهام
+        // جارية. كله داخل المحاولة نفسها الآن.
         try {
+            createChannel()
+            val notification =
+                buildNotification(BackgroundTasks.tasks.value)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     BackgroundTasks.NOTIFICATION_ID,
@@ -1131,8 +1145,10 @@ class BackgroundTaskService : Service() {
                                 BackgroundTasks.NOTIFICATION_ID,
                                 buildNotification(tasks)
                             )
-                        } catch (_: SecurityException) {
-                            // إذن إشعارات مرفوض — العمل يكمل صامتاً.
+                        } catch (_: Throwable) {
+                            // إذن إشعارات مرفوض أو فشل بناء
+                            // إشعار — العمل يكمل صامتاً ولا
+                            // يسقط جامع الخدمة العملية.
                         }
                     }
                 }

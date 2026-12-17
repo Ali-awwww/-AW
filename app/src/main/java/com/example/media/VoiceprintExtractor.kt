@@ -1,6 +1,7 @@
 package com.example.media
 
 import android.content.Context
+import android.os.Build
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 
@@ -26,6 +27,17 @@ const val VOICEPRINT_MODEL_ASSET = "campplus_sv_zh_en_fp16.onnx"
 
 /** بُعد بصمة CAM++. */
 const val VOICEPRINT_DIM = 192
+
+/**
+ * معماريتا مكتبتَي sherpa/ONNX المضمّنتين في
+ * jniLibs (انظر abiFilters في build.gradle).
+ * درز نقي للاختبار: الأولى وحدها تحسم، فجهاز
+ * x86_64 بترجمة ARM لا تُحمَّل مكتبته أبداً.
+ */
+internal fun voiceprintNativeSupported(
+    primaryAbi: String?
+): Boolean = primaryAbi == "arm64-v8a" ||
+    primaryAbi == "armeabi-v7a"
 
 /**
  * محرك بصمة: عيّنات mono ‏16kHz ← بصمة 192 بُعداً، أو
@@ -103,11 +115,28 @@ class SherpaSpeakerEngine private constructor(
             }
         }.getOrNull()
 
-        /** هل مكتبة البصمة الأصلية قابلة للتحميل هنا؟ */
-        fun isNativeAvailable(): Boolean = runCatching {
-            System.loadLibrary("sherpa-onnx-jni")
-            true
-        }.getOrDefault(false)
+        /**
+         * هل معمارية الجهاز الأصلية من معماريتَي
+         * المكتبة المضمّنتين؟ الجولة 34 (انهيارات
+         * فيجيتا): الفحص كان `System.loadLibrary`
+         * فعلياً عند فتح الإعدادات و«مجلد الشخص»
+         * واكتمال كل تحميل — تحميل sherpa/ONNX
+         * ‏(نحو 29MB) لمجرد جواب نعم/لا، وانهيار
+         * أصلي أثناء تهيئة المكتبة (جهاز بترجمة
+         * ARM أو معمارية غير أصلية) لا يلتقطه
+         * `runCatching` فيسقط العملية كلها بعد
+         * ثوانٍ من فتح الشاشة. الآن الفحص بمعمارية
+         * الجهاز الأولى وحدها بلا أي تحميل؛ التحميل
+         * الفعلي عند إنشاء المحرك لمسح مطلوب
+         * ([create]) وفشله معلن «محرك غير متاح».
+         * جهاز أول معماريته x86_64 ولو قبل ARM
+         * بالترجمة يُعدّ غير متاح بصدق — الفرز
+         * النصي سقوطه المعلن.
+         */
+        fun isNativeAvailable(): Boolean =
+            voiceprintNativeSupported(
+                Build.SUPPORTED_ABIS.firstOrNull()
+            )
     }
 }
 

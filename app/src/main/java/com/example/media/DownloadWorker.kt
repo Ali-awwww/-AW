@@ -524,6 +524,25 @@ class DownloadWorker(
                 var lastStallCheckMs = lastUpdateMs
                 var lastStallBytes = totalBytesRead
 
+                // الجولة 34: تقدم ابتدائي فور معرفة
+                // الحجم — الواجهة كانت تبقى 0% و0B
+                // حتى أول نشر بعد 400ms من القراءة،
+                // وأطول إن تأخر أول بايت.
+                publishProgress(
+                    notificationId = notificationId,
+                    progress = if (totalBytes > 0) {
+                        ((totalBytesRead * 100L) / totalBytes)
+                            .toInt().coerceIn(0, 100)
+                    } else {
+                        0
+                    },
+                    indeterminate = totalBytes <= 0,
+                    bytesRead = totalBytesRead,
+                    totalBytes = totalBytes,
+                    speedBps = 0L,
+                    fileName = fileName
+                )
+
                 body.byteStream().use { input ->
                     FileOutputStream(partFile, append).use { output ->
                         var htmlChecked = false
@@ -693,6 +712,18 @@ class DownloadWorker(
             }
         }
         persistState()
+        // الجولة 34: تقدم ابتدائي (المستأنف منه
+        // خاصة) قبل بدء الخيوط لا بعد أول 400ms.
+        publishProgress(
+            notificationId = notificationId,
+            progress = ((done.sum() * 100L) / totalBytes)
+                .toInt().coerceIn(0, 100),
+            indeterminate = false,
+            bytesRead = done.sum(),
+            totalBytes = totalBytes,
+            speedBps = 0L,
+            fileName = fileName
+        )
 
         val failure = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
         // الجولة 12 (حزمة B): الاتصالات الجارية تُتتبَّع
@@ -947,6 +978,24 @@ class DownloadWorker(
         // يبدأ حيث انتهى نطاق المقطع السابق على الرابط
         // نفسه (مواصفة HLS).
         var nextRangeOffset = 0L
+        // الجولة 34: تقدم HLS كان يُنشر عند انتهاء
+        // كل مقطع فقط — مقطع واحد كبير (أو قائمة
+        // بمقاطع قليلة) يبقي المؤشر 0% و0B طوال
+        // التحميل رغم امتلاء الشريط المتحرك.
+        // الآن نشر ابتدائي ثم داخل المقطع كل
+        // 400ms ببايتات حقيقية، والنسبة بمقاطع
+        // مكتملة كما كانت بصدق.
+        var lastHlsPublishMs = System.currentTimeMillis()
+        publishProgress(
+            notificationId = notificationId,
+            progress = (resumeFrom * 100 / segmentUrls.size)
+                .coerceIn(0, 100),
+            indeterminate = false,
+            bytesRead = totalBytesRead,
+            totalBytes = -1L,
+            speedBps = 0L,
+            fileName = fileName
+        )
         FileOutputStream(partFile, resumeFrom > 0).use { output ->
             for ((index, segment) in segments.withIndex()) {
                 val rangeStart = when {
@@ -1022,6 +1071,21 @@ class DownloadWorker(
                                 output.write(buffer, 0, allowed)
                                 totalBytesRead += allowed
                                 segmentBytes += allowed
+                            }
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastHlsPublishMs >= 400L) {
+                                lastHlsPublishMs = nowMs
+                                publishProgress(
+                                    notificationId = notificationId,
+                                    progress = (index * 100 /
+                                        segmentUrls.size)
+                                        .coerceIn(0, 100),
+                                    indeterminate = false,
+                                    bytesRead = totalBytesRead,
+                                    totalBytes = -1L,
+                                    speedBps = 0L,
+                                    fileName = fileName
+                                )
                             }
                             if (segment.byteRangeLength > 0 &&
                                 segmentBytes >= segment.byteRangeLength

@@ -3149,10 +3149,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun ensureVoiceprintsLoaded() {
         if (_voiceprintEngineAvailable.value == null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                _voiceprintEngineAvailable.value =
-                    SherpaSpeakerEngine.isNativeAvailable()
-            }
+            // الجولة 34: فحص معمارية فوري بلا تحميل
+            // مكتبة أصلية وبلا كوروتين — كان التحميل
+            // الفعلي بعد ثوانٍ من فتح الإعدادات/
+            // مجلد الشخص يسقط العملية على جهاز
+            // التجربة (انظر isNativeAvailable).
+            _voiceprintEngineAvailable.value =
+                SherpaSpeakerEngine.isNativeAvailable()
         }
         if (_voiceprints.value == null) {
             refreshVoiceprints()
@@ -3173,7 +3176,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 // حذفٌ وقع أثناء التحميل: النتيجة قديمة، لا تُطبَّق.
                 if (generation == voiceprintsGeneration) {
                     _voiceprints.value = loaded
-                    proposeSpeakerAlbumsIfNeeded(loaded)
+                    // الجولة 34: فشل اقتراح الألبومات
+                    // لا يسقط فتح الإعدادات/مجلد
+                    // الشخص — البصمات محمّلة والفرز
+                    // النصي قائم، والاقتراح يُعاد عند
+                    // فتح تالٍ.
+                    runCatching {
+                        proposeSpeakerAlbumsIfNeeded(loaded)
+                    }
                 }
             }
         }
@@ -3366,7 +3376,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 var wasRunning = false
                 wm.getWorkInfosForUniqueWorkFlow(
                     VoiceprintWorker.UNIQUE_INCREMENTAL_WORK
-                ).collect { infos ->
+                // الجولة 34: فشل تدفق المراقبة لا
+                // يسقط فتح الشاشة — ينتهي المراقب
+                // ويُعاد عند الفتح التالي.
+                ).catch { }.collect { infos ->
                     val running = infos.any { !it.state.isFinished }
                     if (wasRunning && !running &&
                         _voiceprints.value != null
@@ -3380,6 +3393,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (voiceprintScanJob?.isActive == true) return
         voiceprintScanJob = viewModelScope.launch {
             wm.getWorkInfosForUniqueWorkFlow(VoiceprintWorker.UNIQUE_SCAN_WORK)
+                .catch { }
                 .collect { infos ->
                     // الجولة 27: السلسلة قد تحمل عملاً
                     // منتهياً وتكملة خلفه — يُعرض الجاري/
@@ -7277,7 +7291,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 } while (whatsAppRescanRequested.get())
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // الجولة 34: Error أيضاً حالة فشل
+                // صادقة لا خروج من التطبيق بعد
+                // «جارٍ قراءة الحالات المشاهدة…».
                 // رسالة عربية صادقة، والتفصيل التقني
                 // بعدها لا وحده (كان يظهر خاماً بالإنجليزية).
                 _whatsAppStatusState.value = WhatsAppStatusState.Failed(
@@ -10702,20 +10719,46 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         persistDownloads()
-        addCompletedDownloadToLibrary(
-            downloadId, fileName, savedUri, mediaType
-        )
+        // الجولة 34 (انهيار اكتمال التحميل): الملف
+        // محفوظ والعنصر COMPLETED محفوظ قبل هذا —
+        // فشل دخول المكتبة (Room/غلاف) كان يخرج
+        // من مراقب العمل فيسقط التطبيق عند
+        // الاكتمال. يُحتوى ويُعلَن بتنبيه صادق،
+        // والملف في التنزيلات كما هو.
+        runCatching {
+            addCompletedDownloadToLibrary(
+                downloadId, fileName, savedUri, mediaType
+            )
+        }.onFailure {
+            _downloadDeleteNotice.value =
+                "اكتمل التحميل وحُفظ الملف في التنزيلات، " +
+                    "لكن تعذّر إدخاله إلى المكتبة — " +
+                    "امسح جهازك من الإعدادات لإظهاره"
+        }
         // بصمة صوت المقطع المنزَّل تزايدياً في الخلفية
         // إن كان المحرك متاحاً — فشلها لا يمسّ التنزيل.
+        // الجولة 34: لا أول تحميل للمكتبة الأصلية
+        // عند اكتمال تحميل لمستخدم لم يفتح «مجلد
+        // الشخص»/الإعدادات في هذه الجلسة — انهيار
+        // التهيئة الأصلي كان يظهر انهيارَ اكتمال.
+        // من فتح القسم (بصماته محمّلة) يبقى
+        // التزايدي له كما كان، وغيره يُمسح مقطعه
+        // مع أول مسح يطلبه بصدق معروض في القسم.
         runCatching {
-            if (SherpaSpeakerEngine.isNativeAvailable()) {
+            if (SherpaSpeakerEngine.isNativeAvailable() &&
+                _voiceprints.value != null
+            ) {
                 VoiceprintWorker.enqueueTrack(
                     getApplication<Application>(), savedUri
                 )
             }
         }
         if (announce) {
-            showDownloadCompletionNotification(fileName, savedUri)
+            runCatching {
+                showDownloadCompletionNotification(
+                    fileName, savedUri
+                )
+            }
         }
     }
 
