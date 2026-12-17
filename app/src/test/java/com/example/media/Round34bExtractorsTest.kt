@@ -348,4 +348,24 @@ class Round34bExtractorsTest {
             outcome.options.last().quality
         )
     }
+
+    // ---- 8: انتهاء VK بالثواني في حقل مللي ثانية ----
+
+    @Test
+    fun `vk expires seconds become milliseconds`() {
+        val json = """
+            {"response":{"items":[{
+              "owner_id":-8906758,"id":456239217,
+              "title":"فيديو","width":1280,"height":720,
+              "files":{"mp4_720":
+                "https://vd123.okcdn.ru/v.mp4?expires=1766000000&sig=x"}}],
+             "groups":[{"id":8906758,"name":"قناة"}]}}
+        """.trimIndent()
+        val outcome = parseVkVideoResponse(
+            json, VkVideoRef(-8906758L, 456239217L)
+        ) as PlatformMediaOutcome.Resolved
+        assertEquals(
+            1766000000000L, outcome.options[0].expiresAtMs
+        )
+    }
 }

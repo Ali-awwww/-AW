@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
  *   بعنوانه وقناته (`groups`/`profiles` مع
  *   `extended=1`) وغلافه ودرجات `files.mp4_<h>`
  *   المباشرة على okcdn.ru (Range 206 مثبت،
- *   `expires` بالمللي ثانية). `trailer` مقتطف
+ *   `expires` بثواني epoch). `trailer` مقتطف
  *   ترويجي فلا يُقدَّم أبداً. غير الموجود يرد
  *   عنصراً `content_restricted=1` ورسالة
  *   «Video deleted» فيُصنَّف غياباً، وقيود
@@ -271,9 +271,11 @@ fun parseVkVideoResponse(
                     minOf(width.takeIf { it > 0 } ?: tier, height)
                 ),
                 url = mediaUrl,
-                expiresAtMs = Regex("""[?&]expires=(\d{10,})""")
-                    .find(mediaUrl)?.groupValues?.get(1)
-                    ?.toLongOrNull() ?: 0L,
+                // الجولة 34 (حزمة B): expires بثواني epoch
+                // — الدالة المشتركة تضربها في 1000 وتفحص
+                // النطاق، فلا يُحفظ الانتهاء عام 1970.
+                expiresAtMs = extractMediaUrlExpiryMs(mediaUrl)
+                    ?: 0L,
                 width = width,
                 height = height
             )
