@@ -144,6 +144,46 @@ class Round34cTest {
         assertEquals("جديد", edited.album)
     }
 
+    // ---- 8) وسوم ASS غير المنتهية تُتجاهل ----
+
+    @Test
+    fun `ass infinity and nan overrides are ignored`() {
+        val header = """
+            [Script Info]
+            PlayResX: 1280
+            PlayResY: 720
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        """.trimIndent()
+        val bad = header + "\n" +
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,," +
+            "{\\fsInfinity\\bordInfinity\\shadNaN\\fspNaN}سطر"
+        val outBad = enhanceAssSubtitle(bad)
+        // لا نمط مولّد بقيم فاسدة، ولا نصها في أي نمط.
+        assertFalse(outBad.contains("Style: AWGen"))
+        assertFalse(
+            outBad.lines().any {
+                it.startsWith("Style:") && it.contains("Infinity")
+            }
+        )
+        assertFalse(
+            outBad.lines().any {
+                it.startsWith("Style:") && it.contains("NaN")
+            }
+        )
+        // والقيم العادية تعمل كما كانت.
+        val good = header + "\n" +
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,," +
+            "{\\fs60\\bord4\\fsp1.5}سطر"
+        val outGood = enhanceAssSubtitle(good)
+        assertTrue(outGood.contains("Style: AWGen1,Arial,60,"))
+    }
+
     @Test
     fun `removal removes only the named type`() {
         val audio = item("42", MediaType.AUDIO, "صوت")

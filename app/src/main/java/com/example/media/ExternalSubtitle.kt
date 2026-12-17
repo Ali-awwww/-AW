@@ -789,8 +789,13 @@ private fun parseAssLeadingOverrides(
             "alpha", "1a" -> normalizeAssAlpha(value)?.let {
                 result.copy(alpha = it)
             } ?: result
+            // الجولة 34 (حزمة ج، عيب كونان): toFloatOrNull
+            // يقبل «Infinity»/«NaN» فتجتاز >0 و>=0
+            // وتُنسخ نصاً إلى نمط AWGen فيقرأ Media3
+            // حجماً/حداً غير منتهٍ فتختفي الترجمة.
+            // المنتهي فقط، وبسقف معقول لحجم الخط.
             "fs" -> value.toFloatOrNull()
-                ?.takeIf { it > 0f }
+                ?.takeIf { it.isFinite() && it > 0f && it <= 1000f }
                 ?.let { result.copy(fontSize = value) } ?: result
             // الجولة 29: اسم خط بلا فاصلة (فاصل حقول
             // النمط) وبلا قوس، وألوان/شفافيات بقية
@@ -817,14 +822,15 @@ private fun parseAssLeadingOverrides(
                 result.copy(backAlpha = it)
             } ?: result
             "bord" -> value.toFloatOrNull()
-                ?.takeIf { it >= 0f }
+                ?.takeIf { it.isFinite() && it >= 0f && it <= 100f }
                 ?.let { result.copy(outlineWidth = value) }
                 ?: result
             "shad" -> value.toFloatOrNull()
-                ?.takeIf { it >= 0f }
+                ?.takeIf { it.isFinite() && it >= 0f && it <= 100f }
                 ?.let { result.copy(shadowWidth = value) }
                 ?: result
             "fsp" -> value.toFloatOrNull()
+                ?.takeIf { it.isFinite() && it in -1000f..1000f }
                 ?.let { result.copy(spacing = value) }
                 ?: result
             "r" -> if (value.isNotEmpty()) {
