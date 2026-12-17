@@ -41,7 +41,7 @@ internal val MASTODON_KNOWN_HOSTS = setOf(
     "pdx.social", "sfba.social", "indieweb.social"
 )
 
-/** مرجع حالة Mastodon: مضيف النسخة واسم الحساب والمعرّف. */
+/** مرجع حالة Mastodon: سلطة النسخة (مضيف+منفذ/IPv6) واسم الحساب والمعرّف. */
 data class MastodonStatusRef(
     val host: String,
     val username: String,
@@ -57,6 +57,9 @@ data class MastodonStatusRef(
  */
 fun extractMastodonStatusRef(url: String): MastodonStatusRef? {
     val host = extractUrlHost(url) ?: return null
+    // الجولة 34: السلطة كاملة للجلب (منفذ/IPv6)،
+    // والمضيف العاري وحده لفحص النسخ المعروفة.
+    val authority = extractUrlAuthority(url) ?: return null
     val segments = extractUrlPath(url).split('/')
         .filter { it.isNotEmpty() }
     val (rawUser, id) = when {
@@ -78,7 +81,7 @@ fun extractMastodonStatusRef(url: String): MastodonStatusRef? {
     val known = host in MASTODON_KNOWN_HOSTS
     if (known && id.length < 5) return null
     if (!known && id.length < 17) return null
-    return MastodonStatusRef(host, username, id)
+    return MastodonStatusRef(authority, username, id)
 }
 
 /** هل الرابط حالة Mastodon واحدة؟ */

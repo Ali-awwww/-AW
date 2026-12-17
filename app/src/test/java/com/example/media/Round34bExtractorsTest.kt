@@ -115,4 +115,79 @@ class Round34bExtractorsTest {
             )
         )
     }
+
+    // ---- 4: Mastodon وPeerTube يحفظان المنفذ وIPv6 ----
+
+    @Test
+    fun `url authority keeps port and ipv6 brackets`() {
+        assertEquals(
+            "example.org:8443",
+            extractUrlAuthority("https://example.org:8443/@user/1")
+        )
+        assertEquals(
+            "[2001:db8::1]:8443",
+            extractUrlAuthority("https://[2001:DB8::1]:8443/w/abc")
+        )
+        assertEquals(
+            "example.org",
+            extractUrlAuthority("https://user@example.org/@user/1")
+        )
+        assertNull(extractUrlAuthority("https://example.org:99999/x"))
+        assertNull(extractUrlAuthority("https://example.org:abc/x"))
+    }
+
+    @Test
+    fun `mastodon and peertube refs keep instance authority`() {
+        assertEquals(
+            "social.example.org:8443",
+            extractMastodonStatusRef(
+                "https://social.example.org:8443/@user/112345678901234567"
+            )?.host
+        )
+        assertEquals(
+            "[2001:db8::2]:8443",
+            extractMastodonStatusRef(
+                "https://[2001:db8::2]:8443/@user/112345678901234567"
+            )?.host
+        )
+        // نسخة معروفة بمنفذ: فحص المعروفة بالمضيف العاري
+        // فيكفي معرّف قصير، والسلطة تحفظ المنفذ للجلب.
+        assertEquals(
+            "mastodon.social:8443",
+            extractMastodonStatusRef(
+                "https://mastodon.social:8443/@Gargron/12345"
+            )?.host
+        )
+        val shortUuid = "aBcDeFgHiJkLmNoPqRsTuV"
+        assertEquals(22, shortUuid.length)
+        assertEquals(
+            "tube.example.org:9000",
+            extractPeerTubeVideoRef(
+                "https://tube.example.org:9000/w/$shortUuid"
+            )?.host
+        )
+        assertEquals(
+            "[2001:db8::3]",
+            extractPeerTubeVideoRef(
+                "https://[2001:db8::3]/w/$shortUuid"
+            )?.host
+        )
+        // غلاف PeerTube يُبنى على السلطة نفسها بالمنفذ.
+        val ref = extractPeerTubeVideoRef(
+            "https://tube.example.org:9000/w/$shortUuid"
+        )!!
+        val outcome = parsePeerTubeVideo(
+            """{"uuid":"123e4567-e89b-12d3-a456-426614174000",
+               "shortUUID":"$shortUuid","privacy":{"id":1},
+               "name":"فيديو","previewPath":"/lazy-static/previews/x.jpg",
+               "files":[{"fileUrl":"https://tube.example.org:9000/static/x.mp4",
+                 "resolution":{"id":720},"width":1280,"height":720,
+                 "size":1000}]}""",
+            ref
+        ) as PlatformMediaOutcome.Resolved
+        assertEquals(
+            "https://tube.example.org:9000/lazy-static/previews/x.jpg",
+            outcome.thumbnailUrl
+        )
+    }
 }

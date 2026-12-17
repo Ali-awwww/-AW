@@ -42,7 +42,7 @@ internal val PEERTUBE_KNOWN_HOSTS = setOf(
     "tube.tchncs.de", "peertube.tv"
 )
 
-/** مرجع فيديو PeerTube: مضيف النسخة ومعرّف الفيديو. */
+/** مرجع فيديو PeerTube: سلطة النسخة (مضيف+منفذ/IPv6) ومعرّف الفيديو. */
 data class PeerTubeVideoRef(val host: String, val videoId: String)
 
 private val PEERTUBE_UUID = Regex(
@@ -63,7 +63,9 @@ private val PEERTUBE_SHORT_UUID =
  * الحاسم من رد الواجهة على أي حال.
  */
 fun extractPeerTubeVideoRef(url: String): PeerTubeVideoRef? {
-    val host = extractUrlHost(url) ?: return null
+    // الجولة 34: السلطة كاملة (منفذ/أقواس IPv6) حتى
+    // يصل طلب الواجهة والغلاف إلى النسخة نفسها.
+    val host = extractUrlAuthority(url) ?: return null
     val segments = extractUrlPath(url).split('/')
         .filter { it.isNotEmpty() }
     val id = when {
