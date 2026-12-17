@@ -266,12 +266,14 @@ class ContinuousRound25dTest {
             previous, openOutputFails = true
         )
         val result = export(target, "new".toByteArray())
-        // فتح الكتابة فشل قبل القصّ، لكن الاستعادة
-        // تحاول الفتح أيضاً وتفشل — النتيجة خطر معلن
-        // رغم أن السابق سليم فعلاً (تحفظ صادق).
+        // الجولة 34 (عيب كونان): فتح الكتابة فشل قبل
+        // القصّ فالهدف لم يُمسّ والسابق باقٍ يقيناً —
+        // النتيجة «بقي كما كان» لا خطر معلن، ولا
+        // حذف ولا محاولة استعادة.
         assertEquals(
-            SafExportOutcome.FAILED_PREVIOUS_AT_RISK, result.outcome
+            SafExportOutcome.FAILED_PREVIOUS_RESTORED, result.outcome
         )
+        assertFalse(target.deleted)
         assertArrayEquals(previous, target.content)
     }
 

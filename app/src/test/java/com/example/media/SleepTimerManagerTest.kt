@@ -144,9 +144,10 @@ class SleepTimerManagerTest {
             onSetPauseAtEndOfTrack = { pauseFlags.add(it) }
         )
         assertTrue(SleepTimerManager.setEndOfTrack("track-1"))
-        assertEquals(listOf(true), pauseFlags)
+        // التسليح يلغي السابق أولاً (رفع) ثم يسلّح.
+        assertEquals(listOf(false, true), pauseFlags)
         SleepTimerManager.detach()
-        assertEquals(listOf(true, false), pauseFlags)
+        assertEquals(listOf(false, true, false), pauseFlags)
         assertEquals(SleepTimerMode.OFF, SleepTimerManager.mode.value)
     }
 
