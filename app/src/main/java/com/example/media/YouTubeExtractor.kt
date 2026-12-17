@@ -95,13 +95,14 @@ private val YOUTUBE_CLIENTS = listOf(
 fun youTubePlayerRequestBody(videoId: String, clientContextJson: String): String =
     """{"context":{"client":$clientContextJson},"videoId":"$videoId","playbackContext":{"contentPlaybackContext":{"html5Preference":"HTML5_PREF_WANTS"}},"contentCheckOk":true,"racyCheckOk":true}"""
 
-private fun qualityForHeight(height: Int): FacebookVideoQuality? = when {
-    height >= 1000 -> FacebookVideoQuality.P1080
-    height >= 700 -> FacebookVideoQuality.P720
-    height >= 460 -> FacebookVideoQuality.P480
-    height >= 340 -> FacebookVideoQuality.P360
-    else -> null
-}
+/**
+ * درجة من البعد الأقصر المقاس: ما تحت 340 (144p/240p)
+ * SD مقاسة لا إسقاط — الجولة 34 (حزمة B): فيديو أعلى
+ * درجاته 240p كان يعطي صوتاً فقط رغم وجود mp4.
+ * بعد مجهول (≤0) وحده يُسقط الصيغة.
+ */
+private fun qualityForHeight(height: Int): FacebookVideoQuality? =
+    if (height <= 0) null else qualityForMeasuredHeight(height)
 
 /**
  * تحليل ردّ Innertube player إلى خيارات أو فشل مصنَّف —
@@ -214,6 +215,7 @@ fun youTubePlayerOutcome(jsonText: String): PlatformMediaOutcome {
     }
     val options = mutableListOf<ResolvedMediaOption>()
     for (quality in listOf(
+        FacebookVideoQuality.SD,
         FacebookVideoQuality.P360, FacebookVideoQuality.P480,
         FacebookVideoQuality.P720, FacebookVideoQuality.P1080
     )) {

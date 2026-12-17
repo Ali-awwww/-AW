@@ -317,4 +317,35 @@ class Round34bExtractorsTest {
             )
         )
     }
+
+    // ---- 7: يوتيوب تحت 360p لا يُسقط ----
+
+    @Test
+    fun `youtube 240p only still offers sd video option`() {
+        val json = """
+            {"playabilityStatus":{"status":"OK"},
+             "videoDetails":{"title":"قديم","author":"قناة"},
+             "streamingData":{"expiresInSeconds":3600,
+              "adaptiveFormats":[
+                {"url":"https://rr.googlevideo.com/v240.mp4",
+                 "mimeType":"video/mp4; codecs=\"avc1.42001E\"",
+                 "width":426,"height":240,"contentLength":"1000"},
+                {"url":"https://rr.googlevideo.com/a.m4a",
+                 "mimeType":"audio/mp4; codecs=\"mp4a.40.2\"",
+                 "bitrate":64000,"contentLength":"500"}]}}
+        """.trimIndent()
+        val outcome = youTubePlayerOutcome(json)
+            as PlatformMediaOutcome.Resolved
+        val sd = outcome.options.firstOrNull {
+            it.quality == FacebookVideoQuality.SD
+        }
+        assertTrue(sd != null)
+        assertTrue(sd!!.url.contains("v240.mp4"))
+        assertTrue(sd.needsAudioMux)
+        // الصوت فقط يبقى خياراً أخيراً أيضاً.
+        assertEquals(
+            FacebookVideoQuality.AUDIO_ONLY,
+            outcome.options.last().quality
+        )
+    }
 }
