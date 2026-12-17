@@ -1,5 +1,6 @@
 package com.example.media
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,6 +54,71 @@ class Round34cTest {
             listOf(video),
             playlistItemsToAdd(listOf(audio), listOf(video, audio, video))
         )
+    }
+
+    // ---- 2) SAF: فشل فتح الإخراج لا يحذف السابق ----
+
+    @Test
+    fun `saf openOutput failure keeps oversized previous untouched`() {
+        val previous = ByteArray(4096) { 7 }
+        var content = previous.copyOf()
+        var deleteCalled = false
+        val dir = java.nio.file.Files
+            .createTempDirectory("saf34c").toFile()
+        try {
+            val result = atomicSafWrite(
+                newBytes = "new-backup".toByteArray(),
+                stagingDir = dir,
+                // السابق أكبر من سقف الحفظ: TOO_LARGE.
+                maxPreserveBytes = 64L,
+                openInput = {
+                    java.io.ByteArrayInputStream(content)
+                },
+                openOutput = {
+                    throw java.io.IOException("provider refused")
+                },
+                deleteTarget = {
+                    deleteCalled = true
+                    content = ByteArray(0)
+                    true
+                }
+            )
+            assertEquals(
+                SafExportOutcome.FAILED_PREVIOUS_RESTORED,
+                result.outcome
+            )
+            assertFalse(deleteCalled)
+            assertArrayEquals(previous, content)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `saf null output keeps unreadable previous untouched`() {
+        var deleteCalled = false
+        val dir = java.nio.file.Files
+            .createTempDirectory("saf34c").toFile()
+        try {
+            val result = atomicSafWrite(
+                newBytes = "new-backup".toByteArray(),
+                stagingDir = dir,
+                maxPreserveBytes = 1024L,
+                openInput = { null },
+                openOutput = { null },
+                deleteTarget = {
+                    deleteCalled = true
+                    true
+                }
+            )
+            assertEquals(
+                SafExportOutcome.FAILED_PREVIOUS_RESTORED,
+                result.outcome
+            )
+            assertFalse(deleteCalled)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
