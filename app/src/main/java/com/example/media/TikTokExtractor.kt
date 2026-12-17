@@ -102,7 +102,7 @@ private val TIKTOK_ITEM_MODULE_MARKER_REGEX =
     Regex(""""ItemModule"\s*:\s*\{\s*"(\d+)"""")
 
 /** علامات ملكية الفيديوهات في بيانات الصفحة المضمّنة. */
-private fun tikTokOwnerMarkers(
+internal fun tikTokOwnerMarkers(
     html: String,
     wantedId: String?
 ): List<Pair<Int, String>> {
@@ -260,7 +260,7 @@ fun tikTokPageOutcome(
 ): TikTokPageOutcome {
     val options = extractTikTokVideoOptions(html, videoId)
     if (options.isNotEmpty()) {
-        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html, url), extractOgMeta(html, "image"))
+        return TikTokPageOutcome.Resolved(options, extractPageTitle(html), extractTikTokChannelName(html, url, videoId), extractOgMeta(html, "image"))
     }
     // فيديوهات موجودة لكنها لغير المطلوب — فشل صادق لا
     // تنزيل مقترح ولا ادعاء تغيّر بنية.

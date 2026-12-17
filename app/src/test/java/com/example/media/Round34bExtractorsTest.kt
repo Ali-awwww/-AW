@@ -77,4 +77,42 @@ class Round34bExtractorsTest {
             )
         )
     }
+
+    // ---- 3: قناة تيك توك مثبَّتة على الفيديو المطلوب ----
+
+    @Test
+    fun `tiktok channel pinned to wanted video not suggested`() {
+        val html = """
+            {"ItemModule":{"7300000000000000001":{"id":"7300000000000000001",
+              "author":{"uniqueId":"suggested.user","nickname":"صاحب المقترح"},
+              "video":{"playAddr":"https://v16.tiktok.com/suggested.mp4"}}},
+             "itemStruct":{"id":"7300000000000000002",
+              "author":{"uniqueId":"owner.user","nickname":"صاحب الفيديو"},
+              "video":{"playAddr":"https://v16.tiktok.com/wanted.mp4"}}}
+        """.trimIndent()
+        assertEquals(
+            "صاحب الفيديو",
+            extractTikTokChannelName(
+                html,
+                "https://www.tiktok.com/@owner.user/video/7300000000000000002",
+                "7300000000000000002"
+            )
+        )
+        // علامات موجودة ولا اسم للمطلوب: @user من الرابط
+        // لا لقب المقترح.
+        val noOwner = """
+            {"ItemModule":{"7300000000000000001":{"id":"7300000000000000001",
+              "author":{"uniqueId":"suggested.user","nickname":"صاحب المقترح"}}},
+             "itemStruct":{"id":"7300000000000000002",
+              "video":{"playAddr":"https://v16.tiktok.com/wanted.mp4"}}}
+        """.trimIndent()
+        assertEquals(
+            "owner.user",
+            extractTikTokChannelName(
+                noOwner,
+                "https://www.tiktok.com/@owner.user/video/7300000000000000002",
+                "7300000000000000002"
+            )
+        )
+    }
 }
