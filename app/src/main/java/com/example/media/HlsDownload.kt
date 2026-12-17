@@ -132,8 +132,15 @@ fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
                     } else {
                         val length = range.substringBefore('@')
                             .trim().toLongOrNull()
-                        val offset = range.substringAfter('@', "")
-                            .trim().toLongOrNull()
+                        // RFC 8216: الصيغة <n>[@<o>] والإزاحة
+                        // اختيارية؛ غياب @ يعني بداية الملف
+                        // (التهيئة أول مقطع)، أما «720@» ففاسدة.
+                        val offset = if ('@' in range) {
+                            range.substringAfter('@')
+                                .trim().toLongOrNull()
+                        } else {
+                            0L
+                        }
                         if (length != null && length > 0 &&
                             offset != null && offset >= 0
                         ) {

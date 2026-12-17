@@ -843,8 +843,12 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
                     (segments.size >= 3 && segments[1] == "videos") ||
                     (segments.size >= 2 && segments[0] == "reel")))
         "TikTok" -> segments.size >= 3 && segments[1] == "video"
-        "Instagram" -> segments.size >= 2 &&
-            segments[0] in setOf("p", "reel", "reels", "tv")
+        // اسم المستخدم قد يسبق نوع المنشور:
+        // /<user>/reel/<code>/ كما يدعمه المستخرج.
+        "Instagram" -> (segments.size >= 2 &&
+            segments[0] in setOf("p", "reel", "reels", "tv")) ||
+            (segments.size >= 3 &&
+                segments[1] in setOf("p", "reel", "reels", "tv"))
         "X / Twitter" -> segments.size >= 3 && segments[1] == "status"
         // دعم جميع المنصات العامة (2026-12-12).
         // رابط Clip قانوني الشكل ليصل رسالة المقطع
