@@ -484,6 +484,53 @@ fun extractUrlHost(url: String): String? {
     return host.lowercase().ifBlank { null }
 }
 
+/**
+ * الجولة 34 (حزمة B) — سلطة الرابط كاملة كما تُكتب في
+ * URL: المضيف مع منفذه إن وُجد، وأقواس IPv6 محفوظة
+ * (`example.org:8443`، `[2001:db8::1]:8443`). منصات
+ * فدرالية (Mastodon/PeerTube) تعيد بناء رابط واجهتها
+ * من مضيف النسخة، وحذف المنفذ/الأقواس في
+ * [extractUrlHost] كان يوجّه الطلب لمنفذ 443 أو يصنع
+ * URL غير صالح. منفذ غير رقمي/خارج 1..65535 → null.
+ * معلومات المستخدم تُحذف كما في [extractUrlHost].
+ */
+fun extractUrlAuthority(url: String): String? {
+    val afterScheme = url.trim().substringAfter("://", "")
+    if (afterScheme.isEmpty()) return null
+    val authority = afterScheme
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+    if (authority.isBlank()) return null
+    val hostPort = authority.substringAfter('@', authority)
+    if (hostPort.isBlank()) return null
+    val host: String
+    val portText: String?
+    if (hostPort.startsWith("[")) {
+        val close = hostPort.indexOf(']')
+        if (close <= 1) return null
+        host = hostPort.substring(0, close + 1)
+        val rest = hostPort.substring(close + 1)
+        portText = when {
+            rest.isEmpty() -> null
+            rest.startsWith(":") -> rest.substring(1)
+            else -> return null
+        }
+    } else {
+        host = hostPort.substringBefore(':')
+        portText = if (':' in hostPort) {
+            hostPort.substringAfter(':')
+        } else {
+            null
+        }
+        if (host.isBlank() || host.any { it.isWhitespace() }) return null
+    }
+    if (portText == null) return host.lowercase()
+    val port = portText.toIntOrNull()
+        ?.takeIf { it in 1..65535 } ?: return null
+    return "${host.lowercase()}:$port"
+}
+
 /** هل المضيف هو النطاق نفسه أو نطاق فرعي منه؟ (`x.com` أو `sub.x.com`). */
 fun isHostOrSubdomain(host: String?, domain: String): Boolean {
     val lowerHost = host?.lowercase() ?: return false

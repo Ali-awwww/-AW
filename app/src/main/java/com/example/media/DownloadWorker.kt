@@ -921,7 +921,8 @@ class DownloadWorker(
         if (playlist.variants.isNotEmpty()) {
             val chosen = selectHlsVariant(
                 playlist.variants,
-                inputData.getInt(KEY_HLS_TARGET_HEIGHT, 0)
+                inputData.getInt(KEY_HLS_TARGET_HEIGHT, 0),
+                playlist.separateAudioGroups
             )!!
             if (hlsVariantNeedsSeparateAudio(playlist, chosen)) {
                 throw IllegalStateException(
@@ -942,8 +943,13 @@ class DownloadWorker(
                 "هذا بث مباشر لم ينتهِ بعد — أعد المحاولة بعد انتهائه"
             )
         }
+        if (playlist.initRangeMalformed) {
+            throw IllegalStateException(
+                "نطاق تهيئة هذا البث فاسد الصيغة — لن يُنزَّل ملف فاسد"
+            )
+        }
         val segments = listOfNotNull(
-            playlist.initSegmentUrl?.let { HlsSegment(it) }
+            playlist.initSegment
         ) + playlist.segments
         val segmentUrls = segments.map { segment ->
             if (segment.byteRangeLength > 0) {

@@ -254,8 +254,9 @@ object UpdateDownloader {
         ) {
             return
         }
-        if (!UpdateChecker.isTrustedApkUrl(update.apkUrl) ||
-            !UpdateChecker.isSafeVersionTag(update.tag)
+        if (!UpdateChecker.isTrustedApkUrlForTag(
+                update.apkUrl, update.tag
+            )
         ) {
             _state.value = State.Failed(
                 "رابط التحديث ليس من إصدارات GitHub الرسمية — رُفض التنزيل حفاظاً على جهازك",

@@ -66,7 +66,7 @@ class PlaylistPersistenceAndQueueTest {
         assertEquals("content://subs/test.srt", restored?.items?.first()?.subtitleUri)
 
         // Verify item removal and playlist deletion persist
-        vm2.removeItemFromPlaylist(created.id, "track_1")
+        vm2.removeItemFromPlaylist(created.id, MediaType.AUDIO, "track_1")
         vm2.deletePlaylist(created.id)
 
         val vm3 = MediaPlayerViewModel(app)

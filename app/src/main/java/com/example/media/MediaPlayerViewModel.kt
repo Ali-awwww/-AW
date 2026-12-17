@@ -4089,11 +4089,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * والعنصر الجاري وطابوره.
      */
     fun toggleFavorite(item: MediaItemData) {
-        val libraryCopy = _allAudios.value.firstOrNull { it.id == item.id }
-            ?: _allVideos.value.firstOrNull { it.id == item.id }
+        val libraryCopy = (if (item.mediaType == MediaType.AUDIO) {
+            _allAudios.value
+        } else {
+            _allVideos.value
+        }).firstOrNull { sameMediaItem(it, item) }
         val inFavPlaylist = _playlists.value
             .firstOrNull { it.id == FAVORITES_PLAYLIST_ID }
-            ?.items?.any { it.id == item.id } == true
+            ?.items?.any { sameMediaItem(it, item) } == true
         val isCurrentlyFav = libraryCopy?.isFavorite
             ?: if (inFavPlaylist) true else item.isFavorite
         setFavorite(item, !isCurrentlyFav)
@@ -4102,24 +4105,28 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     /** ضبط المفضلة صراحة في كل نسخ العنصر دفعة واحدة. */
     fun setFavorite(item: MediaItemData, isFavorite: Boolean) {
         _allVideos.value = _allVideos.value.map {
-            if (it.id == item.id) it.copy(isFavorite = isFavorite) else it
+            if (sameMediaItem(it, item)) {
+                it.copy(isFavorite = isFavorite)
+            } else it
         }
         _allAudios.value = _allAudios.value.map {
-            if (it.id == item.id) it.copy(isFavorite = isFavorite) else it
+            if (sameMediaItem(it, item)) {
+                it.copy(isFavorite = isFavorite)
+            } else it
         }
-        if (_selectedVideo.value?.id == item.id) {
+        if (_selectedVideo.value?.let { sameMediaItem(it, item) } == true) {
             _selectedVideo.value =
                 _selectedVideo.value?.copy(isFavorite = isFavorite)
         }
-        playback.updateFavoriteState(item.id, isFavorite)
+        playback.updateFavoriteState(item.mediaType, item.id, isFavorite)
         val favItem = item.copy(isFavorite = isFavorite)
         _playlists.value = _playlists.value.map { pl ->
             when {
                 pl.id == FAVORITES_PLAYLIST_ID -> {
                     val items = if (isFavorite) {
-                        if (pl.items.any { it.id == item.id }) {
+                        if (pl.items.any { sameMediaItem(it, item) }) {
                             pl.items.map {
-                                if (it.id == item.id) {
+                                if (sameMediaItem(it, item)) {
                                     it.copy(isFavorite = true)
                                 } else it
                             }
@@ -4127,13 +4134,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             pl.items + favItem
                         }
                     } else {
-                        pl.items.filterNot { it.id == item.id }
+                        playlistItemsAfterRemoval(
+                            pl.items, item.mediaType, item.id
+                        )
                     }
                     pl.copy(items = items)
                 }
-                pl.items.any { it.id == item.id } -> pl.copy(
+                pl.items.any { sameMediaItem(it, item) } -> pl.copy(
                     items = pl.items.map {
-                        if (it.id == item.id) {
+                        if (sameMediaItem(it, item)) {
                             it.copy(isFavorite = isFavorite)
                         } else it
                     }
@@ -8299,15 +8308,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             for (item in items) {
                 val already = _playlists.value
                     .firstOrNull { it.id == FAVORITES_PLAYLIST_ID }
-                    ?.items?.any { it.id == item.id } == true
+                    ?.items?.any { sameMediaItem(it, item) } == true
                 setFavorite(item, true)
                 if (!already) added++
             }
             return added
         }
-        val existingIds = target.items.map { it.id }.toSet()
-        val toAdd = items.filterNot { it.id in existingIds }
-            .distinctBy { it.id }
+        val toAdd = playlistItemsToAdd(target.items, items)
         if (toAdd.isEmpty()) return 0
         _playlists.value = _playlists.value.map { pl ->
             if (pl.id == playlistId) {
@@ -8318,29 +8325,45 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         return toAdd.size
     }
 
-    fun removeItemFromPlaylist(playlistId: String, itemId: String) {
+    fun removeItemFromPlaylist(
+        playlistId: String,
+        mediaType: MediaType,
+        itemId: String
+    ) {
         val target = _playlists.value.firstOrNull { it.id == playlistId }
             ?: return
         // «التحميلات»/المتزامنة: الإزالة اليدوية يعيدها
         // الدمج/المزامنة — تُرفض بصدق (تدقيق P1).
         if (!canManuallyRemoveFromPlaylist(target)) return
         if (playlistId == FAVORITES_PLAYLIST_ID) {
-            val item = target.items.firstOrNull { it.id == itemId }
-                ?: return
+            val item = target.items.firstOrNull {
+                it.mediaType == mediaType && it.id == itemId
+            } ?: return
             setFavorite(item, false)
             return
         }
         // نقطة توقف لمقطع مُزال تُمسح — لا تبقى معروضة
         // بعنوانه والاستئناف يبدأ من الأول (تدقيق P1).
-        if (target.checkpoint?.trackId == itemId) {
+        val remaining = playlistItemsAfterRemoval(
+            target.items, mediaType, itemId
+        )
+        // نقطة التوقف تحمل المعرّف وحده بلا نوع؛ إن بقي
+        // مقطع آخر بالمعرّف نفسه (النوع الآخر) فقد تكون
+        // نقطته، فلا تُمسح إلا بزوال كل حاملي المعرّف.
+        val checkpointGone = target.checkpoint?.trackId == itemId &&
+            remaining.none { it.id == itemId }
+        if (checkpointGone) {
             clearSavedCheckpoint(playlistId)
         }
         _playlists.value = _playlists.value.map { pl ->
             if (pl.id == playlistId) {
                 pl.copy(
-                    items = pl.items.filterNot { it.id == itemId },
-                    checkpoint = pl.checkpoint
-                        ?.takeIf { it.trackId != itemId }
+                    items = remaining,
+                    checkpoint = if (checkpointGone) {
+                        null
+                    } else {
+                        pl.checkpoint
+                    }
                 )
             } else pl
         }

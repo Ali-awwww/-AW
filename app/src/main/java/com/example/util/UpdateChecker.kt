@@ -36,21 +36,57 @@ object UpdateChecker {
      * ‎/Ali-awwww/-AW/releases/download/<وسم>/<ملف>.apk‎.
      * درز نقي قابل للاختبار.
      */
-    fun isTrustedApkUrl(apkUrl: String): Boolean {
-        val uri = runCatching { java.net.URI(apkUrl.trim()) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        if (!uri.host.equals(RELEASE_HOST, ignoreCase = true)) return false
-        if (uri.userInfo != null) return false
-        if (uri.port != -1 && uri.port != 443) return false
-        val segments = (uri.path ?: return false).split('/').filter { it.isNotEmpty() }
-        if (segments.size != 6) return false
-        if (segments[0] != RELEASE_OWNER || segments[1] != REPO_SLUG) return false
-        if (segments[2] != "releases" || segments[3] != "download") return false
-        if (!isSafeVersionTag(segments[4])) return false
+    fun isTrustedApkUrl(apkUrl: String): Boolean =
+        trustedApkUrlTag(apkUrl) != null
+
+    /**
+     * وسم الإصدار داخل مسار رابط APK موثوق، أو null
+     * إن لم يكن الرابط موثوقاً أصلاً. الجولة 34
+     * (حزمة ج، عيب كونان): الوسم والرابط كانا
+     * يُتحقق منهما كلاً على حدة، فردّ معرض بوسم
+     * v1.0.69 ورابط APK لإصدار v1.0.68 يعرض بطاقة
+     * 1.0.69 وينزّل ملف 1.0.68 فيرفضه تحقق APK،
+     * وكل إعادة محاولة تكرر الفشل نفسه.
+     */
+    fun trustedApkUrlTag(apkUrl: String): String? {
+        val uri = runCatching {
+            java.net.URI(apkUrl.trim())
+        }.getOrNull() ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return null
+        }
+        if (!uri.host.equals(RELEASE_HOST, ignoreCase = true)) {
+            return null
+        }
+        if (uri.userInfo != null) return null
+        if (uri.port != -1 && uri.port != 443) return null
+        val segments = (uri.path ?: return null)
+            .split('/').filter { it.isNotEmpty() }
+        if (segments.size != 6) return null
+        if (segments[0] != RELEASE_OWNER ||
+            segments[1] != REPO_SLUG
+        ) {
+            return null
+        }
+        if (segments[2] != "releases" ||
+            segments[3] != "download"
+        ) {
+            return null
+        }
+        if (!isSafeVersionTag(segments[4])) return null
         val fileName = segments[5]
-        return fileName.lowercase().endsWith(".apk") && fileName.length > 4 &&
-            !fileName.contains("..")
+        val fileOk = fileName.lowercase().endsWith(".apk") &&
+            fileName.length > 4 && !fileName.contains("..")
+        return if (fileOk) segments[4] else null
     }
+
+    /**
+     * رابط APK موثوق ووسم مساره يطابق وسم الإصدار
+     * تماماً — الربط الذي يمنع بطاقة إصدار وتنزيل
+     * ملف إصدار آخر.
+     */
+    fun isTrustedApkUrlForTag(apkUrl: String, tag: String): Boolean =
+        isSafeVersionTag(tag) && trustedApkUrlTag(apkUrl) == tag
 
     /**
      * وسم إصدار آمن: ‎v?رقم(.رقم){0,3}‎ مع لاحقة اختيارية
@@ -202,7 +238,9 @@ object UpdateChecker {
         val cached = getCachedUpdate(context) ?: return null
         // مخزّن من نسخة أقدم بلا تحقق مضيف: رابط غير موثوق
         // أو وسم غير آمن يُمسح ولا تُعرض بطاقته أبداً.
-        if (isTrustedApkUrl(cached.apkUrl) && isSafeVersionTag(cached.tag) &&
+        if (isTrustedApkUrlForTag(cached.apkUrl, cached.tag) &&
+            cached.version ==
+            cached.tag.removePrefix("v").removePrefix("V") &&
             isNewerVersion(cached.version, CURRENT_VERSION)
         ) return cached
         clearCachedUpdate(context)
@@ -229,7 +267,7 @@ object UpdateChecker {
                     if (tag.isBlank() || apkUrl.isBlank()) return LatestCheckResult.Unreachable
                     // رابط خارج إصدارات GitHub لهذا المستودع أو
                     // وسم غير آمن: ردّ غير صالح، لا تحديث يُعرض.
-                    if (!isTrustedApkUrl(apkUrl) || !isSafeVersionTag(tag)) {
+                    if (!isTrustedApkUrlForTag(apkUrl, tag)) {
                         return LatestCheckResult.Unreachable
                     }
                     val update = UpdateInfo(

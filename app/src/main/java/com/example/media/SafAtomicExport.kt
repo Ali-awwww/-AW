@@ -168,9 +168,17 @@ fun atomicSafWrite(
         )
 
         // 3) الكتابة إلى الهدف ثم القراءة الراجعة.
+        // الجولة 34 (حزمة ج، عيب كونان): هل فُتح
+        // الإخراج فعلاً فقُصّ الهدف؟ فشل الفتح نفسه
+        // (مزوّد رفض/منحة ماتت) لا يمسّ الهدف، فحذف
+        // «الناقص» بعده كان يحذف سابقاً سليماً كاملاً
+        // لم يُقصّ أصلاً حين كان أكبر من سقف الحفظ أو
+        // غير مقروء.
+        var targetOpened = false
         val writeOk = runCatching {
             val output = openOutput()
                 ?: throw IllegalStateException("no output stream")
+            targetOpened = true
             output.use { out ->
                 FileInputStream(stagedNew).use { input ->
                     input.copyTo(out)
@@ -203,7 +211,15 @@ fun atomicSafWrite(
             }
         }
 
-        // 4) فشل: استعادة السابق إن كان محفوظاً.
+        // 4) فشل: إن لم يُفتح الإخراج أصلاً فالهدف لم
+        // يُمسّ والسابق باقٍ كما كان يقيناً — لا حذف
+        // ولا استعادة ولا خطر معلن.
+        if (!targetOpened) {
+            return SafExportResult(
+                SafExportOutcome.FAILED_PREVIOUS_RESTORED
+            )
+        }
+        // استعادة السابق إن كان محفوظاً.
         if (previousState == PreviousState.PRESERVED) {
             val restored = runCatching {
                 val output = openOutput()

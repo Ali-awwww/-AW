@@ -50,7 +50,18 @@ data class HlsPlaylist(
     /** هل تحمل القائمة EXT-X-ENDLIST؟ غيابه = بث مباشر. */
     val hasEndList: Boolean = false,
     /** مجموعات صوت منفصلة لها رابطها (`EXT-X-MEDIA`). */
-    val separateAudioGroups: Set<String> = emptySet()
+    val separateAudioGroups: Set<String> = emptySet(),
+    /**
+     * مقطع التهيئة بنطاق بايتاته إن حملته الخريطة
+     * (`EXT-X-MAP:BYTERANGE`) — الجولة 34: النطاق
+     * كان يُهمل فيُنزَّل ملف fMP4 الأحادي كاملاً
+     * أولاً ثم تُلصق نطاقات مقاطعه مكررة فيخرج
+     * ملف فاسد مضخّم يُعلن مكتملاً.
+     */
+    val initSegment: HlsSegment? =
+        initSegmentUrl?.let { HlsSegment(it) },
+    /** نطاق خريطة حاضر لكنه فاسد الصيغة: رفض صادق. */
+    val initRangeMalformed: Boolean = false
 ) {
     /** روابط المقاطع وحدها (توافق/هوية القائمة). */
     val segmentUrls: List<String> get() = segments.map { it.url }
@@ -81,6 +92,8 @@ fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
     val segments = mutableListOf<HlsSegment>()
     val audioGroups = mutableSetOf<String>()
     var initSegment: String? = null
+    var initSegmentRange: HlsSegment? = null
+    var initRangeMalformed = false
     var encrypted = false
     var hasEndList = false
     var pendingVariant: Triple<Int, Long, String?>? = null
@@ -110,7 +123,33 @@ fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
             }
             line.startsWith("#EXT-X-MAP:") -> {
                 val uri = hlsAttribute(line, "URI")
-                if (uri != null) initSegment = resolveHlsUrl(playlistUrl, uri)
+                if (uri != null) {
+                    initSegment = resolveHlsUrl(playlistUrl, uri)
+                    val range = hlsAttribute(line, "BYTERANGE")
+                    if (range == null) {
+                        initSegmentRange = HlsSegment(initSegment!!)
+                        initRangeMalformed = false
+                    } else {
+                        val length = range.substringBefore('@')
+                            .trim().toLongOrNull()
+                        val offset = range.substringAfter('@', "")
+                            .trim().toLongOrNull()
+                        if (length != null && length > 0 &&
+                            offset != null && offset >= 0
+                        ) {
+                            initSegmentRange = HlsSegment(
+                                initSegment!!, length, offset
+                            )
+                            initRangeMalformed = false
+                        } else {
+                            // نطاق فاسد: تنزيل الكامل
+                            // يفسد الملف، فرفض صادق عند
+                            // العامل بدل إكمال كاذب.
+                            initSegmentRange = null
+                            initRangeMalformed = true
+                        }
+                    }
+                }
             }
             line.startsWith("#EXT-X-BYTERANGE:") -> {
                 val value = line.removePrefix("#EXT-X-BYTERANGE:")
@@ -151,7 +190,9 @@ fun parseHlsPlaylist(playlistUrl: String, text: String): HlsPlaylist {
     }
     return HlsPlaylist(
         variants, initSegment, segments, encrypted,
-        hasEndList, audioGroups
+        hasEndList, audioGroups,
+        initSegment = initSegmentRange,
+        initRangeMalformed = initRangeMalformed
     )
 }
 
@@ -202,12 +243,23 @@ const val HLS_DEFAULT_MAX_HEIGHT: Int = 720
  */
 fun selectHlsVariant(
     variants: List<HlsVariant>,
-    targetHeight: Int
+    targetHeight: Int,
+    separateAudioGroups: Set<String> = emptySet()
 ): HlsVariant? {
     if (variants.isEmpty()) return null
-    val withHeight = variants.filter { it.height > 0 }
+    // الجولة 34 (عيب كونان): درجة بصوت منفصل كانت
+    // تُختار بالارتفاع وحده ثم يرفضها العامل فينتهي
+    // التنزيل كله رغم درجة أدنى بصوت مضمّن قابلة
+    // للتنزيل. المنفصلة تُستثنى متى وُجدت مضمّنة،
+    // والرفض الصادق فقط إن كانت كلها منفصلة.
+    val embedded = variants.filter {
+        it.audioGroup == null ||
+            it.audioGroup !in separateAudioGroups
+    }
+    val pool = if (embedded.isNotEmpty()) embedded else variants
+    val withHeight = pool.filter { it.height > 0 }
     if (withHeight.isEmpty()) {
-        return variants.maxByOrNull { it.bandwidth }
+        return pool.maxByOrNull { it.bandwidth }
     }
     val cap = if (targetHeight > 0) targetHeight else HLS_DEFAULT_MAX_HEIGHT
     val atOrBelow = withHeight.filter { it.height <= cap }

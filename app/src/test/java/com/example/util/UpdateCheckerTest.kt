@@ -213,7 +213,7 @@ class UpdateCheckerRobolectricTest {
     @Test
     fun `parse returns UpToDate when the tag equals the current version`() {
         val result = UpdateChecker.parseLatestUpdate(
-            updateJson("v${UpdateChecker.CURRENT_VERSION}", "https://github.com/Ali-awwww/-AW/releases/download/v9.9.9/app.apk")
+            updateJson("v${UpdateChecker.CURRENT_VERSION}", "https://github.com/Ali-awwww/-AW/releases/download/v${UpdateChecker.CURRENT_VERSION}/app.apk")
         )
         assertEquals(UpdateChecker.LatestCheckResult.UpToDate, result)
     }
@@ -221,7 +221,7 @@ class UpdateCheckerRobolectricTest {
     @Test
     fun `parse returns UpToDate when the tag is older than the current version`() {
         val result = UpdateChecker.parseLatestUpdate(
-            updateJson("v1.0.0", "https://github.com/Ali-awwww/-AW/releases/download/v9.9.9/app.apk")
+            updateJson("v1.0.0", "https://github.com/Ali-awwww/-AW/releases/download/v1.0.0/app.apk")
         )
         assertEquals(UpdateChecker.LatestCheckResult.UpToDate, result)
     }
@@ -355,6 +355,34 @@ class UpdateCheckerRobolectricTest {
         UpdateChecker.saveCachedUpdate(
             app,
             UpdateChecker.UpdateInfo("1.0.0", "v1.0.0", "https://github.com/Ali-awwww/-AW/releases/download/v9.9.9/app.apk", "notes")
+        )
+        assertNull(UpdateChecker.validCachedUpdate(app))
+        assertNull(UpdateChecker.getCachedUpdate(app))
+    }
+
+    // الجولة 34 (حزمة ج): وسم الرابط مربوط بوسم الرد/المخزّن.
+    @Test
+    fun `parse rejects apkUrl whose tag differs from reply tag`() {
+        assertEquals(
+            UpdateChecker.LatestCheckResult.Unreachable,
+            UpdateChecker.parseLatestUpdate(
+                updateJson(
+                    "v9.9.9",
+                    "https://github.com/Ali-awwww/-AW/releases/download/v9.9.8/app.apk"
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `validCachedUpdate clears cached update with mismatched apk tag`() {
+        UpdateChecker.saveCachedUpdate(
+            app,
+            UpdateChecker.UpdateInfo(
+                "9.9.9", "v9.9.9",
+                "https://github.com/Ali-awwww/-AW/releases/download/v9.9.8/app.apk",
+                "notes"
+            )
         )
         assertNull(UpdateChecker.validCachedUpdate(app))
         assertNull(UpdateChecker.getCachedUpdate(app))

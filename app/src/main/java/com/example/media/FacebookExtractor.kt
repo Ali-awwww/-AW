@@ -908,7 +908,7 @@ sealed interface FacebookPageOutcome {
 fun facebookPageOutcome(html: String, videoId: String?): FacebookPageOutcome {
     val options = extractFacebookVideoOptions(html, videoId)
     if (options.isNotEmpty()) {
-        return FacebookPageOutcome.Resolved(options, extractFacebookVideoTitle(html, videoId), extractFacebookChannelName(html), extractOgMeta(html, "image"))
+        return FacebookPageOutcome.Resolved(options, extractFacebookVideoTitle(html, videoId), extractFacebookChannelName(html, videoId), extractOgMeta(html, "image"))
     }
     if (looksLikeLiveVideoPage(html, videoId)) {
         return FacebookPageOutcome.Failed(FacebookFailureKind.LIVE_NOT_READY)

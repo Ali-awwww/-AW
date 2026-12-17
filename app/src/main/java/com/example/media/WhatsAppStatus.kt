@@ -279,19 +279,56 @@ fun dedupeWhatsAppStatuses(
     val kept = mutableListOf<WhatsAppStatusItem>()
     val keptIndexByName =
         HashMap<String, MutableList<Int>>()
+    // الجولة 34 (حزمة ج، عيب كونان): المطابقة
+    // المتسامحة متعدّية عبر قراءة ناقصة الحقول —
+    // (حجم مجهول، وقت 1000) ثم (100، وقت مجهول)
+    // ثم (200، 1000) كانت تُدمج ثلاثتها في واحدة
+    // رغم تعارض الحجمين المعلومين، وبتغيّر الترتيب
+    // تبقى اثنتان. الحقول المعروفة للمجموعة
+    // المدمجة تُثبَّت وتُقارن بها كل قراءة لاحقة،
+    // فما عارض معلوماً مثبتاً حالة أخرى مهما
+    // توسطته قراءة ناقصة.
+    val groupKnownSize = mutableListOf<Long?>()
+    val groupKnownModified = mutableListOf<Long?>()
+    fun matchesGroup(index: Int, item: WhatsAppStatusItem): Boolean {
+        val knownSize = groupKnownSize[index]
+        val knownModified = groupKnownModified[index]
+        return (knownSize == null || item.sizeBytes <= 0 ||
+            item.sizeBytes == knownSize) &&
+            (knownModified == null || item.modifiedMs <= 0 ||
+                item.modifiedMs == knownModified)
+    }
     for (item in items) {
         val nameKey = item.name.lowercase()
         val candidates = keptIndexByName[nameKey].orEmpty()
         val index = candidates.firstOrNull {
-            whatsAppStatusSameIdentity(kept[it], item)
+            matchesGroup(it, item)
         }
         if (index == null) {
             keptIndexByName.getOrPut(nameKey) {
                 mutableListOf()
             }.add(kept.size)
             kept.add(item)
-        } else if (richness(item) > richness(kept[index])) {
-            kept[index] = item
+            groupKnownSize.add(
+                item.sizeBytes.takeIf { it > 0 }
+            )
+            groupKnownModified.add(
+                item.modifiedMs.takeIf { it > 0 }
+            )
+        } else {
+            if (groupKnownSize[index] == null &&
+                item.sizeBytes > 0
+            ) {
+                groupKnownSize[index] = item.sizeBytes
+            }
+            if (groupKnownModified[index] == null &&
+                item.modifiedMs > 0
+            ) {
+                groupKnownModified[index] = item.modifiedMs
+            }
+            if (richness(item) > richness(kept[index])) {
+                kept[index] = item
+            }
         }
     }
     return kept
