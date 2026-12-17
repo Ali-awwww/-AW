@@ -119,6 +119,8 @@ import com.example.media.canManuallyAddToPlaylist
 import com.example.media.manualPlaylistAddRejectionNote
 import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.media.isSmartPlaylistId
+import com.example.media.mergeLibraryItems
+import com.example.media.libraryItemsNotInPlaylist
 import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
@@ -250,7 +252,7 @@ fun PlaylistsScreen(
         PlaylistDetailView(
             playlist = selectedPlaylist,
             viewModel = viewModel,
-            libraryItems = remember(allAudios, allVideos) { (allAudios + allVideos).distinctBy { it.id } },
+            libraryItems = remember(allAudios, allVideos) { mergeLibraryItems(allAudios, allVideos) },
             onBack = { selectedPlaylistId = null },
             onResume = {
                 if (isSmart) {
@@ -275,7 +277,7 @@ fun PlaylistsScreen(
             },
             onSyncFolder = { viewModel.syncFolderPlaylist(selectedPlaylist.id) },
             onAddItems = { items -> viewModel.addItemsToPlaylist(selectedPlaylist.id, items) },
-            onRemoveItem = { itemId -> viewModel.removeItemFromPlaylist(selectedPlaylist.id, itemId) },
+            onRemoveItem = { item -> viewModel.removeItemFromPlaylist(selectedPlaylist.id, item.mediaType, item.id) },
             onPlayItem = { item, index ->
                 if (isSmart) {
                     viewModel.playSmartPlaylistItem(
@@ -707,7 +709,7 @@ fun PlaylistDetailView(
     onShufflePlay: () -> Unit,
     onSyncFolder: () -> Unit,
     onAddItems: (List<MediaItemData>) -> Unit,
-    onRemoveItem: (String) -> Unit,
+    onRemoveItem: (MediaItemData) -> Unit,
     onPlayItem: (MediaItemData, Int) -> Unit,
     onAddToQueueNext: (MediaItemData) -> Unit,
     onToggleFavorite: (MediaItemData) -> Unit,
@@ -745,7 +747,7 @@ fun PlaylistDetailView(
             text = "سيُزال «${pendingRemoveItem!!.title}» من قائمة «${playlist.name}» فقط، ويبقى في المكتبة.",
             confirmLabel = "إزالة",
             onConfirm = {
-                onRemoveItem(pendingRemoveItem!!.id)
+                onRemoveItem(pendingRemoveItem!!)
                 pendingRemoveItem = null
             },
             onDismiss = { pendingRemoveItem = null }
@@ -796,8 +798,7 @@ fun PlaylistDetailView(
             // عند فتح الحوار)، محفوظة فلا يعاد حسابها مع
             // كل إعادة تركيب.
             availableItems = remember(libraryItems, playlist.items) {
-                val inPlaylist = playlist.items.mapTo(mutableSetOf()) { it.id }
-                libraryItems.filter { it.id !in inPlaylist }
+                libraryItemsNotInPlaylist(libraryItems, playlist.items)
             },
             onDismiss = { showAddFromLibraryDialog = false },
             onConfirm = { chosen ->

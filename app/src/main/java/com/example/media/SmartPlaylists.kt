@@ -45,6 +45,63 @@ fun playCountKey(mediaType: MediaType, itemId: String): String =
     "${mediaType.name}|$itemId"
 
 /**
+ * الجولة 34 (حزمة ج) — هوية مقطع القائمة: النوع +
+ * المعرّف. المعرّف وحده قد يتكرر بين الصوت والفيديو
+ * (انظر [playCountKey])، فكل دمج/فلتر/إضافة/إزالة
+ * لقائمة يجب أن يستعمل هذا المفتاح لا المعرّف وحده،
+ * وإلا اختفى أحد النوعين أو حُذف الاثنان معاً.
+ */
+fun mediaItemKey(mediaType: MediaType, itemId: String): String =
+    playCountKey(mediaType, itemId)
+
+fun mediaItemKey(item: MediaItemData): String =
+    mediaItemKey(item.mediaType, item.id)
+
+/** هل العنصران نفس المقطع بهوية النوع+المعرّف؟ */
+fun sameMediaItem(a: MediaItemData, b: MediaItemData): Boolean =
+    a.mediaType == b.mediaType && a.id == b.id
+
+/** دمج صوت+فيديو للمكتبة دون إخفاء مكرر المعرّف من النوع الآخر. */
+fun mergeLibraryItems(
+    audios: List<MediaItemData>,
+    videos: List<MediaItemData>
+): List<MediaItemData> =
+    (audios + videos).distinctBy { mediaItemKey(it) }
+
+/** عناصر المكتبة غير الموجودة في القائمة (بهوية النوع+المعرّف). */
+fun libraryItemsNotInPlaylist(
+    libraryItems: List<MediaItemData>,
+    playlistItems: List<MediaItemData>
+): List<MediaItemData> {
+    val inPlaylist = playlistItems.mapTo(mutableSetOf()) {
+        mediaItemKey(it)
+    }
+    return libraryItems.filter { mediaItemKey(it) !in inPlaylist }
+}
+
+/** المرشحون للإضافة فعلاً: لا موجود ولا مكرر داخل الدفعة. */
+fun playlistItemsToAdd(
+    existing: List<MediaItemData>,
+    candidates: List<MediaItemData>
+): List<MediaItemData> {
+    val existingKeys = existing.mapTo(mutableSetOf()) {
+        mediaItemKey(it)
+    }
+    return candidates
+        .filterNot { mediaItemKey(it) in existingKeys }
+        .distinctBy { mediaItemKey(it) }
+}
+
+/** إزالة مقطع واحد بهويته الكاملة؛ مكرر المعرّف من النوع الآخر يبقى. */
+fun playlistItemsAfterRemoval(
+    items: List<MediaItemData>,
+    mediaType: MediaType,
+    itemId: String
+): List<MediaItemData> = items.filterNot {
+    it.mediaType == mediaType && it.id == itemId
+}
+
+/**
  * يبني القائمتين الذكيتين من عناصر المكتبة (صوت +
  * فيديو) وعدّادات التشغيل بمفتاح [playCountKey].
  * الترتيب حتمي: الأكثر تشغيلاً بعدد تنازلي ثم آخر

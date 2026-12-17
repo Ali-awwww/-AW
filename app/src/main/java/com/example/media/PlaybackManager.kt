@@ -2816,13 +2816,21 @@ object PlaybackManager {
      * عند التبديل من أي مكان. تُضبط هنا صراحة (لا قلباً
      * أعمى) فتتفق كل النسخ على القيمة نفسها.
      */
-    fun updateFavoriteState(itemId: String, isFavorite: Boolean) {
+    fun updateFavoriteState(
+        mediaType: MediaType,
+        itemId: String,
+        isFavorite: Boolean
+    ) {
+        // الجولة 34: الهوية النوع+المعرّف — مكرر المعرّف
+        // من النوع الآخر في الطابور لا يُمسّ.
+        fun matches(it: MediaItemData): Boolean =
+            it.mediaType == mediaType && it.id == itemId
         _currentMediaItem.value = _currentMediaItem.value?.let {
-            if (it.id == itemId) it.copy(isFavorite = isFavorite) else it
+            if (matches(it)) it.copy(isFavorite = isFavorite) else it
         }
-        if (_queue.value.any { it.id == itemId }) {
+        if (_queue.value.any { matches(it) }) {
             _queue.value = _queue.value.map {
-                if (it.id == itemId) it.copy(isFavorite = isFavorite)
+                if (matches(it)) it.copy(isFavorite = isFavorite)
                 else it
             }
         }
