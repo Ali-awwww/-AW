@@ -259,6 +259,44 @@ class Round34cTest {
         )
     }
 
+    // ---- 10) واتساب: لا تعدّي عبر قراءة ناقصة ----
+
+    @Test
+    fun `whatsapp dedupe is not transitive through partial reads`() {
+        fun status(size: Long, modified: Long, uri: String) =
+            WhatsAppStatusItem(
+                uri = uri,
+                name = "IMG-20261217-WA0001.jpg",
+                kind = WhatsAppStatusKind.IMAGE,
+                sizeBytes = size,
+                modifiedMs = modified,
+                sourceLabel = "واتساب"
+            )
+        val a = status(-1L, 1000L, "content://a")
+        val b = status(100L, 0L, "content://b")
+        val c = status(200L, 1000L, "content://c")
+        // الحجمان 100 و200 معلومان متعارضان: حالتان
+        // في أي ترتيب، لا واحدة بالتعدّي عبر الناقص.
+        assertEquals(
+            2,
+            dedupeWhatsAppStatuses(listOf(a, b, c)).size
+        )
+        assertEquals(
+            2,
+            dedupeWhatsAppStatuses(listOf(c, b, a)).size
+        )
+        assertEquals(
+            2,
+            dedupeWhatsAppStatuses(listOf(b, a, c)).size
+        )
+        // وقراءات متفقة الحقول المعروفة تبقى واحدة.
+        val d = status(100L, 1000L, "content://d")
+        assertEquals(
+            1,
+            dedupeWhatsAppStatuses(listOf(a, b, d)).size
+        )
+    }
+
     @Test
     fun `removal removes only the named type`() {
         val audio = item("42", MediaType.AUDIO, "صوت")
