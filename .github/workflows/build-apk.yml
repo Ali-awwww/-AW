@@ -56,12 +56,6 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Debug APK Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: VibePlayer-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
 
       # Release signing: the fixed release keystore (alias "upload") lives in
       # the ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
@@ -108,13 +102,6 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK"
           sha256sum "$APK"
 
-      - name: Upload Release APK Artifact (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v7
-        with:
-          name: VibePlayer-Release-APK
-          path: app/build/outputs/apk/release/app-release.apk
-          retention-days: 30
 
       - name: Verify release notes for this tag
         if: startsWith(github.ref, 'refs/tags/v')
