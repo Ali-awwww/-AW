@@ -59,6 +59,17 @@ const val MAX_EMBEDDED_LYRICS_BYTES: Long = 4L * 1024 * 1024
 /** سقف أسطر معروضة — حماية من ملف شاذ لا من نص حقيقي. */
 const val MAX_LYRIC_LINES: Int = 5000
 
+/**
+ * حدّ وسم `[offset:]` بالميللي ثانية (±60 ثانية):
+ * إزاحة حقيقية لضبط المزامنة لا تتجاوز ثوانٍ، وقيمة
+ * ضخمة في ملف شاذ (مثل ‎-999999999999‎) كانت تزيح كل
+ * الأسطر سنوات فلا يُظلَّل سطر أبداً ويقفز النقر
+ * بالمشغّل خارج المقطع، أو تصفّر كل الأوقات فيُظلَّل
+ * آخر سطر من أول ثانية. تُقصّ عند الحد لا تُرفض،
+ * فيبقى اتجاه الإزاحة المقصود ضمن زمن المقطع.
+ */
+const val MAX_LYRICS_OFFSET_MS: Long = 60_000L
+
 private val WINDOWS_1256: Charset = Charset.forName("windows-1256")
 
 // ---------------------------------------------------------------------------
@@ -177,7 +188,9 @@ private data class RawLyricEntry(
  * - `[offset:]` أخير قيمة في الملف تحكم الكل
  *   أينما وقعت: الوقت الفعّال = الطابع − offset
  *   (الموجب يقدّم الكلمات، اتفاق صيغة LRC)،
- *   مقصوصاً عند الصفر.
+ *   مقصوصاً عند الصفر، وoffset نفسه مقصوص عند
+ *   ±[MAX_LYRICS_OFFSET_MS] فلا يخرج سطر عن زمن
+ *   المقطع بقيمة شاذة.
  * - أوسمة الوصف لا تظهر أسطراً.
  * - سطر بلا طابع = نص عادي: إن خلا الملف كله من
  *   الطوابع فالنتيجة نص عادي بفقراته، وإن اختلط
@@ -214,7 +227,12 @@ fun parseLyricsText(text: String, source: LyricsSource): LocalLyrics? {
             if (metaMatch != null) {
                 if (metaMatch.groupValues[1].equals("offset", ignoreCase = true)) {
                     metaMatch.groupValues[2].trim().toLongOrNull()
-                        ?.let { offsetMs = it }
+                        ?.let {
+                            offsetMs = it.coerceIn(
+                                -MAX_LYRICS_OFFSET_MS,
+                                MAX_LYRICS_OFFSET_MS
+                            )
+                        }
                 }
                 rest = rest.substring(metaMatch.value.length).trimStart()
                 consumedTag = true

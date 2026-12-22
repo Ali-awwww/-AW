@@ -75,6 +75,26 @@ class ContinuousRound22bTest {
     }
 
     @Test
+    fun `huge offset is clamped so lines stay within track time`() {
+        // offset سالب ضخم: كان يزيح الأسطر ~31 سنة
+        // فلا يُظلَّل سطر ويقفز النقر خارج المقطع؛
+        // يُقصّ عند -60000 فيبقى السطر عند طابعه+60s.
+        val delayed = parse(
+            "[offset:-999999999999]\n[00:10.00]سطر\n[01:00.00]آخر\n"
+        )!!
+        assertEquals(70000L, delayed.lines[0].timeMs)
+        assertEquals(120000L, delayed.lines[1].timeMs)
+        // offset موجب ضخم: كان يصفّر كل الأوقات
+        // فيُظلَّل آخر سطر من أول ثانية؛ يُقصّ عند
+        // +60000 فلا ينهار ترتيب الأسطر كلها للصفر.
+        val advanced = parse(
+            "[offset:+999999999999]\n[00:10.00]سطر\n[02:00.00]آخر\n"
+        )!!
+        assertEquals(0L, advanced.lines[0].timeMs)
+        assertEquals(60000L, advanced.lines[1].timeMs)
+    }
+
+    @Test
     fun `fraction variants and hours and long minutes`() {
         val lyrics = parse(
             "[00:05.5]عُشر\n[00:06.25]مئة\n[00:07.125]مللي\n" +
