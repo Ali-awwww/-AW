@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.provider.DocumentsContract
 import android.util.Size
 import android.widget.Toast
@@ -91,6 +94,7 @@ import com.example.media.generateVideoThumbnail
 import com.example.media.isWhatsAppStatusSaved
 import com.example.media.whatsAppStatusAgeLabel
 import com.example.media.whatsAppStatusExpiryLabel
+import com.example.media.whatsAppAccessUi
 import com.example.media.whatsAppStatusIdentityKey
 import com.example.ui.components.MediaTimeFormatter
 import androidx.lifecycle.Lifecycle
@@ -105,9 +109,12 @@ import kotlinx.coroutines.withContext
  * التنزيلات والمكتبة، فمكانه مهمة التحميل لا مهمة
  * رابعة تشتّت، ولا يزاحم الاستماع/التشغيل.
  *
- * الصلاحية: منح مجلد `.Statuses` عبر SAF بقراءة فقط
- * وإذن دائم — بلا صلاحية Manifest جديدة (ملفات الحالات
- * مخفية عن MediaStore فلا تنفع صلاحيات الوسائط).
+ * الصلاحية (طلب علي 2026-12-22 «اجعله يحدد المجلد
+ * لوحده»): زر «تفعيل الوصول التلقائي» أساسياً — موافقة
+ * نظام واحدة على «الوصول إلى جميع الملفات» ثم يحدّد
+ * التطبيق مجلدي `.Statuses` لواتساب وواتساب أعمال
+ * بنفسه ويقرأهما، بلا منتقي وبلا منح منفصل. منح مجلد
+ * SAF احتياطي ثانوي لمن يرفض الإذن الواسع.
  * الخصوصية: لا رفع ولا مشاركة تلقائية، والحفظ نسخ
  * محلي فقط، والأصل في مجلد واتساب لا يُحذف أبداً.
  */
@@ -123,6 +130,7 @@ fun WhatsAppStatusScreen(
     val savedKeys by viewModel.whatsAppSavedKeys.collectAsState()
     val notice by viewModel.whatsAppStatusNotice.collectAsState()
     val refreshing by viewModel.whatsAppRefreshing.collectAsState()
+    val autoAccess by viewModel.whatsAppAutoAccess.collectAsState()
     val savingKeys by viewModel.whatsAppSavingKeys.collectAsState()
     val saveProgress by viewModel.whatsAppSaveProgress.collectAsState()
     val allVideos by viewModel.allVideos.collectAsState()
@@ -199,6 +207,48 @@ fun WhatsAppStatusScreen(
             whatsAppStatusesInitialUri(business = grantBusinessNext)
         )
     }
+    // العودة من إعدادات «الوصول إلى جميع الملفات» أو من
+    // طلب إذن التخزين القديم: تحديث فوري يتجاوز حارس
+    // العودة القصير، فيقرأ التطبيق المجلدين بنفسه دون
+    // أي اختيار إضافي من المستخدم.
+    val autoAccessSettings = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { viewModel.refreshWhatsAppStatuses() }
+    val legacyStoragePermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { viewModel.refreshWhatsAppStatuses() }
+    fun launchAutoAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + context.packageName)
+            )
+            runCatching { autoAccessSettings.launch(appIntent) }
+                .recoverCatching {
+                    autoAccessSettings.launch(
+                        Intent(
+                            Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                        )
+                    )
+                }
+                .recoverCatching {
+                    autoAccessSettings.launch(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + context.packageName)
+                        )
+                    )
+                }
+        } else {
+            legacyStoragePermission.launch(
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            )
+        }
+    }
+    val accessUi = whatsAppAccessUi(
+        autoAccess = autoAccess,
+        hasSafGrant = grantedLabels.isNotEmpty()
+    )
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
@@ -338,6 +388,7 @@ fun WhatsAppStatusScreen(
 
             WhatsAppStatusState.NoGrant -> {
                 WhatsAppStatusGrantCard(
+                    onAutoAccess = { launchAutoAccess() },
                     onGrant = { launchGrant() },
                     modifier = Modifier.padding(16.dp)
                 )
@@ -382,7 +433,25 @@ fun WhatsAppStatusScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-                            if (current.grantedLabels.isNotEmpty()) {
+                            if (accessUi.showAutoEnabled) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "الوصول التلقائي مفعّل — " +
+                                        "التطبيق يحدّد مجلدي حالات " +
+                                        "واتساب وواتساب أعمال بنفسه." +
+                                        if (current.grantedLabels
+                                                .isNotEmpty()
+                                        ) {
+                                            " المصادر المقروءة: " +
+                                                current.grantedLabels
+                                                    .joinToString("، ")
+                                        } else {
+                                            ""
+                                        },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (current.grantedLabels.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = "المجلدات الممنوحة: " +
@@ -420,35 +489,75 @@ fun WhatsAppStatusScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("تحديث")
                     }
-                    OutlinedButton(
-                        onClick = { launchGrant() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("whatsapp_status_grant_more")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    if (accessUi.showAutoEnable) {
+                        Button(
+                            onClick = { launchAutoAccess() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_status_auto_access")
+                        ) {
+                            Text(
+                                "تفعيل الوصول التلقائي لواتساب " +
+                                    "وواتساب أعمال"
+                            )
+                        }
                         Text(
-                            if (grantBusinessNext) {
-                                "منح مجلد حالات واتساب أعمال أيضاً"
-                            } else {
-                                "منح مجلد حالات آخر"
-                            }
+                            text = "موافقة نظام واحدة على «الوصول " +
+                                "إلى جميع الملفات» يشترطها أندرويد " +
+                                "ولا يمكن تجاوزها؛ بعدها يحدّد " +
+                                "التطبيق المجلدين لوحده دون اختيار " +
+                                "منك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant
                         )
                     }
-                    TextButton(
-                        onClick = { confirmRevoke = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("whatsapp_status_revoke")
-                    ) {
-                        Text("إلغاء منح مجلد الحالات")
+                    if (accessUi.showAutoEnabled) {
+                        OutlinedButton(
+                            onClick = { launchAutoAccess() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_status_manage_access")
+                        ) {
+                            Text("إدارة إذن الوصول التلقائي")
+                        }
+                    }
+                    if (accessUi.showSeparateGrant) {
+                        OutlinedButton(
+                            onClick = { launchGrant() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_status_grant_more")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (grantBusinessNext) {
+                                    "احتياطي: منح مجلد حالات " +
+                                        "واتساب أعمال يدوياً"
+                                } else {
+                                    "احتياطي: منح مجلد حالات يدوياً"
+                                }
+                            )
+                        }
+                    }
+                    if (accessUi.showRevokeSaf) {
+                        TextButton(
+                            onClick = { confirmRevoke = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_status_revoke")
+                        ) {
+                            Text("إلغاء منح مجلد الحالات")
+                        }
                     }
                 }
             }
@@ -489,13 +598,26 @@ fun WhatsAppStatusScreen(
                     ) {
                         Text("إعادة المحاولة")
                     }
-                    OutlinedButton(
-                        onClick = { launchGrant() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                    ) {
-                        Text("منح مجلد الحالات من جديد")
+                    if (accessUi.showAutoEnable) {
+                        Button(
+                            onClick = { launchAutoAccess() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("whatsapp_status_auto_access")
+                        ) {
+                            Text("تفعيل الوصول التلقائي")
+                        }
+                    }
+                    if (accessUi.showSeparateGrant) {
+                        OutlinedButton(
+                            onClick = { launchGrant() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("احتياطي: منح مجلد الحالات يدوياً")
+                        }
                     }
                 }
             }
@@ -567,21 +689,23 @@ fun WhatsAppStatusScreen(
                                 )
                             )
                         }
-                        OutlinedButton(
-                            onClick = { launchGrant() },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag(
-                                    "whatsapp_status_grant_more"
+                        if (accessUi.showSeparateGrant) {
+                            OutlinedButton(
+                                onClick = { launchGrant() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "whatsapp_status_grant_more"
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("مجلد آخر")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("مجلد آخر")
+                            }
                         }
                     }
                     Row(
@@ -591,8 +715,14 @@ fun WhatsAppStatusScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "المصدر: " +
-                                current.grantedLabels.joinToString("، "),
+                            text = if (accessUi.showAutoEnabled) {
+                                "الوصول التلقائي مفعّل • المصدر: " +
+                                    current.grantedLabels
+                                        .joinToString("، ")
+                            } else {
+                                "المصدر: " + current.grantedLabels
+                                    .joinToString("، ")
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme
                                 .onSurfaceVariant,
@@ -600,15 +730,40 @@ fun WhatsAppStatusScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        TextButton(
-                            onClick = { confirmRevoke = true },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag(
-                                    "whatsapp_status_revoke"
-                                )
-                        ) {
-                            Text("إلغاء المنح")
+                        if (accessUi.showAutoEnabled) {
+                            TextButton(
+                                onClick = { launchAutoAccess() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "whatsapp_status_manage_access"
+                                    )
+                            ) {
+                                Text("إدارة الإذن")
+                            }
+                        } else {
+                            TextButton(
+                                onClick = { launchAutoAccess() },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "whatsapp_status_auto_access"
+                                    )
+                            ) {
+                                Text("تفعيل التلقائي")
+                            }
+                            if (accessUi.showRevokeSaf) {
+                                TextButton(
+                                    onClick = { confirmRevoke = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag(
+                                            "whatsapp_status_revoke"
+                                        )
+                                ) {
+                                    Text("إلغاء المنح")
+                                }
+                            }
                         }
                     }
                     if (current.failedFolderCount > 0) {
@@ -836,6 +991,7 @@ private fun whatsAppStatusesInitialUri(business: Boolean): Uri {
 
 @Composable
 private fun WhatsAppStatusGrantCard(
+    onAutoAccess: () -> Unit,
     onGrant: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -847,31 +1003,42 @@ private fun WhatsAppStatusGrantCard(
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Text(
-                text = "امنح التطبيق قراءة مجلد الحالات",
+                text = "فعّل الوصول التلقائي مرة واحدة",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = "الحالات التي شاهدتها في واتساب تُحفظ مؤقتاً في " +
-                    "مجلد مخفي وتنتهي بعد ٢٤ ساعة. لقراءتها وحفظها " +
-                    "قبل انتهائها امنح التطبيق هذا المجلد وحده — " +
-                    "قراءة فقط، بلا حذف من واتساب وبلا رفع أو مشاركة؛ " +
-                    "الحفظ نسخ محلي إلى التنزيلات والمكتبة.",
+                    "مجلد مخفي وتنتهي بعد ٢٤ ساعة. بعد التفعيل يحدّد " +
+                    "التطبيق مجلدي حالات واتساب وواتساب أعمال لوحده " +
+                    "ويقرأهما — بلا منتقي مجلدات وبلا منح منفصل لكل " +
+                    "تطبيق. قراءة فقط، بلا حذف من واتساب وبلا رفع أو " +
+                    "مشاركة؛ الحفظ نسخ محلي إلى التنزيلات والمكتبة.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "سيفتح المنتقي على مجلد الحالات؛ اضغط " +
-                    "«استخدام هذا المجلد» ثم اسمح. وإن لم يفتح عليه " +
-                    "تنقّل يدوياً إلى:\n" +
-                    "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
+                text = "سيفتح إعدادات النظام لتوافق مرة واحدة على " +
+                    "«الوصول إلى جميع الملفات» — موافقة يشترطها " +
+                    "أندرويد ولا يمكن تجاوزها. بعد عودتك تُقرأ " +
+                    "الحالات تلقائياً.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(16.dp))
             Button(
+                onClick = onAutoAccess,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("whatsapp_status_auto_access")
+            ) {
+                Text("تفعيل الوصول التلقائي")
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
                 onClick = onGrant,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -884,7 +1051,7 @@ private fun WhatsAppStatusGrantCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("منح الوصول لمجلد الحالات")
+                Text("احتياطي: اختيار مجلد الحالات يدوياً")
             }
         }
     }

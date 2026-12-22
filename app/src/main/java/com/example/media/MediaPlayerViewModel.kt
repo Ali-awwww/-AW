@@ -1710,6 +1710,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _whatsAppRefreshing = MutableStateFlow(false)
     val whatsAppRefreshing: StateFlow<Boolean> =
         _whatsAppRefreshing.asStateFlow()
+    // الوصول التلقائي لحالات واتساب (2026-12-22): هل
+    // يستطيع التطبيق تحديد مجلدي .Statuses وقراءتهما
+    // بنفسه الآن (إذن جميع الملفات في 11+، أو إذن
+    // التخزين القديم قبلها)؟ الواجهة تعرض زر التفعيل
+    // أو «مفعّل» بحسبه، ويُحدَّث عند كل قراءة.
+    private val _whatsAppAutoAccess = MutableStateFlow(false)
+    val whatsAppAutoAccess: StateFlow<Boolean> =
+        _whatsAppAutoAccess.asStateFlow()
     private val _whatsAppSavingKeys =
         MutableStateFlow<Set<String>>(emptySet())
     // الجولة 24: عدّاد مرجعي لمفاتيح الحفظ الجارية
@@ -7121,12 +7129,33 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
                                                                                          
-    // ---- الجولة 22 (حزمة F): حالات واتساب ----
-    // المنطق النقي في WhatsAppStatus.kt؛ هنا طبقة SAF
-    // النحيفة فقط: منح مجلد .Statuses بإذن دائم (قراءة
-    // فقط)، قراءة خلفية، ونسخ محلي إلى التنزيلات +
-    // المكتبة. لا حذف من مجلد واتساب أبداً، لا رفع،
-    // لا مشاركة تلقائية، ولا صلاحية Manifest جديدة.
+    // ---- حالات واتساب ----
+    // المنطق النقي في WhatsAppStatus.kt؛ هنا القراءة:
+    // وصول تلقائي أساسي (التطبيق يحدّد مجلدي .Statuses
+    // بنفسه بعد موافقة نظام واحدة، 2026-12-22) ومنح
+    // مجلد SAF احتياطي ثانوي، قراءة خلفية، ونسخ محلي
+    // إلى التنزيلات + المكتبة. لا حذف من مجلد واتساب
+    // أبداً، لا رفع، لا مشاركة تلقائية.
+
+    /**
+     * هل الوصول التلقائي مفعّل الآن؟ أندرويد 11+:
+     * موافقة النظام الواحدة على «الوصول إلى جميع
+     * الملفات»؛ قبلها إذن التخزين القديم الممنوح أصلاً.
+     * عندها يحدّد التطبيق مجلدي .Statuses لواتساب
+     * وواتساب أعمال بنفسه ويقرأهما مباشرة.
+     */
+    fun isWhatsAppAutoAccessEnabled(): Boolean {
+        val app = getApplication<Application>()
+        return if (Build.VERSION.SDK_INT >= 30) {
+            runCatching { Environment.isExternalStorageManager() }
+                .getOrDefault(false)
+        } else {
+            @Suppress("DEPRECATION")
+            app.checkSelfPermission(
+                android.Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+    }
 
     fun clearWhatsAppStatusNotice() {
         _whatsAppStatusNotice.value = null
@@ -7342,6 +7371,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val items = mutableListOf<WhatsAppStatusItem>()
         val labels = mutableListOf<String>()
 
+        // الوصول التلقائي: التطبيق يحدّد المجلدين بنفسه
+        // ويقرأهما مباشرة أدناه؛ SAF الممنوح سابقاً يُقرأ
+        // أيضاً ويُدمج بلا تكرار (مجلد مخصص مثلاً).
+        val autoAccess = isWhatsAppAutoAccessEnabled()
+        _whatsAppAutoAccess.value = autoAccess
         val trees = grantedWhatsAppTreeUris(app)
         // الجولة 29 (حزمة D): تقدم مرحلي حقيقي —
         // قراءة المجلدات نصف واستخراج المدد نصف،
@@ -7370,9 +7404,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
-        // قراءة مباشرة: تنفع على أندرويد قديم فقط؛
-        // في الحديث canRead كاذبة فيُتخطّى بصمت
-        // ويبقى SAF هو الطريق المعلن في الواجهة.
+        // قراءة مباشرة لمجلدي .Statuses المعروفين
+        // (واتساب وواتساب أعمال، حديثاً وقديماً): تعمل
+        // عند تفعيل الوصول التلقائي، وقبلها canRead
+        // كاذبة في الحديث فيُتخطّى بصمت. مصدر واحد
+        // موجود يكفي ويُعرض وحده.
         @Suppress("DEPRECATION")
         val storageRoot = Environment.getExternalStorageDirectory()
         for (source in WHATSAPP_STATUS_SOURCES) {
@@ -7462,7 +7498,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             failedTreeCount = failedTrees,
             grantedLabels = labels,
             items = withDurations,
-            partialFailedTreeCount = partialFailedTrees
+            partialFailedTreeCount = partialFailedTrees,
+            autoAccess = autoAccess
         )
     }
 
@@ -7741,42 +7778,53 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         var failedGrant = 0
         var failedOther = 0
         var failedRecord = 0
-        for ((index, item) in plan.toSave.withIndex()) {
-            // الجولة 26: استعادة بدأت منتصف الدفعة —
-            // توقف قبل نسخ هذا العنصر، وانتظرها، ثم
-            // أعد فحصه على الحالة المستعادة: إن صار
-            // محفوظاً فيها فلا نسخة مكررة في التنزيلات.
+        // عيب كونان 2026-12-22: الفحص بعد الاستعادة
+        // كان للعنصر التالي وحده ثم يُحدَّث الجيل،
+        // فبقية خطة ما قبل الاستعادة تُنسخ دون إعادة
+        // فحص ولو صارت محفوظة في الحالة المستعادة —
+        // نسخة مكررة «(1)» رغم منع التكرار. الحلقة
+        // طابور الآن: استعادة منتصف الدفعة تعيد
+        // تخطيط كل المتبقي على سجل «محفوظة» والمكتبة
+        // المستعادين قبل نسخ أي عنصر آخر.
+        val totalToSave = plan.toSave.size
+        var remaining = plan.toSave
+        var processed = 0
+        while (remaining.isNotEmpty()) {
             if (restoreGate.isStale(restoreGeneration)) {
                 restoreGeneration =
                     restoreGate.captureGeneration()
                 val freshLibraryIds =
                     (_allVideos.value + _allAudios.value)
                         .map { it.id }.toSet()
-                if (!force && isWhatsAppStatusSaved(
-                        item, _whatsAppSavedKeys.value,
-                        freshLibraryIds
+                val replanned =
+                    replanWhatsAppStatusSaveAfterRestore(
+                        remaining, _whatsAppSavedKeys.value,
+                        freshLibraryIds, force = force
                     )
-                ) {
-                    alreadySavedCount++
-                    continue
-                }
+                alreadySavedCount += replanned.alreadySaved.size
+                processed += replanned.alreadySaved.size
+                remaining = replanned.toSave
+                continue
             }
+            val item = remaining.first()
+            remaining = remaining.drop(1)
+            val index = processed
             // الجولة 29 (حزمة D): تقدم الإشعار بنسبة
             // بايتات داخل الحالة الواحدة، وعدّاد
             // الواجهة يبقى حالات من حالات كما كان.
             report(
                 whatsAppSavePercent(
-                    index, plan.toSave.size, 0L, item.sizeBytes
+                    index, totalToSave, 0L, item.sizeBytes
                 ),
                 100
             )
             _whatsAppSaveProgress.value =
-                index to plan.toSave.size
+                index to totalToSave
             val (savedUri, failure) =
                 copyWhatsAppStatusToDownloads(app, item) { copied ->
                     report(
                         whatsAppSavePercent(
-                            index, plan.toSave.size,
+                            index, totalToSave,
                             copied, item.sizeBytes
                         ),
                         100
@@ -7803,10 +7851,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     failedRecord++
                 }
             }
+            processed++
         }
         report(100, 100)
         _whatsAppSaveProgress.value =
-            plan.toSave.size to plan.toSave.size
+            totalToSave to totalToSave
         _whatsAppStatusNotice.value = whatsAppStatusSaveNotice(
             saved = saved,
             savedToLibrary = savedToLibrary,

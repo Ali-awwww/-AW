@@ -23,6 +23,16 @@
         <uses-permission
                     android:name="android.permission.READ_EXTERNAL_STORAGE"
                     android:maxSdkVersion="32" />
+    <!-- حالات واتساب (طلب علي 2026-12-22): موافقة نظام
+         واحدة على «الوصول إلى جميع الملفات» في أندرويد
+         11+ فيحدّد التطبيق مجلدي .Statuses لواتساب
+         وواتساب أعمال بنفسه ويقرأهما، بلا منتقي مجلدات
+         وبلا منح منفصل لكل تطبيق. لا تُطلب إلا من زر
+         «تفعيل الوصول التلقائي» في قسم الحالات، ومن
+         يرفضها يبقى له منح مجلد SAF احتياطياً. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission

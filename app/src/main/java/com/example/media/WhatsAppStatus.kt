@@ -12,18 +12,19 @@ import java.security.MessageDigest
  * والنسخ إلى التنزيلات) تعيش في MediaPlayerViewModel،
  * والواجهة في ui/screens/WhatsAppStatusScreen.kt.
  *
- * طريق الصلاحية المختار (الأقل طلباً والأصدق): منح مجلد
- * `.Statuses` نفسه عبر SAF ‏(ACTION_OPEN_DOCUMENT_TREE)
- * بإذن دائم — لا صلاحية جديدة في الـManifest إطلاقاً:
- * - ملفات `.Statuses` مخفية عن MediaStore (مجلد يبدأ بنقطة)
- *   فلا تنفع READ_MEDIA_VIDEO/AUDIO التي يملكها التطبيق
- *   أصلاً، وطلب READ_MEDIA_IMAGES لن يراها أيضاً.
- * - القراءة المباشرة بالمسار محجوبة في أندرويد الحديث
- *   (scoped storage: مجلد Android/media لتطبيق آخر)،
- *   وMANAGE_EXTERNAL_STORAGE طلب واسع مرفوض مبدئياً.
- * - منح SAF مقيّد بمجلد واحد اختاره المستخدم بنفسه،
- *   وقراءة فقط — لا حذف من مجلد واتساب أبداً، ولا رفع
- *   ولا مشاركة: الحفظ نسخ محلي فقط.
+ * طريق الصلاحية (طلب علي 2026-12-22 «اجعله يحدد
+ * المجلد لوحده»): التطبيق نفسه يحدّد مجلدي `.Statuses`
+ * لواتساب وواتساب أعمال من المسارات المعروفة ويقرأهما
+ * مباشرة، بلا منتقي مجلدات وبلا منح منفصل لكل تطبيق.
+ * الاستثناء الوحيد موافقة نظام أندرويد الواحدة على
+ * «الوصول إلى جميع الملفات» (MANAGE_EXTERNAL_STORAGE
+ * في أندرويد 11+) التي لا يمكن تجاوزها؛ تُطلب فقط من
+ * زر «تفعيل الوصول التلقائي» في قسم الحالات. من يرفض
+ * الإذن الواسع يبقى له منح مجلد SAF احتياطياً ثانوياً.
+ * ملفات `.Statuses` مخفية عن MediaStore (مجلد يبدأ
+ * بنقطة) فلا تنفع صلاحيات الوسائط. قراءة فقط — لا حذف
+ * من مجلد واتساب أبداً، ولا رفع ولا مشاركة: الحفظ نسخ
+ * محلي فقط.
  */
 
 /** نوع حالة واتساب كما تُعرض وتُحفظ. */
@@ -464,6 +465,23 @@ fun planWhatsAppStatusSave(
 }
 
 /**
+ * إعادة تخطيط متبقي دفعة حفظ بعد استعادة بدأت منتصفها
+ * (عيب كونان 2026-12-22): كل الحالات المتبقية تُعاد
+ * فحصها على سجل «محفوظة» والمكتبة المستعادين، لا أول
+ * حالة متبقية وحدها — فما صار محفوظاً في الحالة
+ * المستعادة لا يُنسخ ثانية بنسخة «(1)». الإجبار الصريح
+ * يبقى قرار المستخدم: يعيد الكل للنسخ كما في الخطة
+ * الأولى.
+ */
+fun replanWhatsAppStatusSaveAfterRestore(
+    remaining: List<WhatsAppStatusItem>,
+    savedKeys: Set<String>,
+    libraryItemIds: Set<String>,
+    force: Boolean = false
+): WhatsAppStatusSavePlan =
+    planWhatsAppStatusSave(remaining, savedKeys, libraryItemIds, force)
+
+/**
  * هل امتداد الاسم من عائلة نوع الحالة نفسه؟
  * الجولة 25 (حزمة D، صيد أخطاء): حالة فيديو باسم
  * `.jpg` (مجلد مخصص/اسم مضلّل) كانت تُحفظ بنوع
@@ -781,7 +799,9 @@ sealed interface WhatsAppStatusState {
          * «لا حالات» وحدها كاذبة إن كان الفاشل
          * هو صاحب الحالات. يُعلَن العدد في الواجهة.
          */
-        val failedFolderCount: Int = 0
+        val failedFolderCount: Int = 0,
+        /** الوصول التلقائي مفعّل: التطبيق حدّد المجلدين بنفسه. */
+        val autoAccess: Boolean = false
     ) : WhatsAppStatusState
 
     /** حالات جاهزة، الأحدث أولاً، بلا مكرر. */
@@ -789,7 +809,9 @@ sealed interface WhatsAppStatusState {
         val items: List<WhatsAppStatusItem>,
         val grantedLabels: List<String>,
         /** كما في [Empty.failedFolderCount]. */
-        val failedFolderCount: Int = 0
+        val failedFolderCount: Int = 0,
+        /** كما في [Empty.autoAccess]. */
+        val autoAccess: Boolean = false
     ) : WhatsAppStatusState
 
     /** فشل قراءة صريح بسببٍ يُعرض كما هو. */
@@ -873,29 +895,63 @@ fun whatsAppStatusStateFor(
     // كان يُبتلع كلياً فتظهر قائمة ناقصة كأنها
     // كاملة. الجزئي يُعدّ في failedFolderCount
     // المعلن دون أن يقلب الحالة فشلاً كلياً.
-    partialFailedTreeCount: Int = 0
+    partialFailedTreeCount: Int = 0,
+    // الوصول التلقائي مفعّل (2026-12-22): التطبيق حدّد
+    // مجلدي .Statuses بنفسه وقرأهما مباشرة — غيابهما أو
+    // فراغهما «لا حالات مشاهدة» صادقة، لا «لا منح» ولا
+    // طلب منح واتساب أعمال منفصل، وفشل مجلد SAF قديم
+    // لا يقلبها فشلاً كلياً ما دام الطريق التلقائي قائماً.
+    autoAccess: Boolean = false
 ): WhatsAppStatusState = when {
-    grantedTreeCount > 0 &&
+    !autoAccess && grantedTreeCount > 0 &&
         failedTreeCount >= grantedTreeCount &&
         items.isEmpty() ->
         WhatsAppStatusState.Failed(
             "تعذّرت قراءة مجلد الحالات الممنوح — " +
                 "ربما سُحب الإذن؛ امنح المجلد من جديد"
         )
-    grantedTreeCount == 0 && grantedLabels.isEmpty() ->
+    !autoAccess && grantedTreeCount == 0 &&
+        grantedLabels.isEmpty() ->
         WhatsAppStatusState.NoGrant
     items.isEmpty() -> WhatsAppStatusState.Empty(
         grantedLabels.distinct(),
         failedFolderCount = (failedTreeCount +
-            partialFailedTreeCount).coerceAtLeast(0)
+            partialFailedTreeCount).coerceAtLeast(0),
+        autoAccess = autoAccess
     )
     else -> WhatsAppStatusState.Ready(
         items,
         grantedLabels.distinct(),
         failedFolderCount = (failedTreeCount +
-            partialFailedTreeCount).coerceAtLeast(0)
+            partialFailedTreeCount).coerceAtLeast(0),
+        autoAccess = autoAccess
     )
 }
+
+/**
+ * ما تعرضه واجهة الحالات من أزرار الوصول (2026-12-22):
+ * الوصول التلقائي هو الطريق الأساسي — عند تفعيله تختفي
+ * أزرار المنح المنفصل (واتساب أعمال أيضاً/مجلد آخر)
+ * وإلغاء منح SAF من الواجهة الأساسية ويظهر «مفعّل» مع
+ * إدارة الإذن؛ وعند غيابه يظهر زر التفعيل أساسياً ويبقى
+ * SAF احتياطياً ثانوياً لمن يرفض إذن جميع الملفات.
+ */
+data class WhatsAppAccessUi(
+    val showAutoEnable: Boolean,
+    val showAutoEnabled: Boolean,
+    val showSeparateGrant: Boolean,
+    val showRevokeSaf: Boolean
+)
+
+fun whatsAppAccessUi(
+    autoAccess: Boolean,
+    hasSafGrant: Boolean
+): WhatsAppAccessUi = WhatsAppAccessUi(
+    showAutoEnable = !autoAccess,
+    showAutoEnabled = autoAccess,
+    showSeparateGrant = !autoAccess,
+    showRevokeSaf = !autoAccess && hasSafGrant
+)
 
 /**
  * ترميز حالة واحدة لسجل استئناف الحفظ بعد موت العملية
