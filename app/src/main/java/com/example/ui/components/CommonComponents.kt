@@ -6,6 +6,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,7 +78,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.example.ui.theme.glassBorder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -210,41 +214,53 @@ fun GeometricBackground(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val bgColor = MaterialTheme.colorScheme.background
-    val primaryGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-    val secondaryGlow = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.20f)
-    val tertiaryGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.12f)
+    // خلفية الزجاج (2026-12-22): توهجات ملوّنة هادئة
+    // (أزرق/بنفسجي/سماوي بلمسة أحادية) تظهر عبر الأسطح
+    // الشفافة فتقرأ زجاجاً لا تلويناً سطحياً. طبقة
+    // التوهج نفسها مموّهة تمويهاً حقيقياً حيث يدعمه
+    // أندرويد (12+)، وعلى الأقدم التدرجات الناعمة بديل
+    // آمن بلا كلفة. رسم ثابت واحد، لا حركة ولا إثقال.
+    val scheme = MaterialTheme.colorScheme
+    val bgColor = scheme.background
+    val dark = bgColor.luminance() < 0.5f
+    val glowA = if (dark) Color(0xFF3D5AFE) else Color(0xFF8FB4FF)
+    val glowB = if (dark) Color(0xFF7C4DFF) else Color(0xFFC4A8FF)
+    val glowC = if (dark) Color(0xFF00B8D4) else Color(0xFF8FE3F2)
+    val alphaA = if (dark) 0.30f else 0.38f
+    val alphaB = if (dark) 0.24f else 0.32f
+    val alphaC = if (dark) 0.18f else 0.30f
 
     Box(modifier = modifier.fillMaxWidth().background(bgColor)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        Modifier.blur(48.dp)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
             drawRect(color = bgColor)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primaryGlow, Color.Transparent),
-                    center = Offset(size.width * 0.15f, size.height * 0.08f),
-                    radius = size.maxDimension * 0.65f
-                ),
-                center = Offset(size.width * 0.15f, size.height * 0.08f),
-                radius = size.maxDimension * 0.65f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(secondaryGlow, Color.Transparent),
-                    center = Offset(size.width * 0.88f, size.height * 0.55f),
-                    radius = size.maxDimension * 0.6f
-                ),
-                center = Offset(size.width * 0.88f, size.height * 0.55f),
-                radius = size.maxDimension * 0.6f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(tertiaryGlow, Color.Transparent),
-                    center = Offset(size.width * 0.2f, size.height * 0.92f),
-                    radius = size.maxDimension * 0.5f
-                ),
-                center = Offset(size.width * 0.2f, size.height * 0.92f),
-                radius = size.maxDimension * 0.5f
-            )
+            fun glow(color: Color, alpha: Float, x: Float, y: Float, r: Float) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = alpha),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * x, size.height * y),
+                        radius = size.maxDimension * r
+                    ),
+                    center = Offset(size.width * x, size.height * y),
+                    radius = size.maxDimension * r
+                )
+            }
+            glow(glowA, alphaA, 0.12f, 0.06f, 0.62f)
+            glow(glowB, alphaB, 0.9f, 0.42f, 0.58f)
+            glow(glowC, alphaC, 0.18f, 0.94f, 0.52f)
+            glow(glowA, alphaC, 0.85f, 0.98f, 0.44f)
         }
         content()
     }
@@ -293,6 +309,7 @@ fun LibraryEmptyCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 24.dp)
+            .glassBorder(MaterialTheme.shapes.large)
     ) {
         Column(
             modifier = Modifier.padding(32.dp),

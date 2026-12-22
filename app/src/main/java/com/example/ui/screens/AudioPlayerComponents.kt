@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.ui.theme.glassSurface
 import com.example.media.LocalLyrics
 import com.example.media.MediaPlayerViewModel
 import com.example.media.PLAYBACK_SPEED_OPTIONS
@@ -164,13 +165,14 @@ fun BottomMiniPlayer(
     ElevatedCard(
         onClick = { viewModel.expandAudioPlayer(true) },
         colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = Color.Transparent
         ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 8.dp),
-        shape = RoundedCornerShape(22.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp),
+        shape = RoundedCornerShape(26.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
+            .glassSurface(RoundedCornerShape(26.dp), elevation = 14.dp)
             .testTag("mini_player_dock")
     ) {
         Column {

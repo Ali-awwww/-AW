@@ -110,6 +110,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.glassSurface
 
 // البند 142: استمرار إغلاق لافتي البطارية والإشعارات عبر التشغيلات.
 private const val PREFS_BANNERS = "aw_player_banners_prefs"
@@ -751,12 +752,21 @@ fun MainAppContent(
                                     BottomMiniPlayer(viewModel = viewModel)
                                 }
 
+                                // شريط سفلي زجاجي عائم
+                                // (2026-12-22): سطح شفاف
+                                // متدرج بحدّ ضوئي وظل ناعم،
+                                // بهوية المشغل المصغر نفسها.
                                 NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    containerColor = Color.Transparent,
                                     contentColor = MaterialTheme.colorScheme.onSurface,
-                                    tonalElevation = 3.dp,
+                                    tonalElevation = 0.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .glassSurface(
+                                            RoundedCornerShape(28.dp),
+                                            elevation = 14.dp
+                                        )
                                         .testTag("main_bottom_nav")
                                 ) {
                                     // توحيد الهدف (علي 2026-12-12): ثلاث مهام
@@ -843,7 +853,7 @@ fun MainAppContent(
                     ) {
                         if (useNavigationRail) {
                             NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f),
                                 contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .fillMaxHeight()

@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.example.ui.theme.glassBorder
 import com.example.media.MediaPlayerViewModel
 import com.example.media.WHATSAPP_STATUS_SOURCES
 import com.example.media.WhatsAppStatusItem
@@ -405,7 +406,7 @@ fun WhatsAppStatusScreen(
                         colors = CardDefaults.elevatedCardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainer
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp))
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(
@@ -573,7 +574,7 @@ fun WhatsAppStatusScreen(
                         colors = CardDefaults.elevatedCardColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp))
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Text(
@@ -882,7 +883,7 @@ modifier = Modifier.heightIn(min = 48.dp)
                 colors = CardDefaults.elevatedCardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -999,7 +1000,7 @@ private fun WhatsAppStatusGrantCard(
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer
         ),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp))
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Text(
@@ -1122,6 +1123,7 @@ private fun WhatsAppStatusCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .glassBorder(RoundedCornerShape(24.dp))
             .clickable { onOpen() }
             .testTag("whatsapp_status_item_${item.name}")
     ) {

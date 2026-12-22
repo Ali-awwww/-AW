@@ -445,13 +445,14 @@ fun EqualizerCurveVisualizer(
     mutedColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
     Canvas(modifier = modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
         val width = size.width
         val height = size.height
         val midY = height / 2f
 
         drawLine(
-            color = Color.White.copy(alpha = 0.14f),
+            color = onSurface.copy(alpha = 0.14f),
             start = Offset(0f, midY),
             end = Offset(width, midY),
             strokeWidth = 1.dp.toPx()
@@ -496,7 +497,7 @@ fun EqualizerCurveVisualizer(
                 secondaryColor.copy(alpha = 0.18f),
                 Color.Transparent
             ) else listOf(
-                Color.White.copy(alpha = 0.08f),
+                onSurface.copy(alpha = 0.08f),
                 Color.Transparent
             )
         )
@@ -569,7 +570,7 @@ fun VerticalEqualizerFader(
                 modifier = Modifier
                     .width(12.dp)
                     .height(1.5.dp)
-                    .background(Color.White.copy(alpha = 0.28f))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f))
             )
 
             // السحب يتراكم من قيمة بدئه — لا قيمة قديمة
@@ -637,7 +638,7 @@ fun VerticalEqualizerFader(
                         )
                         .border(
                             1.dp,
-                            if (isEnabled) Color.White.copy(alpha = 0.35f) else Color.Transparent,
+                            if (isEnabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else Color.Transparent,
                             RoundedCornerShape(10.dp)
                         ),
                     contentAlignment = Alignment.Center
