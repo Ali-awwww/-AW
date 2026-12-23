@@ -105,13 +105,28 @@ class ContinuousRound26aTest {
             report(80, 100)
             gate.await()
         }
+        // انتظار حفظ علامة التقدم نفسها لا بدء البلوك
+        // فقط: runs يزيد قبل report(80) على خيط IO،
+        // والاستئناف قبل حفظ العلامة يقرأ تقدماً صفراً
+        // فيستنفد المحاولة رغم تقدمها (سباق CI).
+        // علامة الماء تُحفظ قبل نشر حالة المهمة، فظهور
+        // 80% في الحالة يثبت حفظها.
         val deadline = System.currentTimeMillis() + 10_000
-        while (runs.get() < 3 &&
+        while ((runs.get() < 3 ||
+                BackgroundTasks.tasks.value
+                    .firstOrNull { it.id == "test26a_prog" }
+                    ?.percent != 80) &&
             System.currentTimeMillis() < deadline
         ) {
             Thread.sleep(10)
         }
         assertEquals(3, runs.get())
+        assertEquals(
+            80,
+            BackgroundTasks.tasks.value
+                .firstOrNull { it.id == "test26a_prog" }
+                ?.percent
+        )
         // إقلاع تالٍ: بالعدّ القديم مستنفد لا يُشغَّل،
         // وبالعفو يُشغَّل وينجح فيُمحى سجله.
         BackgroundTasks.takePendingForResume(context)
