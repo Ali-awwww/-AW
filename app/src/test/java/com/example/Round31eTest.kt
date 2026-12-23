@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -344,7 +345,15 @@ class Round31eTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("add_from_library_search")
             .performTextInput("zzz-no-match")
-        composeRule.waitForIdle()
+        // الفلترة على Dispatchers.Default (خيط خلفي حقيقي):
+        // waitForIdle لا ينتظرها، فانتظر ظهور حالة الفراغ
+        // نفسها بمهلة — كان سباقاً يفشل أحياناً في CI.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule
+                .onAllNodesWithText("لا نتائج مطابقة لبحثك")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeRule.onNodeWithText("لا نتائج مطابقة لبحثك")
             .assertIsDisplayed()
         val clear = composeRule
@@ -356,7 +365,12 @@ class Round31eTest {
         )
         composeRule.onNodeWithTag("add_from_library_empty_clear")
             .performClick()
-        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule
+                .onAllNodesWithText("محاضرة في الصبر")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeRule.onNodeWithText("محاضرة في الصبر")
             .assertIsDisplayed()
     }
