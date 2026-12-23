@@ -14,6 +14,7 @@ jobs:
   delta:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -27,7 +28,8 @@ jobs:
           APK_NAME: app-release.apk
         run: |
           pip install --quiet bsdiff4
-          curl -sL -o make-delta.py https://raw.githubusercontent.com/Ali-awwww/apps-showcase/main/scripts/make-delta.py
+          # السكربت داخل هذا المستودع (scripts/make-delta.py)؛
+          # جلبه من مستودع خاص برابط raw يعيد 404.
           TAG="${{ github.event.release.tag_name || inputs.tag }}"
           if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "وسم غير صالح: $TAG"; exit 1; fi
           TO="${TAG##*v}"
@@ -36,5 +38,5 @@ jobs:
           FROM="${PREV_TAG##*v}"
           gh release download "$TAG" --pattern "$APK_NAME" --output new.apk --clobber
           gh release download "$PREV_TAG" --pattern "$APK_NAME" --output old.apk --clobber || { echo "لا APK سابق بنفس الاسم"; exit 0; }
-          python3 make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
+          python3 scripts/make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
           gh release upload "$TAG" "update-from-$FROM.delta" --clobber
