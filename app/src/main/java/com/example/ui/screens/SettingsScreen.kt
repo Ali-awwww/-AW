@@ -62,6 +62,7 @@ import com.example.media.folderExclusionKey
 import com.example.media.relativePathFromDocId
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.MediaStoreScanSection
+import com.example.throwApprovedTestCrash
 import com.example.ui.components.UpdateSection
 
 /**
@@ -201,6 +202,35 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.padding(horizontal = 4.dp))
                     Text("تطبيقاتنا")
+                }
+            }
+        }
+        // 1.0.74 (طلب علي): كراش تجريبي معتمد — ينهار التطبيق
+        // عمداً بضغطة صريحة لاختبار وصول تقرير الكراش إلى لوحة
+        // مطور المعرض. التقرير يُحفظ قبل موت العملية ويُرسل عند
+        // فتح التطبيق التالي.
+        Card(
+            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "اختبار تقارير الكراش: الضغط على الزر ينهار " +
+                        "التطبيق عمداً الآن، ويُرسل تقرير الكراش إلى " +
+                        "لوحة المطور عند فتح التطبيق التالي.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { throwApprovedTestCrash() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("approved_test_crash_button")
+                ) {
+                    Text("كراش تجريبي معتمد")
                 }
             }
         }
