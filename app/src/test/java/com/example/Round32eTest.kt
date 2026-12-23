@@ -31,6 +31,8 @@ import com.example.ui.screens.formatSize
 import com.example.ui.screens.unclassifiedHeaderText
 import com.example.ui.screens.voiceprintSectionText
 import com.example.ui.theme.HighlightContainerAlpha
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,36 +293,35 @@ class Round32eTest {
         )
     }
 
-    // تباين بطاقة التمييز: خلط #E0E0E0 بألفا الثابت على
-    // أفتح سطح حاوٍ #2A2A2A وأدكنه #0A0A0A — النص
-    // الثانوي #B0B0B0 والأبيض فوق WCAG AA 4.5.
+    // تباين بطاقة التمييز (زجاج ملون حيوي 2026-12-23):
+    // حاوية التمييز الفعلية بألفا الثابت مركّبة فوق أسطح
+    // البطاقات الفعلية — النصان الأساسي والثانوي فوق AA.
     @Test
     fun highlightContainerContrastPassesAa() {
-        fun luminance(grey: Double): Double {
-            val c = grey / 255.0
-            val linear = if (c <= 0.03928) {
-                c / 12.92
-            } else {
-                Math.pow((c + 0.055) / 1.055, 2.4)
-            }
-            return linear
+        fun contrast(a: androidx.compose.ui.graphics.Color,
+                     b: androidx.compose.ui.graphics.Color): Double {
+            val la = a.luminance().toDouble()
+            val lb = b.luminance().toDouble()
+            return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
         }
-        fun contrast(fg: Int, bg: Double): Double {
-            val lf = luminance(fg.toDouble())
-            val lb = luminance(bg)
-            return (maxOf(lf, lb) + 0.05) /
-                (minOf(lf, lb) + 0.05)
-        }
-        for (base in listOf(0x2A, 0x0A)) {
-            val bg = (0xE0 * HighlightContainerAlpha +
-                base * (1 - HighlightContainerAlpha)).toDouble()
+        val highlight = com.example.ui.theme.PrimaryContainer
+            .copy(alpha = HighlightContainerAlpha)
+        for (base in listOf(
+            com.example.ui.theme.SurfaceContainer,
+            com.example.ui.theme.SurfaceContainerHigh
+        )) {
+            val bg = highlight.compositeOver(base)
             assertTrue(
-                "secondary on $base: ${contrast(0xB0, bg)}",
-                contrast(0xB0, bg) >= 4.5
+                "secondary on $base",
+                contrast(
+                    com.example.ui.theme.OnSurfaceSecondary, bg
+                ) >= 4.5
             )
             assertTrue(
-                "white on $base: ${contrast(0xFF, bg)}",
-                contrast(0xFF, bg) >= 4.5
+                "primary text on $base",
+                contrast(
+                    com.example.ui.theme.OnSurfacePrimary, bg
+                ) >= 4.5
             )
         }
     }

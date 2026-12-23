@@ -126,6 +126,7 @@ import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
+import com.example.ui.theme.glassCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -867,7 +868,7 @@ fun VideosScreen(
             onClick = { videoPickerLauncher.launch(arrayOf("video/*")) },
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
             icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
             text = { Text("استيراد من الهاتف", style = MaterialTheme.typography.labelLarge) },
@@ -1114,9 +1115,10 @@ fun VideoCardItem(
             }
         ),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         modifier = modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(20.dp))
             .testTag("video_item_${video.id}")
     ) {
         Column {

@@ -2,34 +2,35 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Professional Monochrome (Black & White) Material 3 Tonal Palette
+// زجاج ملون حيوي (اختيار علي 2026-12-23): سماوي/بنفسجي/وردي
+// فوق كحلي عميق، أسطح شفافة تُظهر توهج الخلفية.
 val MonoWhite = Color(0xFFFFFFFF)
 val MonoBlack = Color(0xFF000000)
 
-val PurePrimary = Color(0xFFFFFFFF)
-val OnPurePrimary = Color(0xFF000000)
-val PrimaryContainer = Color(0xFFE0E0E0)
-val OnPrimaryContainer = Color(0xFF0D0D0D)
+val PurePrimary = Color(0xFF38E1FF)
+val OnPurePrimary = Color(0xFF03222B)
+val PrimaryContainer = Color(0xFF0E5A73)
+val OnPrimaryContainer = Color(0xFFE0FAFF)
 
-val SecondaryGray = Color(0xFFB8B8B8)
-val OnSecondaryGray = Color(0xFF000000)
-val SecondaryContainer = Color(0xFF262626)
-val OnSecondaryContainer = Color(0xFFF2F2F2)
+val SecondaryGray = Color(0xFFB79CFF)
+val OnSecondaryGray = Color(0xFF1D0B45)
+val SecondaryContainer = Color(0xFF3B2A6E)
+val OnSecondaryContainer = Color(0xFFEFE9FF)
 
 // الجولة 29 (حزمة E): كان #9E9E9E — تباينه على أعلى
 // سطح (#383838) 4.377 دون WCAG AA 4.5 للنصوص؛ #A8A8A8
 // يعطي 4.931 ويبقى رمادياً أحادياً.
-val TertiarySubtle = Color(0xFFA8A8A8)
-val OnTertiarySubtle = Color(0xFF000000)
-val TertiaryContainer = Color(0xFF333333)
-val OnTertiaryContainer = Color(0xFFFFFFFF)
+val TertiarySubtle = Color(0xFFFF9EC6)
+val OnTertiarySubtle = Color(0xFF3D0A20)
+val TertiaryContainer = Color(0xFF5E2140)
+val OnTertiaryContainer = Color(0xFFFFE3EF)
 
-val SurfaceBase = Color(0xFF0A0A0A)
-val SurfaceContainerLowest = Color(0xFF000000)
-val SurfaceContainerLow = Color(0xFF141414)
-val SurfaceContainer = Color(0xFF1E1E1E)
-val SurfaceContainerHigh = Color(0xFF2A2A2A)
-val SurfaceContainerHighest = Color(0xFF383838)
+val SurfaceBase = Color(0xFF050816)
+val SurfaceContainerLowest = Color(0xFF070B1D)
+val SurfaceContainerLow = Color(0xFF10162E)
+val SurfaceContainer = Color(0xFF161E3D)
+val SurfaceContainerHigh = Color(0xFF1E2750)
+val SurfaceContainerHighest = Color(0xFF28336B)
 
 // الجولة 30 (حزمة E): كان #3A3A3A — حدود الحقول
 // والرقائق على سطح #141414 بتباين 1.47 فتكاد تختفي؛
@@ -39,8 +40,8 @@ val SurfaceContainerHighest = Color(0xFF383838)
 // مكوّنات الواجهة)؛ #737373 يعطي 3.03 هناك و3.52
 // على #1E1E1E، وoutline #7D7D7D يعطي 3.49 على
 // #2A2A2A فيبقى أقوى من outlineVariant.
-val OutlineSubtle = Color(0xFF737373)
-val OutlineStrong = Color(0xFF7D7D7D)
+val OutlineSubtle = Color(0xFF8B93C9)
+val OutlineStrong = Color(0xFFA5AEDE)
 
 // الجولة 32 (حزمة E): تمييز بطاقة مختارة/جارية بحاوية
 // فاتحة شفافة — alpha 0.35–0.45 كان يخلط #E0E0E0 على
@@ -50,18 +51,18 @@ val OutlineStrong = Color(0xFF7D7D7D)
 // سطح حاوٍ (#2A2A2A) فالثانوي ~4.6 والأبيض ~10.5،
 // والتمييز باقٍ ظاهراً فوق surfaceContainer (#1E1E1E)
 // مع حدود البطاقات.
-const val HighlightContainerAlpha = 0.14f
+const val HighlightContainerAlpha = 0.30f
 
-val OnSurfacePrimary = Color(0xFFFAFAFA)
-val OnSurfaceSecondary = Color(0xFFB0B0B0)
-val OnSurfaceMuted = Color(0xFF808080)
+val OnSurfacePrimary = Color(0xFFF4F7FF)
+val OnSurfaceSecondary = Color(0xFFC3CBE8)
+val OnSurfaceMuted = Color(0xFF9AA3C7)
 
 // الجولة 29 (حزمة E): كان #FF5252 — نص خطأ bodySmall
 // على بطاقات surfaceVariant (#2A2A2A) بتباين 4.498 دون
 // 4.5، وعلى أعلى سطح 3.675؛ #FF7A7A يعطي 5.685 و4.644.
-val ErrorMonochrome = Color(0xFFFF7A7A)
+val ErrorMonochrome = Color(0xFFFF8A8A)
 val OnErrorMonochrome = Color(0xFF000000)
-val ErrorContainerMono = Color(0xFF3D1515)
+val ErrorContainerMono = Color(0xFF4A1626)
 val OnErrorContainerMono = Color(0xFFFFD9D9)
 
 // Semantic aliases

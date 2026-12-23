@@ -125,6 +125,7 @@ import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
+import com.example.ui.theme.glassCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -1313,7 +1314,7 @@ fun MusicScreen(
             onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
             icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
             text = { Text("استيراد من الهاتف", style = MaterialTheme.typography.labelLarge) },
@@ -1378,15 +1379,16 @@ fun AudioTrackRowItem(
             containerColor = if (selectionMode && isBulkSelected) {
                 MaterialTheme.colorScheme.secondaryContainer
             } else if (isSelected) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
             } else {
                 MaterialTheme.colorScheme.surfaceContainer
             }
         ),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         modifier = modifier
             .fillMaxWidth()
+            .glassCard(RoundedCornerShape(18.dp))
             .testTag("audio_track_${audio.id}")
     ) {
         Row(

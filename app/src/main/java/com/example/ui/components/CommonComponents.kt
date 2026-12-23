@@ -214,21 +214,24 @@ fun GeometricBackground(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    // خلفية الزجاج (2026-12-22): توهجات ملوّنة هادئة
-    // (أزرق/بنفسجي/سماوي بلمسة أحادية) تظهر عبر الأسطح
-    // الشفافة فتقرأ زجاجاً لا تلويناً سطحياً. طبقة
-    // التوهج نفسها مموّهة تمويهاً حقيقياً حيث يدعمه
-    // أندرويد (12+)، وعلى الأقدم التدرجات الناعمة بديل
-    // آمن بلا كلفة. رسم ثابت واحد، لا حركة ولا إثقال.
+    // خلفية Aurora للزجاج الملون الحيوي (2026-12-23):
+    // توهجات سماوية/بنفسجية/فيروزية ولمسة وردية فوق
+    // كحلي عميق تظهر عبر البطاقات الشفافة فتقرأ زجاجاً
+    // ملوناً لا بطاقات سوداء. طبقة التوهج مموّهة تمويهاً
+    // حقيقياً حيث يدعمه أندرويد (12+)، وعلى الأقدم
+    // التدرجات الناعمة بديل آمن. رسم ثابت، لا حركة.
     val scheme = MaterialTheme.colorScheme
     val bgColor = scheme.background
     val dark = bgColor.luminance() < 0.5f
-    val glowA = if (dark) Color(0xFF3D5AFE) else Color(0xFF8FB4FF)
-    val glowB = if (dark) Color(0xFF7C4DFF) else Color(0xFFC4A8FF)
-    val glowC = if (dark) Color(0xFF00B8D4) else Color(0xFF8FE3F2)
-    val alphaA = if (dark) 0.30f else 0.38f
-    val alphaB = if (dark) 0.24f else 0.32f
-    val alphaC = if (dark) 0.18f else 0.30f
+    val glowA = if (dark) Color(0xFF2563EB) else Color(0xFF8FB4FF)
+    val glowB = if (dark) Color(0xFF7C3AED) else Color(0xFFC4A8FF)
+    val glowC = if (dark) Color(0xFF06B6D4) else Color(0xFF8FE3F2)
+    val glowD = if (dark) Color(0xFFDB2777) else Color(0xFFF9A8D4)
+    val glowE = if (dark) Color(0xFF0D9488) else Color(0xFF99F6E4)
+    val alphaA = if (dark) 0.42f else 0.40f
+    val alphaB = if (dark) 0.38f else 0.34f
+    val alphaC = if (dark) 0.30f else 0.32f
+    val alphaD = if (dark) 0.20f else 0.26f
 
     Box(modifier = modifier.fillMaxWidth().background(bgColor)) {
         Canvas(
@@ -236,13 +239,23 @@ fun GeometricBackground(
                 .fillMaxSize()
                 .then(
                     if (Build.VERSION.SDK_INT >= 31) {
-                        Modifier.blur(48.dp)
+                        Modifier.blur(56.dp)
                     } else {
                         Modifier
                     }
                 )
         ) {
-            drawRect(color = bgColor)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        bgColor,
+                        if (dark) Color(0xFF0B1030) else Color(0xFFF3EFFF),
+                        bgColor
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+            )
             fun glow(color: Color, alpha: Float, x: Float, y: Float, r: Float) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -257,10 +270,11 @@ fun GeometricBackground(
                     radius = size.maxDimension * r
                 )
             }
-            glow(glowA, alphaA, 0.12f, 0.06f, 0.62f)
-            glow(glowB, alphaB, 0.9f, 0.42f, 0.58f)
-            glow(glowC, alphaC, 0.18f, 0.94f, 0.52f)
-            glow(glowA, alphaC, 0.85f, 0.98f, 0.44f)
+            glow(glowA, alphaA, 0.08f, 0.04f, 0.62f)
+            glow(glowB, alphaB, 0.94f, 0.30f, 0.58f)
+            glow(glowC, alphaC, 0.12f, 0.62f, 0.52f)
+            glow(glowD, alphaD, 0.88f, 0.78f, 0.46f)
+            glow(glowE, alphaC, 0.30f, 1.0f, 0.50f)
         }
         content()
     }
@@ -403,9 +417,9 @@ fun CategoryFilterRow(
                     enabled = true,
                     selected = isSelected,
                     borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 // الجولة 27 (حزمة E): هدف لمس ≥48dp.
                 modifier = Modifier
                     .heightIn(min = 48.dp)

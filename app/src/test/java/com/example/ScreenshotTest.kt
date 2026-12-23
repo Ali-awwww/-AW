@@ -77,8 +77,15 @@ class ScreenshotTest {
                     density = 2.625f, fontScale = 1.3f
                 )
             ) {
-                MyApplicationTheme {
-                    Box(Modifier.fillMaxSize()) { content() }
+                // داكن صراحة مع خلفية Aurora كما في
+                // الإنتاج (MainActivity) — الافتراضي تحت
+                // Robolectric فاتح فلا يمثل هاتف علي.
+                MyApplicationTheme(darkTheme = true) {
+                    com.example.ui.components.GeometricBackground(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(Modifier.fillMaxSize()) { content() }
+                    }
                 }
             }
         }
@@ -324,6 +331,13 @@ class ScreenshotTest {
                 composeRule.mainClock.advanceTimeBy(5000)
             }
         ) { DownloaderScreen(viewModel = vm) }
+    }
+
+    @Test
+    fun playSeededScreen() {
+        val vm = viewModel()
+        seed(vm, "_allVideos", seededVideos(12))
+        capture("play-seeded") { VideosScreen(viewModel = vm) }
     }
 
     @Test
@@ -1102,6 +1116,44 @@ class ScreenshotTest {
     fun whatsAppStatusSeededScreen() {
         val vm = viewModel()
         val now = System.currentTimeMillis()
+        // صور حقيقية مولّدة لتظهر مصغرات الشبكة كما على
+        // الهاتف (2026-12-23) لا أيقونات احتياط.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        fun seededImage(name: String, top: Int, bottom: Int): String {
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                360, 400, android.graphics.Bitmap.Config.ARGB_8888
+            )
+            val canvas = android.graphics.Canvas(bitmap)
+            val paint = android.graphics.Paint().apply {
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, 360f, 400f, top, bottom,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, 360f, 400f, paint)
+            val circle = android.graphics.Paint().apply {
+                color = android.graphics.Color.WHITE
+                alpha = 110
+            }
+            canvas.drawCircle(180f, 170f, 84f, circle)
+            val file = java.io.File(app.cacheDir, name)
+            java.io.FileOutputStream(file).use { out ->
+                bitmap.compress(
+                    android.graphics.Bitmap.CompressFormat.JPEG, 90, out
+                )
+            }
+            return android.net.Uri.fromFile(file).toString()
+        }
+        val imageUri1 = seededImage(
+            "wa_seed_1.jpg",
+            android.graphics.Color.rgb(14, 116, 144),
+            android.graphics.Color.rgb(124, 58, 237)
+        )
+        val imageUri2 = seededImage(
+            "wa_seed_2.jpg",
+            android.graphics.Color.rgb(190, 24, 93),
+            android.graphics.Color.rgb(245, 158, 11)
+        )
         val items = listOf(
             com.example.media.WhatsAppStatusItem(
                 uri = "content://tree/VID-20261213-WA0007.mp4",
@@ -1113,7 +1165,7 @@ class ScreenshotTest {
                 durationMs = 30_000L
             ),
             com.example.media.WhatsAppStatusItem(
-                uri = "content://tree/IMG-20261213-WA0006.jpg",
+                uri = imageUri1,
                 name = "IMG-20261213-WA0006.jpg",
                 kind = com.example.media.WhatsAppStatusKind.IMAGE,
                 sizeBytes = 380_000L,
@@ -1137,6 +1189,14 @@ class ScreenshotTest {
                 modifiedMs = now - 5 * 60 * 60_000L,
                 sourceLabel = "واتساب",
                 durationMs = 58_000L
+            ),
+            com.example.media.WhatsAppStatusItem(
+                uri = imageUri2,
+                name = "IMG-20261213-WA0003.jpg",
+                kind = com.example.media.WhatsAppStatusKind.IMAGE,
+                sizeBytes = 512_000L,
+                modifiedMs = now - 6 * 60 * 60_000L,
+                sourceLabel = "واتساب أعمال"
             )
         )
         seed(
@@ -1145,13 +1205,21 @@ class ScreenshotTest {
                 items, listOf("واتساب", "واتساب أعمال")
             )
         )
+        seed(vm, "_whatsAppAutoAccess", true)
         seed(
             vm, "_whatsAppSavedKeys",
             setOf(
                 com.example.media.whatsAppStatusIdentityKey(items[3])
             )
         )
-        capture("whatsapp-status") {
+        capture(
+            "whatsapp-status",
+            interact = {
+                // Coil يحمّل المصغرات على IO حقيقي.
+                Thread.sleep(3000)
+                composeRule.mainClock.advanceTimeBy(5000)
+            }
+        ) {
             WhatsAppStatusScreen(viewModel = vm, onBack = {})
         }
     }
