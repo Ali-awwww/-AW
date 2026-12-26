@@ -762,10 +762,10 @@ fun MainAppContent(
                                     tonalElevation = 0.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
                                         .glassSurface(
-                                            RoundedCornerShape(28.dp),
-                                            elevation = 14.dp
+                                            RoundedCornerShape(22.dp),
+                                            elevation = 6.dp
                                         )
                                         .testTag("main_bottom_nav")
                                 ) {

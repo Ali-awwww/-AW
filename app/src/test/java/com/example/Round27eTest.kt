@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
 import com.example.media.LibrarySort
 import com.example.media.MediaPlayerViewModel
-import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.CategorySourceMenu
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.UpdateAvailableCard
 import com.example.ui.screens.SettingsScreen
@@ -178,7 +178,7 @@ class Round27eTest {
             System.getProperty("screenshotSuffix") ?: "after"
         capture("round27e-sort-categories-$suffix") {
             Column {
-                CategoryFilterRow(
+                CategorySourceMenu(
                     categories = listOf("All", "General", "محاضرات"),
                     selectedCategory = "All",
                     onCategorySelected = {}
@@ -245,7 +245,7 @@ class Round27eTest {
     fun sortButtonAndCategoryChipTouchTargets() {
         setContent {
             Column {
-                CategoryFilterRow(
+                CategorySourceMenu(
                     categories = listOf("All", "General"),
                     selectedCategory = "All",
                     onCategorySelected = {}
@@ -258,7 +258,7 @@ class Round27eTest {
         }
         val density = 2.625f
         val chipHeight = composeRule
-            .onNodeWithTag("category_chip_All")
+            .onNodeWithTag("category_source_button")
             .fetchSemanticsNode().boundsInRoot.height / density
         val sortHeight = composeRule
             .onNodeWithTag("library_sort_button")
@@ -267,12 +267,10 @@ class Round27eTest {
         assertTrue("sort height ${sortHeight}dp < 48", sortHeight >= 48f)
     }
 
-    // فرصة نقرات (مقارنة قمة الفئة): قلب اتجاه الفرز
-    // بنقرة واحدة بجانب زر الفرز بدل فتح القائمة ثم
-    // اختيار «الاتجاه» (نقرتان) — كما تفعل المشغلات
-    // النظيفة في صف واحد.
+    // علي 2026-12-26: عنصر فرز واحد فقط بلا أيقونة
+    // منفصلة تبدو تكراراً؛ قلب الاتجاه داخل قائمته.
     @Test
-    fun sortDirectionFlipIsOneTap() {
+    fun sortIsOneElementAndDirectionFlipsInMenu() {
         var flippedTo: Boolean? = null
         setContent {
             LibrarySortMenu(
@@ -283,6 +281,11 @@ class Round27eTest {
             )
         }
         composeRule.onNodeWithTag("library_sort_direction_button")
+            .assertDoesNotExist()
+        composeRule.onNodeWithTag("library_sort_button")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNodeWithTag("library_sort_direction")
             .assertIsDisplayed()
             .performClick()
         assertEquals(false, flippedTo)

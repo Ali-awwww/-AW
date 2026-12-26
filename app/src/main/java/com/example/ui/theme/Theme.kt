@@ -22,82 +22,80 @@ val AppShapes = Shapes(
 )
 
 /**
- * زجاج ملون حيوي داكن (اختيار علي 2026-12-23): حاويات
- * كحلية/بنفسجية شفافة (0.55–0.80) فوق توهج Aurora
- * سماوي/بنفسجي/فيروزي/وردي، فكل بطاقة سطح زجاجي ملون
- * فعلاً لا أسود معتم، وتباين النص فوقها AA بعد التركيب.
+ * زجاج هادئ داكن (حكم علي 2026-12-26: الحيوي مشتّت):
+ * حاويات رمادية/كحلية شبه معتمة فوق خلفية هادئة،
+ * لون تمييز واحد، وتباين النص AA بعد التركيب.
  */
 internal val DarkColorScheme = darkColorScheme(
     primary = PurePrimary,
     onPrimary = OnPurePrimary,
-    primaryContainer = PrimaryContainer.copy(alpha = 0.82f),
+    primaryContainer = PrimaryContainer.copy(alpha = 0.92f),
     onPrimaryContainer = OnPrimaryContainer,
     secondary = SecondaryGray,
     onSecondary = OnSecondaryGray,
-    secondaryContainer = SecondaryContainer.copy(alpha = 0.72f),
+    secondaryContainer = SecondaryContainer.copy(alpha = 0.90f),
     onSecondaryContainer = OnSecondaryContainer,
     tertiary = TertiarySubtle,
     onTertiary = OnTertiarySubtle,
-    tertiaryContainer = TertiaryContainer.copy(alpha = 0.72f),
+    tertiaryContainer = TertiaryContainer.copy(alpha = 0.90f),
     onTertiaryContainer = OnTertiaryContainer,
     error = ErrorMonochrome,
     onError = OnErrorMonochrome,
-    errorContainer = ErrorContainerMono.copy(alpha = 0.85f),
+    errorContainer = ErrorContainerMono.copy(alpha = 0.92f),
     onErrorContainer = OnErrorContainerMono,
-    background = Color(0xFF050816),
+    background = Color(0xFF0B0E14),
     onBackground = OnSurfacePrimary,
-    surface = Color(0xFF0A0F26),
+    surface = Color(0xFF10141D),
     onSurface = OnSurfacePrimary,
-    surfaceVariant = SurfaceContainerHigh.copy(alpha = 0.62f),
+    surfaceVariant = SurfaceContainerHigh.copy(alpha = 0.88f),
     onSurfaceVariant = OnSurfaceSecondary,
     surfaceDim = SurfaceContainerLowest,
-    surfaceBright = SurfaceContainerHighest.copy(alpha = 0.80f),
-    surfaceContainerLowest = SurfaceContainerLowest.copy(alpha = 0.72f),
-    surfaceContainerLow = SurfaceContainerLow.copy(alpha = 0.55f),
-    surfaceContainer = SurfaceContainer.copy(alpha = 0.60f),
-    surfaceContainerHigh = SurfaceContainerHigh.copy(alpha = 0.68f),
-    surfaceContainerHighest = SurfaceContainerHighest.copy(alpha = 0.78f),
+    surfaceBright = SurfaceContainerHighest.copy(alpha = 0.92f),
+    surfaceContainerLowest = SurfaceContainerLowest.copy(alpha = 0.90f),
+    surfaceContainerLow = SurfaceContainerLow.copy(alpha = 0.86f),
+    surfaceContainer = SurfaceContainer.copy(alpha = 0.88f),
+    surfaceContainerHigh = SurfaceContainerHigh.copy(alpha = 0.90f),
+    surfaceContainerHighest = SurfaceContainerHighest.copy(alpha = 0.92f),
     outline = OutlineStrong,
-    outlineVariant = OutlineSubtle.copy(alpha = 0.65f)
+    outlineVariant = OutlineSubtle.copy(alpha = 0.55f)
 )
 
 /**
- * زجاج فاتح ملون: أسطح بيضاء شفافة فوق توهج باستيل
- * سماوي/بنفسجي/وردي، نص كحلي بتباين AA، وأساسي
- * فيروزي عميق وبنفسجي ووردي بهوية الداكن نفسها.
+ * زجاج هادئ فاتح: أسطح بيضاء/رمادية شفافة، نص
+ * داكن بتباين AA، وتمييز سماوي عميق واحد.
  */
 internal val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF006B7A),
+    primary = Color(0xFF14697C),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFBDEFF7).copy(alpha = 0.85f),
-    onPrimaryContainer = Color(0xFF04333D),
-    secondary = Color(0xFF5B3DF0),
+    primaryContainer = Color(0xFFD7EAF0).copy(alpha = 0.92f),
+    onPrimaryContainer = Color(0xFF0C2E38),
+    secondary = Color(0xFF46566E),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE2D9FF).copy(alpha = 0.85f),
-    onSecondaryContainer = Color(0xFF24105E),
-    tertiary = Color(0xFFB81E63),
+    secondaryContainer = Color(0xFFDFE6F0).copy(alpha = 0.92f),
+    onSecondaryContainer = Color(0xFF1C2738),
+    tertiary = Color(0xFF52657F),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFFFD9E8).copy(alpha = 0.85f),
-    onTertiaryContainer = Color(0xFF4D0A28),
+    tertiaryContainer = Color(0xFFE3EAF2).copy(alpha = 0.92f),
+    onTertiaryContainer = Color(0xFF1E2A3C),
     error = Color(0xFFB3261E),
     onError = Color.White,
     errorContainer = Color(0xFFF9DEDC).copy(alpha = 0.94f),
     onErrorContainer = Color(0xFF410E0B),
-    background = Color(0xFFE9EEFC),
-    onBackground = Color(0xFF141A33),
-    surface = Color(0xFFF2F4FE),
-    onSurface = Color(0xFF141A33),
-    surfaceVariant = Color(0xFFDCE4F7).copy(alpha = 0.70f),
-    onSurfaceVariant = Color(0xFF3D4666),
-    surfaceDim = Color(0xFFD3DBF2),
+    background = Color(0xFFEEF1F6),
+    onBackground = Color(0xFF161C28),
+    surface = Color(0xFFF5F7FA),
+    onSurface = Color(0xFF161C28),
+    surfaceVariant = Color(0xFFE1E7F0).copy(alpha = 0.90f),
+    onSurfaceVariant = Color(0xFF404C61),
+    surfaceDim = Color(0xFFDCE2EC),
     surfaceBright = Color.White.copy(alpha = 0.90f),
     surfaceContainerLowest = Color.White.copy(alpha = 0.80f),
-    surfaceContainerLow = Color.White.copy(alpha = 0.52f),
-    surfaceContainer = Color.White.copy(alpha = 0.60f),
-    surfaceContainerHigh = Color.White.copy(alpha = 0.72f),
-    surfaceContainerHighest = Color.White.copy(alpha = 0.85f),
-    outline = Color(0xFF5E6A94),
-    outlineVariant = Color(0xFF97A3C4)
+    surfaceContainerLow = Color.White.copy(alpha = 0.82f),
+    surfaceContainer = Color.White.copy(alpha = 0.86f),
+    surfaceContainerHigh = Color.White.copy(alpha = 0.90f),
+    surfaceContainerHighest = Color.White.copy(alpha = 0.94f),
+    outline = Color(0xFF5D6B82),
+    outlineVariant = Color(0xFFA3AEC0)
 )
 
 @Composable

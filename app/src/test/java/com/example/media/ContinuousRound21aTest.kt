@@ -350,10 +350,11 @@ class ContinuousRound21aTest {
         val video = assignSpeakerAlbums(
             items, prints, state, mediaType = MediaType.VIDEO
         )
+        // نسخة الفيديو لم تُرفض: تُسند تلقائياً لألبومها
+        assertTrue(video.suggestions.isEmpty())
         assertTrue(
-            video.suggestions.any {
-                it.track.id == "dual_v" && it.suggestedAlbumId == "v1"
-            }
+            video.albums.first { it.def.id == "v1" }
+                .assignments.any { it.track.id == "dual_v" }
         )
     }
 
@@ -524,12 +525,12 @@ class ContinuousRound21aTest {
         val result = assignSpeakerAlbums(
             items, prints, state, mediaType = MediaType.AUDIO
         )
-        // بملف نظيف درجة probe ‏0.48 = اقتراح؛ بملوث
-        // تنزل دون عتبة الاقتراح فيصمت.
+        // بملف نظيف درجة probe ‏0.48 تُسند تلقائياً؛
+        // بملوث تنزل دون العتبة فتبقى غير مصنّفة.
+        assertTrue(result.suggestions.isEmpty())
         assertTrue(
-            result.suggestions.any {
-                it.track.id == "probe" && it.suggestedAlbumId == "a1"
-            }
+            result.albums.first { it.def.id == "a1" }
+                .assignments.any { it.track.id == "probe" }
         )
     }
 

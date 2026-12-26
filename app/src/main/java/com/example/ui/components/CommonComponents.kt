@@ -6,7 +6,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,7 +40,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Sort
-import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
@@ -80,7 +79,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import com.example.ui.theme.glassBorder
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -214,67 +212,40 @@ fun GeometricBackground(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    // خلفية Aurora للزجاج الملون الحيوي (2026-12-23):
-    // توهجات سماوية/بنفسجية/فيروزية ولمسة وردية فوق
-    // كحلي عميق تظهر عبر البطاقات الشفافة فتقرأ زجاجاً
-    // ملوناً لا بطاقات سوداء. طبقة التوهج مموّهة تمويهاً
-    // حقيقياً حيث يدعمه أندرويد (12+)، وعلى الأقدم
-    // التدرجات الناعمة بديل آمن. رسم ثابت، لا حركة.
+    // خلفية هادئة (حكم علي 2026-12-26: توهجات Aurora
+    // الملونة مشتّتة): تدرج عمودي خفيف جداً بلون
+    // الخلفية نفسه ولمسة سماوية شاحبة واحدة أعلى
+    // الشاشة، بلا دوائر توهج ولا Blur. رسم ثابت.
     val scheme = MaterialTheme.colorScheme
     val bgColor = scheme.background
     val dark = bgColor.luminance() < 0.5f
-    val glowA = if (dark) Color(0xFF2563EB) else Color(0xFF8FB4FF)
-    val glowB = if (dark) Color(0xFF7C3AED) else Color(0xFFC4A8FF)
-    val glowC = if (dark) Color(0xFF06B6D4) else Color(0xFF8FE3F2)
-    val glowD = if (dark) Color(0xFFDB2777) else Color(0xFFF9A8D4)
-    val glowE = if (dark) Color(0xFF0D9488) else Color(0xFF99F6E4)
-    val alphaA = if (dark) 0.42f else 0.40f
-    val alphaB = if (dark) 0.38f else 0.34f
-    val alphaC = if (dark) 0.30f else 0.32f
-    val alphaD = if (dark) 0.20f else 0.26f
-
     Box(modifier = modifier.fillMaxWidth().background(bgColor)) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (Build.VERSION.SDK_INT >= 31) {
-                        Modifier.blur(56.dp)
-                    } else {
-                        Modifier
-                    }
-                )
-        ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
-                brush = Brush.linearGradient(
+                brush = Brush.verticalGradient(
                     colors = listOf(
+                        if (dark) Color(0xFF111826) else Color(0xFFF7F9FC),
                         bgColor,
-                        if (dark) Color(0xFF0B1030) else Color(0xFFF3EFFF),
                         bgColor
                     ),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height)
+                    startY = 0f,
+                    endY = size.height * 0.55f
                 )
             )
-            fun glow(color: Color, alpha: Float, x: Float, y: Float, r: Float) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            color.copy(alpha = alpha),
-                            Color.Transparent
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        scheme.primary.copy(
+                            alpha = if (dark) 0.05f else 0.06f
                         ),
-                        center = Offset(size.width * x, size.height * y),
-                        radius = size.maxDimension * r
+                        Color.Transparent
                     ),
-                    center = Offset(size.width * x, size.height * y),
-                    radius = size.maxDimension * r
-                )
-            }
-            glow(glowA, alphaA, 0.08f, 0.04f, 0.62f)
-            glow(glowB, alphaB, 0.94f, 0.30f, 0.58f)
-            glow(glowC, alphaC, 0.12f, 0.62f, 0.52f)
-            glow(glowD, alphaD, 0.88f, 0.78f, 0.46f)
-            glow(glowE, alphaC, 0.30f, 1.0f, 0.50f)
+                    center = Offset(size.width * 0.85f, 0f),
+                    radius = size.maxDimension * 0.55f
+                ),
+                center = Offset(size.width * 0.85f, 0f),
+                radius = size.maxDimension * 0.55f
+            )
         }
         content()
     }
@@ -380,55 +351,6 @@ fun categoryDisplayName(category: String): String = when (category) {
     else -> category
 }
 
-@Composable
-fun CategoryFilterRow(
-    categories: List<String>,
-    selectedCategory: String,
-    onCategorySelected: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(categories) { category ->
-            val isSelected = category == selectedCategory
-            FilterChip(
-                selected = isSelected,
-                onClick = { onCategorySelected(category) },
-                label = {
-                    Text(
-                        // «All» و«General» قيمتان داخليتان
-                        // (حارس «عرض الكل» والفئة الافتراضية)؛
-                        // العرض عربي فقط — الجولة 3: General
-                        // كانت تظهر إنجليزية على الرقاقة.
-                        text = categoryDisplayName(category),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                ),
-                shape = RoundedCornerShape(16.dp),
-                // الجولة 27 (حزمة E): هدف لمس ≥48dp.
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("category_chip_$category")
-            )
-        }
-    }
-}
-
 /**
  * v1.0.18 (528) — قائمة فرز المكتبة الصغيرة، مشتركة بين
  * شاشتي الموسيقى والفيديو (معيار الجودة: لا نسختين من
@@ -453,14 +375,10 @@ fun LibrarySortMenu(
     onDirectionSelected: (Boolean) -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
-    // الجولة 27 (حزمة E، مقارنة قمة الفئة): قلب اتجاه
-    // الفرز بنقرة واحدة بجانب الزر بدل فتح القائمة ثم
-    // اختيار الاتجاه (نقرتان)؛ خيار القائمة باقٍ كما هو.
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-    Box {
+    // علي 2026-12-26: عنصر فرز واحد فقط — الزر يعرض
+    // الخيار والاتجاه، وقلب الاتجاه داخل قائمته، بلا
+    // أيقونة منفصلة تبدو تكراراً بجانبه.
+    Box(modifier = modifier) {
         FilledTonalButton(
             onClick = { expanded = true },
             shape = RoundedCornerShape(14.dp),
@@ -528,19 +446,82 @@ fun LibrarySortMenu(
             )
         }
     }
-    IconButton(
-        onClick = { onDirectionSelected(!ascending) },
-        modifier = Modifier
-            .size(48.dp)
-            .testTag("library_sort_direction_button")
-    ) {
-        Icon(
-            Icons.Default.SwapVert,
-            contentDescription = "قلب اتجاه الفرز: " +
-                librarySortDirectionLabel(ascending),
-            tint = MaterialTheme.colorScheme.primary
-        )
-    }
+}
+
+/**
+ * مصدر المحتوى (الكل/التحميلات/مكتبة الجهاز…) خيار
+ * صغير واحد بجانب البحث والفرز — لا صف تصنيف ثانٍ
+ * تحت أقسام الشاشة الرئيسية (علي 2026-12-26:
+ * «التصنيفات تظهر مرتين»). القائمة تعرض المصدر
+ * الحالي بعلامة صح، وكل المصادر متاحة كما كانت.
+ */
+@Composable
+fun CategorySourceMenu(
+    categories: List<String>,
+    selectedCategory: String,
+    onCategorySelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        FilledTonalButton(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(
+                horizontal = 10.dp, vertical = 6.dp
+            ),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("category_source_button")
+        ) {
+            Icon(
+                Icons.Default.FilterList,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                categoryDisplayName(selectedCategory),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme
+                .surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            categories.forEach { category ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            categoryDisplayName(category),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    leadingIcon = {
+                        if (category == selectedCategory) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onCategorySelected(category)
+                    },
+                    modifier = Modifier.testTag(
+                        "category_option_$category"
+                    )
+                )
+            }
+        }
     }
 }
 @Composable

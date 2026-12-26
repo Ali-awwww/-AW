@@ -150,7 +150,7 @@ class SpeakerAlbumsTest {
     }
 
     @Test
-    fun `assignment zones auto suggest and unclassified`() {
+    fun `assignment zones auto doubt-auto and unclassified`() {
         val (state, seeds) = twoAlbumState()
         val close = item("close")
         val borderline = item("borderline")
@@ -158,9 +158,8 @@ class SpeakerAlbumsTest {
         val items = seeds + listOf(close, borderline, far)
         val prints = seedPrints(seeds) + mapOf(
             personTrackKey(close) to voiceprint(close, atAngle(0, 50, 0.8f)),
-            // درجة ~0.48: منطقة اقتراح عالية الثقة لا إسناد
-            // (0.33 كانت تُقترح قبل أولوية علي 2026-12-13،
-            // وهي في قلب أصوات الغرباء فصارت صامتة)
+            // درجة ~0.48: منطقة شك قريبة تُسند تلقائياً
+            // ببوابات الهامش/الجودة/المركز الصارمة
             personTrackKey(borderline) to
                 voiceprint(borderline, atAngle(0, 51, 0.48f)),
             personTrackKey(far) to voiceprint(far, vec(90 to 1f))
@@ -174,11 +173,16 @@ class SpeakerAlbumsTest {
                     it.reason == AlbumAssignReason.VOICE
             }
         )
-        val suggestion = result.suggestions
-            .firstOrNull { it.track.id == "borderline" }
-        assertNotNull(suggestion)
-        assertEquals("album_1", suggestion!!.suggestedAlbumId)
-        assertNull(suggestion.albumId)
+        // علي 2026-12-26: الشك تلقائي — منطقة القرب
+        // ببوابات صارمة تُسند وحده بلا بطاقة تأكيد،
+        // ولا اقتراحات معلقة أبداً.
+        assertTrue(result.suggestions.isEmpty())
+        assertTrue(
+            albumA.assignments.any {
+                it.track.id == "borderline" &&
+                    it.reason == AlbumAssignReason.VOICE
+            }
+        )
         val farAssignment = result.unclassified
             .first { it.track.id == "far" }
         assertEquals(AlbumAssignReason.UNCLASSIFIED, farAssignment.reason)
@@ -237,12 +241,11 @@ class SpeakerAlbumsTest {
                     it.reason == AlbumAssignReason.CONFIRMED
             }
         )
-        // المرفوض لا يُقترح للألبوم نفسه مجدداً
+        // المرفوض لا يعود للألبوم نفسه تلقائياً أبداً
+        assertTrue(result.suggestions.isEmpty())
         assertTrue(
-            result.suggestions.none {
-                it.track.id == "rejected" &&
-                    it.suggestedAlbumId == "album_1"
-            }
+            result.albums.first { it.def.id == "album_1" }
+                .assignments.none { it.track.id == "rejected" }
         )
     }
 

@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QueuePlayNext
@@ -57,7 +59,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -111,7 +113,7 @@ import com.example.media.SleepTimerMode
 import com.example.ui.components.BulkSelectionBar
 import com.example.ui.components.BulkTagEditDialog
 import com.example.ui.components.BulkTagOutcomeBar
-import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.CategorySourceMenu
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.EqualizerDialog
@@ -119,7 +121,6 @@ import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
-import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
@@ -165,17 +166,27 @@ private fun MusicLibraryViewSwitch(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // أيقونة لكل قسم تميّز «الألبومات» (حسب وسم
+        // الملف) عن «مجلد الشخص» (حسب صوت المتحدث)
+        // بلا شرح إضافي يزحم الشاشة.
         listOf(
-            MusicLibraryView.SONGS to "الأغاني",
-            MusicLibraryView.ALBUMS to "الألبومات",
-            MusicLibraryView.PERSON_FOLDER to "مجلد الشخص",
-            MusicLibraryView.PLAYLISTS to "القوائم",
-            MusicLibraryView.FOLDERS to "المجلدات"
-        ).forEach { (view, label) ->
+            Triple(MusicLibraryView.SONGS, "الأغاني", Icons.Default.MusicNote),
+            Triple(MusicLibraryView.ALBUMS, "الألبومات", Icons.Default.Album),
+            Triple(MusicLibraryView.PERSON_FOLDER, "مجلد الشخص", Icons.Default.Person),
+            Triple(MusicLibraryView.PLAYLISTS, "القوائم", Icons.AutoMirrored.Filled.QueueMusic),
+            Triple(MusicLibraryView.FOLDERS, "المجلدات", Icons.Default.Folder)
+        ).forEach { (view, label, icon) ->
             val isSelected = view == currentView
             FilterChip(
                 selected = isSelected,
                 onClick = { onViewSelected(view) },
+                leadingIcon = {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
                 label = {
                     Text(
                         text = label,
@@ -384,7 +395,6 @@ fun MusicScreen(
     // الجولة 3: الزر العائم ينكمش لأيقونة عند التمرير
     // للأسفل فلا يحجب الصفوف، ويعود عند الصعود/القمة.
     val listState = rememberLazyListState()
-    val fabExpanded = rememberFabExpanded(listState)
 
     // v1.0.20 (557): إجراءات صفوف المقاطع داخل عرضي
     // الألبومات والفنانين — الإجراءات نفسها في قائمة
@@ -1056,12 +1066,10 @@ fun MusicScreen(
                         // شاشة التشغيل.
                         if (musicView == MusicLibraryView.SONGS) {
 
-                        // الجولة 3 — طبقات فوق أول مقطع: فئة
-                        // واحدة (الكل + فئة) لا تستحق صفاً
-                        // كاملاً؛ الفرز ينتقل لصف البحث نفسه
-                        // فيسقط صف من الترويسة. فئات حقيقية
-                        // متعددة تبقي صف الفرز والفئات كما كان.
-                        val hasRealCategories = categories.size > 2
+                        // علي 2026-12-26: تصنيف واحد فقط —
+                        // الأقسام الرئيسية أعلى الشاشة،
+                        // ومصدر المحتوى خيار صغير في صف
+                        // البحث مع الفرز، لا صف ثانٍ.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1101,58 +1109,29 @@ fun MusicScreen(
                                 focusedTextColor = MaterialTheme.colorScheme.onSurface,
                                 unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                             ),
-                            shape = RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("search_audio_input")
                         )
-                        if (!hasRealCategories) {
-                            LibrarySortMenu(
-                                currentSort = audioSort,
-                                onSortSelected = { viewModel.setAudioSort(it) },
-                                ascending = audioSortAscending,
-                                onDirectionSelected = {
-                                    viewModel.setAudioSortAscending(it)
-                                }
-                            )
-                        }
-                        }
-
-                        if (hasRealCategories) {
-                        // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
-                            // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
-                            // v1.0.20 (557): الفرز للقائمة المسطحة وحدها
-                            // — داخل الألبوم الترتيب برقم المقطع دائماً،
-                            // فالقائمة تُخفى في عرضي الألبومات والفنانين.
-                            if (musicView == MusicLibraryView.SONGS) {
-                                LibrarySortMenu(
-                                    currentSort = audioSort,
-                                    onSortSelected = { viewModel.setAudioSort(it) },
-                                    ascending = audioSortAscending,
-                                    onDirectionSelected = {
-                                        viewModel.setAudioSortAscending(it)
-                                    }
-                                )
+                        LibrarySortMenu(
+                            currentSort = audioSort,
+                            onSortSelected = { viewModel.setAudioSort(it) },
+                            ascending = audioSortAscending,
+                            onDirectionSelected = {
+                                viewModel.setAudioSortAscending(it)
                             }
-                            CategoryFilterRow(
+                        )
+                        if (categories.size > 1) {
+                            CategorySourceMenu(
                                 categories = categories,
-                                // الجولة 19 (حزمة D، تدقيق 13):
-                                // فئة مختارة اختفت من المكتبة
-                                // تعود «الكل» في الفلترة فعلاً
-                                // (effectiveLibraryCategory) —
-                                // الرقاقة تقول الشيء نفسه بدل
-                                // لا رقاقة محددة فوق قائمة كاملة.
-                                selectedCategory = effectiveLibraryCategory(
-                                    selectedCategory, allAudios
-                                ),
-                                onCategorySelected = { viewModel.setAudioCategory(it) },
-                                modifier = Modifier.weight(1f)
+                                selectedCategory =
+                                    effectiveLibraryCategory(
+                                        selectedCategory, allAudios
+                                    ),
+                                onCategorySelected = {
+                                    viewModel.setAudioCategory(it)
+                                }
                             )
                         }
                         }
@@ -1309,20 +1288,27 @@ fun MusicScreen(
         }
 
         if (musicView != MusicLibraryView.PLAYLISTS) {
-        ExtendedFloatingActionButton(
-            expanded = fabExpanded,
+        // علي 2026-12-26: زر استيراد أيقوني صغير
+        // لا يحجب المحتوى ولا الأزرار تحته.
+        SmallFloatingActionButton(
             onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            shape = RoundedCornerShape(20.dp),
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-            text = { Text("استيراد من الهاتف", style = MaterialTheme.typography.labelLarge) },
+            containerColor = MaterialTheme.colorScheme
+                .secondaryContainer,
+            contentColor = MaterialTheme.colorScheme
+                .onSecondaryContainer,
+            shape = RoundedCornerShape(14.dp),
+            elevation = FloatingActionButtonDefaults
+                .elevation(defaultElevation = 3.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 16.dp)
                 .testTag("import_local_audio_button")
-        )
+        ) {
+            Icon(
+                Icons.Default.FolderOpen,
+                contentDescription = "استيراد من الهاتف"
+            )
+        }
         }
     }
 }

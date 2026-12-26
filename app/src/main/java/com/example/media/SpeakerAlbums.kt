@@ -1412,7 +1412,7 @@ enum class AlbumAssignReason {
     /** بلا بصمة قابلة للفك لكن اسمه يطابق الألبوم. */
     BY_NAME,
 
-    /** «غير مصنّف» مع اقتراح «يبدو أنه X» قبول/رفض. */
+    /** قيمة قديمة محفوظة للتوافق؛ لا تُنتَج بعد 2026-12-26. */
     SUGGESTED,
 
     /** «غير مصنّف» صامت: لا إشارة كافية أو فشل فك. */
@@ -1438,7 +1438,7 @@ data class AlbumTrackAssignment(
         AlbumAssignReason.CONFIRMED -> "بنقلك"
         AlbumAssignReason.VOICE -> "بصوت قريب من «$albumName»"
         AlbumAssignReason.BY_NAME -> "بالاسم — تعذّر فكّ صوته"
-        AlbumAssignReason.SUGGESTED -> "يبدو أنه «$albumName» — تأكد"
+        AlbumAssignReason.SUGGESTED -> "غير مصنّف"
         AlbumAssignReason.UNCLASSIFIED -> note ?: "غير مصنّف"
     }
 }
@@ -1982,20 +1982,28 @@ fun assignSpeakerAlbums(
                         margin = margin
                     )
                 )
+            // أمر علي 2026-12-26: «الشك بالصوت اجعله
+            // تلقائي» — لا بطاقات تأكيد. منطقة الشك
+            // القريبة تُسند تلقائياً فقط ببوابات الإسناد
+            // الصارمة نفسها (هامش وجودة ومركز)، وما
+            // دونها يبقى غير مصنّف بصمت ويُعاد فحصه
+            // تلقائياً مع نمو ملفات الألبومات. الاقتراحات
+            // المعلقة القديمة تُرحَّل بهذه القاعدة نفسها
+            // عند إعادة الحساب، ورفض علي السابق
+            // (cannot-link) يبقى مانعاً كما كان.
             bestScore >= thresholds.suggest &&
                 bestVoiceScore >=
                     thresholds.suggest - VOICE_TEXT_THRESHOLD_HELP &&
-                margin >= VOICE_SUGGEST_MARGIN &&
-                quality >= VOICE_SUGGEST_MIN_QUALITY &&
-                bestCentroidScore >= VOICE_SUGGEST_MIN_CENTROID ->
-                unclassified.add(
+                margin >= VOICE_ASSIGN_MARGIN &&
+                quality >= VOICE_AUTO_MIN_QUALITY &&
+                bestCentroidScore >= VOICE_AUTO_MIN_CENTROID ->
+                perAlbum.getValue(best.def.id).add(
                     AlbumTrackAssignment(
                         track = item,
-                        albumId = null,
-                        reason = AlbumAssignReason.SUGGESTED,
+                        albumId = best.def.id,
+                        reason = AlbumAssignReason.VOICE,
                         score = bestScore,
-                        margin = margin,
-                        suggestedAlbumId = best.def.id
+                        margin = margin
                     )
                 )
             else ->
@@ -2006,7 +2014,7 @@ fun assignSpeakerAlbums(
                         reason = AlbumAssignReason.UNCLASSIFIED,
                         score = bestScore,
                         margin = margin,
-                        note = "صوته لا يقترب من أي ألبوم"
+                        note = "غير مصنّف — يُفحص تلقائياً من جديد"
                     )
                 )
         }

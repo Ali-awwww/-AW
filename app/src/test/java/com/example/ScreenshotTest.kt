@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -254,6 +255,67 @@ class ScreenshotTest {
             }
         )
         capture("listen-seeded") { MusicScreen(viewModel = vm) }
+    }
+
+    // علي 2026-12-26: مجلد الشخص بالواجهة الهادئة
+    // وفرز صوت تلقائي بلا بطاقات تأكيد.
+    @Test
+    fun personFolderCalmScreen() {
+        val vm = viewModel()
+        val audios = seededAudios(24).mapIndexed { index, item ->
+            item.copy(
+                category = if (index % 3 == 0) {
+                    "التحميلات"
+                } else if (index % 3 == 1) {
+                    "مكتبة الجهاز"
+                } else {
+                    "General"
+                }
+            )
+        }
+        seed(vm, "_allAudios", audios)
+        fun vec(axis: Int): FloatArray {
+            val v = FloatArray(192); v[axis] = 1f; return v
+        }
+        val prints = audios.associate { item ->
+            val key = com.example.media.personTrackKey(item)
+            key to com.example.media.TrackVoiceprint(
+                key,
+                if (item.id.removePrefix("seed_audio_")
+                        .toInt() % 5 == 0
+                ) {
+                    vec(90)
+                } else {
+                    vec(0)
+                },
+                quality = 0.9f
+            )
+        }
+        seed(vm, "_voiceprints", prints)
+        seed(
+            vm, "_speakerAlbumState",
+            com.example.media.SpeakerAlbumState(
+                albums = listOf(
+                    com.example.media.SpeakerAlbumDef(
+                        id = "album_1",
+                        name = "سمير مصطفى",
+                        seedTrackKeys = audios.take(6).map {
+                            com.example.media.personTrackKey(it)
+                        },
+                        mediaType = com.example.media.MediaType.AUDIO
+                    )
+                ),
+                seeded = true
+            )
+        )
+        capture(
+            "person-folder-calm",
+            interact = {
+                composeRule.onNodeWithTag(
+                    "music_view_person_folder"
+                ).performClick()
+            }
+        ) { MusicScreen(viewModel = vm) }
     }
 
     @Test

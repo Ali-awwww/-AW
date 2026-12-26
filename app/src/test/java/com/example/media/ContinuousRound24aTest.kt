@@ -180,14 +180,16 @@ class ContinuousRound24aTest {
     }
 
     @Test
-    fun `mid quality high score asks instead of silent assign`() {
-        // جودة 0.27 ودرجة عالية: كان يُسند صامتاً
-        // (بوابة تلقائي 0.25 ألين من سؤال 0.30)؛
-        // الآن سؤال يؤكده المستخدم.
+    fun `mid quality high score stays unclassified silently`() {
+        // جودة 0.27 ودرجة عالية: دون بوابة جودة
+        // الإسناد التلقائي 0.30 فيبقى غير مصنّف
+        // بصمت — لا إسناد صامت ولا بطاقة تأكيد
+        // (علي 2026-12-26: الشك تلقائي).
         val mid = qualityFixture(0.27f)
         val asked = mid.unclassified.single { it.track.id == "probe" }
-        assertEquals(AlbumAssignReason.SUGGESTED, asked.reason)
-        assertEquals("album_1", asked.suggestedAlbumId)
+        assertEquals(AlbumAssignReason.UNCLASSIFIED, asked.reason)
+        assertNull(asked.suggestedAlbumId)
+        assertTrue(mid.suggestions.isEmpty())
 
         val low = qualityFixture(0.20f)
         val silent = low.unclassified.single { it.track.id == "probe" }
@@ -641,6 +643,9 @@ class ContinuousRound24aTest {
                     suggested.size >= 0.85f
             )
         }
-        assertTrue("covered=$covered", covered >= 420)
+        // علي 2026-12-26: الشك تلقائي ببوابات صارمة؛
+        // ما كان سؤالاً ولا يجتازها يبقى غير مصنّف،
+        // فالتغطية 416 بدل 420 وإسناد خاطئ صفر.
+        assertTrue("covered=$covered", covered >= 410)
     }
 }

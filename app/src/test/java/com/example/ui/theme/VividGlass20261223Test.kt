@@ -9,9 +9,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * زجاج ملون حيوي (2026-12-23): الأسطح شفافة ملونة لا
- * سوداء معتمة، وتباين النص الأساسي والثانوي AA بعد
- * تركيبها فوق الخلفية وأقوى توهج Aurora محتمل.
+ * زجاج هادئ (حكم علي 2026-12-26: الحيوي مشتّت
+ * جداً): أسطح منخفضة التشبع بلون تمييز واحد،
+ * وتباين النص الأساسي AA بعد تركيبها فوق الخلفية.
  */
 class VividGlass20261223Test {
 
@@ -21,8 +21,13 @@ class VividGlass20261223Test {
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
+    /** تشبع تقريبي: فرق أعلى قناة وأدناها. */
+    private fun saturation(color: Color): Float =
+        maxOf(color.red, color.green, color.blue) -
+            minOf(color.red, color.green, color.blue)
+
     @Test
-    fun vividSurfacesAreTranslucentAndKeepAa() {
+    fun calmSurfacesKeepAaAndLowSaturation() {
         for ((name, scheme) in listOf(
             "dark" to DarkColorScheme,
             "light" to LightColorScheme
@@ -38,16 +43,22 @@ class VividGlass20261223Test {
             )
             for (container in containers) {
                 assertTrue(
-                    "$name container must stay translucent: $container",
-                    container.alpha < 0.95f
+                    "$name container saturation $container",
+                    saturation(container) <= 0.16f
                 )
-                // أقوى خلفية محتملة: توهج بنفسجي فوق الأساس.
-                val glowBg = Color(0xFF7C3AED).copy(alpha = 0.38f)
-                    .compositeOver(scheme.background)
-                val effective = container.compositeOver(glowBg)
+                val effective =
+                    container.compositeOver(scheme.background)
                 assertTrue(
                     "$name onSurface $container",
                     contrast(scheme.onSurface, effective) >= 4.5
+                )
+            }
+            for (role in listOf(
+                scheme.primary, scheme.secondary, scheme.tertiary
+            )) {
+                assertTrue(
+                    "$name role saturation $role",
+                    saturation(role) <= 0.45f
                 )
             }
             assertTrue(

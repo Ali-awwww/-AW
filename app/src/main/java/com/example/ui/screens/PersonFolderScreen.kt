@@ -624,7 +624,7 @@ private fun SuggestionCard(
         "${suggestion.fromTrackKeys.size} مقطع بلا اسم"
     }
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -633,13 +633,13 @@ private fun SuggestionCard(
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
                 text = "قد يكون «$fromLabel» هو «${suggestion.intoName}» نفسه",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = suggestion.reason,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1264,13 +1264,10 @@ private fun VoiceprintScanCard(
                             "${diagnostics.totalTracks} مقطعاً " +
                             "(${diagnostics.coveragePercent}٪) في " +
                             "${diagnostics.albumCount} ألبوماً، وغير مصنّف " +
-                            "${diagnostics.unclassifiedTracks}" +
-                            if (diagnostics.suggestedTracks > 0) {
-                                " — منها ${diagnostics.suggestedTracks} " +
-                                    "باقتراح ينتظر تأكيدك."
-                            } else {
-                                "."
-                            }
+                            "${diagnostics.unclassifiedTracks}. " +
+                            "الفرز تلقائي: القريب بثقة يُسند " +
+                            "وحده، والمشكوك يبقى غير مصنّف " +
+                            "ويُفحص من جديد تلقائياً."
                     else ->
                         "امسح مكتبتك مرة واحدة فيُجمَع كل شخص بصوته في " +
                             "نحو 10 ألبومات تسمّيها مرة واحدة. الحساب على " +
@@ -1375,31 +1372,9 @@ private fun LazyListScope.speakerAlbumsItems(
         it.def.id to it.def.displayName.ifBlank { "ألبوم بلا اسم" }
     }
 
-    // الجولة 20 (صيد أخطاء): نسختا مقطع متطابقتان
-    // مقترحتان للألبوم نفسه مفتاحهما واحد — ترتيب
-    // الظهور يمنع انهيار المفتاح المكرر.
-    val suggestionOccurrences = trackOccurrences(
-        result.suggestions.map {
-            "${it.track.id}_${it.suggestedAlbumId}"
-        }
-    )
-    itemsIndexed(
-        result.suggestions,
-        key = { index, assignment ->
-            "album_suggestion_${assignment.track.id}_" +
-                "${assignment.suggestedAlbumId}" +
-                "#${suggestionOccurrences[index]}"
-        },
-        contentType = { _, _ -> "album_suggestion" }
-    ) { _, assignment ->
-        AlbumSuggestionCard(
-            assignment = assignment,
-            albumName = albumNameById[assignment.suggestedAlbumId]
-                ?: "ألبوم",
-            onAccept = { onAcceptSuggestion(assignment) },
-            onReject = { onRejectSuggestion(assignment) }
-        )
-    }
+    // أمر علي 2026-12-26: لا بطاقات تأكيد لشك
+    // بصمة الصوت — الإسناد تلقائي ببوابات محافظة
+    // والمشكوك غير مصنّف بصمت (انظر SpeakerAlbums).
 
     // الجولة 23: اقتراحات دمج ألبومين انقسم بهما
     // شخص واحد — قبول يدمج الأصغر في الأكبر، ورفض
@@ -1540,13 +1515,8 @@ private fun LazyListScope.speakerAlbumsItems(
                         },
                         onShare = { onShare(assignment.track) },
                         onMoveToPerson = { onMoveTrackRequest(assignment) },
-                        reasonLabel = if (
-                            assignment.reason == AlbumAssignReason.SUGGESTED
-                        ) {
-                            "باقتراح ينتظر تأكيدك أعلاه"
-                        } else {
-                            assignment.note ?: "غير مصنّف"
-                        }
+                        reasonLabel = assignment.note
+                            ?: "غير مصنّف"
                     )
                 }
             }
@@ -1580,7 +1550,7 @@ private fun AlbumMergeSuggestionCard(
     onReject: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1593,7 +1563,7 @@ private fun AlbumMergeSuggestionCard(
             Text(
                 text = "دمج «${suggestion.fromName}» في " +
                     "«${suggestion.intoName}»؟",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -1602,7 +1572,7 @@ private fun AlbumMergeSuggestionCard(
             Text(
                 text = suggestion.reason +
                     " — تأكد بنفسك، ورفضك يُحفَظ فلا يتكرر الاقتراح.",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1645,81 +1615,6 @@ private fun AlbumMergeSuggestionCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("ليس الشخص نفسه")
-                }
-            }
-        }
-    }
-}
-
-/** بطاقة اقتراح «يبدو أنه X»: قبول ورفض — الرفض لا يتكرر. */
-@Composable
-private fun AlbumSuggestionCard(
-    assignment: AlbumTrackAssignment,
-    albumName: String,
-    onAccept: () -> Unit,
-    onReject: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("album_suggestion_${assignment.track.id}")
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = "«${stripMediaExtension(assignment.track.title)}» " +
-                    "يبدو أنه «$albumName»",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "صوته قريب لكن غير مؤكد — تأكد بنفسك، ورفضك " +
-                    "يُحفَظ فلا يتكرر الاقتراح.",
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                style = MaterialTheme.typography.bodySmall
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onAccept,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag(
-                            "album_suggestion_accept_${assignment.track.id}"
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("نعم، هو")
-                }
-                OutlinedButton(
-                    onClick = onReject,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag(
-                            "album_suggestion_reject_${assignment.track.id}"
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("ليس هو")
                 }
             }
         }

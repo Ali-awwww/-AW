@@ -59,7 +59,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -114,7 +114,7 @@ import com.example.ui.components.AddStreamDialog
 import com.example.ui.components.BulkSelectionBar
 import com.example.ui.components.BulkTagEditDialog
 import com.example.ui.components.BulkTagOutcomeBar
-import com.example.ui.components.CategoryFilterRow
+import com.example.ui.components.CategorySourceMenu
 import com.example.ui.components.LibraryEmptyCard
 import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
@@ -122,7 +122,6 @@ import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
-import com.example.ui.components.rememberFabExpanded
 import com.example.ui.components.MediaTimeFormatter
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
@@ -223,7 +222,6 @@ fun VideosScreen(
     }
     // الجولة 3: الزر العائم ينكمش عند التمرير للأسفل.
     val gridState = rememberLazyGridState()
-    val fabExpanded = rememberFabExpanded(gridState)
 
     if (showAddDialog) {
         AddStreamDialog(
@@ -630,9 +628,9 @@ fun VideosScreen(
                         // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
                         // الجهاز في الإعدادات (المكتبة).
                         if (!showPersonFolder) {
-                        // الجولة 3: فئة واحدة لا تستحق صفاً —
-                        // الفرز في صف البحث (انظر MusicScreen).
-                        val hasRealCategories = categories.size > 2
+                        // علي 2026-12-26: تصنيف واحد —
+                        // مصدر المحتوى خيار صغير في صف
+                        // البحث، لا صف تصنيف ثانٍ.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -674,67 +672,36 @@ fun VideosScreen(
                                 focusedTextColor = MaterialTheme.colorScheme.onSurface,
                                 unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                             ),
-                            shape = RoundedCornerShape(28.dp),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("search_videos_input")
                         )
-                        if (!hasRealCategories) {
-                            LibrarySortMenu(
-                                currentSort = videoSort,
-                                onSortSelected = { viewModel.setVideoSort(it) },
-                                options = listOf(
-                                    LibrarySort.DEFAULT,
-                                    LibrarySort.TITLE,
-                                    LibrarySort.DURATION,
-                                    LibrarySort.NEWEST,
-                                    LibrarySort.FOLDER
-                                ),
-                                ascending = videoSortAscending,
-                                onDirectionSelected = {
-                                    viewModel.setVideoSortAscending(it)
-                                }
-                            )
-                        }
-                        }
-
-                        if (hasRealCategories) {
-                        // الفرز والفئات في صف واحد — صف كامل أقل قبل المحتوى.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // v1.0.18 (528): فرز المكتبة — قائمة صغيرة
-                            // مشتركة؛ الاختيار محفوظ لكل شاشة على حدة.
-                            // v1.0.19 (528): الفيديو بلا فنان — القائمة
-                            // بلا خيار «الفنان» (الفنان حقل صوتي).
-                            LibrarySortMenu(
-                                currentSort = videoSort,
-                                onSortSelected = { viewModel.setVideoSort(it) },
-                                options = listOf(
-                                    LibrarySort.DEFAULT,
-                                    LibrarySort.TITLE,
-                                    LibrarySort.DURATION,
-                                    LibrarySort.NEWEST,
-                                    LibrarySort.FOLDER
-                                ),
-                                ascending = videoSortAscending,
-                                onDirectionSelected = {
-                                    viewModel.setVideoSortAscending(it)
-                                }
-                            )
-                            CategoryFilterRow(
+                        LibrarySortMenu(
+                            currentSort = videoSort,
+                            onSortSelected = { viewModel.setVideoSort(it) },
+                            options = listOf(
+                                LibrarySort.DEFAULT,
+                                LibrarySort.TITLE,
+                                LibrarySort.DURATION,
+                                LibrarySort.NEWEST,
+                                LibrarySort.FOLDER
+                            ),
+                            ascending = videoSortAscending,
+                            onDirectionSelected = {
+                                viewModel.setVideoSortAscending(it)
+                            }
+                        )
+                        if (categories.size > 1) {
+                            CategorySourceMenu(
                                 categories = categories,
-                                // الجولة 19 (حزمة D، تدقيق 13):
-                                // كما في MusicScreen — رقاقة
-                                // الفئة الفعالة لا المختارة
-                                // المختفية.
-                                selectedCategory = effectiveLibraryCategory(
-                                    selectedCategory, allVideos
-                                ),
-                                onCategorySelected = { viewModel.setVideoCategory(it) },
-                                modifier = Modifier.weight(1f)
+                                selectedCategory =
+                                    effectiveLibraryCategory(
+                                        selectedCategory, allVideos
+                                    ),
+                                onCategorySelected = {
+                                    viewModel.setVideoCategory(it)
+                                }
                             )
                         }
                         }
@@ -863,20 +830,27 @@ fun VideosScreen(
             }
         }
 
-        ExtendedFloatingActionButton(
-            expanded = fabExpanded,
+        // علي 2026-12-26: زر استيراد أيقوني صغير
+        // لا يحجب المحتوى ولا الأزرار تحته.
+        SmallFloatingActionButton(
             onClick = { videoPickerLauncher.launch(arrayOf("video/*")) },
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            shape = RoundedCornerShape(20.dp),
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-            text = { Text("استيراد من الهاتف", style = MaterialTheme.typography.labelLarge) },
+            containerColor = MaterialTheme.colorScheme
+                .secondaryContainer,
+            contentColor = MaterialTheme.colorScheme
+                .onSecondaryContainer,
+            shape = RoundedCornerShape(14.dp),
+            elevation = FloatingActionButtonDefaults
+                .elevation(defaultElevation = 3.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 16.dp)
                 .testTag("import_local_video_button")
-        )
+        ) {
+            Icon(
+                Icons.Default.FolderOpen,
+                contentDescription = "استيراد من الهاتف"
+            )
+        }
     }
 }
 
