@@ -204,8 +204,18 @@ class Round19cUiTest {
                 }
             }
             composeRule.waitForIdle()
-            assertTouchTarget("video_ab_point_a")
-            assertTouchTarget("video_ab_point_b")
+            // إعادة تصميم شاشة التشغيل 2026-12-26:
+            // رقائق A/B لا تظهر إلا بعد تفعيل تكرار
+            // المقطع من «المزيد» — نفعّله هنا مباشرة
+            // ثم نتحقق من هدف اللمس وننظّف بعده.
+            PlaybackManager.togglePointA()
+            composeRule.waitForIdle()
+            try {
+                assertTouchTarget("video_ab_point_a")
+                assertTouchTarget("video_ab_point_b")
+            } finally {
+                PlaybackManager.clearABLoop()
+            }
         }
     }
 

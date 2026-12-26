@@ -1,5 +1,7 @@
 package com.example.media
 
+import kotlin.coroutines.ContinuationInterceptor
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +70,23 @@ object SleepTimerManager {
 
     private var countdownScope: CoroutineScope? = null
 
+    /**
+     * إصلاح كراش 2026-12-26 (مهمة 2970): عدّاد المؤقّت كان
+     * يعمل على نطاق الخدمة بـDispatchers.Default، وخطوة
+     * التلاشي الأولى عند متبقٍّ ≤20 ثانية تنادي
+     * exoPlayer.volume قراءةً وضبطاً من خيط خلفي، فيرمي
+     * Media3 استثناء «accessed on the wrong thread» وينهي
+     * العملية صامتاً — مؤكد بسجل FATAL في ثلاث دورات.
+     * العدّاد نفسه يعمل الآن على خيط التطبيق الرئيسي
+     * (Dispatchers.Main.immediate افتراضياً) فكل لمس
+     * للمشغّل منه — تلاشٍ وقراءة صوت واستعادة وإيقاف
+     * انتهاء — على الخيط الصحيح، بلا ابتلاع استثناء.
+     * null تعني الرئيسي؛ يُحقن في الاختبارات بموزّع
+     * اختبار حتى لا يحتاج JVM خيط أندرويد الرئيسي.
+     */
+    @Volatile
+    private var playerDispatcher: CoroutineDispatcher? = null
+
     /** افتراضياً: أوقف التشغيل وأعد الصوت المحفوظ قبل التلاشي عبر PlaybackManager مباشرةً. */
     private var onExpire: () -> Unit = { defaultOnExpire() }
 
@@ -90,12 +109,22 @@ object SleepTimerManager {
      * أول خطوة تلاشي ويُعاد هو (لا 1.0f) عند الإلغاء أو التمديد أو
      * انتهاء المؤقّت. null تعني لم يبدأ أي تلاشي بعد.
      */
+    @Volatile
     private var volumeBeforeFade: Float? = null
 
-    /** يعيد مستوى الصوت المحفوظ قبل التلاشي إن وُجد، ثم ينساه. */
+    /**
+     * يعيد مستوى الصوت المحفوظ قبل التلاشي إن وُجد، ثم
+     * ينساه. ذري تحت timerLock مع خطوة التلاشي نفسها:
+     * إلغاء/تمديد/إطفاء تلاشٍ بين فحص جيل الحلقة وخطوتها
+     * كان قد يعيد الصوت ثم تخفضه الخطوة المتأخرة (عيب
+     * 2958). القفل قابل لإعادة الدخول فنداء التمديد من
+     * داخل قفله آمن.
+     */
     private fun restoreSavedVolume() {
-        volumeBeforeFade?.let { onFadeVolume(it) }
-        volumeBeforeFade = null
+        synchronized(timerLock) {
+            volumeBeforeFade?.let { onFadeVolume(it) }
+            volumeBeforeFade = null
+        }
     }
 
     /** مسار انتهاء المؤقّت الافتراضي: أوقف التشغيل وأعد الصوت المحفوظ. */
@@ -118,6 +147,7 @@ object SleepTimerManager {
      * يمدّده، وإلغاء في اللحظة نفسها لم يكن يمنع
      * إيقاف انتهاءٍ خرج من حلقته أصلاً.
      */
+    @Volatile
     private var timerGeneration = 0
 
     /**
@@ -152,6 +182,7 @@ object SleepTimerManager {
      * أو تأخير الجدولة لا يمدّ المؤقّت. الساعة قابلة
      * للحقن عبر attach() للاختبار بوقت افتراضي.
      */
+    @Volatile
     private var deadlineMs: Long? = null
     private var nowMs: () -> Long = { System.currentTimeMillis() }
 
@@ -181,9 +212,23 @@ object SleepTimerManager {
         getCurrentVolume: (() -> Float)? = null,
         onExpirePause: (() -> Unit)? = null,
         nowMs: (() -> Long)? = null,
-        onSetPauseAtEndOfTrack: ((Boolean) -> Unit)? = null
+        onSetPauseAtEndOfTrack: ((Boolean) -> Unit)? = null,
+        playerDispatcher: CoroutineDispatcher? = null
     ) {
         countdownScope = scope
+        // موزّع صريح يفوز. بلا موزّع: نطاق خلفي
+        // (Default/IO كنطاق الخدمة) لا يصلح للمشغّل
+        // فيبقى الرئيسي الافتراضي، وأي موزّع آخر في
+        // النطاق (رئيسي أو موزّع اختبار بوقت افتراضي)
+        // يُستخدم كما هو حتى تبقى اختبارات الوقت
+        // الافتراضي تعمل بنطاقها.
+        val scopeDispatcher = scope.coroutineContext[
+            ContinuationInterceptor
+        ] as? CoroutineDispatcher
+        this.playerDispatcher = playerDispatcher
+            ?: scopeDispatcher?.takeUnless {
+                it == Dispatchers.Default || it == Dispatchers.IO
+            }
         if (onExpire != null) this.onExpire = onExpire
         if (onFadeVolume != null) this.onFadeVolume = onFadeVolume
         if (getCurrentVolume != null) this.getCurrentVolume = getCurrentVolume
@@ -211,6 +256,7 @@ object SleepTimerManager {
             PlaybackManager.setPauseAtEndOfTrack(it)
         }
         countdownScope = null
+        playerDispatcher = null
         // الجولة 32: فك الربط وسط تلاشي كان ينسى
         // مستوى ما قبل التلاشي بلا إعادة، فيبقى
         // صوت المشغّل (الحي بعد موت الخدمة) منخفضاً
@@ -249,7 +295,12 @@ object SleepTimerManager {
     /** حلقة العدّ لجيل واحد؛ التمديد لحظة الانتهاء يعيدها للعدّ. */
     private fun launchCountdown(generation: Int) {
         val scope = countdownScope ?: fallbackScope
-        timerJob = scope.launch {
+        // العدّاد على خيط التطبيق الرئيسي مهما كان نطاق
+        // الخدمة (انظر playerDispatcher): خطوة التلاشي
+        // وإيقاف الانتهاء يلمسان المشغّل من هنا.
+        val dispatcher = playerDispatcher
+            ?: Dispatchers.Main.immediate
+        timerJob = scope.launch(dispatcher) {
             countdownLoop@ while (true) {
                 if (generation != timerGeneration) {
                     return@launch
@@ -293,16 +344,31 @@ object SleepTimerManager {
                 _remainingSeconds.value = sleepTimerRemainingSeconds(
                     deadlineMs ?: deadline, nowMs()
                 )
-                if (_fadeOutEnabled.value && _remainingSeconds.value in 1..20) {
-                    // البند 155: أول خطوة تلاشي تلتقط مستوى الصوت الحالي
-                    // قبل أن يمسّه التلاشي، ثم يتدرّج التلاشي من ذلك
-                    // المستوى نفسه (لا من 1.0f — فمستخدم على 50% كان
-                    // يقفز صوته إلى 100% عند أول خطوة).
-                    if (volumeBeforeFade == null) {
-                        volumeBeforeFade = getCurrentVolume()
+                // خطوة التلاشي ذرية تحت timerLock مع إعادة
+                // فحص الجيل والوضع وتفعيل التلاشي: إلغاء أو
+                // تمديد أو إطفاء سبقها أعاد الصوت ورفع
+                // الجيل/أطفأ التلاشي فلا تخفضه خطوة متأخرة
+                // بعده (عيب 2958)، وخطوة سبقت الإلغاء
+                // تكمل ثم يعيد الإلغاء الصوت بعدها.
+                synchronized(timerLock) {
+                    val remaining = _remainingSeconds.value
+                    if (generation == timerGeneration &&
+                        _mode.value == SleepTimerMode.DURATION &&
+                        _fadeOutEnabled.value &&
+                        remaining in 1..20
+                    ) {
+                        // البند 155: أول خطوة تلاشي تلتقط مستوى الصوت الحالي
+                        // قبل أن يمسّه التلاشي، ثم يتدرّج التلاشي من ذلك
+                        // المستوى نفسه (لا من 1.0f — فمستخدم على 50% كان
+                        // يقفز صوته إلى 100% عند أول خطوة).
+                        if (volumeBeforeFade == null) {
+                            volumeBeforeFade = getCurrentVolume()
+                        }
+                        val base = volumeBeforeFade ?: 1.0f
+                        onFadeVolume(
+                            (base * remaining / 20f).coerceIn(0f, 1f)
+                        )
                     }
-                    val base = volumeBeforeFade ?: 1.0f
-                    onFadeVolume((base * _remainingSeconds.value / 20f).coerceIn(0f, 1f))
                 }
             }
             // الجولة 33: جيل تُجاوز (إلغاء/بدء جديد/

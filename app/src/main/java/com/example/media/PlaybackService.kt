@@ -62,7 +62,14 @@ class PlaybackService : MediaSessionService() {
 
         // مؤقّت النوم يعيش هنا لا في الواجهة (البند 80): العدّاد في نطاق
         // الخدمة، ومؤقّت «نهاية المقطع» يُسمَع هنا أيضاً.
-        SleepTimerManager.attach(serviceScope)
+        // العدّاد على خيط التطبيق الرئيسي صراحة لا على
+        // نطاق الخدمة الخلفي: خطوة تلاشي المؤقّت تلمس
+        // exoPlayer.volume وMedia3 ينهي العملية إن
+        // لُمس من خيط خلفي (كراش 2026-12-26).
+        SleepTimerManager.attach(
+            serviceScope,
+            playerDispatcher = Dispatchers.Main.immediate
+        )
         // الجولة 21 (حزمة E): ويدجت الشاشة الرئيسية
         // يتبع العنصر الجاري وحالة التشغيل من الخدمة
         // نفسها — يعمل والواجهة مسحوبة، وآخر عنوان

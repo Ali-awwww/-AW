@@ -34,7 +34,6 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
@@ -50,7 +49,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,6 +67,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -92,6 +91,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -115,6 +115,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -225,6 +227,27 @@ fun VideoPlayerScreen(
     var showQueueDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    // تلميح الإيماءات مرة واحدة فقط لا سطر دائم:
+    // يظهر أول فتح لشاشة الفيديو ثم يُحفَظ أنه عُرض.
+    var showGestureHint by remember {
+        mutableStateOf(
+            !context.getSharedPreferences(
+                "aw_player", Context.MODE_PRIVATE
+            ).getBoolean("video_gesture_hint_shown", false)
+        )
+    }
+    LaunchedEffect(showGestureHint) {
+        if (showGestureHint) {
+            delay(4000)
+            context.getSharedPreferences(
+                "aw_player", Context.MODE_PRIVATE
+            ).edit()
+                .putBoolean("video_gesture_hint_shown", true)
+                .apply()
+            showGestureHint = false
+        }
+    }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -377,7 +400,7 @@ fun VideoPlayerScreen(
     // السحب. أي تفاعل جارٍ يوقف العدّ ويعيد بدءه
     // بعد انتهائه.
     val controlsInteractionActive = isDraggingSlider ||
-        speedMenuOpen || showTracksDialog ||
+        speedMenuOpen || showMoreMenu || showTracksDialog ||
         showQueueDialog || showSleepDialog || showEqDialog
     LaunchedEffect(
         showControls, isPlaying, isLocked,
@@ -403,7 +426,10 @@ fun VideoPlayerScreen(
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
-    val overlayContainer = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+    // إعادة تصميم 2026-12-26 بطلب علي: لا دوائر داكنة
+    // ضخمة لكل زر — حاوية شفافة خفيفة فوق تدرج ظل
+    // علوي/سفلي فقط، والأيقونة البيضاء هي العنصر.
+    val overlayContainer = Color.Black.copy(alpha = 0.28f)
 
     Box(
         modifier = Modifier
@@ -811,19 +837,22 @@ fun VideoPlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.72f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.82f)
-                            )
+                            0f to Color.Black.copy(alpha = 0.55f),
+                            0.28f to Color.Transparent,
+                            0.72f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.62f)
                         )
                     )
             ) {
+                // أعلى الشاشة بعد إعادة التصميم: رجوع
+                // وعنوان ومزيد فقط — لقطة وترجمة وسماعة
+                // وصورة داخل صورة وقفل وحجم عرض وتكرار
+                // مقطع داخل «المزيد» بدل صف أيقونات مزدحم.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilledTonalIconButton(
@@ -842,9 +871,11 @@ fun VideoPlayerScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
                         Text(
                             text = displayedVideo.title,
                             color = Color.White,
@@ -852,215 +883,184 @@ fun VideoPlayerScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = displayedVideo.artistOrDesc,
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (displayedVideo.artistOrDesc.isNotBlank()) {
+                            Text(
+                                text = displayedVideo.artistOrDesc,
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .weight(1.5f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Box {
                         FilledTonalIconButton(
-                            onClick = onPlayInBackgroundAudio,
+                            onClick = { showMoreMenu = true },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = overlayContainer,
-                                contentColor = secondaryColor
+                                contentColor = Color.White
                             ),
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("video_background_audio_button")
+                                .testTag("video_more_button")
                         ) {
-                            Icon(Icons.Default.Headphones, contentDescription = "تشغيل كصوت في الخلفية")
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "المزيد"
+                            )
                         }
 
-                        FilledTonalIconButton(
-                            onClick = { showTracksDialog = true },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = primaryColor
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_subtitles_tracks_button")
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp)
                         ) {
-                            Icon(Icons.Default.ClosedCaption, contentDescription = "الترجمة والمسارات الصوتية")
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                captureVideoFrame(
-                                    context = context,
-                                    playerView = playerViewRef,
-                                    onResult = { saved ->
-                                        doubleTapFeedback = if (saved) {
-                                            "تم حفظ لقطة الشاشة"
-                                        } else {
-                                            "تعذر التقاط الشاشة"
-                                        }
-                                    },
-                                    launchIoSave = { bitmap, onSaved ->
-                                        // حزمة F: حفظ اللقطة لا
-                                        // يموت بمغادرة الشاشة.
-                                        com.example.media.BackgroundTasks
-                                            .launchDetached {
-                                            val ok = saveBitmapToGallery(context, bitmap)
-                                            onSaved(ok)
-                                        }
-                                    }
-                                )
-                            },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = primaryColor
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_screenshot_button")
-                        ) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = "التقاط صورة من الفيديو")
-                        }
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            FilledTonalIconButton(
-                                onClick = onEnterPip,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = overlayContainer,
-                                    contentColor = primaryColor
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("video_pip_button")
-                            ) {
-                                Icon(Icons.Default.PictureInPictureAlt, contentDescription = "نافذة مصغرة PiP")
-                            }
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = { isLocked = true },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = primaryColor
-                            ),
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.LockOpen, contentDescription = "قفل الشاشة")
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                resizeMode = when (resizeMode) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                            },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = primaryColor
-                            ),
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.AspectRatio, contentDescription = "تغيير حجم العرض")
-                        }
-
-                        Box {
-                            FilledTonalIconButton(
-                                onClick = { speedMenuOpen = true },
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = overlayContainer,
-                                    contentColor = primaryColor
-                                ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("video_speed_button")
-                            ) {
-                                // الجولة 23: السرعة غير
-                                // الطبيعية على الزر نفسه
-                                // كما في الصوت.
-                                val speedLabel =
-                                    playbackSpeedLabel(speed)
-                                if (speedLabel != null) {
-                                    Text(
-                                        text = speedLabel,
-                                        color = primaryColor,
-                                        style = MonoTextStyle.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight =
-                                                FontWeight.Bold
-                                        )
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.Speed,
-                                        contentDescription =
-                                            "سرعة التشغيل"
-                                    )
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = speedMenuOpen,
-                                onDismissRequest = { speedMenuOpen = false },
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                PLAYBACK_SPEED_OPTIONS.forEach { s ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "${s}x",
-                                                color = if (speed == s) primaryColor else MaterialTheme.colorScheme.onSurface,
-                                                style = MonoTextStyle,
-                                                fontWeight = if (speed == s) FontWeight.Bold else FontWeight.Normal
-                                            )
+                            DropdownMenuItem(
+                                text = { Text("تشغيل كصوت في الخلفية") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Headphones, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onPlayInBackgroundAudio()
+                                },
+                                modifier = Modifier.testTag("video_background_audio_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("الترجمة والمسارات الصوتية") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.ClosedCaption, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showTracksDialog = true
+                                },
+                                modifier = Modifier.testTag("video_subtitles_tracks_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("التقاط صورة من الفيديو") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    captureVideoFrame(
+                                        context = context,
+                                        playerView = playerViewRef,
+                                        onResult = { saved ->
+                                            doubleTapFeedback = if (saved) {
+                                                "تم حفظ لقطة الشاشة"
+                                            } else {
+                                                "تعذر التقاط الشاشة"
+                                            }
                                         },
-                                        onClick = {
-                                            PlaybackManager.setPlaybackSpeed(s)
-                                            speedMenuOpen = false
+                                        launchIoSave = { bitmap, onSaved ->
+                                            com.example.media.BackgroundTasks
+                                                .launchDetached {
+                                                val ok = saveBitmapToGallery(context, bitmap)
+                                                onSaved(ok)
+                                            }
                                         }
                                     )
-                                }
+                                },
+                                modifier = Modifier.testTag("video_screenshot_button")
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                DropdownMenuItem(
+                                    text = { Text("نافذة مصغرة PiP") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onEnterPip()
+                                    },
+                                    modifier = Modifier.testTag("video_pip_button")
+                                )
                             }
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                isLandscape = !isLandscape
-                                activity?.requestedOrientation = if (isLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                }
-                            },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = primaryColor
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_fullscreen_button")
-                        ) {
-                            Icon(Icons.Default.ScreenRotation, contentDescription = "تدوير الشاشة")
+                            DropdownMenuItem(
+                                text = { Text("تغيير حجم العرض") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.AspectRatio, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    resizeMode = when (resizeMode) {
+                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                },
+                                modifier = Modifier.testTag("video_resize_button")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (abLoop.pointAMs != null || abLoop.isActive) {
+                                            "إلغاء تكرار مقطع A–B"
+                                        } else {
+                                            "تكرار مقطع A–B"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Repeat, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    if (abLoop.pointAMs != null || abLoop.isActive) {
+                                        PlaybackManager.clearABLoop()
+                                    } else {
+                                        PlaybackManager.togglePointA()
+                                    }
+                                },
+                                modifier = Modifier.testTag("video_ab_toggle")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("تدوير الشاشة") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.ScreenRotation, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    isLandscape = !isLandscape
+                                    activity?.requestedOrientation = if (isLandscape) {
+                                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }
+                                },
+                                modifier = Modifier.testTag("video_fullscreen_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("قفل الشاشة") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.LockOpen, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    isLocked = true
+                                },
+                                modifier = Modifier.testTag("video_lock_button")
+                            )
                         }
                     }
                 }
 
-                // Center Playback Controls
-                // الجولة 17 (حزمة C، بند 51): سابق/التالي
-                // حول ±10 كما في مشغّل الصوت، بأزرار أصغر
-                // (48dp) ومسافة أضيق حتى لا يزدحم الصف:
-                // 48+56+74+56+48 ومسافات 16 = 346dp.
+                // وسط الشاشة: تشغيل رئيسي واحد وحوله
+                // ±10 ثوانٍ ثم سابق/التالي أصغر، بتوزيع
+                // متناظر. الاتجاه LTR قسراً هنا وفي شريط
+                // التقدم: خط الزمن يسير يساراً→يميناً في
+                // كل مشغّلات الفيديو، وانعكاسه مع RTL كان
+                // يربك التقديم والرجوع (لقطة علي).
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides LayoutDirection.Ltr
+                ) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilledTonalIconButton(
@@ -1104,7 +1104,7 @@ fun VideoPlayerScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
-                            .size(74.dp)
+                            .size(72.dp)
                             .testTag("video_play_pause_button")
                     ) {
                         Icon(
@@ -1148,16 +1148,37 @@ fun VideoPlayerScreen(
                         )
                     }
                 }
+                }
 
                 // Bottom Progress Bar & A-B Repeat Strip
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
+                        .fillMaxSize()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(
+                        2.dp, Alignment.Bottom
+                    )
                 ) {
+                    if (showGestureHint) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 8.dp)
+                                .testTag("video_gesture_hint")
+                        ) {
+                            Text(
+                                text = "سحب: سطوع/صوت/تقديم • إصبعين: تكبير",
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(
+                                    horizontal = 14.dp, vertical = 8.dp
+                                )
+                            )
+                        }
+                    }
                     // الجولة 17 (حزمة C، بند 51): خلط/تكرار/
                     // طابور/مؤقت نوم في صف واحد فوق رقائق
                     // A-B — الشريط العلوي مزدحم أصلاً بثمانية
@@ -1167,7 +1188,7 @@ fun VideoPlayerScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(
-                            12.dp, Alignment.CenterHorizontally
+                            4.dp, Alignment.CenterHorizontally
                         ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1360,8 +1381,70 @@ fun VideoPlayerScreen(
                                 }
                             }
                         }
+
+                        Box {
+                            Surface(
+                                onClick = { speedMenuOpen = true },
+                                shape = RoundedCornerShape(50),
+                                color = overlayContainer,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("video_speed_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Speed,
+                                        contentDescription = "سرعة التشغيل",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    val speedLabel = playbackSpeedLabel(speed)
+                                    if (speedLabel != null) {
+                                        Text(
+                                            text = speedLabel,
+                                            color = primaryColor,
+                                            style = MonoTextStyle.copy(
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = speedMenuOpen,
+                                onDismissRequest = { speedMenuOpen = false },
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                PLAYBACK_SPEED_OPTIONS.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "${option}x",
+                                                color = if (speed == option) primaryColor else MaterialTheme.colorScheme.onSurface,
+                                                style = MonoTextStyle,
+                                                fontWeight = if (speed == option) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            PlaybackManager.setPlaybackSpeed(option)
+                                            speedMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
+                    // رقائق A/B لا تظهر إلا بعد تفعيل
+                    // تكرار المقطع من «المزيد» — كانت
+                    // تزاحم الشاشة دائماً (لقطة علي).
+                    if (abLoop.pointAMs != null || abLoop.isActive) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1446,73 +1529,66 @@ fun VideoPlayerScreen(
                         }
                     }
 
+                    }
+
                     val progressValue = if (isDraggingSlider) {
                         dragSliderValue
                     } else if (durationMs > 0) {
                         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     } else 0f
+                    val displayPos = if (isDraggingSlider) {
+                        (dragSliderValue * durationMs).toLong()
+                    } else currentPosMs
 
-                    Slider(
-                        value = progressValue,
-                        // الجولة 20: عيب كونان نفسه في الفيديو —
-                        // مدة مجهولة (0) كانت تحوّل أي سحب إلى
-                        // seekTo(0) فيعيد الفيديو من البداية.
-                        // معطّل بلا مدة، والهدف بالدرز نفسه
-                        // كالصوت.
-                        enabled = durationMs > 0,
-                        onValueChange = {
-                            isDraggingSlider = true
-                            dragSliderValue = it
-                        },
-                        onValueChangeFinished = {
-                            audioSliderSeekTargetMs(
-                                dragSliderValue, durationMs
-                            )?.let { PlaybackManager.seekTo(it) }
-                            isDraggingSlider = false
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = primaryColor,
-                            activeTrackColor = primaryColor,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("video_progress_slider")
-                    )
-
+                    // سطر واحد: وقت حالي وشريط تقدم رفيع
+                    // بمقبض واضح ومدة/متبقٍّ — بلا سطر
+                    // تلميح إيماءات دائم. LTR كصف الوسط
+                    // حتى يمتلئ الشريط مع اتجاه الزمن.
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides LayoutDirection.Ltr
+                    ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val displayPos = if (isDraggingSlider) {
-                            (dragSliderValue * durationMs).toLong()
-                        } else currentPosMs
-
                         Text(
                             text = MediaTimeFormatter.formatMs(displayPos),
-                            color = primaryColor,
+                            color = Color.White,
                             style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         )
-
-                        Text(
-                            text = "سحب: سطوع/صوت/تقديم • إصبعين: تكبير",
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelSmall
+                        Slider(
+                            value = progressValue,
+                            // الجولة 20: مدة مجهولة (0) كانت
+                            // تحوّل أي سحب إلى seekTo(0)
+                            // فيعيد الفيديو من البداية.
+                            enabled = durationMs > 0,
+                            onValueChange = {
+                                isDraggingSlider = true
+                                dragSliderValue = it
+                            },
+                            onValueChangeFinished = {
+                                audioSliderSeekTargetMs(
+                                    dragSliderValue, durationMs
+                                )?.let { PlaybackManager.seekTo(it) }
+                                isDraggingSlider = false
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = primaryColor,
+                                activeTrackColor = primaryColor,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("video_progress_slider")
                         )
-
                         Text(
-                            // الجولة 23: نقرة المدة تبدّل
-                            // الكلي/المتبقي كما في الصوت.
+                            // نقرة المدة تبدّل الكلي/المتبقي.
                             text = if (showRemainingTime) {
-                                "-" + MediaTimeFormatter
-                                    .formatMs(
-                                        playbackRemainingMs(
-                                            durationMs, displayPos
-                                        )
-                                    )
+                                "-" + MediaTimeFormatter.formatMs(
+                                    playbackRemainingMs(durationMs, displayPos)
+                                )
                             } else {
-                                MediaTimeFormatter
-                                    .formatMs(durationMs)
+                                MediaTimeFormatter.formatMs(durationMs)
                             },
                             color = if (showRemainingTime) {
                                 primaryColor
@@ -1527,25 +1603,21 @@ fun VideoPlayerScreen(
                                     FontWeight.Normal
                                 }
                             ),
-                            // الجولة 30 (حزمة E): هدف لمس
-                            // ≥48dp كما في الصوت.
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clickable {
-                                    showRemainingTime =
-                                        !showRemainingTime
+                                    showRemainingTime = !showRemainingTime
                                 }
-                                .padding(
-                                    horizontal = 8.dp,
-                                    vertical = 16.dp
-                                )
+                                .padding(horizontal = 4.dp, vertical = 16.dp)
                                 .testTag("video_duration_toggle")
                         )
+                    }
                     }
                 }
             }
         }
-    }
+
+}
 }
 
 private fun findSurfaceView(root: View?): SurfaceView? {

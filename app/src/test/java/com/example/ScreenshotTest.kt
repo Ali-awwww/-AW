@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -1424,6 +1426,60 @@ class ScreenshotTest {
                 viewModel = vm,
                 onDismiss = {}
             )
+        }
+    }
+    // إعادة تصميم أزرار شاشة التشغيل 2026-12-26 بطلب
+    // علي: أعلى رجوع/عنوان/مزيد، وسط متناظر، أسفل
+    // أدوات صغيرة وسطر تقدم واحد — ظاهرة ومخفية.
+    @Test
+    fun videoPlayerRedesignPortraitScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture("video-player-redesign-portrait") {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
+        }
+    }
+
+    @Test
+    fun videoPlayerRedesignHiddenScreen() {
+        assumeTrue(
+            "screenshots gated",
+            System.getProperty("screenshots") == "true"
+        )
+        val vm = viewModel()
+        val videos = seededVideos(6)
+        withSeededQueue(videos, 2) {
+            capture(
+                "video-player-redesign-hidden",
+                interact = {
+                    // لمس منطقة خالية من الفيديو يخفي
+                    // كل العناصر كما على الهاتف.
+                    composeRule.onRoot().performTouchInput {
+                        click(
+                            androidx.compose.ui.geometry.Offset(
+                                width * 0.5f, height * 0.3f
+                            )
+                        )
+                    }
+                    composeRule.mainClock.advanceTimeBy(600)
+                }
+            ) {
+                com.example.ui.screens.VideoPlayerScreen(
+                    video = videos[2],
+                    onClose = {},
+                    viewModel = vm
+                )
+            }
         }
     }
 }
