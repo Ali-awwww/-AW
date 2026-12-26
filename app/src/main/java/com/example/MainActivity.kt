@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -94,6 +95,8 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
+import com.example.media.SmartSortViewModel
+import com.example.media.configureAppCheck
 import com.example.media.shortcutTabFor
 import com.example.media.shouldCloseVideoScreen
 import com.example.media.shouldRequestNotificationPermission
@@ -107,6 +110,7 @@ import com.example.ui.screens.DownloaderScreen
 import com.example.ui.screens.FullScreenAudioPlayer
 import com.example.ui.screens.MusicScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SmartSortScreen
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -197,6 +201,7 @@ internal fun refreshBannerDismissal(
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MediaPlayerViewModel by viewModels()
+    private val smartSortViewModel: SmartSortViewModel by viewModels()
     private val isInPipModeState = mutableStateOf(false)
     private var latestPipRatio: Rational = Rational(16, 9)
     private var latestPipRect: Rect? = null
@@ -222,6 +227,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure Firebase App Check with launch intent before any UI or Firebase operations.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         ContextCompat.registerReceiver(
             this,
@@ -235,6 +242,7 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 MainAppContent(
                     viewModel = viewModel,
+                    smartSortViewModel = smartSortViewModel,
                     isInPipMode = isInPipModeState.value,
                     onEnterPip = { enterPipIfSupported() },
                     onUpdatePipParams = { ratio, rect ->
@@ -425,6 +433,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainAppContent(
     viewModel: MediaPlayerViewModel,
+    smartSortViewModel: SmartSortViewModel,
     isInPipMode: Boolean = false,
     onEnterPip: () -> Unit = {},
     onUpdatePipParams: (Rational?, Rect?) -> Unit = { _, _ -> }
@@ -841,6 +850,29 @@ fun MainAppContent(
                                         ),
                                         modifier = Modifier.testTag("nav_videos_tab")
                                     )
+
+                                    NavigationBarItem(
+                                        selected = currentTab == AppTab.SMART,
+                                        onClick = { viewModel.setTab(AppTab.SMART) },
+                                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "الذكي") },
+                                        label = {
+                                            Text(
+                                                text = "الذكي",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                fontWeight = if (currentTab == AppTab.SMART) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("nav_smart_tab")
+                                    )
                                 }
                             }
                         }
@@ -929,6 +961,29 @@ fun MainAppContent(
                                         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     ),
                                     modifier = Modifier.testTag("nav_videos_tab")
+                                )
+
+                                NavigationRailItem(
+                                    selected = currentTab == AppTab.SMART,
+                                    onClick = { viewModel.setTab(AppTab.SMART) },
+                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "الذكي") },
+                                    label = {
+                                        Text(
+                                            text = "الذكي",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (currentTab == AppTab.SMART) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("nav_smart_tab")
                                 )
 
                                 Spacer(modifier = Modifier.weight(1f))
@@ -1056,6 +1111,12 @@ fun MainAppContent(
                                     )
                                     AppTab.MUSIC -> MusicScreen(
                                         viewModel = viewModel,
+                                        onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
+                                        headerNotice = topNoticeBanner
+                                    )
+                                    AppTab.SMART -> SmartSortScreen(
+                                        mediaViewModel = viewModel,
+                                        smartSortViewModel = smartSortViewModel,
                                         onOpenSettings = { viewModel.setTab(AppTab.SETTINGS) },
                                         headerNotice = topNoticeBanner
                                     )

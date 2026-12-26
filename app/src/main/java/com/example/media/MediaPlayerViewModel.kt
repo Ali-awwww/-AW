@@ -66,6 +66,7 @@ import java.util.concurrent.atomic.AtomicLong
 enum class AppTab {
     VIDEOS,
     MUSIC,
+    SMART,
     DOWNLOADER,
     SETTINGS
 }
@@ -8321,6 +8322,34 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _playlists.value = _playlists.value + newPl
         persistPlaylists()
         return newPl
+    }
+
+    /**
+     * Creates real video playlists directly from validated Gemini sorting plans.
+     */
+    fun createSmartVideoPlaylists(plans: List<SmartVideoPlaylistPlan>): List<Playlist> {
+        if (plans.isEmpty()) return emptyList()
+        val videosById = _allVideos.value.associateBy { it.id }
+        val created = mutableListOf<Playlist>()
+        for (plan in plans) {
+            val trimmedName = normalizedPlaylistName(plan.name) ?: continue
+            val matchedItems = plan.videoIds.mapNotNull { videosById[it] }.distinctBy { it.id }
+            if (matchedItems.isEmpty()) continue
+            created.add(
+                Playlist(
+                    id = UUID.randomUUID().toString(),
+                    name = trimmedName,
+                    description = plan.description.trim(),
+                    items = matchedItems,
+                    checkpoint = null
+                )
+            )
+        }
+        if (created.isNotEmpty()) {
+            _playlists.value = created + _playlists.value
+            persistPlaylists()
+        }
+        return created
     }
 
     fun renamePlaylist(playlistId: String, newName: String) {
