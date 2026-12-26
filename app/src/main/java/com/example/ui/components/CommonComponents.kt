@@ -344,6 +344,76 @@ fun LibraryEmptyCard(
     }
 }
 
+/**
+ * حاوية قسم واحدة هادئة (علي 2026-12-26: «قم باضافة
+ * حاويات» بعد حكمه أن البطاقات والقوائم مزدحمة):
+ * تجمع عناصر القسم المترابط بصرياً في سطح واحد برأس
+ * عنوان وعدد/إجراء، وداخلها صفوف مسطحة بفواصل رفيعة
+ * — بلا بطاقة مستقلة لكل عنصر وبلا حاويات متداخلة
+ * وبلا ظل لكل صف. التنفس بين الحاويات مسؤولية الشاشة.
+ */
+@Composable
+fun SectionContainer(
+    title: String?,
+    modifier: Modifier = Modifier,
+    countText: String? = null,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+            .copy(alpha = 0.72f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .glassBorder(RoundedCornerShape(20.dp))
+    ) {
+        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+            if (title != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (countText != null) {
+                        Text(
+                            text = countText,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    headerAction?.invoke()
+                }
+            }
+            content()
+        }
+    }
+}
+
+/** فاصل رفيع بين صفوف الحاوية، مزاح عن حافة المصغر. */
+@Composable
+fun SectionRowDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 72.dp)
+            .height(1.dp)
+            .background(
+                MaterialTheme.colorScheme.outlineVariant
+                    .copy(alpha = 0.35f)
+            )
+    )
+}
+
 /** اسم عرض الفئة: القيم الداخلية الإنجليزية تُعرَض عربياً. */
 fun categoryDisplayName(category: String): String = when (category) {
     "All" -> "الكل"

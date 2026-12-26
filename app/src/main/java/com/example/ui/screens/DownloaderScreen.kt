@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,7 +38,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -49,21 +49,19 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -85,11 +83,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.media.DownloadItem
 import com.example.media.DownloadKindChoice
 import com.example.media.audioDownloadChoice
@@ -109,8 +105,8 @@ import com.example.media.selectBrowserPackages
 import com.example.media.selectDefaultQualityOption
 import com.example.media.shareMediaItem
 import com.example.media.shouldShowWaitingForNetwork
-import com.example.ui.theme.MonoTextStyle
-import com.example.ui.theme.glassCard
+import com.example.ui.components.SectionContainer
+import com.example.ui.components.SectionRowDivider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import java.util.Locale
@@ -186,7 +182,7 @@ fun DownloaderScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
-            modifier = Modifier.heightIn(min = 76.dp),
+            modifier = Modifier.heightIn(min = 64.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent,
                 titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -195,7 +191,7 @@ fun DownloaderScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center
@@ -208,32 +204,19 @@ fun DownloaderScreen(
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = "التحميل",
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "حفظ مباشر إلى التنزيلات والمكتبة",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "التحميل",
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             },
             actions = {
-                FilledTonalIconButton(
+                IconButton(
                     onClick = onOpenSettings,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
                     modifier = Modifier
-                        .padding(end = 8.dp)
+                        .padding(end = 4.dp)
                         .size(48.dp)
                         .testTag("open_settings_button")
                 ) {
@@ -270,7 +253,7 @@ fun DownloaderScreen(
                 onValueChange = { viewModel.setDownloadUrl(it) },
                 placeholder = {
                     Text(
-                        text = "الصق رابط mp4 أو mp3 هنا...",
+                        text = "الصق رابطاً هنا…",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -305,33 +288,32 @@ fun DownloaderScreen(
                 },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                     focusedTextColor = MaterialTheme.colorScheme.onSurface,
                     unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glassCard(RoundedCornerShape(24.dp))
                     .testTag("download_url_input")
             )
 
             // الجولة 22 (حزمة F): مدخل واضح لحالات واتساب —
             // حفظ الحالة المشاهدة قبل انتهائها تحميلٌ محلي،
             // فمكانه هنا في مهمة التحميل.
-            Button(
+            FilledTonalButton(
                 onClick = {
                     viewModel.refreshWhatsAppStatuses()
                     showWhatsAppStatuses = true
                 },
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .heightIn(min = 52.dp)
+                    .padding(top = 12.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("open_whatsapp_status_button")
             ) {
                 Icon(
@@ -341,7 +323,7 @@ fun DownloaderScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    "حالات واتساب — احفظها قبل انتهائها",
+                    "حالات واتساب — حفظ قبل الانتهاء",
                     style = MaterialTheme.typography.labelLarge
                 )
             }
@@ -349,18 +331,14 @@ fun DownloaderScreen(
             AnimatedVisibility(visible = isInspecting) {
                 // الجولة 9 (ملاحظة علي): بطاقة فحص واضحة
                 // باسم المنصة بدل سطر صغير يضيع في الشاشة.
-                ElevatedCard(
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer
-                    ),
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 14.dp)
-                        .glassCard(RoundedCornerShape(22.dp))
+                SectionContainer(
+                    title = null,
+                    modifier = Modifier.padding(top = 16.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(
+                            horizontal = 16.dp, vertical = 14.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircularProgressIndicator(
@@ -397,13 +375,7 @@ fun DownloaderScreen(
                     )
                 }
                 if (info.isSupportedPlatformPage) {
-                    ElevatedCard(
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth().glassCard(RoundedCornerShape(22.dp))
-                    ) {
+                    SectionContainer(title = null) {
                         Column(
                             modifier = Modifier
                                 .heightIn(max = inspectionCardMaxHeight)
@@ -524,13 +496,7 @@ fun DownloaderScreen(
                         }
                     }
                 } else {
-                    ElevatedCard(
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer
-                        ),
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth().glassCard(RoundedCornerShape(22.dp))
-                    ) {
+                    SectionContainer(title = null) {
                         Column(
                             modifier = Modifier
                                 .heightIn(max = inspectionCardMaxHeight)
@@ -546,7 +512,7 @@ fun DownloaderScreen(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(160.dp)
+                                        .height(120.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
@@ -932,102 +898,91 @@ fun DownloaderScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            Text(
-                text = "التحميلات الحالية (${activeDownloads.size})",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            // v1.0.21 (الشريحة 5.3): ملاحظة قصّ السقف — تظهر
-            // فقط عند قصّ فعلي (لا عند الجلوس عند 50)، تحت
-            // رأس القائمة، مع زر إغلاق. النص weight(1f) بلا
-            // maxLines=1 (حارس التفاف النص).
-            downloadCapTrimNote?.let { note ->
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = note,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { viewModel.dismissDownloadCapNote() },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "إغلاق",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+            // حاوية واحدة هادئة (طلب علي «قم باضافة
+            // حاويات» بعد حكم الازدحام): رأس عنوان+عدد،
+            // وصفوف مسطحة بفواصل رفيعة — لا بطاقة ولا
+            // ظل لكل تحميل، ولا حاويات متداخلة.
+            SectionContainer(
+                title = "التحميلات الحالية",
+                countText = "${activeDownloads.size}",
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(bottom = 16.dp)
+            ) {
+                // v1.0.21 (الشريحة 5.3): ملاحظة قصّ السقف —
+                // تظهر فقط عند قصّ فعلي، داخل الحاوية تحت
+                // رأسها، مع زر إغلاق. النص weight(1f) بلا
+                // maxLines=1 (حارس التفاف النص).
+                downloadCapTrimNote?.let { note ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(
+                            start = 16.dp, end = 4.dp
                         )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (activeDownloads.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        tonalElevation = 2.dp,
-                        shape = MaterialTheme.shapes.extraLarge,
-                        modifier = Modifier.fillMaxWidth()
-                            .glassCard(MaterialTheme.shapes.extraLarge)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        Text(
+                            text = note,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { viewModel.dismissDownloadCapNote() },
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "لا توجد تحميلات نشطة",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "ستظهر تحميلاتك هنا",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "إغلاق",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = 110.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(activeDownloads, key = { it.id }) { download ->
+
+                if (activeDownloads.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 24.dp, vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "لا توجد تحميلات نشطة",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "ستظهر تحميلاتك هنا",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        // حشوة سفلية تتيح تمرير آخر صف فوق
+                        // شريط التنقل العائم.
+                        contentPadding = PaddingValues(bottom = 72.dp)
+                    ) {
+                        itemsIndexed(
+                            activeDownloads,
+                            key = { _, download -> download.id }
+                        ) { index, download ->
                         DownloadCard(
                             download = download,
                             // الجولة 4: غلاف التنزيل المحفوظ
@@ -1078,7 +1033,11 @@ fun DownloaderScreen(
                             onRedownload = {
                                 viewModel.beginRedownload(download)
                             }
-                        )
+                            )
+                            if (index < activeDownloads.lastIndex) {
+                                SectionRowDivider()
+                            }
+                        }
                     }
                 }
             }
@@ -1175,6 +1134,14 @@ fun DownloaderScreen(
     }
 }
 
+/**
+ * صف تحميل مسطح داخل حاوية «التحميلات الحالية»:
+ * مصغر صغير، عنوان سطر واحد، حالة+حجم بسطر واحد،
+ * تقدم رفيع عند الحاجة، إجراء رئيسي واحد ظاهر
+ * (تشغيل/استئناف/إيقاف)، والمشاركة وإعادة التحميل
+ * والحذف في قائمة النقاط — بلا بطاقة ولا ظل لكل صف.
+ * الاسم والتوقيع ثابتان لاختبارات الجولات السابقة.
+ */
 @Composable
 fun DownloadCard(
     download: DownloadItem,
@@ -1187,226 +1154,274 @@ fun DownloadCard(
     // للمكتمل فقط، يفتح حوار الصيغ بعد فحص الرابط الأصلي.
     onRedownload: () -> Unit = {},
     // v1.0.21 (الشريحة 4): عنصر QUEUED بلا شبكة يعرض ملاحظة
-    // الانتظار تحت اسم الملف. تُمرَّر مشتقةً من المتصل (حالة
+    // الانتظار في سطر الحالة. تُمرَّر مشتقةً من المتصل (حالة
     // الاتصال الحية)، لا محفوظة في العنصر نفسه.
     isWaitingForNetwork: Boolean = false,
     // الجولة 4: رابط غلاف محفوظ إن وُجد — مصغّر بدل
-    // أيقونة النوع، وشارة الحالة فوقه كما كانت.
+    // أيقونة النوع.
     artworkUri: String = ""
 ) {
     val accentColor = when (download.status) {
-        DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.primary
-        DownloadStatus.FAILED -> MaterialTheme.colorScheme.tertiary
+        DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
         DownloadStatus.PAUSED -> MaterialTheme.colorScheme.secondary
-        else -> if (download.mediaType == MediaType.VIDEO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    ElevatedCard(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .glassCard(RoundedCornerShape(20.dp))
-            .testTag("download_item_${download.id}"),
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(20.dp)
+            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+            .testTag("download_item_${download.id}")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // v1.0.15 (عيب الأيقونة/الصورة — P1): أيقونة النوع
-                // دائماً في أول الصف؛ حالة الإنجاز/الفشل شارة صغيرة
-                // في زاوية الأيقونة بدل أن تمحوها — فلا تختفي أيقونة
-                // الصوت عند اكتمال التنزيل. (حارس التفاف النص: عنوان
-                // الملف يحتفظ بـ weight(1f) مع maxLines=1 وEllipsis.)
-                Box(
-                    modifier = Modifier.size(
-                        52.dp
-                    ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (artworkUri.isNotBlank()) {
-                        // الجولة 4: الغلاف نفسه الذي في
-                        // المكتبة — فشل تحميله يعيد أيقونة
-                        // النوع لا مربعاً فارغاً.
-                        val fallbackPainter = rememberVectorPainter(
-                            if (download.mediaType == MediaType.VIDEO) {
-                                Icons.Default.VideoLibrary
-                            } else {
-                                Icons.Default.MusicNote
-                            }
-                        )
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(artworkUri)
-                                .build(),
-                            placeholder = fallbackPainter,
-                            error = fallbackPainter,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    MaterialTheme.colorScheme
-                                        .surfaceContainerHighest
-                                )
-                        )
+        // مصغر صغير: الغلاف المحفوظ إن وُجد، وإلا أيقونة
+        // النوع على سطح هادئ — بلا شارة حالة فوقه، فالحالة
+        // مكتوبة في سطرها.
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (artworkUri.isNotBlank()) {
+                val fallbackPainter = rememberVectorPainter(
+                    if (download.mediaType == MediaType.VIDEO) {
+                        Icons.Default.VideoLibrary
                     } else {
-                        Icon(
-                            imageVector = if (download.mediaType == MediaType.VIDEO) Icons.Default.VideoLibrary else Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Icons.Default.MusicNote
                     }
-                    if (download.status == DownloadStatus.COMPLETED || download.status == DownloadStatus.FAILED) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (download.status == DownloadStatus.COMPLETED) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = displayDownloadFileName(download.fileName),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
                 )
-
-                if (download.status == DownloadStatus.DOWNLOADING || download.status == DownloadStatus.QUEUED) {
-                    IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Pause, contentDescription = "إيقاف مؤقت", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    }
-                } else if (download.status == DownloadStatus.PAUSED || download.status == DownloadStatus.FAILED) {
-                    IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "استئناف", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    }
-                }
-
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(artworkUri)
+                        .build(),
+                    placeholder = fallbackPainter,
+                    error = fallbackPainter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = if (download.mediaType == MediaType.VIDEO) {
+                        Icons.Default.VideoLibrary
+                    } else {
+                        Icons.Default.MusicNote
+                    },
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
             }
-
-            // الجولة 32 (حزمة E): «بانتظار الاتصال
-            // بالإنترنت» كانت تُقال مرتين — تحت الاسم
-            // وفي سطر الحالة أسفل البطاقة؛ سطر الحالة
-            // وحده يكفي.
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // الجولة 34: شريط غير محدد فقط حين لا
-                // نسبة معروفة أصلاً — HLS نسبته
-                // بالمقاطع معروفة ولو غاب الحجم
-                // الكلي، فشريطه محدد يمتلئ بها ونصه
-                // يقولها مع البايتات (كان شريطاً
-                // متحركاً ونصاً 0B).
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayDownloadFileName(download.fileName),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            // حالة+حجم (ونسبة عند الجريان) في سطر واحد.
+            val statusLine = downloadCardStatusText(
+                download, isWaitingForNetwork
+            ) + if (
+                (download.status == DownloadStatus.DOWNLOADING ||
+                    download.status == DownloadStatus.PAUSED) &&
+                (download.totalBytes > 0 || download.progress > 0f)
+            ) {
+                // النسبة فقط — الحجم في نص الحالة أصلاً
+                // فلا يتكرر مرتين في السطر الواحد.
+                " • ${(download.progress.coerceIn(0f, 1f) * 100).toInt()}%"
+            } else {
+                ""
+            }
+            Text(
+                text = statusLine,
+                color = when (download.status) {
+                    DownloadStatus.COMPLETED ->
+                        MaterialTheme.colorScheme.primary
+                    DownloadStatus.FAILED ->
+                        MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            // تقدم رفيع فقط ما دام التحميل لم ينتهِ — المكتمل
+            // والفاشل لا يحتاجان شريطاً.
+            if (download.status != DownloadStatus.COMPLETED &&
+                download.status != DownloadStatus.FAILED
+            ) {
+                Spacer(modifier = Modifier.height(6.dp))
                 if (download.status == DownloadStatus.DOWNLOADING &&
                     download.totalBytes <= 0L &&
                     download.progress <= 0f
                 ) {
                     LinearProgressIndicator(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp),
+                            .fillMaxWidth()
+                            .height(3.dp),
                         color = accentColor,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        trackColor = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
                         strokeCap = StrokeCap.Round
                     )
                 } else {
                     LinearProgressIndicator(
-                        progress = { download.progress.coerceIn(0f, 1f) },
+                        progress = {
+                            download.progress.coerceIn(0f, 1f)
+                        },
                         modifier = Modifier
-                            .weight(1f)
-                            .height(5.dp),
+                            .fillMaxWidth()
+                            .height(3.dp),
                         color = accentColor,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        trackColor = MaterialTheme.colorScheme
+                            .surfaceContainerHighest,
                         strokeCap = StrokeCap.Round
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = downloadCardProgressText(download),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        // الإجراء الرئيسي الواحد الظاهر بحسب الحالة.
+        when {
+            download.status == DownloadStatus.COMPLETED &&
+                !download.savedUri.isNullOrBlank() ->
+                FilledTonalIconButton(
+                    onClick = onPlay,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "تشغيل",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            download.status == DownloadStatus.PAUSED ||
+                download.status == DownloadStatus.FAILED ->
+                FilledTonalIconButton(
+                    onClick = onResume,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "استئناف",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            download.status == DownloadStatus.DOWNLOADING ||
+                download.status == DownloadStatus.QUEUED ->
+                IconButton(
+                    onClick = onPause,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Pause,
+                        contentDescription = "إيقاف مؤقت",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            download.status == DownloadStatus.PROCESSING ->
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            else -> Spacer(modifier = Modifier.width(48.dp))
+        }
+        // الثانوية في قائمة النقاط: إعادة تحميل ومشاركة
+        // للمكتمل، وحذف دائماً (بتأكيده القائم).
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("download_more_${download.id}")
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "إجراءات إضافية",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = MaterialTheme.colorScheme
+                    .surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp)
             ) {
-                val statusText = downloadCardStatusText(
-                    download, isWaitingForNetwork
-                )
-
-                Text(
-                    text = statusText,
-                    color = when (download.status) {
-                        DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.primary
-                        DownloadStatus.FAILED -> MaterialTheme.colorScheme.tertiary
-                        DownloadStatus.PAUSED -> MaterialTheme.colorScheme.secondary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (download.status == DownloadStatus.COMPLETED && !download.savedUri.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    FilledTonalButton(
-                        onClick = onPlay,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        // هدف لمس 48dp (جولة 25 حزمة E) —
-                        // كان ~32dp بحشوة 4dp.
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("تشغيل", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                // توزيع الأزرار (2026-12-23): الأساسي
-                // «تشغيل» أولاً، والثانوية أيقونات مجمعة
-                // في الطرف نفسه بلا مزاحمة العنوان.
-                // v1.0.14 (206 — بقية): مشاركة التنزيل المكتمل
-                // فقط — بلا ملف محفوظ لا شيء يُشارَك.
                 if (download.status == DownloadStatus.COMPLETED) {
-                    IconButton(
-                        onClick = onRedownload,
-                        // هدف لمس 48dp (الجولة 16 حزمة C).
+                    DropdownMenuItem(
+                        text = { Text("إعادة التحميل بصيغة أخرى") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRedownload()
+                        },
                         modifier = Modifier
-                            .size(48.dp)
                             .testTag("redownload_${download.id}")
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = "إعادة التحميل بصيغة أخرى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    )
+                }
+                if (download.status == DownloadStatus.COMPLETED &&
+                    !download.savedUri.isNullOrBlank()
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("مشاركة") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "حذف",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
                     }
-                }
-
-                if (download.status == DownloadStatus.COMPLETED && !download.savedUri.isNullOrBlank()) {
-                    IconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Share, contentDescription = "مشاركة", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                }
+                )
             }
         }
     }

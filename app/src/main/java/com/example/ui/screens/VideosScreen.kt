@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +22,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,21 +43,17 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
@@ -86,9 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -116,16 +111,16 @@ import com.example.ui.components.BulkTagEditDialog
 import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.CategorySourceMenu
 import com.example.ui.components.LibraryEmptyCard
-import com.example.ui.components.categoryDisplayName
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
 import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
+import com.example.ui.components.SectionContainer
+import com.example.ui.components.SectionRowDivider
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.theme.MonoTextStyle
-import com.example.ui.theme.glassCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -220,8 +215,7 @@ fun VideosScreen(
     val categories = remember(allVideos) {
         listOf("All") + allVideos.map { it.category }.distinct()
     }
-    // الجولة 3: الزر العائم ينكمش عند التمرير للأسفل.
-    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
 
     if (showAddDialog) {
         AddStreamDialog(
@@ -322,7 +316,7 @@ fun VideosScreen(
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
-                modifier = Modifier.heightIn(min = 76.dp),
+                modifier = Modifier.heightIn(min = 80.dp),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -331,7 +325,7 @@ fun VideosScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
@@ -429,7 +423,7 @@ fun VideosScreen(
                     onUndo = { viewModel.undoBulkTagEdit() },
                     onDismiss = { viewModel.dismissBulkTagOutcome() },
                     modifier = Modifier.padding(
-                        horizontal = 16.dp, vertical = 6.dp
+                        horizontal = 16.dp, vertical = 4.dp
                     )
                 )
             }
@@ -447,7 +441,7 @@ fun VideosScreen(
                     },
                     onCancel = { exitBulkSelection() },
                     modifier = Modifier.padding(
-                        horizontal = 16.dp, vertical = 6.dp
+                        horizontal = 16.dp, vertical = 4.dp
                     )
                 )
             }
@@ -460,7 +454,7 @@ fun VideosScreen(
                     showPersonFolder = showPersonFolder,
                     onSelect = { showPersonFolder = it },
                     modifier = Modifier.padding(
-                        horizontal = 16.dp, vertical = 6.dp
+                        horizontal = 16.dp, vertical = 4.dp
                     )
                 )
                 LaunchedEffect(Unit) {
@@ -567,166 +561,152 @@ fun VideosScreen(
                 }
             )
             } else {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(minSize = 280.dp),
+            // تبسيط 2026-12-26 (كما في الاستماع): رأس
+            // ثابت أنحف، حاوية متابعة مدمجة، ثم حاوية
+            // فيديوهات واحدة بصفوف مسطحة وفواصل رفيعة —
+            // لا بطاقة كبيرة بمصغر ضخم لكل فيديو.
+            // ارتفاع قصير (أفقي): الرأس الثابت كان سيضغط
+            // حاوية القائمة لصفر — عندها يمرّر العمود كله
+            // والحاوية بارتفاع ثابت، وكل الميزات باقية.
+            val compactHeight =
+                LocalConfiguration.current.screenHeightDp < 520
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .then(
+                        if (compactHeight) {
+                            Modifier.verticalScroll(
+                                rememberScrollState()
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 148.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // مجلد الشخص: رقاقة واضحة بجانب قائمة
-                        // الفيديوهات — المحاضرات المنزّلة فيديو
-                        // تُجمع هنا بالاسم والقناة والصورة.
-                        VideosViewChips(
-                            showPersonFolder = showPersonFolder,
-                            onSelect = { showPersonFolder = it }
+                VideosViewChips(
+                    showPersonFolder = showPersonFolder,
+                    onSelect = { showPersonFolder = it }
+                )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { viewModel.setVideoSearchQuery(it) },
+                    placeholder = {
+                        Text(
+                            text = "ابحث...",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        // الجولة 30 (حزمة E): كما في
-                        // الاستماع — لا زر تحديد في
-                        // مجلد الشخص (وضع بلا شريط)
-                        // ولا بقائمة فارغة.
-                        if (!bulkSelectionMode &&
-                            !showPersonFolder &&
-                            videos.isNotEmpty()
-                        ) {
-                            // الجولة 22 (حزمة C): دخول
-                            // التحديد المتعدد للوسوم
-                            // الجماعية من قائمة الفيديوهات.
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement =
-                                    Arrangement.End
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        bulkSelectionMode = true
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                        .testTag(
-                                            "videos_bulk_select_button"
-                                        )
-                                ) {
-                                    Icon(
-                                        Icons.Default.Checklist,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(
-                                        modifier = Modifier.width(6.dp)
-                                    )
-                                    Text("تحديد متعدد")
-                                }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setVideoSearchQuery("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        // توحيد الهدف: أدوات القائمة (بحث/فرز/
-                        // فئات/متابعة) لعرض الفيديوهات وحده —
-                        // مجلد الشخص يبدأ بمحتواه مباشرة. مسح
-                        // الجهاز في الإعدادات (المكتبة).
-                        if (!showPersonFolder) {
-                        // علي 2026-12-26: تصنيف واحد —
-                        // مصدر المحتوى خيار صغير في صف
-                        // البحث، لا صف تصنيف ثانٍ.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { viewModel.setVideoSearchQuery(it) },
-                            placeholder = {
-                                Text(
-                                    // الجولة 31 (حزمة E): كما في الاستماع —
-                                    // قصير لا يُقتطع بجانب زر الفرز.
-                                    text = "ابحث...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Search,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.setVideoSearchQuery("") }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_videos_input")
+                )
+
+                // صف أدوات واحد صغير: مصدر + فرز + تحديد.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (categories.size > 1) {
+                        CategorySourceMenu(
+                            categories = categories,
+                            selectedCategory =
+                                effectiveLibraryCategory(
+                                    selectedCategory, allVideos
+                                ),
+                            onCategorySelected = {
+                                viewModel.setVideoCategory(it)
+                            }
+                        )
+                    }
+                    LibrarySortMenu(
+                        currentSort = videoSort,
+                        onSortSelected = { viewModel.setVideoSort(it) },
+                        options = listOf(
+                            LibrarySort.DEFAULT,
+                            LibrarySort.TITLE,
+                            LibrarySort.DURATION,
+                            LibrarySort.NEWEST,
+                            LibrarySort.FOLDER
+                        ),
+                        ascending = videoSortAscending,
+                        onDirectionSelected = {
+                            viewModel.setVideoSortAscending(it)
+                        }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (!bulkSelectionMode && videos.isNotEmpty()) {
+                        TextButton(
+                            onClick = { bulkSelectionMode = true },
+                            contentPadding = PaddingValues(
+                                horizontal = 8.dp, vertical = 4.dp
                             ),
-                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("search_videos_input")
-                        )
-                        LibrarySortMenu(
-                            currentSort = videoSort,
-                            onSortSelected = { viewModel.setVideoSort(it) },
-                            options = listOf(
-                                LibrarySort.DEFAULT,
-                                LibrarySort.TITLE,
-                                LibrarySort.DURATION,
-                                LibrarySort.NEWEST,
-                                LibrarySort.FOLDER
-                            ),
-                            ascending = videoSortAscending,
-                            onDirectionSelected = {
-                                viewModel.setVideoSortAscending(it)
-                            }
-                        )
-                        if (categories.size > 1) {
-                            CategorySourceMenu(
-                                categories = categories,
-                                selectedCategory =
-                                    effectiveLibraryCategory(
-                                        selectedCategory, allVideos
-                                    ),
-                                onCategorySelected = {
-                                    viewModel.setVideoCategory(it)
-                                }
+                                .heightIn(min = 48.dp)
+                                .testTag("videos_bulk_select_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Checklist,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                        }
-                        }
-
-                        if (recentVideos.isNotEmpty()) {
-                            RecentPlaybackStrip(
-                                entries = recentVideos,
-                                accentColor = MaterialTheme.colorScheme.primary,
-                                onResume = { viewModel.resumeFromHistory(it) },
-                                onClear = { viewModel.clearHistory(MediaType.VIDEO) },
-                                clearTypeLabel = "الفيديوهات",
-                                otherTypeLabel = "الصوتيات"
-                            )
-                        }
-
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("تحديد")
                         }
                     }
                 }
 
+                if (recentVideos.isNotEmpty()) {
+                    RecentPlaybackStrip(
+                        entries = recentVideos,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        onResume = { viewModel.resumeFromHistory(it) },
+                        onClear = { viewModel.clearHistory(MediaType.VIDEO) },
+                        clearTypeLabel = "الفيديوهات",
+                        otherTypeLabel = "الصوتيات"
+                    )
+                }
 
-                if (!showPersonFolder && videos.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        // الجولة 30 (حزمة E): كما في
-                        // الاستماع — فراغ ترشيح صادق بزر
-                        // مسح، وفراغ حقيقي بزر استيراد.
+                SectionContainer(
+                    title = "الفيديوهات",
+                    countText = videos.size.toString(),
+                    modifier = if (compactHeight) {
+                        Modifier.height(420.dp)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                ) {
+                    if (videos.isEmpty()) {
                         val filteredEmpty = allVideos.isNotEmpty()
                         LibraryEmptyCard(
                             icon = Icons.Default.VideoLibrary,
@@ -759,73 +739,97 @@ fun VideosScreen(
                                     )
                                 }
                             },
-                            actionTestTag = "videos_empty_action"
+                            actionTestTag = "videos_empty_action",
+                            modifier = Modifier.padding(
+                                horizontal = 12.dp
+                            )
                         )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                bottom = 132.dp
+                            )
+                        ) {
+                            itemsIndexed(
+                                videos,
+                                key = { _, video -> video.id }
+                            ) { index, video ->
+                                VideoCardItem(
+                                    video = video,
+                                    viewModel = viewModel,
+                                    onClick = {
+                                        viewModel.playVideoList(
+                                            videos,
+                                            videos.indexOfFirst {
+                                                it.id == video.id
+                                            }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onToggleFavorite = {
+                                        viewModel.toggleFavorite(video)
+                                    },
+                                    onPlayNext = {
+                                        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(video), playNext = true), Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAddToQueue = {
+                                        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(video), playNext = false), Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAddToPlaylist = {
+                                        playlistTargetVideo = video
+                                    },
+                                    onShare = {
+                                        shareMediaItem(context, video)
+                                    },
+                                    onPickManualArtwork = {
+                                        manualCoverTargetVideo = video
+                                        manualCoverPickerLauncher
+                                            .launch("image/*")
+                                    },
+                                    onRemoveManualArtwork = {
+                                        viewModel.removeManualArtwork(video, context) {
+                                            Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onExcludeTrack = {
+                                        viewModel.excludeTrack(video)
+                                        Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onExcludeFolder = {
+                                        val folder = viewModel.resolveFolderRelativePath(context, video)
+                                        if (folder != null) {
+                                            viewModel.excludeFolder(folder, context)
+                                            Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    selectionMode = bulkSelectionMode,
+                                    isBulkSelected =
+                                        video.id in bulkSelectedIds,
+                                    onToggleBulkSelect = {
+                                        bulkSelectedIds =
+                                            if (video.id in bulkSelectedIds) {
+                                                bulkSelectedIds - video.id
+                                            } else {
+                                                bulkSelectedIds + video.id
+                                            }
+                                    },
+                                    onStartBulkSelect = {
+                                        bulkSelectionMode = true
+                                        bulkSelectedIds =
+                                            bulkSelectedIds + video.id
+                                    }
+                                )
+                                if (index < videos.lastIndex) {
+                                    SectionRowDivider()
+                                }
+                            }
+                        }
                     }
                 }
-
-                items(if (showPersonFolder) emptyList() else videos, key = { it.id }) { video ->
-                    VideoCardItem(
-                        video = video,
-                        viewModel = viewModel,
-                        onClick = {
-                            viewModel.playVideoList(
-                                videos,
-                                videos.indexOfFirst {
-                                    it.id == video.id
-                                }.coerceAtLeast(0)
-                            )
-                        },
-                        onToggleFavorite = { viewModel.toggleFavorite(video) },
-                        onPlayNext = {
-                            Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(video), playNext = true), Toast.LENGTH_SHORT).show()
-                        },
-                        onAddToQueue = {
-                            Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(video), playNext = false), Toast.LENGTH_SHORT).show()
-                        },
-                        onAddToPlaylist = { playlistTargetVideo = video },
-                        onShare = { shareMediaItem(context, video) },
-                        // v1.0.18 (521): غلاف يدوي.
-                        onPickManualArtwork = {
-                            manualCoverTargetVideo = video
-                            manualCoverPickerLauncher.launch("image/*")
-                        },
-                        onRemoveManualArtwork = {
-                            viewModel.removeManualArtwork(video, context) {
-                                Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        // v1.0.18 (527): استبعاد من المكتبة.
-                        onExcludeTrack = {
-                            viewModel.excludeTrack(video)
-                            Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
-                        },
-                        onExcludeFolder = {
-                            val folder = viewModel.resolveFolderRelativePath(context, video)
-                            if (folder != null) {
-                                viewModel.excludeFolder(folder, context)
-                                Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        selectionMode = bulkSelectionMode,
-                        isBulkSelected = video.id in bulkSelectedIds,
-                        onToggleBulkSelect = {
-                            bulkSelectedIds =
-                                if (video.id in bulkSelectedIds) {
-                                    bulkSelectedIds - video.id
-                                } else {
-                                    bulkSelectedIds + video.id
-                                }
-                        },
-                        onStartBulkSelect = {
-                            bulkSelectionMode = true
-                            bulkSelectedIds =
-                                bulkSelectedIds + video.id
-                        }
-                    )
-                }
+                Spacer(modifier = Modifier.height(4.dp))
             }
             }
         }
@@ -863,7 +867,7 @@ internal fun VideosViewChips(
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         listOf(
             false to "الفيديوهات",
@@ -898,7 +902,7 @@ internal fun VideosViewChips(
                     borderColor = MaterialTheme.colorScheme.outlineVariant,
                     selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -946,52 +950,61 @@ fun RecentPlaybackStrip(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.History, contentDescription = null, tint = accentColor, modifier = Modifier.size(17.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "متابعة التشغيل",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.titleSmall
-                )
-            }
-            TextButton(onClick = { showClearConfirm = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-modifier = Modifier.heightIn(min = 48.dp)
+    // حاوية واحدة هادئة برأس (عنوان + عدد + مسح) وشريط
+    // أفقي مدمج داخلها — لا بطاقتان كبيرتان ولا رأس
+    // منفصل فوق بطاقات (2026-12-26).
+    SectionContainer(
+        title = "متابعة التشغيل",
+        countText = entries.size.toString(),
+        headerAction = {
+            IconButton(
+                onClick = { showClearConfirm = true },
+                modifier = Modifier
+                    .size(48.dp)
                     .testTag("recent_clear_history_button")
             ) {
-                Text("مسح السجل", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "مسح السجل",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
             }
         }
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    ) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(
+                horizontal = 12.dp, vertical = 2.dp
+            )
+        ) {
             items(entries, key = { "${it.item.id}_${it.playedAt}" }) { entry ->
                 Surface(
                     onClick = { onResume(entry) },
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                    modifier = Modifier.width(184.dp)
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant
+                            .copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier.width(168.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(
+                            horizontal = 8.dp, vertical = 7.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(accentColor.copy(alpha = 0.16f)),
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    accentColor.copy(alpha = 0.14f)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            // v1.0.15 (عيب الأيقونة/الصورة — P1):
-                            // أيقونة النوع بدل PlayArrow الثابت —
-                            // فالصوت يظهر نوتة والفيديو كاميرا.
                             MediaArtworkThumb(
                                 item = entry.item,
                                 iconSize = 18.dp,
@@ -1000,7 +1013,7 @@ modifier = Modifier.heightIn(min = 48.dp)
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = entry.item.title,
@@ -1012,7 +1025,8 @@ modifier = Modifier.heightIn(min = 48.dp)
                             Text(
                                 text = "عند ${MediaTimeFormatter.formatMs(entry.lastPositionMs)}",
                                 color = accentColor,
-                                style = MonoTextStyle.copy(fontSize = 11.sp)
+                                style = MonoTextStyle.copy(fontSize = 11.sp),
+                                maxLines = 1
                             )
                         }
                     }
@@ -1073,7 +1087,11 @@ fun VideoCardItem(
         }
     }
 
-    ElevatedCard(
+    // صف مسطح داخل حاوية الفيديوهات (2026-12-26):
+    // مصغر صغير واحد وعنوان وسطر معلومات واحد ونقاط —
+    // لا بطاقة بمصغر 166dp ولا شارة فئة ولا زر تشغيل
+    // عائم ولا قلب ظاهر في كل صف.
+    Surface(
         onClick = {
             if (selectionMode) {
                 onToggleBulkSelect?.invoke()
@@ -1081,166 +1099,92 @@ fun VideoCardItem(
                 onClick()
             }
         },
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (selectionMode && isBulkSelected) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainer
-            }
-        ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
-        shape = RoundedCornerShape(20.dp),
+        color = if (selectionMode && isBulkSelected) {
+            MaterialTheme.colorScheme.primaryContainer
+                .copy(alpha = 0.65f)
+        } else {
+            Color.Transparent
+        },
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .fillMaxWidth()
-            .glassCard(RoundedCornerShape(20.dp))
+            .padding(horizontal = 8.dp)
             .testTag("video_item_${video.id}")
     ) {
-        Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = isBulkSelected,
+                    onCheckedChange = {
+                        onToggleBulkSelect?.invoke()
+                    },
+                    modifier = Modifier
+                        .testTag("video_bulk_check_${video.id}")
+                )
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(166.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .width(76.dp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        MaterialTheme.colorScheme
+                            .surfaceContainerHighest
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
-                // المصغّرة المشتركة بدل `if` بلا `else` — فلا يبقى
-                // الصندوق فارغاً أبداً؛ التدرّج وزر التشغيل فوقها
-                // كما كانا.
-                // v1.0.18 (A7): الإطار كاملاً بـ Fit — الصندوق
-                // عريض (بعرض الشاشة × 166dp) فـ Crop كان يقصّ
-                // الفيديو العمودي شريطاً من وسطه؛ أشرطة
-                // letterbox هنا خلفية البطاقة نفسها
-                // (surfaceContainerLowest). الشريط الأخير وصفوف
-                // التفاصيل مربعة الشكل فتبقى على Crop الافتراضي.
                 MediaArtworkThumb(
                     item = video,
-                    iconSize = 56.dp,
-                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    iconSize = 22.dp,
+                    iconTint = MaterialTheme.colorScheme
+                        .onSurfaceVariant.copy(alpha = 0.55f),
                     contentDescription = video.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
+                    modifier = Modifier.fillMaxSize()
                 )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.15f),
-                                    Color.Black.copy(alpha = 0.45f)
-                                )
-                            )
-                        )
-                )
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .align(Alignment.Center)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "تشغيل",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-
-                if (video.durationMs > 0) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.75f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = MediaTimeFormatter.formatMs(video.durationMs),
-                            color = Color.White,
-                            style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-
-                if (selectionMode) {
-                    Surface(
-                        color = MaterialTheme.colorScheme
-                            .surfaceContainerHigh.copy(alpha = 0.9f),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                    ) {
-                        Checkbox(
-                            checked = isBulkSelected,
-                            onCheckedChange = {
-                                onToggleBulkSelect?.invoke()
-                            },
-                            modifier = Modifier
-                                .testTag("video_bulk_check_${video.id}")
-                        )
-                    }
-                }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = categoryDisplayName(video.category),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
             }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = video.title,
                         color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = video.artistOrDesc,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (video.isFavorite) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "في المفضلة",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
-
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (video.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "المفضلة",
-                        tint = if (video.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = listOfNotNull(
+                        video.artistOrDesc.takeIf { it.isNotBlank() },
+                        if (video.durationMs > 0) {
+                            MediaTimeFormatter
+                                .formatMs(video.durationMs)
+                        } else {
+                            null
+                        }
+                    ).joinToString(" • ").ifBlank { "فيديو" },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
                 Box {
                     IconButton(
@@ -1263,6 +1207,36 @@ fun VideoCardItem(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(16.dp)
                     ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (video.isFavorite) {
+                                        "إزالة من المفضلة"
+                                    } else {
+                                        "إضافة إلى المفضلة"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (video.isFavorite) {
+                                        Icons.Default.Favorite
+                                    } else {
+                                        Icons.Default.FavoriteBorder
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleFavorite()
+                            },
+                            modifier = Modifier
+                                .testTag("video_favorite_${video.id}")
+                        )
                         DropdownMenuItem(
                             text = { Text("تشغيل تالياً", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {
@@ -1415,7 +1389,6 @@ fun VideoCardItem(
                         )
                     }
                 }
-            }
         }
     }
 

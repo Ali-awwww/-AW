@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,14 +54,11 @@ import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SmallFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -87,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -122,11 +121,12 @@ import com.example.ui.components.LibrarySortMenu
 import com.example.ui.components.libraryHeaderCountText
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
+import com.example.ui.components.SectionContainer
+import com.example.ui.components.SectionRowDivider
 import com.example.ui.components.SelectPlaylistDialog
 import com.example.ui.components.SleepTimerDialog
 import com.example.ui.components.WaveformVisualizer
 import com.example.ui.theme.MonoTextStyle
-import com.example.ui.theme.glassCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -164,7 +164,7 @@ private fun MusicLibraryViewSwitch(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // أيقونة لكل قسم تميّز «الألبومات» (حسب وسم
         // الملف) عن «مجلد الشخص» (حسب صوت المتحدث)
@@ -175,18 +175,11 @@ private fun MusicLibraryViewSwitch(
             Triple(MusicLibraryView.PERSON_FOLDER, "مجلد الشخص", Icons.Default.Person),
             Triple(MusicLibraryView.PLAYLISTS, "القوائم", Icons.AutoMirrored.Filled.QueueMusic),
             Triple(MusicLibraryView.FOLDERS, "المجلدات", Icons.Default.Folder)
-        ).forEach { (view, label, icon) ->
+        ).forEach { (view, label, _) ->
             val isSelected = view == currentView
             FilterChip(
                 selected = isSelected,
                 onClick = { onViewSelected(view) },
-                leadingIcon = {
-                    Icon(
-                        icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
                 label = {
                     Text(
                         text = label,
@@ -208,7 +201,7 @@ private fun MusicLibraryViewSwitch(
                     borderColor = MaterialTheme.colorScheme.outlineVariant,
                     selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(999.dp),
                 // الجولة 30 (حزمة E): هدف لمس ≥48dp
                 // كسائر رقائق التطبيق.
                 modifier = Modifier
@@ -598,7 +591,7 @@ fun MusicScreen(
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
-                modifier = Modifier.heightIn(min = 76.dp),
+                modifier = Modifier.heightIn(min = 80.dp),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
@@ -607,7 +600,7 @@ fun MusicScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.secondaryContainer),
                             contentAlignment = Alignment.Center
@@ -781,7 +774,7 @@ fun MusicScreen(
                 MusicLibraryViewSwitch(
                     currentView = musicView,
                     onViewSelected = { musicView = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
                 PlaylistsScreen(
                     viewModel = viewModel,
@@ -796,7 +789,7 @@ fun MusicScreen(
                 MusicLibraryViewSwitch(
                     currentView = musicView,
                     onViewSelected = { musicView = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
                 AlbumsScreen(
                     albums = albums,
@@ -844,7 +837,7 @@ fun MusicScreen(
                 MusicLibraryViewSwitch(
                     currentView = musicView,
                     onViewSelected = { musicView = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
                 FolderBrowserScreen(
                     tree = folderTree,
@@ -890,7 +883,7 @@ fun MusicScreen(
                 MusicLibraryViewSwitch(
                     currentView = musicView,
                     onViewSelected = { musicView = it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     viewModel.ensureCoverHashes()
@@ -998,168 +991,146 @@ fun MusicScreen(
                     }
                 )
             } else {
-            LazyColumn(
-                state = listState,
+            // تبسيط 2026-12-26 (حكم علي: البطاقات والقوائم
+            // مزدحمة + «قم باضافة حاويات»): رأس ثابت أنحف
+            // (أقسام، بحث، صف أدوات واحد)، ثم حاوية متابعة
+            // مدمجة، ثم حاوية مقاطع واحدة تملأ الباقي
+            // وقائمتها الكسولة داخلها — صفوف مسطحة بفواصل،
+            // بلا بطاقة لكل مقطع. الفراغ الأكبر بين الحاويات.
+            // ارتفاع قصير (أفقي): الرأس الثابت كان سيضغط
+            // حاوية القائمة لصفر — عندها يمرّر العمود كله
+            // والحاوية بارتفاع ثابت، وكل الميزات باقية.
+            val compactHeight =
+                LocalConfiguration.current.screenHeightDp < 520
+            Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .then(
+                        if (compactHeight) {
+                            Modifier.verticalScroll(
+                                rememberScrollState()
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 148.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // ترتيب التركيز: العرض والبحث والفرز والمتابعة أولاً،
-                        // وإضافة رابط ومسح الجهاز (أداتان ثانويتان) أخيراً.
-                        // v1.0.20 (557): مبدّل طرق العرض — أغانٍ /
-                        // ألبومات / فنانون — فوق البحث والفرز.
-                        MusicLibraryViewSwitch(
-                            currentView = musicView,
-                            onViewSelected = { musicView = it }
-                        )
+                MusicLibraryViewSwitch(
+                    currentView = musicView,
+                    onViewSelected = { musicView = it }
+                )
 
-                        // الجولة 30 (حزمة E): الزر لعرض
-                        // الأغاني وحده وبعناصر ظاهرة —
-                        // في مجلد الشخص/المجلدات كان
-                        // يدخل وضعاً بلا شريط تحديد
-                        // (طريق مسدود)، وبقائمة فارغة
-                        // لا شيء يُحدَّد.
-                        if (!bulkSelectionMode &&
-                            musicView == MusicLibraryView.SONGS &&
-                            audios.isNotEmpty()
-                        ) {
-                            // الجولة 22 (حزمة C): دخول
-                            // التحديد المتعدد للوسوم
-                            // الجماعية من قائمة الأغاني.
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement =
-                                    Arrangement.End
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        bulkSelectionMode = true
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag(
-                                            "music_bulk_select_button"
-                                        )
-                                ) {
-                                    Icon(
-                                        Icons.Default.Checklist,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(
-                                        modifier = Modifier.width(6.dp)
-                                    )
-                                    Text("تحديد متعدد")
-                                }
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { viewModel.setAudioSearchQuery(it) },
+                    placeholder = {
+                        Text(
+                            text = "ابحث...",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setAudioSearchQuery("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        focusedBorderColor = MaterialTheme.colorScheme.secondary,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_audio_input")
+                )
 
-                        // توحيد الهدف: أدوات القائمة المسطحة
-                        // (بحث/فرز/فئات/متابعة) لعرض الأغاني
-                        // وحده — الألبومات ومجلد الشخص والقوائم
-                        // تبدأ بمحتواها مباشرة. مسح الجهاز في
-                        // الإعدادات (المكتبة)، وإضافة رابط بث في
-                        // شاشة التشغيل.
-                        if (musicView == MusicLibraryView.SONGS) {
-
-                        // علي 2026-12-26: تصنيف واحد فقط —
-                        // الأقسام الرئيسية أعلى الشاشة،
-                        // ومصدر المحتوى خيار صغير في صف
-                        // البحث مع الفرز، لا صف ثانٍ.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { viewModel.setAudioSearchQuery(it) },
-                            placeholder = {
-                                Text(
-                                    // الجولة 31 (حزمة E): النص الطويل كان
-                                    // يُقتطع «ابحث ف...» بجانب زر الفرز
-                                    // حتى بخط عادي — قصير يفي بالسياق
-                                    // (عنوان الشاشة «الاستماع»).
-                                    text = "ابحث...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            },
-                            trailingIcon = {
-                                if (searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = { viewModel.setAudioSearchQuery("") }) {
-                                        Icon(Icons.Default.Clear, contentDescription = "مسح البحث", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                focusedBorderColor = MaterialTheme.colorScheme.secondary,
-                                unfocusedBorderColor = Color.Transparent,
-                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                // صف أدوات واحد صغير: مصدر + فرز + تحديد
+                // متعدد (كان التحديد صفاً مستقلاً كاملاً).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (categories.size > 1) {
+                        CategorySourceMenu(
+                            categories = categories,
+                            selectedCategory =
+                                effectiveLibraryCategory(
+                                    selectedCategory, allAudios
+                                ),
+                            onCategorySelected = {
+                                viewModel.setAudioCategory(it)
+                            }
+                        )
+                    }
+                    LibrarySortMenu(
+                        currentSort = audioSort,
+                        onSortSelected = { viewModel.setAudioSort(it) },
+                        ascending = audioSortAscending,
+                        onDirectionSelected = {
+                            viewModel.setAudioSortAscending(it)
+                        }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (!bulkSelectionMode && audios.isNotEmpty()) {
+                        TextButton(
+                            onClick = { bulkSelectionMode = true },
+                            contentPadding = PaddingValues(
+                                horizontal = 8.dp, vertical = 4.dp
                             ),
-                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("search_audio_input")
-                        )
-                        LibrarySortMenu(
-                            currentSort = audioSort,
-                            onSortSelected = { viewModel.setAudioSort(it) },
-                            ascending = audioSortAscending,
-                            onDirectionSelected = {
-                                viewModel.setAudioSortAscending(it)
-                            }
-                        )
-                        if (categories.size > 1) {
-                            CategorySourceMenu(
-                                categories = categories,
-                                selectedCategory =
-                                    effectiveLibraryCategory(
-                                        selectedCategory, allAudios
-                                    ),
-                                onCategorySelected = {
-                                    viewModel.setAudioCategory(it)
-                                }
+                                .heightIn(min = 48.dp)
+                                .testTag("music_bulk_select_button")
+                        ) {
+                            Icon(
+                                Icons.Default.Checklist,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("تحديد")
                         }
-                        }
-
-                        if (recentAudios.isNotEmpty()) {
-                            RecentPlaybackStrip(
-                                entries = recentAudios,
-                                accentColor = MaterialTheme.colorScheme.secondary,
-                                onResume = { viewModel.resumeFromHistory(it) },
-                                onClear = { viewModel.clearHistory(MediaType.AUDIO) },
-                                clearTypeLabel = "الصوتيات",
-                                otherTypeLabel = "الفيديوهات"
-                            )
-                        }
-
-                        }
-
-                        Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
 
-                if (audios.isEmpty() && musicView == MusicLibraryView.SONGS) {
-                    item {
-                        // الجولة 30 (حزمة E): فراغ ترشيح
-                        // (بحث/فئة) والمكتبة ممتلئة كان
-                        // يقول «لا مقاطع بعد، استورد» —
-                        // الآن سبب صادق وزر مسح بنقرة،
-                        // والفراغ الحقيقي زر استيراد.
+                if (recentAudios.isNotEmpty()) {
+                    RecentPlaybackStrip(
+                        entries = recentAudios,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        onResume = { viewModel.resumeFromHistory(it) },
+                        onClear = { viewModel.clearHistory(MediaType.AUDIO) },
+                        clearTypeLabel = "الصوتيات",
+                        otherTypeLabel = "الفيديوهات"
+                    )
+                }
+
+                SectionContainer(
+                    title = "المقاطع",
+                    countText = audios.size.toString(),
+                    modifier = if (compactHeight) {
+                        Modifier.height(420.dp)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                ) {
+                    if (audios.isEmpty()) {
+                        // فراغ ترشيح صادق بزر مسح، وفراغ
+                        // حقيقي بزر استيراد (كما كان).
                         val filteredEmpty = allAudios.isNotEmpty()
                         LibraryEmptyCard(
                             icon = Icons.Default.MusicNote,
@@ -1192,97 +1163,105 @@ fun MusicScreen(
                                     )
                                 }
                             },
-                            actionTestTag = "music_empty_action"
-                        )
-                    }
-                }
-
-                when (musicView) {
-                    MusicLibraryView.SONGS -> {
-                        items(audios, key = { it.id }) { audio ->
-                            val isCurrent = currentPlayingItem?.id == audio.id
-
-                            AudioTrackRowItem(
-                                audio = audio,
-                                isCurrentPlaying = isCurrent && isPlaying,
-                                isSelected = isCurrent,
-                                onClick = {
-                                    viewModel.playAudioList(
-                                        audios,
-                                        audios.indexOfFirst {
-                                            it.id == audio.id
-                                        }.coerceAtLeast(0)
-                                    )
-                                },
-                                onToggleFavorite = { viewModel.toggleFavorite(audio) },
-                                onPlayNext = {
-                                    Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(audio), playNext = true), Toast.LENGTH_SHORT).show()
-                                },
-                                onAddToQueue = {
-                                    Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(audio), playNext = false), Toast.LENGTH_SHORT).show()
-                                },
-                                onAddToPlaylist = { playlistTargetAudio = audio },
-                                onShare = { shareMediaItem(context, audio) },
-                                onRedownload = {
-                                    viewModel.beginRedownload(audio)
-                                },
-                                // v1.0.18 (521): غلاف يدوي.
-                                onPickManualArtwork = {
-                                    manualCoverTargetAudio = audio
-                                    manualCoverPickerLauncher.launch("image/*")
-                                },
-                                onRemoveManualArtwork = {
-                                    viewModel.removeManualArtwork(audio, context) {
-                                        Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                // v1.0.18 (527): استبعاد من المكتبة.
-                                onExcludeTrack = {
-                                    viewModel.excludeTrack(audio)
-                                    Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
-                                },
-                                onExcludeFolder = {
-                                    val folder = viewModel.resolveFolderRelativePath(context, audio)
-                                    if (folder != null) {
-                                        viewModel.excludeFolder(folder, context)
-                                        Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                onEditTags = {
-                                    pendingEditAudio = audio
-                                },
-                                onResetTags = {
-                                    pendingResetAudio = audio
-                                },
-                                onStartBulkSelect = {
-                                    bulkSelectionMode = true
-                                    bulkSelectedIds =
-                                        bulkSelectedIds + audio.id
-                                },
-                                selectionMode = bulkSelectionMode,
-                                isBulkSelected =
-                                    audio.id in bulkSelectedIds,
-                                onToggleBulkSelect = {
-                                    toggleBulkSelect(audio)
-                                }
+                            actionTestTag = "music_empty_action",
+                            modifier = Modifier.padding(
+                                horizontal = 12.dp
                             )
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                bottom = 132.dp
+                            )
+                        ) {
+                            itemsIndexed(
+                                audios,
+                                key = { _, audio -> audio.id }
+                            ) { index, audio ->
+                                val isCurrent =
+                                    currentPlayingItem?.id == audio.id
+                                AudioTrackRowItem(
+                                    audio = audio,
+                                    isCurrentPlaying =
+                                        isCurrent && isPlaying,
+                                    isSelected = isCurrent,
+                                    onClick = {
+                                        viewModel.playAudioList(
+                                            audios,
+                                            audios.indexOfFirst {
+                                                it.id == audio.id
+                                            }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onToggleFavorite = {
+                                        viewModel.toggleFavorite(audio)
+                                    },
+                                    onPlayNext = {
+                                        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueNext(audio), playNext = true), Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAddToQueue = {
+                                        Toast.makeText(context, queueAddToast(PlaybackManager.addToQueueEnd(audio), playNext = false), Toast.LENGTH_SHORT).show()
+                                    },
+                                    onAddToPlaylist = {
+                                        playlistTargetAudio = audio
+                                    },
+                                    onShare = {
+                                        shareMediaItem(context, audio)
+                                    },
+                                    onRedownload = {
+                                        viewModel.beginRedownload(audio)
+                                    },
+                                    onPickManualArtwork = {
+                                        manualCoverTargetAudio = audio
+                                        manualCoverPickerLauncher
+                                            .launch("image/*")
+                                    },
+                                    onRemoveManualArtwork = {
+                                        viewModel.removeManualArtwork(audio, context) {
+                                            Toast.makeText(context, "تمت إزالة الغلاف المخصص", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onExcludeTrack = {
+                                        viewModel.excludeTrack(audio)
+                                        Toast.makeText(context, "تم الاستبعاد من المكتبة", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onExcludeFolder = {
+                                        val folder = viewModel.resolveFolderRelativePath(context, audio)
+                                        if (folder != null) {
+                                            viewModel.excludeFolder(folder, context)
+                                            Toast.makeText(context, "تم استبعاد المجلد من المكتبة", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onEditTags = {
+                                        pendingEditAudio = audio
+                                    },
+                                    onResetTags = {
+                                        pendingResetAudio = audio
+                                    },
+                                    onStartBulkSelect = {
+                                        bulkSelectionMode = true
+                                        bulkSelectedIds =
+                                            bulkSelectedIds + audio.id
+                                    },
+                                    selectionMode = bulkSelectionMode,
+                                    isBulkSelected =
+                                        audio.id in bulkSelectedIds,
+                                    onToggleBulkSelect = {
+                                        toggleBulkSelect(audio)
+                                    }
+                                )
+                                if (index < audios.lastIndex) {
+                                    SectionRowDivider()
+                                }
+                            }
                         }
                     }
-                    MusicLibraryView.ALBUMS -> {
-                        // يُعرَض خارج هذه القائمة أعلاه.
-                    }
-                    MusicLibraryView.PLAYLISTS -> {
-                        // يُعرَض خارج هذه القائمة أعلاه.
-                    }
-                    MusicLibraryView.PERSON_FOLDER -> {
-                        // يُعرَض خارج هذه القائمة أعلاه.
-                    }
-                    MusicLibraryView.FOLDERS -> {
-                        // يُعرَض خارج هذه القائمة أعلاه.
-                    }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
             }
             }
         }
@@ -1353,7 +1332,11 @@ fun AudioTrackRowItem(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    ElevatedCard(
+    // صف مسطح داخل حاوية قسمه (2026-12-26): بلا بطاقة
+    // مستقلة ولا ظل ولا حدّ لكل مقطع؛ التمييز الوحيد
+    // خلفية هادئة للمحدد/الجاري، وفاصل رفيع بين الصفوف
+    // من القائمة الحاوية.
+    Surface(
         onClick = {
             if (selectionMode) {
                 onToggleBulkSelect?.invoke()
@@ -1361,26 +1344,25 @@ fun AudioTrackRowItem(
                 onClick()
             }
         },
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (selectionMode && isBulkSelected) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else if (isSelected) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
-            } else {
-                MaterialTheme.colorScheme.surfaceContainer
-            }
-        ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp),
-        shape = RoundedCornerShape(18.dp),
+        color = if (selectionMode && isBulkSelected) {
+            MaterialTheme.colorScheme.secondaryContainer
+                .copy(alpha = 0.65f)
+        } else if (isSelected) {
+            MaterialTheme.colorScheme.secondaryContainer
+                .copy(alpha = 0.45f)
+        } else {
+            Color.Transparent
+        },
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .fillMaxWidth()
-            .glassCard(RoundedCornerShape(18.dp))
+            .padding(horizontal = 8.dp)
             .testTag("audio_track_${audio.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -1408,10 +1390,10 @@ fun AudioTrackRowItem(
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                modifier = Modifier.size(52.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     // v1.0.15 (عيب الأيقونة/الصورة — P1): الصورة
@@ -1419,7 +1401,7 @@ fun AudioTrackRowItem(
                     // التشغيل فوقها كما كانت.
                     MediaArtworkThumb(
                         item = audio,
-                        iconSize = 26.dp,
+                        iconSize = 22.dp,
                         iconTint = MaterialTheme.colorScheme.secondary,
                         contentDescription = audio.title,
                         modifier = Modifier.fillMaxSize()
@@ -1438,17 +1420,31 @@ fun AudioTrackRowItem(
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
             Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = audio.title,
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                if (audio.isFavorite) {
+                    // مؤشر صغير فقط — إجراء المفضلة نفسه
+                    // في قائمة النقاط، لا زر قلب في كل صف.
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = "في المفضلة",
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                }
+                Spacer(modifier = Modifier.height(1.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = audio.artistOrDesc,
@@ -1471,18 +1467,6 @@ fun AudioTrackRowItem(
                         )
                     }
                 }
-            }
-
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(
-                    imageVector = if (audio.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "المفضلة",
-                    tint = if (audio.isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
             }
 
             Box {
@@ -1509,6 +1493,36 @@ fun AudioTrackRowItem(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(16.dp)
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (audio.isFavorite) {
+                                    "إزالة من المفضلة"
+                                } else {
+                                    "إضافة إلى المفضلة"
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (audio.isFavorite) {
+                                    Icons.Default.Favorite
+                                } else {
+                                    Icons.Default.FavoriteBorder
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleFavorite()
+                        },
+                        modifier = Modifier
+                            .testTag("audio_favorite_${audio.id}")
+                    )
                     DropdownMenuItem(
                         text = { Text("تشغيل تالياً", style = MaterialTheme.typography.bodyMedium) },
                         leadingIcon = {
