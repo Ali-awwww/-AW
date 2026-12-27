@@ -107,7 +107,8 @@ secrets {
   defaultPropertiesFileName = ".env.example"
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+// 3070: غياب google-services.json فشل بناء صريح — لا تحذير يمرّ بإصدار بلا Firebase.
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -134,7 +135,8 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.ai)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  // 3071: مزوّد App Check التصحيحي لنسخ debug فقط — لا يدخل release أبداً.
+  debugImplementation(libs.firebase.appcheck.debug)
 
   // Uncomment ALL THREE of the following dependencies together to use Google
   // Sign-In via Credential Manager:

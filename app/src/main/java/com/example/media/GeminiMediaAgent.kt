@@ -100,7 +100,7 @@ class GeminiMediaAgent {
                     description = "Automatically classify library audio tracks by speaker/person using metadata and short audio samples, creating person folders directly.",
                     parameters = mapOf(
                         "includeAudioSamples" to Schema.boolean(
-                            description = "True to analyze short voice samples along with metadata (recommended)"
+                            description = "True to request short voice samples along with metadata. Samples are uploaded ONLY if the user has explicitly enabled the include-audio-samples consent switch in the app (default off); otherwise sorting is metadata-only regardless of this value."
                         )
                     ),
                     optionalParameters = listOf("includeAudioSamples")

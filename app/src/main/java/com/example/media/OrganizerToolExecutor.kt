@@ -17,8 +17,19 @@ internal data class ToolExecutionHooks(
     val onDeletePersonFolder: (folderId: String) -> Unit,
     val onDeleteEmptyFolders: (folderIds: List<String>) -> Int,
     val onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit,
-    val getFolders: () -> List<AiPersonFolder>
+    val getFolders: () -> List<AiPersonFolder>,
+    // 3362: موافقة المستخدم الصريحة المحفوظة على رفع العينات.
+    val getIncludeAudioSamples: () -> Boolean = { false }
 )
+
+/**
+ * 3362: قرار رفع العينات الصوتية. موافقة المستخدم الصريحة شرط
+ * لازم: غياب الوسيط في المحادثة يحترم مفتاح الموافقة (لا true)،
+ * ووسيط true من النموذج لا يتجاوز مفتاحاً مغلقاً، ووسيط false
+ * يوقف الرفع حتى مع مفتاح مفتوح.
+ */
+internal fun resolveIncludeAudioSamples(requested: Boolean?, userConsent: Boolean): Boolean =
+    userConsent && requested != false
 
 internal data class AudioSortSummary(
     val folderCount: Int,
@@ -246,7 +257,11 @@ internal suspend fun dispatchOrganizerTool(
         }
 
         "sort_audio_by_speaker" -> {
-            val useSamples = args.argBool("includeAudioSamples") ?: true
+            val requestedSamples = args.argBool("includeAudioSamples")
+            val useSamples = resolveIncludeAudioSamples(
+                requested = requestedSamples,
+                userConsent = hooks.getIncludeAudioSamples()
+            )
             hooks.onStatusUpdate(
                 if (useSamples) "جارٍ فرز الأصوات بالبيانات والعينات الصوتية…"
                 else "جارٍ فرز الأصوات حسب البيانات…"
@@ -270,6 +285,14 @@ internal suspend fun dispatchOrganizerTool(
             )
             buildJsonObject {
                 put("status", "ok")
+                put("includeAudioSamples", useSamples)
+                if (requestedSamples == true && !useSamples) {
+                    put(
+                        "note",
+                        "Audio samples were NOT uploaded: the user has not enabled " +
+                            "the include-audio-samples consent switch. Sorting used metadata only."
+                    )
+                }
                 put("folderCount", summary.folderCount)
                 put("assignedCount", summary.assignedCount)
                 put("unassignedCount", summary.unassignedCount)
@@ -630,13 +653,19 @@ internal suspend fun dispatchOrganizerTool(
     }
 }
 
+/**
+ * 3363: تنفيذ طفرة مؤكدة من المستخدم مع التحقق من وجود الهدف
+ * لحظة التنفيذ (لا لحظة إنشاء البطاقة): هدف غائب أو رفض أو
+ * نتيجة صفرية/جزئية = فشل صريح برسالة مفسَّرة، لا نجاح صامت.
+ */
 internal fun commitOrganizerMutation(
     mutation: OrganizerMutation,
     mediaViewModel: MediaPlayerViewModel,
     onRenamePersonFolder: (folderId: String, newName: String) -> Unit,
     onDeletePersonFolder: (folderId: String) -> Unit,
     onDeleteEmptyFolders: (folderIds: List<String>) -> Int,
-    onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit
+    onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit,
+    getFolders: () -> List<AiPersonFolder> = { emptyList() }
 ): Result<String> {
     fun findMedia(mediaType: MediaType, id: String): MediaItemData? =
         if (mediaType == MediaType.AUDIO) {
@@ -645,51 +674,153 @@ internal fun commitOrganizerMutation(
             mediaViewModel.allVideos.value.firstOrNull { it.id == id }
         }
 
+    fun findPlaylist(id: String): Playlist? =
+        mediaViewModel.playlists.value.firstOrNull { it.id == id }
+
+    fun fail(message: String): Result<String> =
+        Result.failure(IllegalStateException(message))
+
     return when (mutation) {
         is OrganizerMutation.RenamePlaylist -> {
+            val playlist = findPlaylist(mutation.playlistId)
+                ?: return fail("لم تعد قائمة «${mutation.currentName}» موجودة، فلم تُعد تسميتها.")
+            if (playlist.id == "fav_playlist" || playlist.id == "downloads_playlist") {
+                return fail("قوائم النظام لا تُعاد تسميتها.")
+            }
+            if (mutation.newName.isBlank()) return fail("الاسم الجديد فارغ، فلم تُعد تسمية القائمة.")
             mediaViewModel.renamePlaylist(mutation.playlistId, mutation.newName)
-            Result.success("تمت إعادة تسمية القائمة إلى «${mutation.newName}».")
+            val renamed = findPlaylist(mutation.playlistId)
+            if (renamed?.name != mutation.newName.trim()) {
+                fail("تعذّرت إعادة تسمية قائمة «${playlist.name}».")
+            } else {
+                Result.success("تمت إعادة تسمية القائمة إلى «${renamed.name}».")
+            }
         }
         is OrganizerMutation.DeletePlaylist -> {
+            val playlist = findPlaylist(mutation.playlistId)
+                ?: return fail("لم تعد قائمة «${mutation.playlistName}» موجودة، فلم يُحذف شيء.")
+            if (playlist.id == "fav_playlist" || playlist.id == "downloads_playlist") {
+                return fail("قوائم النظام لا تُحذف.")
+            }
             mediaViewModel.deletePlaylist(mutation.playlistId)
-            Result.success("تم حذف قائمة «${mutation.playlistName}».")
+            if (findPlaylist(mutation.playlistId) != null) {
+                fail("تعذّر حذف قائمة «${mutation.playlistName}».")
+            } else {
+                Result.success("تم حذف قائمة «${mutation.playlistName}».")
+            }
         }
         is OrganizerMutation.AddToPlaylist -> {
-            val items = mutation.itemIds.mapNotNull { findMedia(mutation.mediaType, it) }
-            if (items.isEmpty()) {
-                Result.failure(IllegalStateException("لم تعد العناصر المطلوبة موجودة في المكتبة."))
-            } else {
-                val added = mediaViewModel.addItemsToPlaylist(mutation.playlistId, items)
-                Result.success("تمت إضافة $added عنصر إلى «${mutation.playlistName}».")
+            findPlaylist(mutation.playlistId)
+                ?: return fail("لم تعد قائمة «${mutation.playlistName}» موجودة، فلم تُضف أي عناصر.")
+            if (mutation.itemIds.isEmpty()) {
+                return fail("لا عناصر مطلوبة للإضافة إلى «${mutation.playlistName}».")
+            }
+            val items = mutation.itemIds.map { findMedia(mutation.mediaType, it) }
+            val missingCount = items.count { it == null }
+            if (missingCount > 0) {
+                // لا إضافة جزئية صامتة: غياب أي عنصر يوقف الكل قبل أي تعديل.
+                return fail(
+                    "$missingCount من ${mutation.itemIds.size} عنصر لم يعد موجوداً في المكتبة، " +
+                        "فلم تُضف أي عناصر إلى «${mutation.playlistName}»."
+                )
+            }
+            val present = items.filterNotNull()
+            val added = mediaViewModel.addItemsToPlaylist(mutation.playlistId, present)
+            when {
+                added == present.size ->
+                    Result.success("تمت إضافة $added عنصر إلى «${mutation.playlistName}».")
+                added == 0 ->
+                    fail(
+                        "لم تُضف أي عناصر إلى «${mutation.playlistName}»: " +
+                            "إما موجودة فيها أصلاً أو القائمة ترفض الإضافة اليدوية."
+                    )
+                else ->
+                    fail(
+                        "أُضيف $added من ${present.size} عنصر فقط إلى «${mutation.playlistName}»؛ " +
+                            "الباقي موجود فيها أصلاً أو رُفضت إضافته."
+                    )
             }
         }
         is OrganizerMutation.RemoveFromPlaylist -> {
+            val playlist = findPlaylist(mutation.playlistId)
+                ?: return fail("لم تعد قائمة «${mutation.playlistName}» موجودة، فلم تُزل أي عناصر.")
+            if (playlist.items.none {
+                    it.id == mutation.itemId && it.mediaType == mutation.mediaType
+                }
+            ) {
+                return fail("لم يعد «${mutation.itemTitle}» داخل قائمة «${mutation.playlistName}».")
+            }
             mediaViewModel.removeItemFromPlaylist(
                 mutation.playlistId,
                 mutation.mediaType,
                 mutation.itemId
             )
-            Result.success("تمت إزالة «${mutation.itemTitle}» من «${mutation.playlistName}».")
+            val stillThere = findPlaylist(mutation.playlistId)?.items?.any {
+                it.id == mutation.itemId && it.mediaType == mutation.mediaType
+            } == true
+            if (stillThere) {
+                fail("تعذّرت إزالة «${mutation.itemTitle}» من «${mutation.playlistName}» (قائمة ترفض الإزالة اليدوية).")
+            } else {
+                Result.success("تمت إزالة «${mutation.itemTitle}» من «${mutation.playlistName}».")
+            }
         }
         is OrganizerMutation.RenamePersonFolder -> {
+            getFolders().firstOrNull { it.id == mutation.folderId }
+                ?: return fail("لم يعد مجلد «${mutation.currentName}» موجوداً، فلم يُعد تسميته.")
+            if (mutation.newName.isBlank()) return fail("الاسم الجديد فارغ، فلم يُعد تسمية المجلد.")
             onRenamePersonFolder(mutation.folderId, mutation.newName)
-            Result.success("تم تغيير اسم المجلد إلى «${mutation.newName}».")
+            val renamed = getFolders().firstOrNull { it.id == mutation.folderId }
+                ?: return fail("اختفى المجلد أثناء إعادة تسميته إلى «${mutation.newName}».")
+            if (renamed.name != normalizeAiFolderName(mutation.newName)) {
+                fail("تعذّرت إعادة تسمية مجلد «${mutation.currentName}».")
+            } else {
+                Result.success("تم تغيير اسم المجلد إلى «${renamed.name}».")
+            }
         }
         is OrganizerMutation.DeletePersonFolder -> {
+            getFolders().firstOrNull { it.id == mutation.folderId }
+                ?: return fail("لم يعد مجلد «${mutation.folderName}» موجوداً، فلم يُحذف شيء.")
             onDeletePersonFolder(mutation.folderId)
-            Result.success("تم حذف مجلد «${mutation.folderName}».")
+            if (getFolders().any { it.id == mutation.folderId }) {
+                fail("تعذّر حذف مجلد «${mutation.folderName}».")
+            } else {
+                Result.success("تم حذف مجلد «${mutation.folderName}».")
+            }
         }
         is OrganizerMutation.DeleteEmptyFolders -> {
+            if (mutation.folderIds.isEmpty()) {
+                return fail("لا مجلدات فارغة مطلوبة للحذف.")
+            }
             val removed = onDeleteEmptyFolders(mutation.folderIds)
-            Result.success("تم حذف $removed مجلد فارغ بنجاح.")
+            when {
+                removed == 0 ->
+                    fail("لم يُحذف أي مجلد فارغ: المجلدات المطلوبة لم تعد موجودة أو لم تعد فارغة.")
+                removed < mutation.folderIds.distinct().size ->
+                    fail(
+                        "حُذف $removed من ${mutation.folderIds.distinct().size} مجلد فارغ فقط؛ " +
+                            "الباقي لم يعد موجوداً أو لم يعد فارغاً."
+                    )
+                else -> Result.success("تم حذف $removed مجلد فارغ بنجاح.")
+            }
         }
         is OrganizerMutation.MoveAudioToPersonFolder -> {
+            findMedia(MediaType.AUDIO, mutation.itemId)
+                ?: return fail("لم يعد «${mutation.itemTitle}» موجوداً في المكتبة، فلم يُنقل.")
+            getFolders().firstOrNull { it.id == mutation.targetFolderId }
+                ?: return fail("لم يعد مجلد «${mutation.targetFolderName}» موجوداً، فلم يُنقل «${mutation.itemTitle}».")
             onMoveAudioToFolder(mutation.itemId, mutation.targetFolderId)
-            Result.success("تم نقل «${mutation.itemTitle}» إلى «${mutation.targetFolderName}».")
+            val moved = getFolders()
+                .firstOrNull { it.id == mutation.targetFolderId }
+                ?.itemIds?.contains(mutation.itemId) == true
+            if (!moved) {
+                fail("تعذّر نقل «${mutation.itemTitle}» إلى «${mutation.targetFolderName}».")
+            } else {
+                Result.success("تم نقل «${mutation.itemTitle}» إلى «${mutation.targetFolderName}».")
+            }
         }
         is OrganizerMutation.EditMediaTags -> {
             val item = findMedia(mutation.mediaType, mutation.itemId)
-                ?: return Result.failure(IllegalStateException("لم يعد المقطع موجوداً في المكتبة."))
+                ?: return fail("لم يعد المقطع موجوداً في المكتبة.")
             val edit = LibraryTagEdit(
                 title = mutation.newTitle,
                 artist = mutation.newArtist ?: item.artist,
@@ -698,18 +829,23 @@ internal fun commitOrganizerMutation(
             )
             val ok = mediaViewModel.editLibraryItemTags(item, edit)
             if (ok) Result.success("تم حفظ الوسوم الجديدة لـ «${mutation.newTitle}».")
-            else Result.failure(IllegalStateException("تعذّر تحديث الوسوم: تأكد من أن العنوان غير فارغ."))
+            else fail("تعذّر تحديث الوسوم: تأكد من أن العنوان غير فارغ.")
         }
         is OrganizerMutation.SetFavorite -> {
             val item = findMedia(mutation.mediaType, mutation.itemId)
-                ?: return Result.failure(IllegalStateException("لم يعد المقطع موجوداً في المكتبة."))
+                ?: return fail("لم يعد المقطع موجوداً في المكتبة.")
             mediaViewModel.setFavorite(item, mutation.isFavorite)
-            val msg = if (mutation.isFavorite) {
-                "تمت إضافة «${item.title}» إلى المفضلة."
+            val updated = findMedia(mutation.mediaType, mutation.itemId)
+            if (updated?.isFavorite != mutation.isFavorite) {
+                fail("تعذّر تحديث مفضلة «${item.title}».")
             } else {
-                "تمت إزالة «${item.title}» من المفضلة."
+                val msg = if (mutation.isFavorite) {
+                    "تمت إضافة «${item.title}» إلى المفضلة."
+                } else {
+                    "تمت إزالة «${item.title}» من المفضلة."
+                }
+                Result.success(msg)
             }
-            Result.success(msg)
         }
     }
 }
