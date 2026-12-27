@@ -83,6 +83,30 @@ fun parseDiscNumber(raw: String?): Int =
  * v1.0.20 (557): رقم المقطع/القرص وحده معلومة أيضاً —
  * ملف بلا عنوان لكن برقم مقطع لا يُسقَط.
  */
+/**
+ * البند 859 — سقف بايتات الصورة المضمّنة كالغلاف المجاور
+ * (20MB): وسم APIC ضخم يُتجاهل كأنه بلا غلاف بدل أن
+ * يبتلع الذاكرة وينهار به الاستيراد/المسح.
+ */
+const val MAX_EMBEDDED_PICTURE_BYTES: Int = 20 * 1024 * 1024
+
+/** الصورة إن لم تتجاوز السقف، وإلا null — درز نقي. */
+fun cappedEmbeddedPicture(bytes: ByteArray?): ByteArray? =
+    bytes?.takeIf { it.size <= MAX_EMBEDDED_PICTURE_BYTES }
+
+/**
+ * نسخة بالصورة مقيّدة بالسقف وبقية الوسوم كما هي —
+ * تجاوز السقف يفقد الغلاف وحده لا العنوان/الفنان/المدة.
+ */
+fun withCappedEmbeddedPicture(metadata: ImportMetadata): ImportMetadata =
+    if (metadata.embeddedPicture == null ||
+        metadata.embeddedPicture.size <= MAX_EMBEDDED_PICTURE_BYTES
+    ) {
+        metadata
+    } else {
+        metadata.copy(embeddedPicture = null)
+    }
+
 fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
     if (metadata.title == null && metadata.artist == null &&
         metadata.album == null && metadata.durationMs == null &&
@@ -111,7 +135,13 @@ fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
  * MediaPlayerViewModel تعمل على Dispatchers.IO (أو تنقل الاستخراج
  * إليه داخل importLocalMedia).
  */
-fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
+fun extractImportMetadata(
+    context: Context,
+    uri: Uri,
+    // البند 859: من لا يستعمل الصورة (إعادة الوسوم
+    // الأصلية في المسح) لا يقرأها أصلاً فلا يدفع حجمها.
+    includeEmbeddedPicture: Boolean = true
+): ImportMetadata? {
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(context, uri)
@@ -123,7 +153,17 @@ fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
                 ?.toLongOrNull(),
             // v1.0.16 (P2 الشريحة 2): صورة الغلاف المضمّنة —
             // تُكتب في ذاكرة الغلاف عند الاستيراد (ArtworkCache).
-            embeddedPicture = retriever.embeddedPicture,
+            embeddedPicture = if (!includeEmbeddedPicture) {
+                null
+            } else {
+                // نفاد الذاكرة عند قراءة صورة ضخمة يفقد
+                // الغلاف وحده — بقية الوسوم تبقى.
+                try {
+                    cappedEmbeddedPicture(retriever.embeddedPicture)
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+            },
             // v1.0.20 (557): رقم المقطع والقرص من الوسوم.
             trackNumber = parseTrackNumber(
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
@@ -135,7 +175,9 @@ fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
         // لا شيء إطلاقاً (رابط غير صالح، أو ملف بلا أي بيانات
         // ولا صورة مضمّنة) → null، فيستخدم المتصل الاحتياطات
         // نفسها كما في حالة الاستثناء.
-        importMetadataOrNull(metadata)
+        importMetadataOrNull(withCappedEmbeddedPicture(metadata))
+    } catch (_: OutOfMemoryError) {
+        null
     } catch (_: Exception) {
         null
     } finally {

@@ -97,6 +97,9 @@ fun writeArtworkBytes(
     bytes: ByteArray,
     maxDimensionPx: Int
 ): String? {
+    // البند 859: سقف البايتات قبل فكّ الحدود — مصفوفة
+    // عملاقة لا تدخل فكّ الترميز أصلاً.
+    if (bytes.size > MAX_EMBEDDED_PICTURE_BYTES) return null
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

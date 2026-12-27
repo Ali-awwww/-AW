@@ -154,7 +154,12 @@ fun parseBilibiliPage(
     var cid = data.optLong("cid", 0L)
     var partTitle: String? = null
     if (pages != null && pages.length() > 0) {
-        val index = (ref.part - 1).coerceIn(0, pages.length() - 1)
+        // البند 417: جزء خارج النطاق غير موجود صراحة —
+        // قصّه لآخر جزء كان ينزّل جزءاً غير المطلوب صامتاً.
+        if (ref.part < 1 || ref.part > pages.length()) {
+            return null to PlatformFailureKind.NO_VIDEO_FOUND
+        }
+        val index = ref.part - 1
         val page = pages.optJSONObject(index)
         if (page != null) {
             val pageCid = page.optLong("cid", 0L)

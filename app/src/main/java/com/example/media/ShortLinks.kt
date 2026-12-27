@@ -260,5 +260,21 @@ fun signedUrlKnownExpired(expiresAtMs: Long, nowMs: Long): Boolean =
  */
 fun extractFirstHttpUrl(text: String): String? {
     val match = Regex("""https?://[^\s"'<>]+""").find(text) ?: return null
-    return match.value.trimEnd('.', ',', ')', ']', '!', '?')
+    // البند 1093: ترقيم عربي لاحق (؟ ، ؛ ») ليس من الرابط،
+    // والقوس المتوازن جزء شرعي منه (video_(1)) فلا يُجرَّد
+    // إلا الزائد عن موازنه.
+    var url = match.value
+    while (url.isNotEmpty()) {
+        val last = url.last()
+        val strip = when (last) {
+            '.', ',', '!', '?', '؟', '،', '؛', '»', '”', '’' -> true
+            ')' -> url.count { it == ')' } > url.count { it == '(' }
+            ']' -> url.count { it == ']' } > url.count { it == '[' }
+            '}' -> url.count { it == '}' } > url.count { it == '{' }
+            else -> false
+        }
+        if (!strip) break
+        url = url.dropLast(1)
+    }
+    return url
 }

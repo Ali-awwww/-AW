@@ -1,5 +1,9 @@
 package com.example.media
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
 /**
  * الجولة 9 — سرعة فحص الرابط (ملاحظة علي 2026-12-12
  * 19:50: «الفحص ياخذ وقتا كبيرا» على شبكته الضعيفة).
@@ -163,3 +167,77 @@ fun isFacebookHostUrl(url: String): Boolean {
 /** هل تُرسَل كوكيز الجلسة إلى هذا الرابط؟ فيسبوك https فقط. */
 fun shouldSendFacebookCookies(url: String): Boolean =
     isFacebookHostUrl(url)
+
+/** ترويسات فحص رابط مباشر وكود رده النهائي. */
+internal data class DirectProbeHeaders(
+    val mimeType: String?,
+    val contentLengthBytes: Long,
+    val acceptRanges: Boolean,
+    val contentDisposition: String?,
+    val httpCode: Int
+) {
+    /** البند 833: ردّ نهائي غير ناجح = رابط ميت لا صالح. */
+    val failed: Boolean get() = httpCode !in 200..299
+}
+
+/**
+ * البند 833 — فحص HEAD لرابط مباشر مع بديل Range عند
+ * رفض HEAD (405/403 أو أي ردّ غير ناجح) أو غياب
+ * النوع/الحجم. الكود النهائي (بعد البديل) هو الحكم:
+ * 404/410/500 بترويسات فيديو فشلٌ صريح لا نتيجة صالحة
+ * تُخزَّن. درز قابل لخادم وهمي في الاختبار.
+ */
+internal fun probeDirectUrlHeaders(
+    url: String,
+    client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+): DirectProbeHeaders {
+    val headResp = client.newCall(
+        Request.Builder().url(url).head()
+            .header("User-Agent", BROWSER_DESKTOP_UA).build()
+    ).execute()
+    var mime = headResp.header("Content-Type")
+        ?.substringBefore(";")?.trim()
+    var length = headResp.header("Content-Length")
+        ?.toLongOrNull() ?: -1L
+    var acceptRanges = headResp.header("Accept-Ranges")
+        ?.contains("bytes", true) == true
+    var disposition = headResp.header("Content-Disposition")
+    var code = headResp.code
+    headResp.close()
+
+    if (code !in 200..299 || (mime == null && length <= 0)) {
+        val rangeResp = client.newCall(
+            Request.Builder()
+                .url(url)
+                .header("Range", "bytes=0-0")
+                .header("User-Agent", BROWSER_DESKTOP_UA)
+                .build()
+        ).execute()
+        mime = rangeResp.header("Content-Type")
+            ?.substringBefore(";")?.trim() ?: mime
+        val contentRange = rangeResp.header("Content-Range")
+        val rangeTotal = contentRange?.substringAfterLast("/")
+            ?.toLongOrNull()
+        length = rangeTotal
+            ?: rangeResp.header("Content-Length")?.toLongOrNull()
+            ?: length
+        acceptRanges = acceptRanges || rangeResp.code == 206 ||
+            rangeResp.header("Accept-Ranges")
+                ?.contains("bytes", true) == true
+        disposition = disposition
+            ?: rangeResp.header("Content-Disposition")
+        code = rangeResp.code
+        rangeResp.close()
+    }
+    return DirectProbeHeaders(
+        mimeType = mime,
+        contentLengthBytes = length,
+        acceptRanges = acceptRanges,
+        contentDisposition = disposition,
+        httpCode = code
+    )
+}

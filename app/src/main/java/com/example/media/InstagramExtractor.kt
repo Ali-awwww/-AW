@@ -167,12 +167,62 @@ private fun fetchInstagramPage(url: String): InstagramFetch {
 }
 
 /**
+ * البند 1119 — تطابقات مثبَّتة على كائن shortcode المطلوب
+ * وحده: أقرب علامة ملكية سابقة هي مالكه (أو لاحقة
+ * قريبة عند غياب سابقة)؛
+ * علامة مقترح لا تحجب المطلوب ولا تتجاوز حجبه. بلا
+ * shortcode أو بلا أي علامات في الصفحة يبقى السلوك القديم
+ * (كل التطابقات) — صفحة دخول بلا علامات تُصنَّف كما كانت؛
+ * أما بوجود علامات فغير المثبَّت للمطلوب يُتجاهل.
+ */
+private fun instagramPinnedMatches(
+    html: String,
+    regex: Regex,
+    shortcode: String?
+): List<MatchResult> {
+    val matches = regex.findAll(html).toList()
+    if (shortcode.isNullOrBlank() || matches.isEmpty()) return matches
+    val markers = instagramOwnerMarkers(html, shortcode)
+    if (markers.isEmpty()) return matches
+    return matches.filter { match ->
+        val pos = match.range.first
+        // كتثبيت الوسائط: أقرب علامة سابقة هي المالك
+        // (علامة المنشور التالي قد تكون أقرب مسافةً
+        // لعلامة آخر المنشور الحالي فتسرقها)؛ وبلا سابقة
+        // فأقرب لاحقة قريبة (shortcode بعد العلامة في
+        // كائنها).
+        val owner = markers
+            .filter { it.first <= pos && pos - it.first <= 20_000 }
+            .maxByOrNull { it.first }?.second
+            ?: markers
+                .filter { it.first > pos && it.first - pos <= 1_500 }
+                .minByOrNull { it.first }?.second
+        owner == shortcode
+    }
+}
+
+/**
  * فحص قواعد المحتوى (`content_ruling.is_allowed_for_public`):
  * false صراحة → خاص/مقفل؛ غائب أو true → يُسمَح بالمتابعة.
+ * مثبَّت على shortcode المطلوب متى عُرف (البند 1119).
  */
-fun instagramContentAllowed(html: String): Boolean {
-    val match = INSTAGRAM_CONTENT_RULING_REGEX.find(html) ?: return true
-    return match.groupValues[1] == "true"
+fun instagramContentAllowed(
+    html: String,
+    shortcode: String? = null
+): Boolean {
+    val pinned = instagramPinnedMatches(
+        html, INSTAGRAM_CONTENT_RULING_REGEX, shortcode
+    )
+    if (pinned.isEmpty()) return true
+    // بلا تثبيت ممكن يبقى أول تطابق هو الحكم كما كان؛
+    // وبالتثبيت أي false للمطلوب نفسه يحجب.
+    val pinning = !shortcode.isNullOrBlank() &&
+        instagramOwnerMarkers(html, shortcode).isNotEmpty()
+    return if (pinning) {
+        pinned.none { it.groupValues[1] == "false" }
+    } else {
+        pinned.first().groupValues[1] == "true"
+    }
 }
 
 /**
@@ -443,8 +493,20 @@ fun extractInstagramMediaOptions(
  * «غيّرت شكل صفحتها»). علامات قوية فقط — روابط تسجيل
  * الدخول في تذييل الصفحات العامة لا تُحسَب.
  */
-fun looksLikeInstagramLoginWall(html: String): Boolean {
-    if (Regex(""""is_private"\s*:\s*true""").containsMatchIn(html)) return true
+fun looksLikeInstagramLoginWall(
+    html: String,
+    shortcode: String? = null
+): Boolean {
+    // البند 1119: is_private مثبَّتة على المطلوب — حساب
+    // مقترح خاص لا يجعل المنشور العام جدار دخول.
+    if (instagramPinnedMatches(
+            html,
+            Regex(""""is_private"\s*:\s*true"""),
+            shortcode
+        ).isNotEmpty()
+    ) {
+        return true
+    }
     if (html.contains("id=\"loginForm\"")) return true
     val title = instagramTitle(html)?.lowercase().orEmpty()
     return title.contains("login") && title.contains("instagram") ||
@@ -456,7 +518,7 @@ fun instagramPageOutcome(
     html: String,
     shortcode: String? = null
 ): InstagramPageOutcome {
-    if (!instagramContentAllowed(html)) {
+    if (!instagramContentAllowed(html, shortcode)) {
         return InstagramPageOutcome.Failed(InstagramFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
     val options = extractInstagramMediaOptions(html, shortcode)
@@ -470,7 +532,7 @@ fun instagramPageOutcome(
     ) {
         return InstagramPageOutcome.Failed(InstagramFailureKind.NO_MEDIA_FOUND)
     }
-    if (looksLikeInstagramLoginWall(html)) {
+    if (looksLikeInstagramLoginWall(html, shortcode)) {
         return InstagramPageOutcome.Failed(InstagramFailureKind.LOGIN_WALL_OR_PRIVATE)
     }
     val title = instagramTitle(html)

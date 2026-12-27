@@ -583,7 +583,8 @@ fun fetchOriginalLibraryTags(
     for (item in localItems) {
         val metadata = try {
             extractImportMetadata(
-                context, android.net.Uri.parse(item.mediaUri)
+                context, android.net.Uri.parse(item.mediaUri),
+                includeEmbeddedPicture = false
             )
         } catch (_: Exception) {
             null

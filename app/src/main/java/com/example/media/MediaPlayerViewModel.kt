@@ -9320,40 +9320,37 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         val result = withContext(Dispatchers.IO) {
             try {
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .build()
-
-                val headResp = client.newCall(
-                    Request.Builder().url(url).head().header("User-Agent", BROWSER_DESKTOP_UA).build()
-                ).execute()
-
-                var mime = headResp.header("Content-Type")?.substringBefore(";")?.trim()
-                var length = headResp.header("Content-Length")?.toLongOrNull() ?: -1L
-                var acceptRanges = headResp.header("Accept-Ranges")?.contains("bytes", true) == true
-                var disposition = headResp.header("Content-Disposition")
-                val headCode = headResp.code
-                headResp.close()
-
-                if (headCode == 405 || headCode == 403 || (mime == null && length <= 0)) {
-                    val rangeResp = client.newCall(
-                        Request.Builder()
-                            .url(url)
-                            .header("Range", "bytes=0-0")
-                            .header("User-Agent", BROWSER_DESKTOP_UA)
-                            .build()
-                    ).execute()
-                    mime = rangeResp.header("Content-Type")?.substringBefore(";")?.trim() ?: mime
-                    val contentRange = rangeResp.header("Content-Range")
-                    val rangeTotal = contentRange?.substringAfterLast("/")?.toLongOrNull()
-                    length = rangeTotal ?: rangeResp.header("Content-Length")?.toLongOrNull() ?: length
-                    acceptRanges = acceptRanges || rangeResp.code == 206 ||
-                        rangeResp.header("Accept-Ranges")?.contains("bytes", true) == true
-                    disposition = disposition ?: rangeResp.header("Content-Disposition")
-                    rangeResp.close()
+                val probe = probeDirectUrlHeaders(url)
+                // البند 833: ردّ نهائي غير ناجح (404/410/500
+                // ولو بترويسات فيديو) فشل فحص صادق — نتيجة
+                // بـerrorNote فلا تُخزَّن في ذاكرة الفحص
+                // (InspectionCache يرفضها) ولا زر تنزيل مفعّل.
+                if (probe.failed) {
+                    val fallbackName = resolvedTitle
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "$it.$resolvedExtension" }
+                        ?: extractFileName(url, null, null)
+                    val failedIsAudio =
+                        classifyMediaByExtension(fallbackName) ==
+                            MediaType.AUDIO
+                    return@withContext probeFailureResult(
+                        url,
+                        fallbackName,
+                        if (failedIsAudio) {
+                            MediaType.AUDIO
+                        } else {
+                            MediaType.VIDEO
+                        }
+                    ).copy(
+                        originUrl = originUrl,
+                        sourceChannel = sourceChannel,
+                        thumbnailUrl = thumbnailUrl
+                    )
                 }
+                val mime = probe.mimeType
+                val length = probe.contentLengthBytes
+                val acceptRanges = probe.acceptRanges
+                val disposition = probe.contentDisposition
 
                 val isHtml = mime?.startsWith("text/html", true) == true
                 // v1.0.13 (203): نوع الوسائط من نوع MIME نفسه يُمرَّر
