@@ -89,10 +89,22 @@ fun extractPeerTubeVideoRef(url: String): PeerTubeVideoRef? {
 fun isPeerTubeVideoUrl(url: String): Boolean =
     extractPeerTubeVideoRef(url) != null
 
-/** خيار واحد من كائن ملف PeerTube؛ null لغير الصالح. */
-private fun peerTubeFileOption(item: JSONObject): Pair<Int, ResolvedMediaOption>? {
+/**
+ * خيار واحد من كائن ملف PeerTube؛ null لغير الصالح.
+ * مهمة 1550: رابط الملف يُفحص مخططاً ومضيفاً عبر
+ * `HttpUrl` ويُشترط على سلطة النسخة نفسها (مضيف+منفذ
+ * [ref]) — بادئة https وحدها كانت تقبل ملف أي مضيف
+ * غريب في ردّ مثبَّت على فيديو النسخة. ملفات النسخة
+ * المشروعة على مضيفها نفسه (مثبت حياً: blender
+ * ‏object-storage وtilvids static — الجولة 23).
+ */
+private fun peerTubeFileOption(
+    item: JSONObject,
+    ref: PeerTubeVideoRef
+): Pair<Int, ResolvedMediaOption>? {
     val fileUrl = item.optString("fileUrl")
-        .takeIf { it.startsWith("https://") } ?: return null
+        .takeIf { isHttpsUrlOnAuthority(it, ref.host) }
+        ?: return null
     val resolution = item.optJSONObject("resolution")
         ?.optInt("id", -1) ?: -1
     if (resolution < 0) return null
@@ -116,12 +128,14 @@ private fun peerTubeFileOption(item: JSONObject): Pair<Int, ResolvedMediaOption>
 
 private fun peerTubeOptionsFrom(
     files: JSONArray?,
+    ref: PeerTubeVideoRef,
     into: MutableMap<Int, ResolvedMediaOption>
 ) {
     if (files == null) return
     for (i in 0 until files.length()) {
         val item = files.optJSONObject(i) ?: continue
-        val (resolution, option) = peerTubeFileOption(item) ?: continue
+        val (resolution, option) =
+            peerTubeFileOption(item, ref) ?: continue
         // التقدمي يسبق HLS عند الدرجة نفسها: أول فائز يبقى.
         if (resolution !in into) into[resolution] = option
     }
@@ -167,12 +181,13 @@ fun parsePeerTubeVideo(
         )
     }
     val byResolution = mutableMapOf<Int, ResolvedMediaOption>()
-    peerTubeOptionsFrom(root.optJSONArray("files"), byResolution)
+    peerTubeOptionsFrom(root.optJSONArray("files"), ref, byResolution)
     val playlists = root.optJSONArray("streamingPlaylists")
     if (playlists != null) {
         for (i in 0 until playlists.length()) {
             peerTubeOptionsFrom(
                 playlists.optJSONObject(i)?.optJSONArray("files"),
+                ref,
                 byResolution
             )
         }

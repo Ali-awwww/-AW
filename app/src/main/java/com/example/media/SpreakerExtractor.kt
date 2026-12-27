@@ -73,6 +73,26 @@ fun isSpreakerEpisodeUrl(url: String): Boolean =
     extractSpreakerEpisodeId(url) != null
 
 /**
+ * مهمة 1555: هل رابط صورة مصغرة على بنية Spreaker
+ * نفسها؟ يُفحص مخططاً ومضيفاً عبر `HttpUrl` لا ببادئة
+ * https وحدها التي قبلت أي مضيف غريب. المشروع بدليل
+ * الرد الحي الشكل في الاختبارات: نطاق المنصة ونطاقاته
+ * الفرعية، وتوزيع CloudFront المثبت
+ * `d3wo5wojvuv7l.cloudfront.net` بمسار أصله
+ * `/images.spreaker.com/…` حصراً — أي توزيع CloudFront
+ * آخر (ولو بمسار مشابه) أو مسار آخر على التوزيع نفسه
+ * مرفوض، فلا تُسرق صورة حلقة/منصة أخرى.
+ */
+private fun isSpreakerThumbnailUrl(url: String): Boolean {
+    val parsed = parseHttpsUrl(url) ?: return false
+    if (isHostOrSubdomain(parsed.host, "spreaker.com")) {
+        return true
+    }
+    return parsed.host == "d3wo5wojvuv7l.cloudfront.net" &&
+        "/images.spreaker.com/" in parsed.encodedPath
+}
+
+/**
  * تحليل ردّ واجهة Spreaker — درز نقي للاختبار.
  * التثبيت مزدوج: `episode_id` هو المطلوب، ورابط
  * التيار نفسه على `api.spreaker.com/v2/episodes/
@@ -164,7 +184,7 @@ fun parseSpreakerResponse(
         thumbnailUrl = listOf(
             episode.optString("image_original_url"),
             episode.optString("image_url")
-        ).firstOrNull { it.startsWith("https://") }
+        ).firstOrNull { isSpreakerThumbnailUrl(it) }
     )
 }
 

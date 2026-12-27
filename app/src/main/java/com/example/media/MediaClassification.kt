@@ -514,6 +514,47 @@ fun extractUrlAuthority(url: String): String? {
     }
 }
 
+/**
+ * مهمات 1550/1554/1555 — رابط https صالح عند OkHttp
+ * نفسه (`HttpUrl`: مخطط ومضيف ومنفذ ومعلومات مستخدم
+ * كما سيصلها الطلب حرفياً)، لا بادئة `https://` وحدها.
+ * البادئة وحدها كانت تقبل أي مضيف غريب (ومضيفاً مخفياً
+ * خلف `@` أو شرطة خلفية) في ردّ منصة مثبَّت على محتوى
+ * آخر. معلومات مستخدم في الرابط مرفوضة أيضاً: روابط
+ * الوسائط المشروعة من المنصات لا تحملها، ووجودها
+ * تمويه مضيف كلاسيكي. يعيد الرابط المحلَّل أو null.
+ */
+internal fun parseHttpsUrl(url: String): HttpUrl? {
+    val parsed = parseHttpUrl(url) ?: return null
+    if (parsed.scheme != "https" ||
+        parsed.username.isNotEmpty() ||
+        parsed.password.isNotEmpty() ||
+        parsed.host.isBlank()
+    ) {
+        return null
+    }
+    return parsed
+}
+
+/**
+ * هل رابط https على السلطة المتوقعة نفسها (مضيف+منفذ،
+ * IPv6 بأقواسه)؟ للمنصات الفدرالية التي خادمها هو
+ * نسخة المستخدم نفسها (PeerTube — مهمة 1550): ملف من
+ * مضيف آخر، ولو https سليم الشكل، ليس ملف النسخة.
+ * المنفذ الافتراضي الصريح (`:443`) مكافئ لغيابه عند
+ * `HttpUrl` فلا يرفض رابطاً مشروعاً.
+ */
+internal fun isHttpsUrlOnAuthority(
+    url: String,
+    authority: String
+): Boolean {
+    val parsed = parseHttpsUrl(url) ?: return false
+    val expected = parseHttpUrl("https://$authority/")
+        ?: return false
+    return parsed.host == expected.host &&
+        parsed.port == expected.port
+}
+
 /** هل المضيف هو النطاق نفسه أو نطاق فرعي منه؟ (`x.com` أو `sub.x.com`). */
 fun isHostOrSubdomain(host: String?, domain: String): Boolean {
     val lowerHost = host?.lowercase() ?: return false
