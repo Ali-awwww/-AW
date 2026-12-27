@@ -121,6 +121,7 @@ import com.example.media.canManuallyRemoveFromPlaylist
 import com.example.media.isSmartPlaylistId
 import com.example.media.mergeLibraryItems
 import com.example.media.libraryItemsNotInPlaylist
+import com.example.media.mediaItemKey
 import com.example.ui.components.BulkTagOutcomeBar
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EditLibraryTagsDialog
@@ -1296,7 +1297,11 @@ internal fun AddFromLibrarySheet(
 ) {
     // الجولة 4: مجموعة لا قائمة — فحص العضوية لكل صف
     // معروض كان خطياً بعدد المحدد.
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // مهمة 1565: الهوية مركّبة (نوع+معرّف) عبر mediaItemKey
+    // لا المعرّف وحده — صوت وفيديو بنفس المعرّف كانا
+    // يتشاركان مفتاح الصف والتحديد والعدّ، فتحديد أحدهما
+    // يضيف الاثنين والعدّ يقول 1.
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchQuery by remember { mutableStateOf("") }
     // الجولة 5: الفلتر على Default لا الرئيسي (نمط بحث
     // الشاشات الرئيسية) — مكتبة آلاف مع كل ضغطة حرف كانت
@@ -1452,8 +1457,9 @@ internal fun AddFromLibrarySheet(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(visibleItems, key = { it.id }) { item ->
-                        val isChecked = item.id in selectedIds
+                    items(visibleItems, key = { mediaItemKey(it) }) { item ->
+                        val itemKey = mediaItemKey(item)
+                        val isChecked = itemKey in selectedKeys
                         Surface(
                             color = if (isChecked) {
                                 MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
@@ -1466,10 +1472,10 @@ internal fun AddFromLibrarySheet(
                                 .fillMaxWidth()
                                 .clip(MaterialTheme.shapes.medium)
                                 .clickable {
-                                    selectedIds = if (isChecked) {
-                                        selectedIds - item.id
+                                    selectedKeys = if (isChecked) {
+                                        selectedKeys - itemKey
                                     } else {
-                                        selectedIds + item.id
+                                        selectedKeys + itemKey
                                     }
                                 }
                         ) {
@@ -1524,9 +1530,9 @@ internal fun AddFromLibrarySheet(
                 }
                 Button(
                     onClick = {
-                        onConfirm(availableItems.filter { it.id in selectedIds })
+                        onConfirm(availableItems.filter { mediaItemKey(it) in selectedKeys })
                     },
-                    enabled = selectedIds.isNotEmpty(),
+                    enabled = selectedKeys.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.tertiary,
                         contentColor = MaterialTheme.colorScheme.onTertiary
@@ -1534,7 +1540,7 @@ internal fun AddFromLibrarySheet(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.heightIn(min = 48.dp).weight(1f)
                 ) {
-                    Text("إضافة (${selectedIds.size})", fontWeight = FontWeight.Bold)
+                    Text("إضافة (${selectedKeys.size})", fontWeight = FontWeight.Bold)
                 }
             }
         }

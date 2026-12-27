@@ -1,5 +1,7 @@
 package com.example.media
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import java.net.URLDecoder
 
 /**
@@ -132,16 +134,20 @@ fun unwrapLoginNext(url: String): String {
 fun preferDesktopFacebookHost(url: String): String {
     val host = extractUrlHost(url) ?: return url
     if (host != "m.facebook.com" && !host.endsWith(".m.facebook.com")) return url
-    val afterScheme = url.trim().substringAfter("://", "")
-    if (afterScheme.isEmpty()) return url
-    val rest = afterScheme.substringAfter('/', "")
-    val prefix = url.trim().substringBefore("://", "")
-    val newHost = "www.facebook.com"
-    return if (rest.isEmpty()) {
-        "$prefix://$newHost"
-    } else {
-        "$prefix://$newHost/$rest"
-    }
+    // مهمة 2025: إعادة البناء بـ HttpUrl لا بتقطيع نصي —
+    // التقطيع القديم كان يسقط المسار كله عند شرطة خلفية
+    // (`m.facebook.com\\reel\\1` → الجذر) ويبقي أي
+    // معلومات مستخدم/منفذ غريب في السلطة. الآن المسار
+    // والاستعلام محفوظان كما يقرؤهما OkHttp، والسلطة
+    // نظيفة: www.facebook.com بلا مستخدم ولا منفذ.
+    val parsed = url.trim().toHttpUrlOrNull() ?: return url
+    return parsed.newBuilder()
+        .host("www.facebook.com")
+        .username("")
+        .password("")
+        .port(okhttp3.HttpUrl.defaultPort(parsed.scheme))
+        .build()
+        .toString()
 }
 
 /**
