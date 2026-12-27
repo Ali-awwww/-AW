@@ -51,6 +51,9 @@ private val audioClassificationSchema = Schema.obj(
                     ),
                     "reason" to Schema.string(
                         description = "Very short Arabic explanation (max 8 words) of why this clip belongs to that person."
+                    ),
+                    "confidence" to Schema.double(
+                        description = "Honest confidence 0.0-1.0 in this identification. Below 0.55 means genuinely uncertain."
                     )
                 )
             ),
@@ -113,6 +116,8 @@ class GeminiMediaSorter {
             3. إذا تعذّر الجزم بهوية الشخص، ضع personName = "$AI_UNASSIGNED_FOLDER_NAME" ولا تخمّن اسماً عشوائياً.
             4. احتفظ بـ itemId كما وصل في المدخلات حرفياً، وأعد مدخلاً واحداً لكل مقطع.
             5. اجعل reason مختصراً جداً بالعربية (مثل: "اسم الشيخ في العنوان والعينة الصوتية").
+            6. أعطِ confidence صادقة بين 0 و1؛ إن كان المقطع ممثلاً لعنقود مقاطع متشابهة فحكمك يسري على العنقود كله، فلا ترفع الثقة إن كان الدليل ضعيفاً، وضع "$AI_UNASSIGNED_FOLDER_NAME" مع ثقة منخفضة عند الشك.
+            7. إن ذُكر اسم مرشح محلي فأكّده أو صحّحه بالاسم القانوني الكامل، ولا تدمج شخصين مختلفين لتشابه الصوت وحده.
             """.trimIndent()
         )
     }
@@ -163,7 +168,7 @@ class GeminiMediaSorter {
         )
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
+    internal fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
@@ -216,7 +221,8 @@ class GeminiMediaSorter {
 
     suspend fun classifyAudioBatch(
         batch: List<Pair<MediaItemData, ByteArray?>>,
-        knownFolderNames: List<String>
+        knownFolderNames: List<String>,
+        clusterHints: Map<String, String> = emptyMap()
     ): List<AudioClassificationEntry> {
         if (batch.isEmpty()) return emptyList()
 
@@ -242,6 +248,7 @@ class GeminiMediaSorter {
                     if (item.sourceChannel.isNotBlank()) append("channel: ${item.sourceChannel}\n")
                     if (item.folderPath.isNotBlank()) append("folder: ${item.folderPath}\n")
                     append("durationSec: ${item.durationMs / 1000L}\n")
+                    clusterHints[item.id]?.let { hint -> append("clusterHint: $hint\n") }
                     append("hasAudioSample: ${wavBytes != null && wavBytes.isNotEmpty()}")
                 }
                 text(meta)
@@ -272,7 +279,9 @@ class GeminiMediaSorter {
                             itemId = id,
                             personName = person.ifBlank { AI_UNASSIGNED_FOLDER_NAME },
                             usedAudioSample = usedAudioMap[id] == true,
-                            reason = reason
+                            reason = reason,
+                            confidence = obj.optDouble("confidence", 0.6)
+                                .toFloat().coerceIn(0f, 1f)
                         )
                     )
                 }

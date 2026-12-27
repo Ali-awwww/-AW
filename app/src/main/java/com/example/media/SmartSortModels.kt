@@ -39,7 +39,9 @@ data class AudioClassificationEntry(
     val itemId: String,
     val personName: String,
     val usedAudioSample: Boolean,
-    val reason: String
+    val reason: String,
+    /** ثقة النموذج الصادقة 0..1؛ تُقارن بعتبات محافظة قبل القبول. */
+    val confidence: Float = 0.6f
 )
 
 data class SmartVideoPlaylistPlan(
@@ -63,7 +65,15 @@ sealed interface SmartAudioTaskState {
         val stageLabel: String,
         val progress: Float,
         val processedCount: Int,
-        val totalCount: Int
+        val totalCount: Int,
+        /** متبقٍ لم يُحسم بعد (عناصر) ووقت متبقٍ تقديري. */
+        val remainingCount: Int = 0,
+        val etaMs: Long? = null,
+        val geminiRequestsDone: Int = 0,
+        val geminiRequestsRemaining: Int = 0,
+        val paused: Boolean = false,
+        val resumable: Boolean = false,
+        val canRollback: Boolean = false
     ) : SmartAudioTaskState
     data class Success(
         val folderCount: Int,

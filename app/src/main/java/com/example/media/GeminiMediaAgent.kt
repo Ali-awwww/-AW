@@ -73,16 +73,26 @@ class GeminiMediaAgent {
                 ),
                 FunctionDeclaration(
                     name = "search_media",
-                    description = "Search the user's audio and video library by keyword, title, artist, album, or description. Always call this before referencing an item ID.",
+                    description = "Search the user's audio/video library (670+ audio, 857+ video) by keyword with duration filters and stable pagination. Returns one page plus total/hasMore/nextOffset; never the whole library. Always call this before referencing an item ID. For 'longer than 15 minutes' use minDurationSec=900.",
                     parameters = mapOf(
-                        "query" to Schema.string(description = "Search keyword (empty string returns recent items)"),
+                        "query" to Schema.string(description = "Search keyword (empty string browses by filters)"),
                         "mediaType" to Schema.enumeration(
                             values = listOf("ALL", "AUDIO", "VIDEO"),
                             description = "Filter by media type"
                         ),
-                        "limit" to Schema.integer(description = "Max results to return (1..20)")
+                        "minDurationSec" to Schema.integer(description = "Only items at least this many seconds long (900 = 15 minutes)"),
+                        "maxDurationSec" to Schema.integer(description = "Only items at most this many seconds long"),
+                        "limit" to Schema.integer(description = "Page size 1..100, default 20"),
+                        "offset" to Schema.integer(description = "Pagination offset; pass nextOffset from the previous page with identical filters"),
+                        "sort" to Schema.enumeration(
+                            values = listOf("RECENT", "TITLE", "DURATION_DESC", "DURATION_ASC"),
+                            description = "Stable sort order, default RECENT"
+                        )
                     ),
-                    optionalParameters = listOf("mediaType", "limit")
+                    optionalParameters = listOf(
+                        "mediaType", "minDurationSec", "maxDurationSec",
+                        "limit", "offset", "sort"
+                    )
                 ),
                 FunctionDeclaration(
                     name = "play_media",
@@ -97,13 +107,26 @@ class GeminiMediaAgent {
                 ),
                 FunctionDeclaration(
                     name = "sort_audio_by_speaker",
-                    description = "Automatically classify library audio tracks by speaker/person using metadata and short audio samples, creating person folders directly.",
+                    description = "Classify audio/video by speaker into person folders in resumable batches with local clustering first (only cluster representatives go to Gemini). Optionally restrict to items at least minDurationSec long (900 = only longer than 15 minutes) and/or to specific audioIds from search_media. Reports processed/remaining and clear Arabic errors with a next step.",
                     parameters = mapOf(
                         "includeAudioSamples" to Schema.boolean(
                             description = "True to request short voice samples along with metadata. Samples are uploaded ONLY if the user has explicitly enabled the include-audio-samples consent switch in the app (default off); otherwise sorting is metadata-only regardless of this value."
+                        ),
+                        "minDurationSec" to Schema.integer(
+                            description = "Only sort items at least this many seconds long (900 = 15 minutes)"
+                        ),
+                        "maxDurationSec" to Schema.integer(
+                            description = "Only sort items at most this many seconds long"
+                        ),
+                        "audioIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "Optional exact item IDs from search_media to sort only those"
                         )
                     ),
-                    optionalParameters = listOf("includeAudioSamples")
+                    optionalParameters = listOf(
+                        "includeAudioSamples", "minDurationSec",
+                        "maxDurationSec", "audioIds"
+                    )
                 ),
                 FunctionDeclaration(
                     name = "create_playlist",
@@ -195,6 +218,17 @@ class GeminiMediaAgent {
                     )
                 ),
                 FunctionDeclaration(
+                    name = "move_audios_to_person_folder",
+                    description = "Request ONE user confirmation to bulk-move many items (itemIds from search_media pages) into a person folder, with a per-item result and batch undo. Prefer this over repeated single moves.",
+                    parameters = mapOf(
+                        "itemIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "Exact media item IDs to move (max 500)"
+                        ),
+                        "targetFolderId" to Schema.string(description = "Exact target person folder ID")
+                    )
+                ),
+                FunctionDeclaration(
                     name = "edit_media_tags",
                     description = "Request user confirmation to edit in-app tags (title, artist, album, or description) for an audio or video item.",
                     parameters = mapOf(
@@ -252,9 +286,13 @@ class GeminiMediaAgent {
             1) استخدم دائماً الأدوات للوصول إلى مكتبة المستخدم الفعلية. لا تخترع معرّفات (IDs) أو أسماء ملفات أو قوائم غير موجودة.
             2) إذا طلب المستخدم تعديل أو نقل أو حذف أو تشغيل مقطع أو قائمة، ابحث أولاً باستخدام get_library_overview أو search_media للحصول على المعرّفات الحقيقية.
             3) أدوات الإنشاء والبحث والتشغيل والفرز التلقائي وفحص التكرار (create_playlist, create_person_folder, sort_audio_by_speaker, play_media, search_media, get_library_overview, find_duplicates) تُنفَّذ فوراً.
-            4) أدوات التعديل والنقل وإعادة التسمية والإضافة/الإزالة والحذف وتنظيف المجلدات الفارغة والمفضلة والوسوم (rename_playlist, delete_playlist, add_to_playlist, remove_from_playlist, rename_person_folder, delete_person_folder, clean_empty_person_folders, move_audio_to_person_folder, edit_media_tags, set_favorite) لا تُنفَّذ قبل موافقة المستخدم؛ ستُعيد لك حالة "awaiting_user_confirmation". عندها أخبر المستخدم بوضوح أن بطاقة التأكيد ظهرت له وينتظر تأكيده أو إلغاءه، ولا تقل إنه تم تنفيذها بعد.
+            4) أدوات التعديل والنقل وإعادة التسمية والإضافة/الإزالة والحذف وتنظيف المجلدات الفارغة والمفضلة والوسوم (rename_playlist, delete_playlist, add_to_playlist, remove_from_playlist, rename_person_folder, delete_person_folder, clean_empty_person_folders, move_audio_to_person_folder, move_audios_to_person_folder, edit_media_tags, set_favorite) لا تُنفَّذ قبل موافقة المستخدم؛ ستُعيد لك حالة "awaiting_user_confirmation". عندها أخبر المستخدم بوضوح أن بطاقة التأكيد ظهرت له وينتظر تأكيده أو إلغاءه، ولا تقل إنه تم تنفيذها بعد.
             5) عند إنشاء قائمة تشغيل لفيديوهات حسب موضوع/طلب، ابحث في المكتبة واجمع المعرّفات المناسبة ثم مرّرها مباشرة في videoIds إلى create_playlist.
-            6) حافظ على إجاباتك قصيرة ومنظمة ومفيدة.
+            6) البحث والتصفح: المكتبة كبيرة (مئات الصوتيات والفيديوهات) فلا تدّعِ أنك رأيتها كلها من صفحة واحدة. استخدم minDurationSec/maxDurationSec لفلترة المدة (15 دقيقة = 900 ثانية)، وlimit حتى 100، وتابع الصفحات بـ offset=nextOffset مع نفس الفلاتر ما دام hasMore=true، واذكر total للمستخدم. رتّب بـ sort عند الحاجة (DURATION_DESC للأطول أولاً).
+            7) الفرز: لفرز الطويلة فقط مرّر minDurationSec=900 إلى sort_audio_by_speaker، ولمجموعة محددة مرّر audioIds من نتائج البحث. الفرز دفعات قابلة للاستئناف ويعيد processedCount/remainingCount؛ إن عاد خطأ فانقل سببه العربي وخطوته التالية حرفياً ولا تدّعِ نجاحاً.
+            8) النقل الجماعي: لنقل مجموعة إلى مجلد شخص استخدم move_audios_to_person_folder مرة واحدة بـ itemIds كلها (بطاقة تأكيد واحدة) بدل تكرار النقل المفرد، واجمع المعرّفات من صفحات البحث عند الحاجة.
+            9) لا تدّعِ إنجازاً بلا نتيجة أداة ناجحة، واذكر الأرقام كما عادت (total/processed/remaining) دون تقريب مخلّ.
+            10) حافظ على إجاباتك قصيرة ومنظمة ومفيدة.
             """.trimIndent()
         )
     }
@@ -422,8 +460,11 @@ internal fun Map<String, JsonElement>.argString(key: String): String? =
 internal fun Map<String, JsonElement>.argBool(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.booleanOrNull
 
-internal fun Map<String, JsonElement>.argInt(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.intOrNull
+internal fun Map<String, JsonElement>.argInt(key: String): Int? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    return primitive.intOrNull
+        ?: primitive.contentOrNull?.toDoubleOrNull()?.toInt()
+}
 
 internal fun Map<String, JsonElement>.argStringList(key: String): List<String> {
     val arr = this[key] as? JsonArray ?: return emptyList()

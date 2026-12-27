@@ -90,6 +90,14 @@ sealed interface OrganizerMutation {
         val targetFolderName: String
     ) : OrganizerMutation
 
+    /** نقل جماعي ببطاقة تأكيد واحدة ونتيجة لكل عنصر. */
+    data class MoveAudiosToPersonFolder(
+        val itemIds: List<String>,
+        val itemTitles: List<String>,
+        val targetFolderId: String,
+        val targetFolderName: String
+    ) : OrganizerMutation
+
     data class EditMediaTags(
         val mediaType: MediaType,
         val itemId: String,
