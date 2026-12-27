@@ -84,6 +84,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -837,37 +838,34 @@ fun VideoPlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.55f),
-                            0.28f to Color.Transparent,
-                            0.72f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.62f)
+                            0f to Color.Black.copy(alpha = 0.78f),
+                            0.26f to Color.Transparent,
+                            0.65f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.84f)
                         )
                     )
             ) {
-                // أعلى الشاشة بعد إعادة التصميم: رجوع
-                // وعنوان ومزيد فقط — لقطة وترجمة وسماعة
-                // وصورة داخل صورة وقفل وحجم عرض وتكرار
-                // مقطع داخل «المزيد» بدل صف أيقونات مزدحم.
+                val speedLabel = playbackSpeedLabel(speed)
+                val isTimerActive = sleepTimerMode != SleepTimerMode.OFF
+
+                // شريط علوي سينمائي نظيف: رجوع + عنوان + ترجمة + المزيد
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalIconButton(
+                    IconButton(
                         onClick = onClose,
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = overlayContainer,
-                            contentColor = Color.White
-                        ),
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("video_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "رجوع"
+                            contentDescription = "رجوع",
+                            tint = Color.White
                         )
                     }
 
@@ -880,13 +878,14 @@ fun VideoPlayerScreen(
                             text = displayedVideo.title,
                             color = Color.White,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (displayedVideo.artistOrDesc.isNotBlank()) {
                             Text(
                                 text = displayedVideo.artistOrDesc,
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = Color.White.copy(alpha = 0.70f),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -894,20 +893,30 @@ fun VideoPlayerScreen(
                         }
                     }
 
+                    IconButton(
+                        onClick = { showTracksDialog = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_subtitles_tracks_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ClosedCaption,
+                            contentDescription = "الترجمة والمسارات الصوتية",
+                            tint = Color.White
+                        )
+                    }
+
                     Box {
-                        FilledTonalIconButton(
+                        IconButton(
                             onClick = { showMoreMenu = true },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = overlayContainer,
-                                contentColor = Color.White
-                            ),
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("video_more_button")
                         ) {
                             Icon(
                                 Icons.Default.MoreVert,
-                                contentDescription = "المزيد"
+                                contentDescription = "المزيد",
+                                tint = Color.White
                             )
                         }
 
@@ -918,6 +927,94 @@ fun VideoPlayerScreen(
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             DropdownMenuItem(
+                                text = { Text("سرعة التشغيل (${speedLabel ?: "1x"})") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Speed, contentDescription = null, tint = if (speedLabel != null) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    speedMenuOpen = true
+                                },
+                                modifier = Modifier.testTag("video_speed_button")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when (sleepTimerMode) {
+                                            SleepTimerMode.DURATION -> "مؤقت النوم (${MediaTimeFormatter.formatMs(sleepSeconds * 1000L)})"
+                                            SleepTimerMode.END_OF_TRACK -> "مؤقت النوم (نهاية)"
+                                            SleepTimerMode.OFF -> "مؤقت النوم"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Bedtime, contentDescription = null, tint = if (isTimerActive) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showSleepDialog = true
+                                },
+                                modifier = Modifier.testTag("video_sleep_timer_button")
+                            )
+                            if (viewModel != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isEqualizerActive) "معادل الصوت (مفعّل)" else "معادل الصوت") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = if (isEqualizerActive) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showEqDialog = true
+                                    },
+                                    modifier = Modifier.testTag("video_equalizer_button")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("طابور التشغيل") },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showQueueDialog = true
+                                    },
+                                    modifier = Modifier.testTag("video_queue_button")
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(if (isShuffle) "إيقاف التشغيل العشوائي" else "تشغيل عشوائي") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Shuffle, contentDescription = null, tint = if (isShuffle) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    PlaybackManager.toggleShuffle()
+                                },
+                                modifier = Modifier.testTag("video_shuffle_button")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        when (repeatMode) {
+                                            RepeatState.OFF -> "التكرار: إيقاف"
+                                            RepeatState.ALL -> "التكرار: الكل"
+                                            RepeatState.ONE -> "التكرار: مقطع واحد"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (repeatMode == RepeatState.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                        contentDescription = null,
+                                        tint = if (repeatMode != RepeatState.OFF) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    PlaybackManager.cycleRepeatMode()
+                                },
+                                modifier = Modifier.testTag("video_repeat_button")
+                            )
+                            DropdownMenuItem(
                                 text = { Text("تشغيل كصوت في الخلفية") },
                                 leadingIcon = {
                                     Icon(Icons.Default.Headphones, contentDescription = null)
@@ -927,17 +1024,6 @@ fun VideoPlayerScreen(
                                     onPlayInBackgroundAudio()
                                 },
                                 modifier = Modifier.testTag("video_background_audio_button")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("الترجمة والمسارات الصوتية") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.ClosedCaption, contentDescription = null)
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showTracksDialog = true
-                                },
-                                modifier = Modifier.testTag("video_subtitles_tracks_button")
                             )
                             DropdownMenuItem(
                                 text = { Text("التقاط صورة من الفيديو") },
@@ -957,8 +1043,7 @@ fun VideoPlayerScreen(
                                             }
                                         },
                                         launchIoSave = { bitmap, onSaved ->
-                                            com.example.media.BackgroundTasks
-                                                .launchDetached {
+                                            com.example.media.BackgroundTasks.launchDetached {
                                                 val ok = saveBitmapToGallery(context, bitmap)
                                                 onSaved(ok)
                                             }
@@ -980,21 +1065,6 @@ fun VideoPlayerScreen(
                                     modifier = Modifier.testTag("video_pip_button")
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("تغيير حجم العرض") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.AspectRatio, contentDescription = null)
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    resizeMode = when (resizeMode) {
-                                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    }
-                                },
-                                modifier = Modifier.testTag("video_resize_button")
-                            )
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -1018,151 +1088,133 @@ fun VideoPlayerScreen(
                                 },
                                 modifier = Modifier.testTag("video_ab_toggle")
                             )
-                            DropdownMenuItem(
-                                text = { Text("تدوير الشاشة") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.ScreenRotation, contentDescription = null)
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    isLandscape = !isLandscape
-                                    activity?.requestedOrientation = if (isLandscape) {
-                                        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+
+                        DropdownMenu(
+                            expanded = speedMenuOpen,
+                            onDismissRequest = { speedMenuOpen = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            PLAYBACK_SPEED_OPTIONS.forEach { option ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "${option}x",
+                                            color = if (speed == option) primaryColor else MaterialTheme.colorScheme.onSurface,
+                                            style = MonoTextStyle,
+                                            fontWeight = if (speed == option) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        PlaybackManager.setPlaybackSpeed(option)
+                                        speedMenuOpen = false
                                     }
-                                },
-                                modifier = Modifier.testTag("video_fullscreen_button")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // وسط الشاشة: أزرار نقل شفافة هادئة باتجاه LTR ثابت
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { PlaybackManager.previous() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("video_previous_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipPrevious,
+                                contentDescription = "السابق",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(30.dp)
                             )
-                            DropdownMenuItem(
-                                text = { Text("قفل الشاشة") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.LockOpen, contentDescription = null)
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    isLocked = true
-                                },
-                                modifier = Modifier.testTag("video_lock_button")
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = { PlaybackManager.skipBackward(10) },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.34f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .size(54.dp)
+                                .testTag("video_rewind_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FastRewind,
+                                contentDescription = "إرجاع 10 ثوانٍ",
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        FilledIconButton(
+                            onClick = { PlaybackManager.togglePlayPause() },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .size(72.dp)
+                                .testTag("video_play_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+
+                        FilledTonalIconButton(
+                            onClick = { PlaybackManager.skipForward(10) },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.34f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .size(54.dp)
+                                .testTag("video_forward_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FastForward,
+                                contentDescription = "تقديم 10 ثوانٍ",
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { PlaybackManager.next() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("video_next_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "التالي",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                     }
                 }
 
-                // وسط الشاشة: تشغيل رئيسي واحد وحوله
-                // ±10 ثوانٍ ثم سابق/التالي أصغر، بتوزيع
-                // متناظر. الاتجاه LTR قسراً هنا وفي شريط
-                // التقدم: خط الزمن يسير يساراً→يميناً في
-                // كل مشغّلات الفيديو، وانعكاسه مع RTL كان
-                // يربك التقديم والرجوع (لقطة علي).
-                CompositionLocalProvider(
-                    LocalLayoutDirection provides LayoutDirection.Ltr
-                ) {
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilledTonalIconButton(
-                        onClick = { PlaybackManager.previous() },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = overlayContainer,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("video_previous_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = "السابق",
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { PlaybackManager.skipBackward(10) },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = overlayContainer,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("video_rewind_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FastRewind,
-                            contentDescription = "إرجاع 10 ثوانٍ",
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    FilledIconButton(
-                        onClick = { PlaybackManager.togglePlayPause() },
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = primaryColor,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .size(72.dp)
-                            .testTag("video_play_pause_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
-                            modifier = Modifier.size(42.dp)
-                        )
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { PlaybackManager.skipForward(10) },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = overlayContainer,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("video_forward_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FastForward,
-                            contentDescription = "تقديم 10 ثوانٍ",
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { PlaybackManager.next() },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = overlayContainer,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("video_next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "التالي",
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-                }
-
-                // Bottom Progress Bar & A-B Repeat Strip
+                // الشريط السفلي السينمائي: شريط التقدم + 3 أدوات سريعة
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(
-                        2.dp, Alignment.Bottom
-                    )
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)
                 ) {
                     if (showGestureHint) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.55f),
+                            color = Color.Black.copy(alpha = 0.58f),
                             shape = RoundedCornerShape(50),
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
@@ -1171,364 +1223,132 @@ fun VideoPlayerScreen(
                         ) {
                             Text(
                                 text = "سحب: سطوع/صوت/تقديم • إصبعين: تكبير",
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = Color.White.copy(alpha = 0.88f),
                                 style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp, vertical = 8.dp
-                                )
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
                     }
-                    // الجولة 17 (حزمة C، بند 51): خلط/تكرار/
-                    // طابور/مؤقت نوم في صف واحد فوق رقائق
-                    // A-B — الشريط العلوي مزدحم أصلاً بثمانية
-                    // أزرار قابلة للتمرير، فلا تُحشر فيه.
-                    // التلوين كما في مشغّل الصوت: الخلط
-                    // بالأساسي والتكرار بالثانوي عند التفعيل.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(
-                            4.dp, Alignment.CenterHorizontally
-                        ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                PlaybackManager.toggleShuffle()
-                            },
-                            colors = IconButtonDefaults
-                                .filledTonalIconButtonColors(
-                                    containerColor = if (isShuffle) {
-                                        MaterialTheme.colorScheme
-                                            .primaryContainer
-                                    } else {
-                                        overlayContainer
-                                    },
-                                    contentColor = if (isShuffle) {
-                                        primaryColor
-                                    } else {
-                                        Color.White
-                                    }
-                                ),
+
+                    // شارات الحالة النشطة فقط (تختفي كلياً في الوضع الطبيعي)
+                    if (speedLabel != null || isTimerActive) {
+                        Row(
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_shuffle_button")
+                                .fillMaxWidth()
+                                .padding(bottom = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Shuffle,
-                                contentDescription = "تشغيل عشوائي",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        FilledTonalIconButton(
-                            onClick = {
-                                PlaybackManager.cycleRepeatMode()
-                            },
-                            colors = IconButtonDefaults
-                                .filledTonalIconButtonColors(
-                                    containerColor =
-                                        if (repeatMode != RepeatState.OFF) {
-                                            MaterialTheme.colorScheme
-                                                .secondaryContainer
-                                        } else {
-                                            overlayContainer
-                                        },
-                                    contentColor =
-                                        if (repeatMode != RepeatState.OFF) {
-                                            secondaryColor
-                                        } else {
-                                            Color.White
-                                        }
-                                ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_repeat_button")
-                        ) {
-                            Icon(
-                                imageVector =
-                                    if (repeatMode == RepeatState.ONE) {
-                                        Icons.Default.RepeatOne
-                                    } else {
-                                        Icons.Default.Repeat
-                                    },
-                                contentDescription = "التكرار",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        if (viewModel != null) {
-                            FilledTonalIconButton(
-                                onClick = { showQueueDialog = true },
-                                colors = IconButtonDefaults
-                                    .filledTonalIconButtonColors(
-                                        containerColor = overlayContainer,
-                                        contentColor = Color.White
-                                    ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("video_queue_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored
-                                        .Filled.QueueMusic,
-                                    contentDescription = "طابور التشغيل",
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-
-                        if (viewModel != null) {
-                            // الجولة 18 (حزمة C): المعادل
-                            // الصوتي في الفيديو كما في
-                            // الصوت — تلوين نشط بالحساب
-                            // نفسه، والورقة والمصدر نفسهما.
-                            FilledTonalIconButton(
-                                onClick = { showEqDialog = true },
-                                colors = IconButtonDefaults
-                                    .filledTonalIconButtonColors(
-                                        containerColor =
-                                            if (isEqualizerActive) {
-                                                MaterialTheme
-                                                    .colorScheme
-                                                    .primaryContainer
-                                            } else {
-                                                overlayContainer
-                                            },
-                                        contentColor =
-                                            if (isEqualizerActive) {
-                                                primaryColor
-                                            } else {
-                                                Color.White
-                                            }
-                                    ),
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("video_equalizer_button")
-                            ) {
-                                Icon(
-                                    imageVector =
-                                        Icons.Default.GraphicEq,
-                                    contentDescription = "معادل الصوت",
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-
-                        val isTimerActive =
-                            sleepTimerMode != SleepTimerMode.OFF
-                        Surface(
-                            onClick = { showSleepDialog = true },
-                            shape = RoundedCornerShape(50),
-                            color = if (isTimerActive) {
-                                MaterialTheme.colorScheme
-                                    .secondaryContainer
-                            } else {
-                                overlayContainer
-                            },
-                            border = if (isTimerActive) {
-                                BorderStroke(1.dp, secondaryColor)
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("video_sleep_timer_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(
-                                    horizontal = 14.dp
-                                ),
-                                verticalAlignment =
-                                    Alignment.CenterVertically,
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Bedtime,
-                                    contentDescription = "مؤقت النوم",
-                                    tint = if (isTimerActive) {
-                                        secondaryColor
-                                    } else {
-                                        Color.White
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                if (sleepTimerMode ==
-                                    SleepTimerMode.DURATION
+                            if (speedLabel != null) {
+                                Surface(
+                                    onClick = { speedMenuOpen = true },
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(50)
                                 ) {
                                     Text(
-                                        text = MediaTimeFormatter
-                                            .formatMs(
-                                                sleepSeconds * 1000L
-                                            ),
-                                        color = secondaryColor,
-                                        style = MonoTextStyle.copy(
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    )
-                                } else if (sleepTimerMode ==
-                                    SleepTimerMode.END_OF_TRACK
-                                ) {
-                                    Text(
-                                        text = "نهاية",
-                                        color = secondaryColor,
-                                        style = MaterialTheme
-                                            .typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
+                                        text = speedLabel,
+                                        color = primaryColor,
+                                        style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                     )
                                 }
                             }
-                        }
-
-                        Box {
-                            Surface(
-                                onClick = { speedMenuOpen = true },
-                                shape = RoundedCornerShape(50),
-                                color = overlayContainer,
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("video_speed_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (isTimerActive) {
+                                Surface(
+                                    onClick = { showSleepDialog = true },
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(50)
                                 ) {
-                                    Icon(
-                                        Icons.Default.Speed,
-                                        contentDescription = "سرعة التشغيل",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    val speedLabel = playbackSpeedLabel(speed)
-                                    if (speedLabel != null) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Bedtime, contentDescription = null, tint = primaryColor, modifier = Modifier.size(13.dp))
                                         Text(
-                                            text = speedLabel,
-                                            color = primaryColor,
-                                            style = MonoTextStyle.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            text = if (sleepTimerMode == SleepTimerMode.DURATION) {
+                                                MediaTimeFormatter.formatMs(sleepSeconds * 1000L)
+                                            } else {
+                                                "نهاية"
+                                            },
+                                            color = Color.White,
+                                            style = MonoTextStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         )
                                     }
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = speedMenuOpen,
-                                onDismissRequest = { speedMenuOpen = false },
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                PLAYBACK_SPEED_OPTIONS.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "${option}x",
-                                                color = if (speed == option) primaryColor else MaterialTheme.colorScheme.onSurface,
-                                                style = MonoTextStyle,
-                                                fontWeight = if (speed == option) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            PlaybackManager.setPlaybackSpeed(option)
-                                            speedMenuOpen = false
-                                        }
-                                    )
                                 }
                             }
                         }
                     }
 
-                    // رقائق A/B لا تظهر إلا بعد تفعيل
-                    // تكرار المقطع من «المزيد» — كانت
-                    // تزاحم الشاشة دائماً (لقطة علي).
+                    // رقائق A/B تظهر فقط عند تفعيلها من القائمة
                     if (abLoop.pointAMs != null || abLoop.isActive) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // الجولة 19: رقائق A-B أهداف لمس
-                        // 48dp (كانت ~26dp ارتفاعاً).
-                        Surface(
-                            onClick = { PlaybackManager.togglePointA() },
-                            color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.primaryContainer else overlayContainer,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, if (abLoop.pointAMs != null) primaryColor else Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("video_ab_point_a")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
-                                    color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
-                                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = { PlaybackManager.togglePointB() },
-                            color = if (abLoop.isActive) MaterialTheme.colorScheme.secondaryContainer else overlayContainer,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, if (abLoop.isActive) secondaryColor else Color.White.copy(alpha = 0.18f)),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("video_ab_point_b")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Repeat,
-                                    contentDescription = null,
-                                    tint = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "نقطة B",
-                                    color = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
-                                    style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                )
-                            }
-                        }
-
-                        if (abLoop.pointAMs != null || abLoop.isActive) {
                             Surface(
-                                onClick = { PlaybackManager.clearABLoop() },
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                onClick = { PlaybackManager.togglePointA() },
+                                color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.primaryContainer else overlayContainer,
                                 shape = RoundedCornerShape(50),
-                                border = BorderStroke(1.dp, tertiaryColor),
+                                border = BorderStroke(1.dp, if (abLoop.pointAMs != null) primaryColor else Color.White.copy(alpha = 0.18f)),
                                 modifier = Modifier
                                     .height(48.dp)
-                                    .testTag("video_ab_clear")
+                                    .testTag("video_ab_point_a")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (abLoop.pointAMs != null) "A: ${MediaTimeFormatter.formatMs(abLoop.pointAMs!!)}" else "نقطة A",
+                                        color = if (abLoop.pointAMs != null) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.85f),
+                                        style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { PlaybackManager.togglePointB() },
+                                color = if (abLoop.isActive) MaterialTheme.colorScheme.secondaryContainer else overlayContainer,
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, if (abLoop.isActive) secondaryColor else Color.White.copy(alpha = 0.18f)),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("video_ab_point_b")
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxHeight()
-                                        .padding(horizontal = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "إلغاء التكرار", tint = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.size(13.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("إلغاء التكرار", color = MaterialTheme.colorScheme.onTertiaryContainer, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        imageVector = Icons.Default.Repeat,
+                                        contentDescription = null,
+                                        tint = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (abLoop.pointBMs != null) "B: ${MediaTimeFormatter.formatMs(abLoop.pointBMs!!)}" else "نقطة B",
+                                        color = if (abLoop.isActive) MaterialTheme.colorScheme.onSecondaryContainer else Color.White.copy(alpha = 0.85f),
+                                        style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    )
                                 }
                             }
-                        }
-                    }
 
+                            IconButton(
+                                onClick = { PlaybackManager.clearABLoop() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("video_ab_clear")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "إلغاء التكرار", tint = Color.White)
+                            }
+                        }
                     }
 
                     val progressValue = if (isDraggingSlider) {
@@ -1540,78 +1360,117 @@ fun VideoPlayerScreen(
                         (dragSliderValue * durationMs).toLong()
                     } else currentPosMs
 
-                    // سطر واحد: وقت حالي وشريط تقدم رفيع
-                    // بمقبض واضح ومدة/متبقٍّ — بلا سطر
-                    // تلميح إيماءات دائم. LTR كصف الوسط
-                    // حتى يمتلئ الشريط مع اتجاه الزمن.
-                    CompositionLocalProvider(
-                        LocalLayoutDirection provides LayoutDirection.Ltr
-                    ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = MediaTimeFormatter.formatMs(displayPos),
+                                color = Color.White,
+                                style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            )
+                            Slider(
+                                value = progressValue,
+                                enabled = durationMs > 0,
+                                onValueChange = {
+                                    isDraggingSlider = true
+                                    dragSliderValue = it
+                                },
+                                onValueChangeFinished = {
+                                    audioSliderSeekTargetMs(dragSliderValue, durationMs)?.let { PlaybackManager.seekTo(it) }
+                                    isDraggingSlider = false
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("video_progress_slider")
+                            )
+                            Text(
+                                text = if (showRemainingTime) {
+                                    "-" + MediaTimeFormatter.formatMs(playbackRemainingMs(durationMs, displayPos))
+                                } else {
+                                    MediaTimeFormatter.formatMs(durationMs)
+                                },
+                                color = if (showRemainingTime) primaryColor else Color.White.copy(alpha = 0.85f),
+                                style = MonoTextStyle.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = if (showRemainingTime) FontWeight.Bold else FontWeight.Normal
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable { showRemainingTime = !showRemainingTime }
+                                    .padding(horizontal = 4.dp, vertical = 14.dp)
+                                    .testTag("video_duration_toggle")
+                            )
+                        }
+                    }
+
+                    // 3 أزرار أساسية فقط: قفل / حجم العرض / تدوير الشاشة
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = MediaTimeFormatter.formatMs(displayPos),
-                            color = Color.White,
-                            style = MonoTextStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        )
-                        Slider(
-                            value = progressValue,
-                            // الجولة 20: مدة مجهولة (0) كانت
-                            // تحوّل أي سحب إلى seekTo(0)
-                            // فيعيد الفيديو من البداية.
-                            enabled = durationMs > 0,
-                            onValueChange = {
-                                isDraggingSlider = true
-                                dragSliderValue = it
-                            },
-                            onValueChangeFinished = {
-                                audioSliderSeekTargetMs(
-                                    dragSliderValue, durationMs
-                                )?.let { PlaybackManager.seekTo(it) }
-                                isDraggingSlider = false
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = primaryColor,
-                                activeTrackColor = primaryColor,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                            ),
+                        IconButton(
+                            onClick = { isLocked = true },
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("video_progress_slider")
-                        )
-                        Text(
-                            // نقرة المدة تبدّل الكلي/المتبقي.
-                            text = if (showRemainingTime) {
-                                "-" + MediaTimeFormatter.formatMs(
-                                    playbackRemainingMs(durationMs, displayPos)
-                                )
-                            } else {
-                                MediaTimeFormatter.formatMs(durationMs)
+                                .size(48.dp)
+                                .testTag("video_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockOpen,
+                                contentDescription = "قفل الشاشة",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                resizeMode = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
                             },
-                            color = if (showRemainingTime) {
-                                primaryColor
-                            } else {
-                                Color.White.copy(alpha = 0.85f)
-                            },
-                            style = MonoTextStyle.copy(
-                                fontSize = 12.sp,
-                                fontWeight = if (showRemainingTime) {
-                                    FontWeight.Bold
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("video_resize_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AspectRatio,
+                                contentDescription = "تغيير حجم العرض",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                isLandscape = !isLandscape
+                                activity?.requestedOrientation = if (isLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                                 } else {
-                                    FontWeight.Normal
+                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                 }
-                            ),
+                            },
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clickable {
-                                    showRemainingTime = !showRemainingTime
-                                }
-                                .padding(horizontal = 4.dp, vertical = 16.dp)
-                                .testTag("video_duration_toggle")
-                        )
-                    }
+                                .size(48.dp)
+                                .testTag("video_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = "تدوير الشاشة",
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -83,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,49 +184,81 @@ fun DownloaderScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         TopAppBar(
+            windowInsets = WindowInsets(0),
             modifier = Modifier.heightIn(min = 64.dp),
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = Color.Transparent,
+                scrolledContainerColor = Color.Transparent,
                 titleContentColor = MaterialTheme.colorScheme.onSurface
             ),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .size(38.dp)
+                            .organizerGlass(
+                                shape = CircleShape,
+                                tint = MaterialTheme.colorScheme.primaryContainer,
+                                borderTint = MaterialTheme.colorScheme.primary,
+                                borderAlphaTop = 0.48f,
+                                borderAlphaBottom = 0.14f,
+                                fillAlphaTop = 0.18f,
+                                elevation = 4.dp
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "التحميل",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "التحميل",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (activeDownloads.isEmpty()) "جاهز للروابط" else "العناصر: ${activeDownloads.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 }
             },
             actions = {
                 IconButton(
                     onClick = onOpenSettings,
                     modifier = Modifier
-                        .padding(end = 4.dp)
+                        .padding(end = 6.dp)
                         .size(48.dp)
                         .testTag("open_settings_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "الإعدادات",
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .organizerGlass(
+                                shape = CircleShape,
+                                borderAlphaTop = 0.22f,
+                                borderAlphaBottom = 0.06f,
+                                fillAlphaTop = 0.08f,
+                                elevation = 2.dp
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "الإعدادات",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         )
@@ -248,83 +282,107 @@ fun DownloaderScreen(
                 .padding(horizontal = 16.dp)
                 .padding(top = 6.dp)
         ) {
-            OutlinedTextField(
-                value = downloadUrl,
-                onValueChange = { viewModel.setDownloadUrl(it) },
-                placeholder = {
-                    Text(
-                        text = "الصق رابطاً هنا…",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                leadingIcon = {
-                    if (downloadUrl.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.setDownloadUrl("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "مسح الرابط", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    } else {
-                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                },
-                trailingIcon = {
-                    IconButton(onClick = {
-                        // الجولة 30 (حزمة E): حافظة فارغة
-                        // كانت نقرة صامتة بلا أثر.
-                        val pasted = clipboardManager.getText()?.text
-                        if (pasted.isNullOrBlank()) {
-                            Toast.makeText(
-                                context,
-                                "الحافظة فارغة — انسخ رابطاً أولاً",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            viewModel.setDownloadUrl(pasted)
-                        }
-                    }) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "لصق الرابط", tint = MaterialTheme.colorScheme.primary)
-                    }
-                },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                ),
-                shape = RoundedCornerShape(16.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("download_url_input")
-            )
+                    .organizerGlass(
+                        shape = RoundedCornerShape(22.dp),
+                        borderTint = if (downloadUrl.isNotBlank()) MaterialTheme.colorScheme.primary else Color.White,
+                        borderAlphaTop = if (downloadUrl.isNotBlank()) 0.45f else 0.24f,
+                        borderAlphaBottom = 0.08f,
+                        fillAlphaTop = 0.16f,
+                        elevation = 8.dp
+                    )
+            ) {
+                OutlinedTextField(
+                    value = downloadUrl,
+                    onValueChange = { viewModel.setDownloadUrl(it) },
+                    placeholder = {
+                        Text(
+                            text = "الصق رابطاً هنا…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        if (downloadUrl.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setDownloadUrl("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "مسح الرابط", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            val pasted = clipboardManager.getText()?.text
+                            if (pasted.isNullOrBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    "الحافظة فارغة — انسخ رابطاً أولاً",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                viewModel.setDownloadUrl(pasted)
+                            }
+                        }) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = "لصق الرابط", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("download_url_input")
+                )
+            }
 
-            // الجولة 22 (حزمة F): مدخل واضح لحالات واتساب —
-            // حفظ الحالة المشاهدة قبل انتهائها تحميلٌ محلي،
-            // فمكانه هنا في مهمة التحميل.
+            // Frosted glass entry for WhatsApp Status saver
             FilledTonalButton(
                 onClick = {
                     viewModel.refreshWhatsAppStatuses()
                     showWhatsAppStatuses = true
                 },
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp)
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 50.dp)
+                    .organizerGlass(
+                        shape = RoundedCornerShape(18.dp),
+                        tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        borderTint = MaterialTheme.colorScheme.primary,
+                        borderAlphaTop = 0.34f,
+                        borderAlphaBottom = 0.10f,
+                        fillAlphaTop = 0.14f,
+                        elevation = 4.dp
+                    )
                     .testTag("open_whatsapp_status_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.ChatBubbleOutline,
                     contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     "حالات واتساب — حفظ قبل الانتهاء",
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
@@ -951,22 +1009,37 @@ fun DownloaderScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(36.dp)
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(62.dp)
+                                .organizerGlass(
+                                    shape = CircleShape,
+                                    borderTint = MaterialTheme.colorScheme.primary,
+                                    borderAlphaTop = 0.36f,
+                                    borderAlphaBottom = 0.08f,
+                                    fillAlphaTop = 0.14f,
+                                    elevation = 4.dp
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text(
                             text = "لا توجد تحميلات نشطة",
                             color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "ستظهر تحميلاتك هنا",
+                            text = "الصق رابطاً بالأعلى وستظهر تحميلاتك هنا",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center
@@ -1180,10 +1253,14 @@ fun DownloadCard(
         // مكتوبة في سطرها.
         Box(
             modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    MaterialTheme.colorScheme.surfaceContainerHighest
+                .size(46.dp)
+                .organizerGlass(
+                    shape = RoundedCornerShape(14.dp),
+                    borderTint = accentColor,
+                    borderAlphaTop = 0.28f,
+                    borderAlphaBottom = 0.08f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 2.dp
                 ),
             contentAlignment = Alignment.Center
         ) {

@@ -6,8 +6,9 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,8 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,8 +30,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -46,12 +49,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.glassBorder
 import com.example.media.AppBackup
 import com.example.media.ArtworkFetchState
 import com.example.media.MediaPlayerViewModel
@@ -91,21 +95,44 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         headerNotice?.invoke()
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.testTag("settings_back_button")
+                modifier = Modifier
+                    .size(48.dp)
+                    .organizerGlass(
+                        shape = CircleShape,
+                        borderAlphaTop = 0.28f,
+                        borderAlphaBottom = 0.08f,
+                        fillAlphaTop = 0.14f,
+                        elevation = 4.dp
+                    )
+                    .testTag("settings_back_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "رجوع"
+                    contentDescription = "رجوع",
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Text(
-                text = "الإعدادات",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Column {
+                Text(
+                    text = "الإعدادات",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "إدارة المكتبة والتشغيل والتطبيق",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         SettingsGroupTitle("المكتبة")
@@ -117,124 +144,136 @@ fun SettingsScreen(
 
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
         PlaybackSettingsSection()
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = if (isBatteryProtected) {
-                        "حماية الخلفية مفعّلة — التشغيل والتحميل يستمران عند إغلاق الشاشة."
-                    } else {
-                        "حماية الخلفية غير مفعّلة — قد يوقف النظام التشغيل أو التحميل عند إغلاق الشاشة."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = onOpenBackgroundShield,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("background_shield_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                    Text("حماية التشغيل والتحميل في الخلفية")
-                }
+                .padding(16.dp)
+        ) {
+            Text(
+                text = if (isBatteryProtected) {
+                    "حماية الخلفية مفعّلة — التشغيل والتحميل يستمران عند إغلاق الشاشة."
+                } else {
+                    "حماية الخلفية غير مفعّلة — قد يوقف النظام التشغيل أو التحميل عند إغلاق الشاشة."
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onOpenBackgroundShield,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("background_shield_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                Text("حماية التشغيل والتحميل في الخلفية")
             }
         }
 
         SettingsGroupTitle("التطبيق")
         UpdateSection()
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "بقية تطبيقاتنا في المعرض.",
-                    style = MaterialTheme.typography.bodyMedium
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = {
-                        // الجولة 26 (حزمة E): بلا متصفح كان
-                        // الزر ينهار بالتطبيق — رسالة صادقة
-                        // بالرابط بدل الانهيار.
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse(
-                                        "https://apps-showcase.pages.dev"
-                                    )
-                                ).apply {
-                                    addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK
-                                    )
-                                }
-                            )
-                        }.onFailure {
-                            Toast.makeText(
-                                context,
-                                "تعذّر فتح المتصفح — المعرض على " +
-                                    "apps-showcase.pages.dev",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("our_apps_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Apps,
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                    Text("تطبيقاتنا")
-                }
+                .padding(16.dp)
+        ) {
+            Text(
+                text = "بقية تطبيقاتنا في المعرض.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    // الجولة 26 (حزمة E): بلا متصفح كان
+                    // الزر ينهار بالتطبيق — رسالة صادقة
+                    // بالرابط بدل الانهيار.
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(
+                                    "https://apps-showcase.pages.dev"
+                                )
+                            ).apply {
+                                addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                            }
+                        )
+                    }.onFailure {
+                        Toast.makeText(
+                            context,
+                            "تعذّر فتح المتصفح — المعرض على " +
+                                "apps-showcase.pages.dev",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("our_apps_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Apps,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                Text("تطبيقاتنا")
             }
         }
         // 1.0.74 (طلب علي): كراش تجريبي معتمد — ينهار التطبيق
         // عمداً بضغطة صريحة لاختبار وصول تقرير الكراش إلى لوحة
         // مطور المعرض. التقرير يُحفظ قبل موت العملية ويُرسل عند
         // فتح التطبيق التالي.
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "اختبار تقارير الكراش: الضغط على الزر ينهار " +
-                        "التطبيق عمداً الآن، ويُرسل تقرير الكراش إلى " +
-                        "لوحة المطور عند فتح التطبيق التالي.",
-                    style = MaterialTheme.typography.bodyMedium
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = { throwApprovedTestCrash() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("approved_test_crash_button")
-                ) {
-                    Text("كراش تجريبي معتمد")
-                }
+                .padding(16.dp)
+        ) {
+            Text(
+                text = "اختبار تقارير الكراش: الضغط على الزر ينهار " +
+                    "التطبيق عمداً الآن، ويُرسل تقرير الكراش إلى " +
+                    "لوحة المطور عند فتح التطبيق التالي.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { throwApprovedTestCrash() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("approved_test_crash_button")
+            ) {
+                Text("كراش تجريبي معتمد")
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(96.dp))
     }
 }
 
@@ -293,12 +332,26 @@ internal fun excludeFolderToastText(
 /** عنوان مجموعة إعدادات. */
 @Composable
 private fun SettingsGroupTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleLarge,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, start = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
 }
 
 /**
@@ -348,14 +401,19 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
+            Text(
                     text = "الأغلفة ومصغّرات الفيديو محفوظة مؤقتاً داخل التطبيق.",
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -457,7 +515,6 @@ private fun ArtworkCacheSection(viewModel: MediaPlayerViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
         }
     }
 }
@@ -515,17 +572,20 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
+            Text(
                     text = "المجلدات والمقاطع هنا لا تدخل المكتبة في المسح أو الدمج — وتبقى قوائم التشغيل والسجل كما هي، ولا يُحذف أي ملف. رفع الاستبعاد يعيد العنصر في المسح التالي.",
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -578,7 +638,6 @@ private fun ExclusionsSection(viewModel: MediaPlayerViewModel) {
                         }
                     }
                 }
-            }
         }
     }
 }
@@ -631,14 +690,19 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
+            Text(
                     text = "ملف واحد يحفظ إعداداتك (ومنها سرعة التشغيل وإبقاء الشاشة " +
                         "مضيئة ووضع التكرار وإعدادات الترجمة) وقوائمك ومكتبتك " +
                         "وعدّادات تشغيلك وأغلفتك اليدوية وسجل حالات واتساب المحفوظة " +
@@ -735,7 +799,6 @@ private fun BackupSection(viewModel: MediaPlayerViewModel) {
                         Text("إخفاء الملخص")
                     }
                 }
-            }
         }
     }
 }
@@ -816,14 +879,19 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                val embedded = voiceprints?.values
+            val embedded = voiceprints?.values
                     ?.count { it.embedding != null }
                 val failed = voiceprints?.values
                     ?.count { it.embedding == null } ?: 0
@@ -860,7 +928,6 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                         Text("حذف بصمات الصوت")
                     }
                 }
-            }
         }
     }
 }
@@ -884,14 +951,19 @@ private fun PlaybackSettingsSection() {
             fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Card(
-            modifier = Modifier.fillMaxWidth().glassBorder(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
+            Text(
                     text = "سرعة التشغيل",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold
@@ -931,14 +1003,13 @@ private fun PlaybackSettingsSection() {
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme
-                                        .colorScheme.surfaceContainer,
+                                    containerColor = Color.White.copy(alpha = 0.06f),
                                     labelColor = MaterialTheme
                                         .colorScheme.onSurfaceVariant,
                                     selectedContainerColor = MaterialTheme
-                                        .colorScheme.primaryContainer,
+                                        .colorScheme.primary.copy(alpha = 0.28f),
                                     selectedLabelColor = MaterialTheme
-                                        .colorScheme.onPrimaryContainer
+                                        .colorScheme.onSurface
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -992,7 +1063,6 @@ private fun PlaybackSettingsSection() {
                         modifier = Modifier.testTag("keep_screen_on_switch")
                     )
                 }
-            }
         }
     }
 }

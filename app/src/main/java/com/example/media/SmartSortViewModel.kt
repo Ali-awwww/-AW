@@ -4,10 +4,13 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,15 +23,18 @@ private const val AUDIO_BATCH_WITH_SAMPLES = 4
 private const val AUDIO_BATCH_METADATA_ONLY = 18
 
 /**
- * ViewModel dedicated to Gemini-powered Smart Sorting:
- * 1) Automatically sorts audio items into durable person folders (metadata + short WAV samples).
- * 2) Sorts videos by natural-language user request and creates real saved playlists directly.
+ * ViewModel powering "منظّم الوسائط":
+ * - Conversational Gemini tool-calling assistant (`GeminiMediaAgent`)
+ * - Durable AI person folders (`AiPersonFolderStore`)
+ * - Audio speaker classification using metadata + compact 6s WAV samples
  */
 class SmartSortViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = AiPersonFolderStore(application)
+    private val chatStore = OrganizerChatStore(application)
     private val sampleEncoder = AudioSampleEncoder(application)
     private val geminiSorter = GeminiMediaSorter()
+    private val mediaAgent = GeminiMediaAgent()
 
     private val _selectedSection = MutableStateFlow(SmartSortSection.AUDIO_PEOPLE)
     val selectedSection: StateFlow<SmartSortSection> = _selectedSection.asStateFlow()
@@ -48,7 +54,43 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     private val _videoState = MutableStateFlow<SmartVideoTaskState>(SmartVideoTaskState.Idle)
     val videoState: StateFlow<SmartVideoTaskState> = _videoState.asStateFlow()
 
+    // Conversational Media Organizer state (persisted across restarts)
+    private val initialMessages = chatStore.loadMessages()
+    private val _chatMessages = MutableStateFlow(initialMessages)
+    val chatMessages: StateFlow<List<OrganizerChatMessage>> = _chatMessages.asStateFlow()
+
+    private val _isSending = MutableStateFlow(false)
+    val isSending: StateFlow<Boolean> = _isSending.asStateFlow()
+
+    private val _activeToolStatus = MutableStateFlow<String?>(null)
+    val activeToolStatus: StateFlow<String?> = _activeToolStatus.asStateFlow()
+
+    private val _organizerMood = MutableStateFlow(OrganizerMood.IDLE)
+    val organizerMood: StateFlow<OrganizerMood> = _organizerMood.asStateFlow()
+
+    private var llmHistory: List<Content> = rebuildTextHistory(initialMessages)
+    private var chatJob: Job? = null
+    private var moodResetJob: Job? = null
     private var audioSortJob: Job? = null
+
+    private fun rebuildTextHistory(messages: List<OrganizerChatMessage>): List<Content> {
+        val textTurns = messages.filter {
+            it is OrganizerChatMessage.UserText || it is OrganizerChatMessage.AssistantText
+        }.takeLast(20)
+        val rebuilt = mutableListOf<Content>()
+        for (msg in textTurns) {
+            when (msg) {
+                is OrganizerChatMessage.UserText -> if (msg.text.isNotBlank()) {
+                    rebuilt.add(content("user") { text(msg.text) })
+                }
+                is OrganizerChatMessage.AssistantText -> if (msg.text.isNotBlank() && rebuilt.isNotEmpty()) {
+                    rebuilt.add(content("model") { text(msg.text) })
+                }
+                else -> Unit
+            }
+        }
+        return rebuilt
+    }
 
     fun selectSection(section: SmartSortSection) {
         _selectedSection.value = section
@@ -72,6 +114,189 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         _audioState.value = SmartAudioTaskState.Idle
     }
 
+    fun clearChat() {
+        chatJob?.cancel()
+        chatJob = null
+        moodResetJob?.cancel()
+        moodResetJob = null
+        llmHistory = emptyList()
+        _isSending.value = false
+        _activeToolStatus.value = null
+        _organizerMood.value = OrganizerMood.IDLE
+        _chatMessages.value = emptyList()
+        chatStore.clear()
+    }
+
+    private fun flashMoodAndSettle(mood: OrganizerMood, holdMs: Long) {
+        moodResetJob?.cancel()
+        _organizerMood.value = mood
+        moodResetJob = viewModelScope.launch {
+            delay(holdMs)
+            if (!_isSending.value && _organizerMood.value == mood) {
+                _organizerMood.value = OrganizerMood.IDLE
+            }
+        }
+    }
+
+    fun sendChatMessage(rawText: String, mediaViewModel: MediaPlayerViewModel) {
+        val text = rawText.trim()
+        if (text.isBlank() || _isSending.value) return
+
+        moodResetJob?.cancel()
+        appendMessage(OrganizerChatMessage.UserText(text = text))
+        _isSending.value = true
+        _activeToolStatus.value = "جارٍ التفكير…"
+        _organizerMood.value = OrganizerMood.THINKING
+
+        var streamingMessageId: String? = null
+
+        chatJob = viewModelScope.launch {
+            var completedSuccessfully = false
+            try {
+                val hooks = ToolExecutionHooks(
+                    onStatusUpdate = { status -> _activeToolStatus.value = status },
+                    onEmitMessage = { msg ->
+                        streamingMessageId = null
+                        appendMessage(msg)
+                    },
+                    onRunSpeakerSort = { includeSamples ->
+                        executeAudioSortCore(
+                            allAudios = mediaViewModel.allAudios.value,
+                            useSamples = includeSamples,
+                            onProgress = { label -> _activeToolStatus.value = label }
+                        )
+                    },
+                    onCreatePersonFolder = { name -> createManualFolder(name) },
+                    onRenamePersonFolder = { id, newName -> renameFolder(id, newName) },
+                    onDeletePersonFolder = { id -> deleteFolder(id) },
+                    onDeleteEmptyFolders = ::deleteEmptyFolders,
+                    onMoveAudioToFolder = { itemId, targetId -> moveAudioToFolder(itemId, targetId) },
+                    getFolders = { _folders.value }
+                )
+
+                val result = mediaAgent.sendTurn(
+                    history = llmHistory,
+                    userMessage = text,
+                    onPhaseChange = { phase ->
+                        _organizerMood.value = phase
+                        if (phase == OrganizerMood.THINKING && _activeToolStatus.value.isNullOrBlank()) {
+                            _activeToolStatus.value = "جارٍ صياغة الرد…"
+                        }
+                    },
+                    onStreamText = { partialText ->
+                        val clean = partialText.trimStart()
+                        if (clean.isNotEmpty()) {
+                            val existingId = streamingMessageId
+                            if (existingId == null) {
+                                val newMsg = OrganizerChatMessage.AssistantText(text = clean)
+                                streamingMessageId = newMsg.id
+                                _chatMessages.value = _chatMessages.value + newMsg
+                            } else {
+                                _chatMessages.value = _chatMessages.value.map { msg ->
+                                    if (msg is OrganizerChatMessage.AssistantText && msg.id == existingId) {
+                                        msg.copy(text = clean)
+                                    } else msg
+                                }
+                            }
+                        }
+                    },
+                    onToolCall = { call ->
+                        dispatchOrganizerTool(call, mediaViewModel, hooks)
+                    }
+                )
+                llmHistory = result.updatedHistory
+                if (result.replyText.isNotBlank()) {
+                    val existingId = streamingMessageId
+                    if (existingId != null) {
+                        _chatMessages.value = _chatMessages.value.map { msg ->
+                            if (msg is OrganizerChatMessage.AssistantText && msg.id == existingId) {
+                                msg.copy(text = result.replyText)
+                            } else msg
+                        }
+                        chatStore.saveMessages(_chatMessages.value)
+                    } else {
+                        appendMessage(OrganizerChatMessage.AssistantText(text = result.replyText))
+                    }
+                }
+                completedSuccessfully = true
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Media Organizer chat timed out", e)
+                appendMessage(
+                    OrganizerChatMessage.ErrorCard(
+                        message = "انتهت مهلة الاتصال بالمساعد. تحقّق من الإنترنت وأعد المحاولة.",
+                        retryPrompt = text
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Media Organizer chat failed", e)
+                appendMessage(
+                    OrganizerChatMessage.ErrorCard(
+                        message = e.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "تعذّر إتمام الطلب الآن. حاول مرة أخرى.",
+                        retryPrompt = text
+                    )
+                )
+            } finally {
+                _isSending.value = false
+                _activeToolStatus.value = null
+                chatJob = null
+                if (completedSuccessfully) {
+                    flashMoodAndSettle(OrganizerMood.SUCCESS, 2200L)
+                } else {
+                    flashMoodAndSettle(OrganizerMood.ERROR, 3200L)
+                }
+            }
+        }
+    }
+
+    fun approvePendingAction(actionId: String, mediaViewModel: MediaPlayerViewModel) {
+        val current = _chatMessages.value
+        val card = current.filterIsInstance<OrganizerChatMessage.ConfirmationCard>()
+            .firstOrNull { it.action.id == actionId && it.action.status == PendingActionStatus.PENDING }
+            ?: return
+
+        val outcome = commitOrganizerMutation(
+            mutation = card.action.mutation,
+            mediaViewModel = mediaViewModel,
+            onRenamePersonFolder = ::renameFolder,
+            onDeletePersonFolder = ::deleteFolder,
+            onDeleteEmptyFolders = ::deleteEmptyFolders,
+            onMoveAudioToFolder = ::moveAudioToFolder
+        )
+
+        val updatedAction = outcome.fold(
+            onSuccess = { msg ->
+                card.action.copy(
+                    status = PendingActionStatus.APPROVED,
+                    resultMessage = msg
+                )
+            },
+            onFailure = { err ->
+                card.action.copy(
+                    status = PendingActionStatus.FAILED,
+                    resultMessage = err.message ?: "تعذّر تنفيذ الإجراء."
+                )
+            }
+        )
+        replaceConfirmationAction(actionId, updatedAction)
+    }
+
+    fun cancelPendingAction(actionId: String) {
+        val current = _chatMessages.value
+        val card = current.filterIsInstance<OrganizerChatMessage.ConfirmationCard>()
+            .firstOrNull { it.action.id == actionId && it.action.status == PendingActionStatus.PENDING }
+            ?: return
+        replaceConfirmationAction(
+            actionId,
+            card.action.copy(
+                status = PendingActionStatus.CANCELLED,
+                resultMessage = "تم إلغاء الإجراء ولم يُعدَّل شيء."
+            )
+        )
+    }
+
     fun runAudioAutoSort(allAudios: List<MediaItemData>) {
         if (allAudios.isEmpty()) {
             _audioState.value = SmartAudioTaskState.Error("لا توجد ملفات صوتية في المكتبة لفرزها.")
@@ -79,185 +304,146 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         }
         audioSortJob?.cancel()
         val useSamples = _includeAudioSamples.value
-        val batchSize = if (useSamples) AUDIO_BATCH_WITH_SAMPLES else AUDIO_BATCH_METADATA_ONLY
-        val validIds = allAudios.map { it.id }.toSet()
-
         audioSortJob = viewModelScope.launch {
             try {
-                val total = allAudios.size
-                val batches = allAudios.chunked(batchSize)
-                var processed = 0
-                var workingFolders = _folders.value.filter { folder ->
-                    folder.itemIds.any { it in validIds } || folder.matchSource == AiAudioMatchSource.MANUAL
-                }
-                val collectedAssignments = mutableListOf<AudioClassificationEntry>()
-
-                for ((batchIndex, batchItems) in batches.withIndex()) {
-                    val stagePrep = if (useSamples) {
-                        "تجهيز عينات صوتية (${batchIndex + 1}/${batches.size})…"
-                    } else {
-                        "تجهيز بيانات الدفعة (${batchIndex + 1}/${batches.size})…"
-                    }
-                    _audioState.value = SmartAudioTaskState.Working(
-                        stageLabel = stagePrep,
-                        progress = (processed.toFloat() / total).coerceIn(0.05f, 0.95f),
-                        processedCount = processed,
-                        totalCount = total
-                    )
-
-                    val batchWithSamples = if (useSamples) {
-                        withContext(Dispatchers.IO) {
-                            batchItems.map { item ->
-                                item to sampleEncoder.extractCompactWavSample(item)
-                            }
-                        }
-                    } else {
-                        batchItems.map { item -> item to null }
-                    }
-
-                    _audioState.value = SmartAudioTaskState.Working(
-                        stageLabel = "تحليل المتحدثين عبر Gemini (${batchIndex + 1}/${batches.size})…",
-                        progress = ((processed + batchItems.size * 0.4f) / total).coerceIn(0.08f, 0.96f),
-                        processedCount = processed,
-                        totalCount = total
-                    )
-
-                    val knownNames = workingFolders
-                        .map { it.name }
-                        .filter { it != AI_UNASSIGNED_FOLDER_NAME }
-                        .distinct()
-
-                    val entries = geminiSorter.classifyAudioBatch(batchWithSamples, knownNames)
-                    collectedAssignments.addAll(entries)
-
-                    // Automatically create/update folders immediately after each batch.
-                    workingFolders = mergeAudioFolderAssignments(
-                        existing = workingFolders,
-                        assignments = entries,
-                        validAudioIds = validIds
-                    )
-                    updateAndPersistFolders(workingFolders)
-
-                    processed += batchItems.size
-                }
-
-                // Place any audio item missing from the model response into unassigned transparently.
-                val assignedIds = workingFolders.flatMap { it.itemIds }.toSet()
-                val missingEntries = allAudios
-                    .filter { it.id !in assignedIds }
-                    .map { item ->
-                        AudioClassificationEntry(
-                            itemId = item.id,
-                            personName = AI_UNASSIGNED_FOLDER_NAME,
-                            usedAudioSample = false,
-                            reason = "لم يتم تحديد المتحدث بثقة كافية"
-                        )
-                    }
-                if (missingEntries.isNotEmpty()) {
-                    workingFolders = mergeAudioFolderAssignments(
-                        existing = workingFolders,
-                        assignments = missingEntries,
-                        validAudioIds = validIds
-                    )
-                    updateAndPersistFolders(workingFolders)
-                }
-
-                val unassignedCount = workingFolders
-                    .firstOrNull { it.name == AI_UNASSIGNED_FOLDER_NAME }
-                    ?.itemIds?.size ?: 0
-                val namedFolders = workingFolders.count { it.name != AI_UNASSIGNED_FOLDER_NAME }
-                val assignedCount = workingFolders
-                    .filter { it.name != AI_UNASSIGNED_FOLDER_NAME }
-                    .sumOf { it.itemIds.size }
-
-                _audioState.value = SmartAudioTaskState.Success(
-                    folderCount = namedFolders,
-                    assignedCount = assignedCount,
-                    unassignedCount = unassignedCount,
-                    message = if (namedFolders > 0) {
-                        "تم إنشاء $namedFolders مجلد أشخاص ونقل $assignedCount مقطع صوتي تلقائياً."
-                    } else {
-                        "اكتمل الفرز ولم يُعثر على متحدثين واضحين لإنشاء مجلدات جديدة."
-                    }
+                val summary = executeAudioSortCore(
+                    allAudios = allAudios,
+                    useSamples = useSamples,
+                    onProgress = { /* StateFlow already updated inside helper */ }
                 )
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Audio sorting timed out", e)
-                _audioState.value = SmartAudioTaskState.Error(
-                    "انتهت مهلة الاتصال بـ Gemini. تحقّق من الشبكة وأعد المحاولة."
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Audio auto-sort failed", e)
-                _audioState.value = SmartAudioTaskState.Error(
-                    e.localizedMessage ?: "تعذّر فرز الأصوات عبر Gemini. حاول مرة أخرى."
-                )
+                if (summary.error != null) {
+                    _audioState.value = SmartAudioTaskState.Error(summary.error)
+                } else {
+                    _audioState.value = SmartAudioTaskState.Success(
+                        folderCount = summary.folderCount,
+                        assignedCount = summary.assignedCount,
+                        unassignedCount = summary.unassignedCount,
+                        message = summary.message
+                    )
+                }
             } finally {
                 audioSortJob = null
             }
         }
     }
 
-    fun runVideoSortByRequest(
-        userRequest: String,
-        allVideos: List<MediaItemData>,
-        onCreatePlaylists: (List<SmartVideoPlaylistPlan>) -> List<Playlist>
-    ) {
-        val trimmedRequest = userRequest.trim()
-        if (trimmedRequest.isBlank()) {
-            _videoState.value = SmartVideoTaskState.Error("اكتب طلب الفرز أولاً أو اختر اقتراحاً جاهزاً.")
-            return
+    private suspend fun executeAudioSortCore(
+        allAudios: List<MediaItemData>,
+        useSamples: Boolean,
+        onProgress: (String) -> Unit
+    ): AudioSortSummary {
+        if (allAudios.isEmpty()) {
+            return AudioSortSummary(0, 0, 0, "", error = "لا توجد ملفات صوتية في المكتبة لفرزها.")
         }
-        if (allVideos.isEmpty()) {
-            _videoState.value = SmartVideoTaskState.Error("لا توجد فيديوهات في المكتبة لفرزها.")
-            return
-        }
+        val batchSize = if (useSamples) AUDIO_BATCH_WITH_SAMPLES else AUDIO_BATCH_METADATA_ONLY
+        val validIds = allAudios.map { it.id }.toSet()
 
-        viewModelScope.launch {
-            _videoState.value = SmartVideoTaskState.Working("يحلّل Gemini طلبك ومكتبة الفيديو…")
-            try {
-                val rawPlans = geminiSorter.sortVideosIntoPlaylists(trimmedRequest, allVideos)
-                val validVideoIds = allVideos.map { it.id }.toSet()
-                val validPlans = sanitizeVideoPlaylistPlans(rawPlans, validVideoIds)
-
-                if (validPlans.isEmpty()) {
-                    _videoState.value = SmartVideoTaskState.Error(
-                        "لم يعثر Gemini على فيديوهات مطابقة لطلبك الحالي. جرّب صياغة أوضح."
-                    )
-                    return@launch
-                }
-
-                val createdPlaylists = onCreatePlaylists(validPlans)
-                val records = createdPlaylists.map { pl ->
-                    CreatedSmartPlaylistRecord(
-                        playlistId = pl.id,
-                        name = pl.name,
-                        description = pl.description,
-                        prompt = trimmedRequest,
-                        videoCount = pl.items.size
-                    )
-                }
-                val updatedHistory = (records + _videoHistory.value).distinctBy { it.playlistId }
-                _videoHistory.value = updatedHistory
-                store.saveVideoHistory(updatedHistory)
-
-                _videoState.value = SmartVideoTaskState.Success(
-                    created = records,
-                    message = "تم إنشاء ${records.size} قائمة تشغيل تلقائياً بناءً على طلبك."
-                )
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Video sorting timed out", e)
-                _videoState.value = SmartVideoTaskState.Error(
-                    "انتهت مهلة الاتصال بـ Gemini. حاول مرة أخرى."
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Video sorting failed", e)
-                _videoState.value = SmartVideoTaskState.Error(
-                    e.localizedMessage ?: "تعذّر فرز الفيديوهات عبر Gemini. حاول مرة أخرى."
-                )
+        return try {
+            val total = allAudios.size
+            val batches = allAudios.chunked(batchSize)
+            var processed = 0
+            var workingFolders = _folders.value.filter { folder ->
+                folder.itemIds.any { it in validIds } || folder.matchSource == AiAudioMatchSource.MANUAL
             }
+
+            for ((batchIndex, batchItems) in batches.withIndex()) {
+                val stagePrep = if (useSamples) {
+                    "تجهيز عينات صوتية (${batchIndex + 1}/${batches.size})…"
+                } else {
+                    "تجهيز بيانات الدفعة (${batchIndex + 1}/${batches.size})…"
+                }
+                onProgress(stagePrep)
+                _audioState.value = SmartAudioTaskState.Working(
+                    stageLabel = stagePrep,
+                    progress = (processed.toFloat() / total).coerceIn(0.05f, 0.95f),
+                    processedCount = processed,
+                    totalCount = total
+                )
+
+                val batchWithSamples = if (useSamples) {
+                    withContext(Dispatchers.IO) {
+                        batchItems.map { item ->
+                            item to sampleEncoder.extractCompactWavSample(item)
+                        }
+                    }
+                } else {
+                    batchItems.map { item -> item to null }
+                }
+
+                val stageAnalyze = "تحليل المتحدثين عبر Gemini (${batchIndex + 1}/${batches.size})…"
+                onProgress(stageAnalyze)
+                _audioState.value = SmartAudioTaskState.Working(
+                    stageLabel = stageAnalyze,
+                    progress = ((processed + batchItems.size * 0.4f) / total).coerceIn(0.08f, 0.96f),
+                    processedCount = processed,
+                    totalCount = total
+                )
+
+                val knownNames = workingFolders
+                    .map { it.name }
+                    .filter { it != AI_UNASSIGNED_FOLDER_NAME }
+                    .distinct()
+
+                val entries = geminiSorter.classifyAudioBatch(batchWithSamples, knownNames)
+                workingFolders = mergeAudioFolderAssignments(
+                    existing = workingFolders,
+                    assignments = entries,
+                    validAudioIds = validIds
+                )
+                updateAndPersistFolders(workingFolders)
+                processed += batchItems.size
+            }
+
+            val assignedIds = workingFolders.flatMap { it.itemIds }.toSet()
+            val missingEntries = allAudios
+                .filter { it.id !in assignedIds }
+                .map { item ->
+                    AudioClassificationEntry(
+                        itemId = item.id,
+                        personName = AI_UNASSIGNED_FOLDER_NAME,
+                        usedAudioSample = false,
+                        reason = "لم يتم تحديد المتحدث بثقة كافية"
+                    )
+                }
+            if (missingEntries.isNotEmpty()) {
+                workingFolders = mergeAudioFolderAssignments(
+                    existing = workingFolders,
+                    assignments = missingEntries,
+                    validAudioIds = validIds
+                )
+                updateAndPersistFolders(workingFolders)
+            }
+
+            val unassignedCount = workingFolders
+                .firstOrNull { it.name == AI_UNASSIGNED_FOLDER_NAME }
+                ?.itemIds?.size ?: 0
+            val namedFolders = workingFolders.count { it.name != AI_UNASSIGNED_FOLDER_NAME }
+            val assignedCount = workingFolders
+                .filter { it.name != AI_UNASSIGNED_FOLDER_NAME }
+                .sumOf { it.itemIds.size }
+            val msg = if (namedFolders > 0) {
+                "تم إنشاء $namedFolders مجلد أشخاص وفرز $assignedCount مقطع صوتي تلقائياً."
+            } else {
+                "اكتمل الفرز ولم يُعثر على متحدثين واضحين لإنشاء مجلدات جديدة."
+            }
+            _audioState.value = SmartAudioTaskState.Success(
+                folderCount = namedFolders,
+                assignedCount = assignedCount,
+                unassignedCount = unassignedCount,
+                message = msg
+            )
+            AudioSortSummary(namedFolders, assignedCount, unassignedCount, msg)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Audio sorting timed out", e)
+            AudioSortSummary(0, 0, 0, "", error = "انتهت مهلة الاتصال بـ Gemini. تحقّق من الشبكة وأعد المحاولة.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Audio auto-sort failed", e)
+            AudioSortSummary(
+                0, 0, 0, "",
+                error = e.localizedMessage ?: "تعذّر فرز الأصوات عبر Gemini. حاول مرة أخرى."
+            )
         }
     }
 
@@ -275,6 +461,14 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         updateAndPersistFolders(updated)
     }
 
+    fun deleteEmptyFolders(folderIds: List<String>): Int {
+        val idSet = folderIds.toSet()
+        val before = _folders.value.size
+        val updated = _folders.value.filterNot { it.id in idSet && it.itemIds.isEmpty() }
+        updateAndPersistFolders(updated)
+        return before - updated.size
+    }
+
     fun createManualFolder(name: String): AiPersonFolder? {
         val trimmed = name.trim()
         if (trimmed.isBlank()) return null
@@ -283,7 +477,7 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             name = normalizeAiFolderName(trimmed),
             itemIds = emptyList(),
             matchSource = AiAudioMatchSource.MANUAL,
-            summary = "أنشأته يدوياً"
+            summary = "تم إنشاؤه من منظّم الوسائط"
         )
         updateAndPersistFolders(listOf(newFolder) + _folders.value)
         return newFolder
@@ -293,14 +487,7 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         val updated = _folders.value.map { folder ->
             val without = folder.itemIds.filterNot { it == itemId }
             if (folder.id == targetFolderId) {
-                folder.copy(
-                    itemIds = without + itemId,
-                    matchSource = if (folder.matchSource == AiAudioMatchSource.MANUAL) {
-                        AiAudioMatchSource.MANUAL
-                    } else {
-                        folder.matchSource
-                    }
-                )
+                folder.copy(itemIds = without + itemId)
             } else {
                 folder.copy(itemIds = without)
             }
@@ -313,10 +500,22 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         _audioState.value = SmartAudioTaskState.Idle
     }
 
-    fun removeVideoHistoryRecord(playlistId: String) {
-        val updated = _videoHistory.value.filterNot { it.playlistId == playlistId }
-        _videoHistory.value = updated
-        store.saveVideoHistory(updated)
+    private fun appendMessage(message: OrganizerChatMessage) {
+        val updated = _chatMessages.value + message
+        _chatMessages.value = updated
+        chatStore.saveMessages(updated)
+    }
+
+    private fun replaceConfirmationAction(actionId: String, updated: PendingToolAction) {
+        val next = _chatMessages.value.map { msg ->
+            if (msg is OrganizerChatMessage.ConfirmationCard && msg.action.id == actionId) {
+                msg.copy(action = updated)
+            } else {
+                msg
+            }
+        }
+        _chatMessages.value = next
+        chatStore.saveMessages(next)
     }
 
     private fun updateAndPersistFolders(folders: List<AiPersonFolder>) {

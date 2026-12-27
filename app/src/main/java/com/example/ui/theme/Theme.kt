@@ -43,21 +43,21 @@ internal val DarkColorScheme = darkColorScheme(
     onError = OnErrorMonochrome,
     errorContainer = ErrorContainerMono.copy(alpha = 0.92f),
     onErrorContainer = OnErrorContainerMono,
-    background = Color(0xFF0B0E14),
+    background = SurfaceBase,
     onBackground = OnSurfacePrimary,
-    surface = Color(0xFF10141D),
+    surface = Color(0xFF0D1118),
     onSurface = OnSurfacePrimary,
-    surfaceVariant = SurfaceContainerHigh.copy(alpha = 0.88f),
+    surfaceVariant = SurfaceContainerHigh.copy(alpha = 0.90f),
     onSurfaceVariant = OnSurfaceSecondary,
     surfaceDim = SurfaceContainerLowest,
-    surfaceBright = SurfaceContainerHighest.copy(alpha = 0.92f),
-    surfaceContainerLowest = SurfaceContainerLowest.copy(alpha = 0.90f),
-    surfaceContainerLow = SurfaceContainerLow.copy(alpha = 0.86f),
-    surfaceContainer = SurfaceContainer.copy(alpha = 0.88f),
-    surfaceContainerHigh = SurfaceContainerHigh.copy(alpha = 0.90f),
-    surfaceContainerHighest = SurfaceContainerHighest.copy(alpha = 0.92f),
+    surfaceBright = SurfaceContainerHighest.copy(alpha = 0.94f),
+    surfaceContainerLowest = SurfaceContainerLowest.copy(alpha = 0.92f),
+    surfaceContainerLow = SurfaceContainerLow.copy(alpha = 0.90f),
+    surfaceContainer = SurfaceContainer.copy(alpha = 0.92f),
+    surfaceContainerHigh = SurfaceContainerHigh.copy(alpha = 0.94f),
+    surfaceContainerHighest = SurfaceContainerHighest.copy(alpha = 0.96f),
     outline = OutlineStrong,
-    outlineVariant = OutlineSubtle.copy(alpha = 0.55f)
+    outlineVariant = OutlineSubtle.copy(alpha = 0.42f)
 )
 
 /**

@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -210,15 +211,18 @@ fun WaveformVisualizer(
 @Composable
 fun GeometricBackground(
     modifier: Modifier = Modifier,
+    accentTint: Color? = null,
     content: @Composable () -> Unit
 ) {
-    // خلفية هادئة (حكم علي 2026-12-26: توهجات Aurora
-    // الملونة مشتّتة): تدرج عمودي خفيف جداً بلون
-    // الخلفية نفسه ولمسة سماوية شاحبة واحدة أعلى
-    // الشاشة، بلا دوائر توهج ولا Blur. رسم ثابت.
     val scheme = MaterialTheme.colorScheme
     val bgColor = scheme.background
     val dark = bgColor.luminance() < 0.5f
+    val targetGlow = accentTint ?: scheme.primary
+    val animatedGlow by animateColorAsState(
+        targetValue = targetGlow,
+        animationSpec = tween(durationMillis = 900),
+        label = "bgAccentGlow"
+    )
     Box(modifier = modifier.fillMaxWidth().background(bgColor)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawRect(
@@ -229,22 +233,38 @@ fun GeometricBackground(
                         bgColor
                     ),
                     startY = 0f,
-                    endY = size.height * 0.55f
+                    endY = size.height * 0.58f
                 )
             )
+            // Subtle reactive top-end glass ambience
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        scheme.primary.copy(
-                            alpha = if (dark) 0.05f else 0.06f
+                        animatedGlow.copy(
+                            alpha = if (dark) 0.14f else 0.12f
                         ),
                         Color.Transparent
                     ),
-                    center = Offset(size.width * 0.85f, 0f),
-                    radius = size.maxDimension * 0.55f
+                    center = Offset(size.width * 0.85f, size.height * 0.04f),
+                    radius = size.maxDimension * 0.62f
                 ),
-                center = Offset(size.width * 0.85f, 0f),
-                radius = size.maxDimension * 0.55f
+                center = Offset(size.width * 0.85f, size.height * 0.04f),
+                radius = size.maxDimension * 0.62f
+            )
+            // Whisper-quiet secondary depth glow near bottom-start
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        animatedGlow.copy(
+                            alpha = if (dark) 0.07f else 0.06f
+                        ),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.12f, size.height * 0.88f),
+                    radius = size.maxDimension * 0.48f
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.88f),
+                radius = size.maxDimension * 0.48f
             )
         }
         content()

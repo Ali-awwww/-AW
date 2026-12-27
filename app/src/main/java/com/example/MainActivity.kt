@@ -97,6 +97,8 @@ import com.example.media.PlaybackManager
 import com.example.media.PlaybackService
 import com.example.media.SmartSortViewModel
 import com.example.media.configureAppCheck
+import com.example.media.mediaStoreAccess
+import com.example.media.mediaStorePermissionsForSdk
 import com.example.media.shortcutTabFor
 import com.example.media.shouldCloseVideoScreen
 import com.example.media.shouldRequestNotificationPermission
@@ -128,6 +130,7 @@ private const val KEY_RESTRICTION_BANNER_LAST_PROTECTED = "restriction_banner_la
 // v1.0.12 (187): هل طُلب إذن الإشعارات من قبل؟ يُحفَظ حتى
 // لا يُطلَب مع كل مقطع جديد ما دام مرفوضاً.
 private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
+private const val KEY_STARTUP_PERMISSIONS_ASKED = "startup_permissions_asked_v1"
 
 /** هل إذن الإشعارات ممنوح الآن؟ (قبل TIRAMISU لا إذن أصلاً فيُعَدّ ممنوحاً). */
 private fun currentNotificationPermission(context: Context): Boolean =
@@ -601,6 +604,49 @@ fun MainAppContent(
         // عند انتقال جيد→سيئ فقط (refreshBannerDismissal).
     }
 
+    val startupPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            results.containsKey(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            val notifGranted = results[Manifest.permission.POST_NOTIFICATIONS] == true
+            hasNotificationPermission = notifGranted
+            notificationBannerLastGranted = notifGranted
+            bannerPrefs.edit()
+                .putBoolean(KEY_NOTIFICATION_BANNER_LAST_GRANTED, notifGranted)
+                .apply()
+        }
+        val accessNow = mediaStoreAccess(context)
+        if (accessNow.audio || accessNow.video) {
+            viewModel.runMediaStoreScan(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val alreadyAskedStartup = bannerPrefs.getBoolean(KEY_STARTUP_PERMISSIONS_ASKED, false)
+        if (!alreadyAskedStartup) {
+            val candidates = buildList {
+                addAll(mediaStorePermissionsForSdk(Build.VERSION.SDK_INT))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }.distinct()
+            val missing = candidates.filter { perm ->
+                ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED
+            }
+            bannerPrefs.edit().putBoolean(KEY_STARTUP_PERMISSIONS_ASKED, true).apply()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                Manifest.permission.POST_NOTIFICATIONS in missing
+            ) {
+                markNotificationPermissionAsked()
+            }
+            if (missing.isNotEmpty()) {
+                startupPermissionsLauncher.launch(missing.toTypedArray())
+            }
+        }
+    }
+
     val requestNotificationsIfNeeded = remember(
         hasNotificationPermission,
         notificationPermissionAsked
@@ -742,7 +788,17 @@ fun MainAppContent(
             }
         )
     } else {
-        GeometricBackground(modifier = Modifier.fillMaxSize()) {
+        val ambientTint = when {
+            isPlaying -> MaterialTheme.colorScheme.primary
+            currentTab == AppTab.DOWNLOADER -> Color(0xFF4EB8E5)
+            currentTab == AppTab.SETTINGS -> Color(0xFF7B8FA8)
+            currentTab == AppTab.VIDEOS -> Color(0xFF6B9EC9)
+            else -> MaterialTheme.colorScheme.primary
+        }
+        GeometricBackground(
+            modifier = Modifier.fillMaxSize(),
+            accentTint = ambientTint
+        ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavigationRail = maxWidth >= 600.dp
 
@@ -854,10 +910,10 @@ fun MainAppContent(
                                     NavigationBarItem(
                                         selected = currentTab == AppTab.SMART,
                                         onClick = { viewModel.setTab(AppTab.SMART) },
-                                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "الذكي") },
+                                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "منظّم الوسائط") },
                                         label = {
                                             Text(
-                                                text = "الذكي",
+                                                text = "المنظّم",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                                 maxLines = 1,
                                                 softWrap = false,
@@ -966,10 +1022,10 @@ fun MainAppContent(
                                 NavigationRailItem(
                                     selected = currentTab == AppTab.SMART,
                                     onClick = { viewModel.setTab(AppTab.SMART) },
-                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "الذكي") },
+                                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = "منظّم الوسائط") },
                                     label = {
                                         Text(
-                                            text = "الذكي",
+                                            text = "المنظّم",
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp),
                                             maxLines = 1,
                                             softWrap = false,
