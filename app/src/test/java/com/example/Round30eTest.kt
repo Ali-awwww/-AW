@@ -354,6 +354,12 @@ class Round30eTest {
     fun bulkSelectButtonHiddenWhenEmptyAnd48dpWhenShown() {
         val emptyVm = viewModel()
         setContent { MusicScreen(viewModel = emptyVm) }
+        // التحديد المتعدد صار داخل ورقة الأدوات —
+        // نفتحها حتى يكون غيابه بقائمة فارغة مثبتاً
+        // فعلاً لا لمجرد إغلاق الورقة.
+        composeRule.onNodeWithTag("music_options_sheet_button")
+            .performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("music_bulk_select_button")
             .assertDoesNotExist()
     }
@@ -366,6 +372,11 @@ class Round30eTest {
             listOf(audio("a1", "محاضرة في الصبر"))
         )
         setContent { MusicScreen(viewModel = vm) }
+        // نفتح ورقة الأدوات حيث انتقل التحديد
+        // المتعدد، ثم نتحقق من هدف لمس صفه.
+        composeRule.onNodeWithTag("music_options_sheet_button")
+            .performClick()
+        composeRule.waitForIdle()
         assertHeightAtLeast48("music_bulk_select_button")
     }
 

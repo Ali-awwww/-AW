@@ -174,7 +174,9 @@ class Round23dUiTest {
             FullScreenAudioPlayer(viewModel = vm, onDismiss = {})
         }
         composeRule.onNodeWithText("1.5x").assertIsDisplayed()
-        composeRule.onNodeWithText("General • 3 من 30")
+        // الترتيب الجديد في الشريط العلوي: موضع
+        // الطابور أولاً ثم الفئة.
+        composeRule.onNodeWithText("3 من 30 • General")
             .assertIsDisplayed()
         // المدة 33:00 والموضع 10:00 فالمتبقي -23:00.
         composeRule.onNodeWithTag("audio_duration_toggle")

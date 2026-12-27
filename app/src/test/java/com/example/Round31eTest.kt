@@ -284,7 +284,13 @@ class Round31eTest {
             listOf(audio("a1", "محاضرة في الصبر"))
         )
         setContent { MusicScreen(viewModel = vm) }
-        composeRule.onNodeWithText("ابحث...")
+        // حقل البحث صار يُفتح بزر البحث في الشريط
+        // العلوي، ونصه التوضيحي الجديد المقصود
+        // «ابحث في الصوتيات…» قصير لا يُقتطع.
+        composeRule.onNodeWithTag("music_search_toggle")
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("ابحث في الصوتيات…")
             .assertIsDisplayed()
         composeRule.onNodeWithText(
             "ابحث في المقاطع الصوتية..."

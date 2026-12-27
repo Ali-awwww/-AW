@@ -39,6 +39,14 @@ class ContinuousRound25bTest {
         )
         assertEquals(
             PLATFORM_FETCH_TIMEOUT_MS.toInt(),
+            client.writeTimeoutMillis
+        )
+        // استثناء مشروع موثّق: مهلة النداء الكلي
+        // أطول بـ10 ثوانٍ من مهلة كل مرحلة، حتى لا
+        // يقطع سقف النداء اتصالاً+قراءةً كلٌّ منهما
+        // ضمن مهلته — والسقف الكلي يبقى محدوداً.
+        assertEquals(
+            (PLATFORM_FETCH_TIMEOUT_MS + 10_000L).toInt(),
             client.callTimeoutMillis
         )
         assertTrue(client.followRedirects)

@@ -134,14 +134,7 @@ class Round17cUiTest {
                 }
                 composeRule.waitForIdle()
 
-                listOf(
-                    "video_previous_button",
-                    "video_next_button",
-                    "video_shuffle_button",
-                    "video_repeat_button",
-                    "video_queue_button",
-                    "video_sleep_timer_button"
-                ).forEach { tag ->
+                fun assert48(tag: String) {
                     val node = composeRule.onNodeWithTag(tag)
                     node.assertIsDisplayed()
                     val bounds = node.getBoundsInRoot()
@@ -150,6 +143,25 @@ class Round17cUiTest {
                         bounds.bottom - bounds.top >= 48.dp
                     )
                 }
+                fun openMoreMenu() {
+                    composeRule.onNodeWithTag("video_more_button")
+                        .performClick()
+                    composeRule.waitForIdle()
+                }
+
+                // السابق/التالي ظاهران في وسط الشاشة،
+                // وبقية أدوات مستوى الصوت انتقلت لقائمة
+                // «المزيد» بتصميم v1.0.78 المعتمد — نفتحها
+                // ونتحقق من كل عنصر وهدف لمسه فيها.
+                assert48("video_previous_button")
+                assert48("video_next_button")
+                openMoreMenu()
+                listOf(
+                    "video_shuffle_button",
+                    "video_repeat_button",
+                    "video_queue_button",
+                    "video_sleep_timer_button"
+                ).forEach { assert48(it) }
 
                 // الخلط موصول فعلاً لا زراً شكلياً.
                 composeRule.onNodeWithTag("video_shuffle_button")
@@ -161,6 +173,8 @@ class Round17cUiTest {
                 )
 
                 // التكرار يدور OFF -> ALL -> ONE -> OFF.
+                // (نقر الخلط أغلق القائمة — نعيد فتحها.)
+                openMoreMenu()
                 composeRule.onNodeWithTag("video_repeat_button")
                     .performClick()
                 composeRule.waitForIdle()
@@ -175,6 +189,7 @@ class Round17cUiTest {
                 )
 
                 // ورقة الطابور تفتح وتعرض الطابور الجاري.
+                openMoreMenu()
                 composeRule.onNodeWithTag("video_queue_button")
                     .performClick()
                 composeRule.waitForIdle()
@@ -212,6 +227,11 @@ class Round17cUiTest {
                     }
                 }
             }
+            composeRule.waitForIdle()
+            // مؤقت النوم في قائمة «المزيد» منذ تصميم
+            // v1.0.78 — نفتحها ثم ننقره.
+            composeRule.onNodeWithTag("video_more_button")
+                .performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("video_sleep_timer_button")
                 .performClick()

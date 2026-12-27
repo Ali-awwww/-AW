@@ -131,6 +131,11 @@ class Round18cUiTest {
                 }
                 composeRule.waitForIdle()
 
+                // المعادل في قائمة «المزيد» منذ تصميم
+                // v1.0.78 — نفتحها ثم نتحقق منه وننقره.
+                composeRule.onNodeWithTag("video_more_button")
+                    .performClick()
+                composeRule.waitForIdle()
                 val node = composeRule
                     .onNodeWithTag("video_equalizer_button")
                 node.assertIsDisplayed()

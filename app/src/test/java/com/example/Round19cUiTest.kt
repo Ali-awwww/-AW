@@ -12,6 +12,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -175,9 +176,24 @@ class Round19cUiTest {
                 }
             }
             composeRule.waitForIdle()
+            // مؤقت النوم انتقل لقائمة «المزيد» ورقائق
+            // A/B لا تظهر إلا بعد تفعيل تكرار المقطع
+            // منها (تصميم v1.0.78) — نفتح القائمة،
+            // نتحقق من هدف لمس المؤقت، نفعّل A-B
+            // منها ثم نتحقق من الرقائق وننظّف بعدها.
+            composeRule.onNodeWithTag("audio_player_more_button")
+                .performClick()
+            composeRule.waitForIdle()
             assertTouchTarget("open_sleep_timer_button")
-            assertTouchTarget("audio_ab_point_a")
-            assertTouchTarget("audio_ab_point_b")
+            composeRule.onNodeWithTag("audio_ab_toggle")
+                .performClick()
+            composeRule.waitForIdle()
+            try {
+                assertTouchTarget("audio_ab_point_a")
+                assertTouchTarget("audio_ab_point_b")
+            } finally {
+                PlaybackManager.clearABLoop()
+            }
         }
     }
 
