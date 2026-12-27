@@ -257,12 +257,17 @@ class VoiceprintExtractor(
         if (first !is AudioWindowDecoder.Result.Success) {
             return Triple(first, null, window)
         }
-        val attempts = mutableListOf<
-            Triple<AudioWindowDecoder.Result, WindowEnergy?, VoiceWindow>
-            >(
-            Triple(first, windowEnergy(first.samples16k, first.rawCorruptRatio), window)
-        )
-        if (usable(attempts[0].second!!)) return attempts[0]
+        // كراش LMK: لا احتجاز للمحاولات الثلاث معاً
+        // (3 × ‏6ث × ‏16kHz × ‏4B ≈ 1.15MB لكل نافذة
+        // مخططة) — يُحتفظ بالاحتياط وحده ويُطلق
+        // الباقي فوراً. الاختيار نفسه حرفياً
+        // (chooseSpeechWindowAttempt): نظيفة تعود
+        // فوراً، وإلا أول كلام مقصوص، وإلا الأصلية.
+        var fallback: Triple<
+            AudioWindowDecoder.Result, WindowEnergy?, VoiceWindow
+            > = Triple(first, windowEnergy(first.samples16k, first.rawCorruptRatio), window)
+        if (usable(fallback.second!!)) return fallback
+        var fallbackHasSpeech = !fallback.second!!.isSilent
         // الجولة 30: البحث نحو المنتصف أولاً — نافذة
         // أخيرة لا تبحث في الخاتمة قبل الداخل.
         for (shift in speechSearchShifts(window, durationMs)) {
@@ -271,16 +276,21 @@ class VoiceprintExtractor(
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)
             val energy = (attempt as? AudioWindowDecoder.Result.Success)
                 ?.let { windowEnergy(it.samples16k, it.rawCorruptRatio) }
-            attempts.add(Triple(attempt, energy, shifted))
             if (energy != null && usable(energy)) {
                 return Triple(attempt, energy, shifted)
             }
+            // الجولة 24: لا نظيفة — كلام مقصوص وُجد في
+            // إزاحة خير من أصلية صامتة تُرمى بها النافذة.
+            if (!fallbackHasSpeech && energy != null &&
+                !energy.isSilent
+            ) {
+                fallback = Triple(attempt, energy, shifted)
+                fallbackHasSpeech = true
+            }
+            // غير ذلك تُطلق عيّنات هذه المحاولة الآن
+            // (لا مرجع لها بعد هذه الدورة).
         }
-        // الجولة 24: لا نظيفة — كلام مقصوص وُجد في
-        // إزاحة خير من أصلية صامتة تُرمى بها النافذة.
-        return attempts[
-            chooseSpeechWindowAttempt(attempts.map { it.second })
-        ]
+        return fallback
     }
 
     private fun failure(trackKey: String, reason: String) = TrackVoiceprint(

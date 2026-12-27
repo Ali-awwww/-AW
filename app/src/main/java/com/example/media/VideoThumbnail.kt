@@ -145,8 +145,14 @@ fun shouldStartThumbnailGeneration(
     itemId: String,
     mediaType: MediaType,
     artworkUri: String,
-    artworkFileMissing: Boolean = false
+    artworkFileMissing: Boolean = false,
+    // كراش LMK: الطابور نفسه بسقف — طلب جماعي
+    // (مجلد شخص/استيراد مجلد 857 فيديو) كان يطلق
+    // كوروتين منتظرة لكل عنصر؛ الزائد لا يضيع،
+    // بطاقته تطلبه كسولاً عند عرضها.
+    maxQueued: Int = VIDEO_THUMBNAIL_MAX_QUEUED
 ): Boolean =
     mediaType == MediaType.VIDEO &&
         (artworkUri.isBlank() || artworkFileMissing) &&
-        itemId !in inFlightIds
+        itemId !in inFlightIds &&
+        inFlightIds.size < maxQueued

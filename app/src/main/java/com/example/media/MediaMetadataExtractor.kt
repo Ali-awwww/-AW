@@ -138,9 +138,11 @@ fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
 fun extractImportMetadata(
     context: Context,
     uri: Uri,
-    // البند 859: من لا يستعمل الصورة (إعادة الوسوم
-    // الأصلية في المسح) لا يقرأها أصلاً فلا يدفع حجمها.
-    includeEmbeddedPicture: Boolean = true
+    // كراش LMK: الصورة المضمّنة أكبر تخصيص في
+    // الاستخراج وكانت تُقرأ حتى حيث تُرمى فوراً
+    // (مدة حالات واتساب ×4 متزامنة، الوسوم
+    // الأصلية). تُقرأ فقط حيث تُكتب غلافاً فعلاً.
+    includeEmbeddedPicture: Boolean = false
 ): ImportMetadata? {
     val retriever = MediaMetadataRetriever()
     return try {
@@ -153,16 +155,16 @@ fun extractImportMetadata(
                 ?.toLongOrNull(),
             // v1.0.16 (P2 الشريحة 2): صورة الغلاف المضمّنة —
             // تُكتب في ذاكرة الغلاف عند الاستيراد (ArtworkCache).
-            embeddedPicture = if (!includeEmbeddedPicture) {
-                null
-            } else {
-                // نفاد الذاكرة عند قراءة صورة ضخمة يفقد
-                // الغلاف وحده — بقية الوسوم تبقى.
+            embeddedPicture = if (includeEmbeddedPicture) {
                 try {
-                    cappedEmbeddedPicture(retriever.embeddedPicture)
+                    retriever.embeddedPicture?.takeIf {
+                        artworkSourceBytesAcceptable(it.size.toLong())
+                    }
                 } catch (_: OutOfMemoryError) {
                     null
                 }
+            } else {
+                null
             },
             // v1.0.20 (557): رقم المقطع والقرص من الوسوم.
             trackNumber = parseTrackNumber(
