@@ -535,7 +535,66 @@ object BackgroundTasks {
             val launchToken = Any()
             launchTokens[id] = launchToken
             lateinit var job: Job
+            // دفعة 5: مهمة تُلغى قبل أن يبدأ جسمها أصلاً
+            // (إلغاء فوري/موزّع مشغول) لا يُنفَّذ finally
+            // جسمها في Kotlin، فكان مدخلها يبقى في السجل
+            // وإشعار تقدمها عالقاً للأبد. الإنهاء دالة
+            // واحدة يستدعيها finally الجسم، و
+            // invokeOnCompletion إن لم يبدأ الجسم قط.
+            val bodyStarted =
+                java.util.concurrent.atomic.AtomicBoolean(false)
+            val finishLaunch: (Boolean) -> Unit = { clearRecord ->
+                // الجولة 30: كل الإنهاء تحت قفل الإطلاق
+                // نفسه — مهمة أحدث حلّت محلنا بالمعرّف
+                // نفسه (إلغاء ثم إعادة إطلاق فورية) كان
+                // إنهاؤنا يمحو مدخلها من سجل المهام
+                // ويوقف خدمتها الأمامية وهي جارية،
+                // ويمحو سجل استئنافها إن شاركناها
+                // الترميز. الآن: لا نمسّ إلا ما يخصنا،
+                // وإيقاف الخدمة مسلسل مع بدئها بالقفل
+                // نفسه.
+                synchronized(jobs) {
+                    val superseded = jobs[id] != null &&
+                        jobs[id] !== job
+                    if (launchTokens[id] === launchToken) {
+                        launchTokens.remove(id)
+                    }
+                    if (jobs[id] === job) {
+                        jobs.remove(id)
+                        pendingById.remove(id)
+                    }
+                    if (pending != null && clearRecord &&
+                        (!superseded ||
+                            pendingById[id] != pending.encode())
+                    ) {
+                        clearPending(app, pending)
+                    }
+                    if (!superseded) {
+                        updateTasks {
+                            it.filterNot { task -> task.id == id }
+                        }
+                        if (_tasks.value.isEmpty()) {
+                            // دفعة 5 (لقطة علي 2026-12-27):
+                            // إشعار التقدم كان يُحدَّث بـ
+                            // manager.notify على معرّف
+                            // الخدمة الأمامية، وإزالته
+                            // معلّقة على stopForeground/
+                            // stopService وحدهما — على
+                            // جهازه بقي «100% (100 من
+                            // 100)» عالقاً بعد انتهاء
+                            // قراءة الحالات. الإلغاء
+                            // الصريح بالمعرّف نفسه هنا
+                            // (اكتمال/فشل/إلغاء كلها تمرّ
+                            // بهذا الإنهاء) يزيله فوراً
+                            // مهما فعلت الخدمة بعدها.
+                            cancelProgressNotification(app)
+                            stopService(app)
+                        }
+                    }
+                }
+            }
             job = scope.launch(dispatcher) {
+                bodyStarted.set(true)
                 // الجولة 24 (حزمة D): سجل الاستئناف يُمحى
                 // عند النجاح أو إلغاء صريح فقط — فشل
                 // غير متوقع كان يمحوه فيضيع الاستئناف
@@ -630,40 +689,7 @@ object BackgroundTasks {
                         notifyTaskFailure(app, pending, title, attempts)
                     }
                 } finally {
-                    // الجولة 30: كل الإنهاء تحت قفل
-                    // الإطلاق نفسه — مهمة أحدث حلّت
-                    // محلنا بالمعرّف نفسه (إلغاء ثم
-                    // إعادة إطلاق فورية) كان إنهاؤنا
-                    // يمحو مدخلها من سجل المهام ويوقف
-                    // خدمتها الأمامية وهي جارية، ويمحو
-                    // سجل استئنافها إن شاركناها الترميز.
-                    // الآن: لا نمسّ إلا ما يخصنا، وإيقاف
-                    // الخدمة مسلسل مع بدئها بالقفل نفسه.
-                    synchronized(jobs) {
-                        val superseded = jobs[id] != null &&
-                            jobs[id] !== job
-                        if (launchTokens[id] === launchToken) {
-                            launchTokens.remove(id)
-                        }
-                        if (jobs[id] === job) {
-                            jobs.remove(id)
-                            pendingById.remove(id)
-                        }
-                        if (pending != null && clearRecord &&
-                            (!superseded ||
-                                pendingById[id] != pending.encode())
-                        ) {
-                            clearPending(app, pending)
-                        }
-                        if (!superseded) {
-                            updateTasks {
-                                it.filterNot { task -> task.id == id }
-                            }
-                            if (_tasks.value.isEmpty()) {
-                                stopService(app)
-                            }
-                        }
-                    }
+                    finishLaunch(clearRecord)
                 }
             }
             jobs[id] = job
@@ -671,6 +697,14 @@ object BackgroundTasks {
                 pendingById[id] = pending.encode()
             } else {
                 pendingById.remove(id)
+            }
+            // دفعة 5: إلغاء قبل بدء الجسم — finally لن
+            // يُنفَّذ، فالإنهاء من هنا بمعنى الإلغاء
+            // الصريح (محو سجل الاستئناف كما في الجسم).
+            job.invokeOnCompletion {
+                if (!bodyStarted.get()) {
+                    finishLaunch(true)
+                }
             }
             return job
         }
@@ -733,6 +767,23 @@ object BackgroundTasks {
             context.stopService(
                 Intent(context, BackgroundTaskService::class.java)
             )
+        }
+    }
+
+    /**
+     * إزالة إشعار تقدم العمليات الخلفية صراحة بمعرّفه
+     * (دفعة 5): لا يُترك مصيره لـstopForeground وحده —
+     * تحديثه كان بـnotify على المعرّف نفسه، وعلى جهاز
+     * علي بقي عالقاً عند 100% بعد انتهاء المهمة.
+     * يُستدعى عند فراغ سجل المهام فقط، فلا يزيل إشعار
+     * مهمة أحدث جارية.
+     */
+    internal fun cancelProgressNotification(context: Context) {
+        runCatching {
+            val manager = context.getSystemService(
+                Context.NOTIFICATION_SERVICE
+            ) as NotificationManager
+            manager.cancel(NOTIFICATION_ID)
         }
     }
 
@@ -1130,11 +1181,32 @@ class BackgroundTaskService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // دفعة 5 (إشعار علي العالق): بدء خدمة وصل بعد
+        // انتهاء آخر مهمة (سباق startForegroundService
+        // مع اكتمال سريع) كان يُبقي خدمة أمامية بإشعار
+        // وسجلّها فارغ، والجامع القائم لا يصله انبعاث
+        // جديد لأن القيمة فارغة أصلاً — إشعار دائم بلا
+        // مهمة. startForeground استُدعي أعلاه وفاءً
+        // بعقد البدء الأمامي، ثم الإزالة والإيقاف فوراً.
+        if (BackgroundTasks.tasks.value.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            BackgroundTasks.cancelProgressNotification(this)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (observeJob?.isActive != true) {
             observeJob = serviceScope.launch {
-                BackgroundTasks.tasks.collect { tasks ->
+                BackgroundTasks.tasks.collect {
+                    // القيمة الحالية لا الانبعاث وحده:
+                    // انبعاث قديم غير فارغ لا يعيد نشر
+                    // إشعار مهمة انتهت وأُلغي إشعارها.
+                    val tasks = BackgroundTasks.tasks.value
                     if (tasks.isEmpty()) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
+                        BackgroundTasks
+                            .cancelProgressNotification(
+                                this@BackgroundTaskService
+                            )
                         stopSelf(latestStartId)
                     } else {
                         val manager = getSystemService(
@@ -1159,6 +1231,12 @@ class BackgroundTaskService : Service() {
 
     override fun onDestroy() {
         observeJob?.cancel()
+        // دفعة 5: خدمة تُهدم وسجلّها فارغ لا تترك
+        // إشعار تقدم يتيماً خلفها. مهام جارية فعلاً
+        // إشعارها يخصّ خدمة أحدث فلا يُمسّ.
+        if (BackgroundTasks.tasks.value.isEmpty()) {
+            BackgroundTasks.cancelProgressNotification(this)
+        }
         super.onDestroy()
     }
 

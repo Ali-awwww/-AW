@@ -63,47 +63,201 @@ fun resolveDownloadStopOutcome(
 }
 
 /**
- * البند 141 + 177 — تخصيص معرّفات إشعارات التنزيل (درز نقي قابل
- * للاختبار، على غرار `resolveDownloadStopOutcome` أعلاه):
+ * البند 141 + 177 — معرّفات إشعارات التنزيل:
  *
- * المشكلة: معرّف التقدم كان `BASE + (downloadId.hashCode() and 0x0FFF)`
- * — 4096 خانة فقط، فتنزيلان متزامنان قد يتشاركان الإشعار والإلغاء
- * والتقدم؛ ومعرّف الإكمال/الفشل (`progressId + 5000`) كان يتصادم
- * بالسبب نفسه.
+ * إشعار التقدم: عدّاد ذري يمنح كل تشغيل معرّفاً زوجياً
+ * جديداً (`BASE + 2*slot`) فلا تنزيلان متزامنان
+ * يتشاركان إشعار تقدم أو إلغاءه، وكل مسار خروج في
+ * doWork يلغيه صراحة.
  *
- * الآلية: عدّاد ذري واحد يمنح كل تنزيل خانة؛ معرّف التقدم زوجي
- * (`BASE + 2*slot`) ومعرّف الإكمال/الفشل فردي (`progressId + 1`)،
- * فمجموعتا المعرفات منفصلتان تماماً — لا تنزيلان يتشاركان معرّف
- * تقدم، ولا معرّف إكمال يصادم أي معرّف تقدم إطلاقاً. الفصل
- * بالزوجي/الفردي يبقى صحيحاً حتى عند فيض Int (الضرب في 2 يحفظ
- * الزوجية في حساب 32-بت)؛ ولا تتكرر المعرفات إلا بعد نحو 2^31
- * تنزيلاً، وهو مستحيل عملياً. التخصيص لا يعتمد على `downloadId`
- * إطلاقاً، فتصادم هاشه في البتات الـ12 الدنيا لا يؤثر في شيء.
- * كل تشغيل لـ doWork (بما فيه إعادة المحاولة) يأخذ زوجاً جديداً.
- *
- * v1.0.11 (N6) — مصير زوج التشغيل السابق عند إعادة المحاولة،
- * بعد قراءة كل مسارات الخروج في doWork: إشعار التقدم يُلغى في
- * كل مسار خروج (النجاح، والإيقاف المؤقت، والتوقف بلا علم،
- * والاستثناء — وكلها تستدعي `notificationManager.cancel`
- * على معرّف التقدم قبل العودة)، فلا إشعار تقدم يتيم يُترك
- * خلف تشغيل سابق. أما إشعار الإكمال/الفشل (المعرّف الفردي)
- * فيبقى قصداً — سجلّ قابل للنقر والإغلاق يصف حدثاً مكتملاً،
- * لا حالة جارية. ولأن العدّاد أحادي الاتجاه فالزوج الجديد
- * منفصل تماماً عن زوج التشغيل السابق، فإعادة المحاولة لا
- * تستطيع الكتابة فوق إشعار الإكمال القديم ولا إلغاءه.
- * الاستثناء الوحيد النظري: موت العملية فجأة في أثناء التشغيل
- * قبل أي إلغاء — وهذا الجزء الأخير سلوك نظام مفترض لا يمكن
- * إثباته من الكود هنا (v1.0.12، F5): لا اختبار وحدة يغطيه
- * ولا مسار خروج في doWork يصل إليه، فيُقرأ كافتراض معقول
- * لا كضمان موثَّق — فالنظام عادةً يزيل إشعار الخدمة الأمامية
- * مع موت الخدمة نفسها، لكن ذلك خارج ما يثبته هذا الملف.
+ * إشعار النتيجة (فشل/اكتمال) — دفعة 5 (لقطة علي
+ * 2026-12-27): كان يأخذ معرّفاً فردياً جديداً من
+ * العدّاد نفسه عند كل تشغيل، ففشل التحميل نفسه مرتين
+ * (HTTP 403 ثم إعادة محاولة فاشلة) ترك إشعارَي فشل
+ * مكررين للعنصر نفسه، ولا سبيل لكتابة الثاني فوق
+ * الأول. الآن هوية الإشعار ثابتة بهوية التحميل:
+ * وسم `download_terminal_<downloadId>` مع معرّف ثابت
+ * — هوية إشعار أندرويد هي زوج (الوسم، المعرّف)،
+ * فتكرار الفشل يحدّث الإشعار نفسه، والاكتمال بعد
+ * فشل يحلّ محله، وتحميلان مختلفان وسمان مختلفان
+ * فإشعاران، بلا تصادم هاش إطلاقاً.
  */
 private val downloadNotificationIdCounter = AtomicInteger(0)
 
-internal fun allocateDownloadNotificationIds(): Pair<Int, Int> {
+internal fun allocateDownloadProgressNotificationId(): Int {
     val slot = downloadNotificationIdCounter.getAndIncrement()
-    val progressId = DownloadWorker.BASE_NOTIFICATION_ID + slot * 2
-    return progressId to (progressId + 1)
+    return DownloadWorker.BASE_NOTIFICATION_ID + slot * 2
+}
+
+/** معرّف إشعار نتيجة التحميل الثابت؛ الوسم يفرّق التحميلات. */
+internal const val DOWNLOAD_TERMINAL_NOTIFICATION_ID = 1101
+
+internal fun downloadTerminalNotificationTag(downloadId: String): String =
+    "download_terminal_$downloadId"
+
+/** إزالة إشعار نتيجة تحميل (عند إعادة محاولته مثلاً). */
+internal fun cancelDownloadTerminalNotification(
+    context: Context,
+    downloadId: String
+) {
+    runCatching {
+        val manager = context.getSystemService(
+            Context.NOTIFICATION_SERVICE
+        ) as NotificationManager
+        manager.cancel(
+            downloadTerminalNotificationTag(downloadId),
+            DOWNLOAD_TERMINAL_NOTIFICATION_ID
+        )
+    }
+}
+
+private fun ensureDownloadCompleteChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(
+        Context.NOTIFICATION_SERVICE
+    ) as NotificationManager
+    if (manager.getNotificationChannel(
+            DownloadWorker.CHANNEL_COMPLETE_ID
+        ) == null
+    ) {
+        manager.createNotificationChannel(
+            NotificationChannel(
+                DownloadWorker.CHANNEL_COMPLETE_ID,
+                context.getString(
+                    R.string.download_complete_channel_name
+                ),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "تنبيهات اكتمال أو تعذر التحميل"
+            }
+        )
+    }
+}
+
+/**
+ * إشعار فشل تحميل واحد لكل تحميل (دفعة 5): تكرار
+ * الفشل يحدّثه بدل إشعار جديد، وفيه زر «إعادة
+ * المحاولة» يفتح التطبيق على تبويب التنزيلات ويعيد
+ * المحاولة بمسار الاستئناف الكامل (إعادة استخراج
+ * الرابط المنتهي مثلاً — فشل 403 في لقطة علي) لا
+ * بإعادة إدراج الرابط الميت نفسه من العامل.
+ * قابل للإزالة (autoCancel) لا دائم.
+ */
+internal fun postDownloadFailureNotification(
+    context: Context,
+    downloadId: String,
+    fileName: String,
+    reason: String
+) {
+    val app = context.applicationContext
+    ensureDownloadCompleteChannel(app)
+    val openIntent = Intent(app, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        data = Uri.parse("awplayer://download-failed/$downloadId")
+        putExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, true)
+    }
+    val openPendingIntent = PendingIntent.getActivity(
+        app,
+        DOWNLOAD_TERMINAL_NOTIFICATION_ID,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            PendingIntent.FLAG_IMMUTABLE
+    )
+    val retryIntent = Intent(app, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        data = Uri.parse("awplayer://retry-download/$downloadId")
+        putExtra(DownloadWorker.EXTRA_RETRY_DOWNLOAD_ID, downloadId)
+    }
+    val retryPendingIntent = PendingIntent.getActivity(
+        app,
+        DOWNLOAD_TERMINAL_NOTIFICATION_ID + 1,
+        retryIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            PendingIntent.FLAG_IMMUTABLE
+    )
+    val notification = NotificationCompat.Builder(
+        app, DownloadWorker.CHANNEL_COMPLETE_ID
+    )
+        .setContentTitle("فشل تحميل: $fileName")
+        .setContentText(reason)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
+        .setSmallIcon(android.R.drawable.stat_notify_error)
+        .setAutoCancel(true)
+        .setContentIntent(openPendingIntent)
+        .addAction(
+            android.R.drawable.ic_menu_rotate,
+            "إعادة المحاولة",
+            retryPendingIntent
+        )
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .build()
+    try {
+        val manager = app.getSystemService(
+            Context.NOTIFICATION_SERVICE
+        ) as NotificationManager
+        manager.notify(
+            downloadTerminalNotificationTag(downloadId),
+            DOWNLOAD_TERMINAL_NOTIFICATION_ID,
+            notification
+        )
+    } catch (_: SecurityException) {
+        // Permission not granted
+    }
+}
+
+/**
+ * إشعار اكتمال التحميل بهوية النتيجة الثابتة نفسها
+ * (دفعة 5): اكتمال بعد فشل يحلّ محل إشعار الفشل
+ * بدل تركه بجانبه.
+ */
+internal fun postDownloadCompletionNotification(
+    context: Context,
+    downloadId: String,
+    fileName: String,
+    savedUri: String
+) {
+    val app = context.applicationContext
+    ensureDownloadCompleteChannel(app)
+    val openIntent = Intent(app, MainActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        data = Uri.parse("awplayer://download-complete/$downloadId")
+        putExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, true)
+        putExtra(DownloadWorker.KEY_SAVED_URI, savedUri)
+    }
+    val pendingIntent = PendingIntent.getActivity(
+        app,
+        DOWNLOAD_TERMINAL_NOTIFICATION_ID,
+        openIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or
+            PendingIntent.FLAG_IMMUTABLE
+    )
+    val notification = NotificationCompat.Builder(
+        app, DownloadWorker.CHANNEL_COMPLETE_ID
+    )
+        .setContentTitle("اكتمل التحميل")
+        // v1.0.12 (180): النص صادق — الضغط يشغّل
+        // الملف فعلاً (كان يفتح تبويب التنزيلات فقط).
+        .setContentText("$fileName • اضغط للتشغيل الآن")
+        .setSmallIcon(R.drawable.ic_stat_download)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .build()
+    try {
+        val manager = app.getSystemService(
+            Context.NOTIFICATION_SERVICE
+        ) as NotificationManager
+        manager.notify(
+            downloadTerminalNotificationTag(downloadId),
+            DOWNLOAD_TERMINAL_NOTIFICATION_ID,
+            notification
+        )
+    } catch (_: SecurityException) {
+        // Permission not granted
+    }
 }
 
 /**
@@ -172,6 +326,9 @@ class DownloadWorker(
 
         /** معرّف التنزيل في قصد زر إيقاف الإشعار. */
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
+
+        /** معرّف تنزيل فاشل يُعاد من زر إشعار فشله (دفعة 5). */
+        const val EXTRA_RETRY_DOWNLOAD_ID = "extra_retry_download_id"
 
         const val PROGRESS = "progress"
         const val KEY_BYTES_READ = "bytes_read"
@@ -251,8 +408,9 @@ class DownloadWorker(
         val mediaType = inputData.getString(KEY_MEDIA_TYPE) ?: MediaType.VIDEO.name
         val rawFileName = inputData.getString(KEY_FILE_NAME) ?: "media_${System.currentTimeMillis()}"
         val fileName = sanitizeFileName(rawFileName, runCatching { MediaType.valueOf(mediaType) }.getOrDefault(MediaType.VIDEO))
-        // البند 141 + 177: زوج معرّفات من العدّاد الذري — لا هاش هنا.
-        val (notificationId, terminalNotificationId) = allocateDownloadNotificationIds()
+        // البند 141 + 177: معرّف تقدم من العدّاد الذري،
+        // وإشعار النتيجة بهوية ثابتة للتحميل (دفعة 5).
+        val notificationId = allocateDownloadProgressNotificationId()
 
         val prefs = applicationContext.getSharedPreferences(PREFS_DOWNLOADS, Context.MODE_PRIVATE)
         prefs.edit().remove("$PAUSED_FLAG_PREFIX$downloadId").apply()
@@ -343,8 +501,9 @@ class DownloadWorker(
                     KEY_DEFER_COMPLETION_NOTIFICATION, false
                 )
             ) {
-                showCompletionNotification(
-                    terminalNotificationId, fileName, outcome.savedUri
+                postDownloadCompletionNotification(
+                    applicationContext, downloadId,
+                    fileName, outcome.savedUri
                 )
             }
 
@@ -376,7 +535,9 @@ class DownloadWorker(
                 if (e is java.io.IOException && runAttemptCount < 6) {
                     Result.retry()
                 } else {
-                    showFailureNotification(terminalNotificationId, fileName, msg)
+                    postDownloadFailureNotification(
+                        applicationContext, downloadId, fileName, msg
+                    )
                     Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
                 }
             }
@@ -1425,53 +1586,6 @@ class DownloadWorker(
                 pausePendingIntent
             )
             .build()
-    }
-
-    private fun showCompletionNotification(notificationId: Int, fileName: String, savedUri: String) {
-        val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_OPEN_DOWNLOADS, true)
-            putExtra(KEY_SAVED_URI, savedUri)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            applicationContext,
-            notificationId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_COMPLETE_ID)
-            .setContentTitle("اكتمل التحميل")
-            // v1.0.12 (180): النص صادق الآن — الضغط يشغّل
-            // الملف فعلاً (كان يفتح تبويب التنزيلات فقط).
-            .setContentText("$fileName • اضغط للتشغيل الآن")
-            .setSmallIcon(R.drawable.ic_stat_download)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
-
-        try {
-            notificationManager.notify(notificationId, notification)
-        } catch (_: SecurityException) {
-            // Permission not granted
-        }
-    }
-
-    private fun showFailureNotification(notificationId: Int, fileName: String, reason: String) {
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_COMPLETE_ID)
-            .setContentTitle("فشل تحميل: $fileName")
-            .setContentText(reason)
-            .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
-
-        try {
-            notificationManager.notify(notificationId, notification)
-        } catch (_: SecurityException) {
-            // Permission not granted
-        }
     }
 
     private fun createChannels() {
