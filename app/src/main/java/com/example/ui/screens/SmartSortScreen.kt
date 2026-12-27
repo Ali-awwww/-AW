@@ -67,6 +67,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -104,6 +105,8 @@ import com.example.media.OrganizerChatMessage
 import com.example.media.OrganizerMood
 import com.example.media.PendingActionStatus
 import com.example.media.PendingToolAction
+import com.example.media.FirebaseInitState
+import com.example.media.FirebaseInitStatus
 import com.example.media.SmartSortViewModel
 import com.example.ui.components.EmptyLibraryGlassCard
 import com.example.ui.components.MediaArtworkThumb
@@ -128,6 +131,8 @@ fun SmartSortScreen(
     val isSending by smartSortViewModel.isSending.collectAsState()
     val activeToolStatus by smartSortViewModel.activeToolStatus.collectAsState()
     val organizerMood by smartSortViewModel.organizerMood.collectAsState()
+    val includeAudioSamples by smartSortViewModel.includeAudioSamples.collectAsState()
+    val firebaseInitState by FirebaseInitStatus.state.collectAsState()
 
     val moodPalette = rememberAnimatedMoodPalette(organizerMood)
     val audiosById = remember(allAudios) { allAudios.associateBy { it.id } }
@@ -256,6 +261,70 @@ fun SmartSortScreen(
             )
 
             headerNotice?.invoke()
+
+            // 3070: فشل تهيئة Firebase حالة مفسَّرة في الواجهة لا سجل فقط.
+            (firebaseInitState as? FirebaseInitState.Failed)?.let { failed ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .organizerGlass(
+                            shape = RoundedCornerShape(16.dp),
+                            borderTint = MaterialTheme.colorScheme.error,
+                            borderAlphaTop = 0.55f,
+                            borderAlphaBottom = 0.18f,
+                            fillAlphaTop = 0.18f,
+                            elevation = 8.dp
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("organizer_firebase_init_error"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = failed.userMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // 3362: موافقة صريحة محفوظة (افتراضياً مغلقة) قبل أي رفع عينات صوتية.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "رفع عينات صوتية قصيرة للفرز الذكي",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (includeAudioSamples) {
+                            "مفعّل بموافقتك: قد تُرفع عينات قصيرة عند الفرز."
+                        } else {
+                            "مغلق: الفرز بالبيانات الوصفية فقط، ولا تُرفع أي عينات."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = includeAudioSamples,
+                    onCheckedChange = { smartSortViewModel.setIncludeAudioSamples(it) },
+                    modifier = Modifier.testTag("organizer_include_audio_samples_switch")
+                )
+            }
 
             Box(
                 modifier = Modifier

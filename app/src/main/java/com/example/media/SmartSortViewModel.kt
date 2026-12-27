@@ -39,7 +39,13 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedSection = MutableStateFlow(SmartSortSection.AUDIO_PEOPLE)
     val selectedSection: StateFlow<SmartSortSection> = _selectedSection.asStateFlow()
 
-    private val _includeAudioSamples = MutableStateFlow(true)
+    // 3362: عينات صوتية لا تُرفع إلا بموافقة صريحة — الافتراضي
+    // false والمفتاح محفوظ عبر إعادة التشغيل.
+    private val consentPrefs =
+        application.getSharedPreferences(SMART_SORT_PREFS, android.content.Context.MODE_PRIVATE)
+    private val _includeAudioSamples = MutableStateFlow(
+        consentPrefs.getBoolean(KEY_INCLUDE_AUDIO_SAMPLES, false)
+    )
     val includeAudioSamples: StateFlow<Boolean> = _includeAudioSamples.asStateFlow()
 
     private val _folders = MutableStateFlow(store.loadFolders())
@@ -98,6 +104,7 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setIncludeAudioSamples(enabled: Boolean) {
         _includeAudioSamples.value = enabled
+        consentPrefs.edit().putBoolean(KEY_INCLUDE_AUDIO_SAMPLES, enabled).apply()
     }
 
     fun resetAudioState() {
@@ -141,6 +148,13 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendChatMessage(rawText: String, mediaViewModel: MediaPlayerViewModel) {
         val text = rawText.trim()
         if (text.isBlank() || _isSending.value) return
+        // 3070: فشل تهيئة Firebase يصل المستخدم بطاقة مفسَّرة، لا محاولة عمياء.
+        (FirebaseInitStatus.state.value as? FirebaseInitState.Failed)?.let { failed ->
+            appendMessage(
+                OrganizerChatMessage.ErrorCard(message = failed.userMessage, retryPrompt = text)
+            )
+            return
+        }
 
         moodResetJob?.cancel()
         appendMessage(OrganizerChatMessage.UserText(text = text))
@@ -171,7 +185,8 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
                     onDeletePersonFolder = { id -> deleteFolder(id) },
                     onDeleteEmptyFolders = ::deleteEmptyFolders,
                     onMoveAudioToFolder = { itemId, targetId -> moveAudioToFolder(itemId, targetId) },
-                    getFolders = { _folders.value }
+                    getFolders = { _folders.value },
+                    getIncludeAudioSamples = { _includeAudioSamples.value }
                 )
 
                 val result = mediaAgent.sendTurn(
@@ -263,7 +278,8 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             onRenamePersonFolder = ::renameFolder,
             onDeletePersonFolder = ::deleteFolder,
             onDeleteEmptyFolders = ::deleteEmptyFolders,
-            onMoveAudioToFolder = ::moveAudioToFolder
+            onMoveAudioToFolder = ::moveAudioToFolder,
+            getFolders = { _folders.value }
         )
 
         val updatedAction = outcome.fold(
@@ -298,6 +314,10 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun runAudioAutoSort(allAudios: List<MediaItemData>) {
+        (FirebaseInitStatus.state.value as? FirebaseInitState.Failed)?.let { failed ->
+            _audioState.value = SmartAudioTaskState.Error(failed.userMessage)
+            return
+        }
         if (allAudios.isEmpty()) {
             _audioState.value = SmartAudioTaskState.Error("لا توجد ملفات صوتية في المكتبة لفرزها.")
             return
@@ -523,3 +543,6 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         store.saveFolders(folders)
     }
 }
+
+private const val SMART_SORT_PREFS = "smart_sort_prefs"
+internal const val KEY_INCLUDE_AUDIO_SAMPLES = "include_audio_samples"
