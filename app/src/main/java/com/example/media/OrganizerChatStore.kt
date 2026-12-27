@@ -238,6 +238,13 @@ class OrganizerChatStore(context: Context) {
             .put("targetFolderId", m.targetFolderId)
             .put("targetFolderName", m.targetFolderName)
 
+        is OrganizerMutation.MoveAudiosToPersonFolder -> JSONObject()
+            .put("kind", "move_audios_to_person_folder")
+            .put("itemIds", JSONArray(m.itemIds))
+            .put("itemTitles", JSONArray(m.itemTitles))
+            .put("targetFolderId", m.targetFolderId)
+            .put("targetFolderName", m.targetFolderName)
+
         is OrganizerMutation.EditMediaTags -> JSONObject()
             .put("kind", "edit_media_tags")
             .put("mediaType", m.mediaType.name)
@@ -320,6 +327,13 @@ class OrganizerChatStore(context: Context) {
                 itemId = obj.optString("itemId"),
                 itemTitle = obj.optString("itemTitle"),
                 sourceFolderName = obj.optString("sourceFolderName").takeIf { it.isNotBlank() },
+                targetFolderId = obj.optString("targetFolderId"),
+                targetFolderName = obj.optString("targetFolderName")
+            )
+
+            "move_audios_to_person_folder" -> OrganizerMutation.MoveAudiosToPersonFolder(
+                itemIds = stringList("itemIds"),
+                itemTitles = stringList("itemTitles"),
                 targetFolderId = obj.optString("targetFolderId"),
                 targetFolderName = obj.optString("targetFolderName")
             )

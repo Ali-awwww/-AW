@@ -63,6 +63,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -107,7 +108,9 @@ import com.example.media.PendingActionStatus
 import com.example.media.PendingToolAction
 import com.example.media.FirebaseInitState
 import com.example.media.FirebaseInitStatus
+import com.example.media.SmartAudioTaskState
 import com.example.media.SmartSortViewModel
+import com.example.media.formatSortEta
 import com.example.ui.components.EmptyLibraryGlassCard
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.MediaTimeFormatter
@@ -132,6 +135,10 @@ fun SmartSortScreen(
     val activeToolStatus by smartSortViewModel.activeToolStatus.collectAsState()
     val organizerMood by smartSortViewModel.organizerMood.collectAsState()
     val includeAudioSamples by smartSortViewModel.includeAudioSamples.collectAsState()
+    val audioSortState by smartSortViewModel.audioState.collectAsState()
+    val canRollbackSort by smartSortViewModel.canRollbackSort.collectAsState()
+    val canUndoBulkMove by smartSortViewModel.canUndoBulkMove.collectAsState()
+    val sortDecisionLog by smartSortViewModel.sortDecisionLog.collectAsState()
     val firebaseInitState by FirebaseInitStatus.state.collectAsState()
 
     val moodPalette = rememberAnimatedMoodPalette(organizerMood)
@@ -326,6 +333,110 @@ fun SmartSortScreen(
                 )
             }
 
+
+            // فرز واسع النطاق: تقدم منجز/متبقٍ ووقت تقديري وتحكم كامل.
+            (audioSortState as? SmartAudioTaskState.Working)?.let { working ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .organizerGlass(
+                            shape = RoundedCornerShape(16.dp),
+                            borderTint = moodPalette.borderTint,
+                            borderAlphaTop = 0.4f,
+                            borderAlphaBottom = 0.12f,
+                            fillAlphaTop = 0.14f,
+                            elevation = 6.dp
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("organizer_sort_progress_card"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = working.stageLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    LinearProgressIndicator(
+                        progress = { working.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "أُنجز ${working.processedCount} • متبقٍ ${working.remainingCount}" +
+                            (working.etaMs?.takeIf { it > 0 }?.let {
+                                " • الوقت المتبقي تقديرياً ${formatSortEta(it)}"
+                            } ?: "") +
+                            " • طلبات Gemini: ${working.geminiRequestsDone} منجزة، " +
+                            "${working.geminiRequestsRemaining} باقية",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (sortDecisionLog.isNotEmpty()) {
+                        val last = sortDecisionLog.last()
+                        Text(
+                            text = "آخر قرار: ${last.personName} — ${last.reason} " +
+                                "(${last.source.arabicLabel})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (working.paused || working.resumable) {
+                            Button(
+                                onClick = {
+                                    smartSortViewModel.resumeAudioSort(allAudios, allVideos)
+                                },
+                                modifier = Modifier.testTag("organizer_sort_resume_button")
+                            ) { Text("استئناف") }
+                        } else {
+                            OutlinedButton(
+                                onClick = { smartSortViewModel.pauseAudioSort() },
+                                modifier = Modifier.testTag("organizer_sort_pause_button")
+                            ) { Text("إيقاف مؤقت") }
+                        }
+                        OutlinedButton(
+                            onClick = { smartSortViewModel.cancelAudioSort() },
+                            modifier = Modifier.testTag("organizer_sort_cancel_button")
+                        ) { Text("إلغاء") }
+                        if (canRollbackSort) {
+                            TextButton(
+                                onClick = { smartSortViewModel.rollbackLastSort() },
+                                modifier = Modifier.testTag("organizer_sort_rollback_button")
+                            ) { Text("تراجع عن الفرز") }
+                        }
+                    }
+                }
+            }
+            if (audioSortState !is SmartAudioTaskState.Working &&
+                (canRollbackSort || canUndoBulkMove)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (canUndoBulkMove) {
+                        TextButton(
+                            onClick = { smartSortViewModel.undoBulkMove() },
+                            modifier = Modifier.testTag("organizer_bulk_move_undo_button")
+                        ) { Text("تراجع عن النقل الجماعي") }
+                    }
+                    if (canRollbackSort) {
+                        TextButton(
+                            onClick = { smartSortViewModel.rollbackLastSort() },
+                            modifier = Modifier.testTag("organizer_sort_rollback_button")
+                        ) { Text("تراجع عن آخر فرز") }
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -472,8 +583,15 @@ fun SmartSortScreen(
         OrganizerFoldersSheet(
             folders = folders,
             allAudios = allAudios,
+            allVideos = allVideos,
             onDismiss = { showFoldersSheet = false },
-            onPlayAudio = { audio -> mediaViewModel.playAudio(audio) },
+            onPlayAudio = { item ->
+                if (item.mediaType == MediaType.AUDIO) {
+                    mediaViewModel.playAudio(item)
+                } else {
+                    mediaViewModel.playVideo(item)
+                }
+            },
             onPlayFolder = { tracks -> mediaViewModel.playAudioList(tracks, 0) },
             onRenameFolder = { id, newName -> smartSortViewModel.renameFolder(id, newName) },
             onDeleteFolder = { id -> smartSortViewModel.deleteFolder(id) },

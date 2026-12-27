@@ -67,6 +67,7 @@ import com.example.ui.components.MediaTimeFormatter
 internal fun OrganizerFoldersSheet(
     folders: List<AiPersonFolder>,
     allAudios: List<MediaItemData>,
+    allVideos: List<MediaItemData> = emptyList(),
     onDismiss: () -> Unit,
     onPlayAudio: (MediaItemData) -> Unit,
     onPlayFolder: (List<MediaItemData>) -> Unit,
@@ -75,7 +76,10 @@ internal fun OrganizerFoldersSheet(
     onAskAutoSort: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val audiosById = remember(allAudios) { allAudios.associateBy { it.id } }
+    // مجلد الشخص قد يجمع صوتاً وفيديو للمتحدث نفسه.
+    val itemsById = remember(allAudios, allVideos) {
+        (allAudios + allVideos).associateBy { it.id }
+    }
     var expandedFolderId by remember { mutableStateOf<String?>(null) }
     var renamingFolder by remember { mutableStateOf<AiPersonFolder?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -125,7 +129,7 @@ internal fun OrganizerFoldersSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("فرز الأصوات")
+                    Text("فرز المكتبة")
                 }
             }
 
@@ -167,8 +171,8 @@ internal fun OrganizerFoldersSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(folders, key = { it.id }) { folder ->
-                        val items = remember(folder.itemIds, audiosById) {
-                            folder.itemIds.mapNotNull { audiosById[it] }
+                        val items = remember(folder.itemIds, itemsById) {
+                            folder.itemIds.mapNotNull { itemsById[it] }
                         }
                         val isExpanded = expandedFolderId == folder.id
                         val isUnassigned = folder.name == AI_UNASSIGNED_FOLDER_NAME

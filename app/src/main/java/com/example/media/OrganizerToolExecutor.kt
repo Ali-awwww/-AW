@@ -8,15 +8,24 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Locale
 
+internal data class SpeakerSortRequest(
+    val includeSamples: Boolean,
+    val minDurationSec: Long? = null,
+    val maxDurationSec: Long? = null,
+    val audioIds: List<String> = emptyList()
+)
+
 internal data class ToolExecutionHooks(
     val onStatusUpdate: (String) -> Unit,
     val onEmitMessage: (OrganizerChatMessage) -> Unit,
-    val onRunSpeakerSort: suspend (includeSamples: Boolean) -> AudioSortSummary,
+    val onRunSpeakerSort: suspend (SpeakerSortRequest) -> AudioSortSummary,
     val onCreatePersonFolder: (String) -> AiPersonFolder?,
     val onRenamePersonFolder: (folderId: String, newName: String) -> Unit,
     val onDeletePersonFolder: (folderId: String) -> Unit,
     val onDeleteEmptyFolders: (folderIds: List<String>) -> Int,
     val onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit,
+    val onMoveAudiosToFolder: (itemIds: List<String>, targetFolderId: String) -> BulkMoveOutcome =
+        { _, _ -> BulkMoveOutcome(emptyList(), emptyList(), emptyList()) },
     val getFolders: () -> List<AiPersonFolder>,
     // 3362: موافقة المستخدم الصريحة المحفوظة على رفع العينات.
     val getIncludeAudioSamples: () -> Boolean = { false }
@@ -36,7 +45,18 @@ internal data class AudioSortSummary(
     val assignedCount: Int,
     val unassignedCount: Int,
     val message: String,
-    val error: String? = null
+    val error: String? = null,
+    val errorCode: String? = null,
+    val errorHint: String? = null,
+    val retryable: Boolean = false,
+    val totalSelected: Int = 0,
+    val processedCount: Int = 0,
+    val remainingCount: Int = 0,
+    val geminiRequests: Int = 0,
+    val localCount: Int = 0,
+    val missingIds: List<String> = emptyList(),
+    val excludedByDuration: Int = 0,
+    val status: String = "done"
 )
 
 /**
@@ -45,6 +65,30 @@ internal data class AudioSortSummary(
  * Edit, move, rename, remove, delete, tags, and favorite tools emit in-chat confirmation cards.
  */
 internal suspend fun dispatchOrganizerTool(
+    call: FunctionCallPart,
+    mediaViewModel: MediaPlayerViewModel,
+    hooks: ToolExecutionHooks
+): JsonObject {
+    fun structuredError(info: OrganizerErrorInfo): JsonObject = buildJsonObject {
+        put("status", "error")
+        put("error", info.arabicMessage)
+        put("errorCode", info.code)
+        put("retryable", info.retryable)
+        put("hint", info.hint)
+        put("note", "Tell the user this exact reason and next step; do not claim success.")
+    }
+
+    return try {
+        dispatchOrganizerToolInner(call, mediaViewModel, hooks)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // لا خطأ عام خام إلى النموذج/المستخدم أبداً.
+        structuredError(organizerErrorInfo(e))
+    }
+}
+
+private suspend fun dispatchOrganizerToolInner(
     call: FunctionCallPart,
     mediaViewModel: MediaPlayerViewModel,
     hooks: ToolExecutionHooks
@@ -137,32 +181,49 @@ internal suspend fun dispatchOrganizerTool(
         "search_media" -> {
             val query = args.argString("query").orEmpty().trim()
             val filterType = args.argString("mediaType")?.uppercase(Locale.ROOT) ?: "ALL"
-            val limit = (args.argInt("limit") ?: 10).coerceIn(1, 20)
-            hooks.onStatusUpdate(
-                if (query.isBlank()) "جارٍ استعراض أحدث المقاطع…" else "جارٍ البحث عن «$query»…"
-            )
-
-            val qLower = query.lowercase(Locale.ROOT)
-            fun matches(item: MediaItemData): Boolean {
-                if (qLower.isBlank()) return true
-                return item.title.lowercase(Locale.ROOT).contains(qLower) ||
-                    item.artist.lowercase(Locale.ROOT).contains(qLower) ||
-                    item.album.lowercase(Locale.ROOT).contains(qLower) ||
-                    item.artistOrDesc.lowercase(Locale.ROOT).contains(qLower) ||
-                    item.sourceChannel.lowercase(Locale.ROOT).contains(qLower) ||
-                    item.folderPath.lowercase(Locale.ROOT).contains(qLower)
+            val minDurationSec = args.argInt("minDurationSec")?.toLong()
+            val maxDurationSec = args.argInt("maxDurationSec")?.toLong()
+            if (minDurationSec != null && minDurationSec < 0 ||
+                maxDurationSec != null && maxDurationSec < 0
+            ) {
+                return errorJson("Duration filters must be zero or positive seconds.")
             }
-
-            val candidates = buildList {
-                if (filterType == "ALL" || filterType == "AUDIO") addAll(allAudios)
-                if (filterType == "ALL" || filterType == "VIDEO") addAll(allVideos)
-            }.filter(::matches).take(limit)
-
-            if (candidates.isNotEmpty()) {
+            if (minDurationSec != null && maxDurationSec != null &&
+                minDurationSec > maxDurationSec
+            ) {
+                return errorJson(
+                    "minDurationSec ($minDurationSec) is greater than " +
+                        "maxDurationSec ($maxDurationSec); swap or fix them."
+                )
+            }
+            val limit = (args.argInt("limit") ?: SEARCH_MEDIA_DEFAULT_LIMIT)
+                .coerceIn(1, SEARCH_MEDIA_MAX_LIMIT)
+            val offset = (args.argInt("offset") ?: 0).coerceAtLeast(0)
+            val sort = when (args.argString("sort")?.uppercase(Locale.ROOT)) {
+                "TITLE" -> MediaSearchSort.TITLE
+                "DURATION_DESC" -> MediaSearchSort.DURATION_DESC
+                "DURATION_ASC" -> MediaSearchSort.DURATION_ASC
+                else -> MediaSearchSort.RECENT
+            }
+            hooks.onStatusUpdate(
+                if (query.isBlank()) "جارٍ استعراض المكتبة…" else "جارٍ البحث عن «$query»…"
+            )
+            val page = searchMediaPage(
+                audios = allAudios,
+                videos = allVideos,
+                query = query,
+                mediaType = filterType,
+                minDurationSec = minDurationSec,
+                maxDurationSec = maxDurationSec,
+                limit = limit,
+                offset = offset,
+                sort = sort
+            )
+            if (page.items.isNotEmpty()) {
                 hooks.onEmitMessage(
                     OrganizerChatMessage.SearchResultsCard(
                         query = query,
-                        results = candidates.map { item ->
+                        results = page.items.map { item ->
                             MediaSearchPreviewItem(
                                 id = item.id,
                                 mediaType = item.mediaType,
@@ -178,12 +239,27 @@ internal suspend fun dispatchOrganizerTool(
                     )
                 )
             }
-
             buildJsonObject {
                 put("status", "ok")
-                put("count", candidates.size)
+                put("total", page.total)
+                put("returned", page.items.size)
+                put("count", page.items.size)
+                put("offset", page.offset)
+                put("limit", page.limit)
+                put("hasMore", page.hasMore)
+                page.nextOffset?.let { put("nextOffset", it) }
+                put(
+                    "note",
+                    if (page.hasMore) {
+                        "More results exist: call search_media again with " +
+                            "offset=${page.nextOffset} and the same filters. " +
+                            "Do not claim you saw the whole library."
+                    } else {
+                        "This is the last page for these filters."
+                    }
+                )
                 put("items", buildJsonArray {
-                    candidates.forEach { item ->
+                    page.items.forEach { item ->
                         add(buildJsonObject {
                             put("id", item.id)
                             put("mediaType", item.mediaType.name)
@@ -262,20 +338,64 @@ internal suspend fun dispatchOrganizerTool(
                 requested = requestedSamples,
                 userConsent = hooks.getIncludeAudioSamples()
             )
+            val minDurationSec = args.argInt("minDurationSec")?.toLong()
+            val maxDurationSec = args.argInt("maxDurationSec")?.toLong()
+            val audioIds = args.argStringList("audioIds").distinct()
+            if (minDurationSec != null && minDurationSec < 0 ||
+                maxDurationSec != null && maxDurationSec < 0
+            ) {
+                return errorJson("Duration filters must be zero or positive seconds.")
+            }
+            if (minDurationSec != null && maxDurationSec != null &&
+                minDurationSec > maxDurationSec
+            ) {
+                return errorJson(
+                    "minDurationSec ($minDurationSec) is greater than " +
+                        "maxDurationSec ($maxDurationSec); swap or fix them."
+                )
+            }
             hooks.onStatusUpdate(
-                if (useSamples) "جارٍ فرز الأصوات بالبيانات والعينات الصوتية…"
-                else "جارٍ فرز الأصوات حسب البيانات…"
+                when {
+                    audioIds.isNotEmpty() ->
+                        "جارٍ فرز ${audioIds.size} مقطعاً محدداً حسب المتحدث…"
+                    minDurationSec != null ->
+                        "جارٍ فرز المقاطع الأطول من ${minDurationSec / 60} دقيقة حسب المتحدث…"
+                    useSamples -> "جارٍ فرز المكتبة بالبيانات والعينات الصوتية…"
+                    else -> "جارٍ فرز المكتبة حسب البيانات…"
+                }
             )
-            val summary = hooks.onRunSpeakerSort(useSamples)
+            val summary = hooks.onRunSpeakerSort(
+                SpeakerSortRequest(
+                    includeSamples = useSamples,
+                    minDurationSec = minDurationSec,
+                    maxDurationSec = maxDurationSec,
+                    audioIds = audioIds
+                )
+            )
             if (summary.error != null) {
                 hooks.onEmitMessage(
                     OrganizerChatMessage.ToolResultCard(
                         title = "تعذّر فرز الأصوات",
-                        subtitle = summary.error,
+                        subtitle = summary.error +
+                            (summary.errorHint?.let { " $it" } ?: ""),
                         isSuccess = false
                     )
                 )
-                return errorJson(summary.error)
+                return buildJsonObject {
+                    put("status", "error")
+                    put("error", summary.error)
+                    summary.errorCode?.let { put("errorCode", it) }
+                    summary.errorHint?.let { put("hint", it) }
+                    put("retryable", summary.retryable)
+                    put("processedCount", summary.processedCount)
+                    put("remainingCount", summary.remainingCount)
+                    put("totalSelected", summary.totalSelected)
+                    put(
+                        "note",
+                        "Tell the user this exact reason and next step. " +
+                            "Finished batches are saved and resumable; do not claim success."
+                    )
+                }
             }
             hooks.onEmitMessage(
                 OrganizerChatMessage.ToolResultCard(
@@ -285,6 +405,7 @@ internal suspend fun dispatchOrganizerTool(
             )
             buildJsonObject {
                 put("status", "ok")
+                put("sortStatus", summary.status)
                 put("includeAudioSamples", useSamples)
                 if (requestedSamples == true && !useSamples) {
                     put(
@@ -296,9 +417,20 @@ internal suspend fun dispatchOrganizerTool(
                 put("folderCount", summary.folderCount)
                 put("assignedCount", summary.assignedCount)
                 put("unassignedCount", summary.unassignedCount)
+                put("totalSelected", summary.totalSelected)
+                put("processedCount", summary.processedCount)
+                put("remainingCount", summary.remainingCount)
+                put("geminiRequests", summary.geminiRequests)
+                put("localCount", summary.localCount)
+                put("excludedByDuration", summary.excludedByDuration)
+                if (summary.missingIds.isNotEmpty()) {
+                    put("missingIds", buildJsonArray {
+                        summary.missingIds.forEach { add(JsonPrimitive(it)) }
+                    })
+                }
                 put("message", summary.message)
                 put("folders", buildJsonArray {
-                    hooks.getFolders().forEach { f ->
+                    hooks.getFolders().take(50).forEach { f ->
                         add(buildJsonObject {
                             put("id", f.id)
                             put("name", f.name)
@@ -510,6 +642,55 @@ internal suspend fun dispatchOrganizerTool(
             )
         }
 
+        "move_audios_to_person_folder" -> {
+            val itemIds = args.argStringList("itemIds")
+            val targetFolderId = args.argString("targetFolderId").orEmpty()
+            val target = folders.firstOrNull { it.id == targetFolderId }
+                ?: return errorJson("Target person folder not found: $targetFolderId")
+            if (itemIds.isEmpty()) {
+                return errorJson("itemIds is empty; pass at least one exact media ID from search_media.")
+            }
+            if (itemIds.size > BULK_MOVE_MAX_ITEMS) {
+                return errorJson(
+                    "Too many items (${itemIds.size}); split into batches of at most $BULK_MOVE_MAX_ITEMS."
+                )
+            }
+            val byId = (allAudios + allVideos).associateBy { it.id }
+            val distinctIds = itemIds.distinct()
+            val valid = distinctIds.mapNotNull { byId[it] }
+            val missing = distinctIds.filter { it !in byId }
+            val duplicates = itemIds.size - distinctIds.size
+            val alreadyThere = valid.count { it.id in target.itemIds }
+            if (valid.isEmpty()) {
+                return errorJson(
+                    "None of the ${distinctIds.size} itemIds exist in the library; " +
+                        "search again for exact IDs."
+                )
+            }
+            val titlesPreview = valid.take(3).joinToString("، ") { it.title } +
+                if (valid.size > 3) " (+${valid.size - 3})" else ""
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "نقل جماعي إلى مجلد شخص",
+                    description = buildString {
+                        append("نقل ${valid.size} مقطعاً إلى مجلد «${target.name}»: $titlesPreview")
+                        if (alreadyThere > 0) append(" • $alreadyThere موجود فيه أصلاً")
+                        if (missing.isNotEmpty()) {
+                            append(" • ${missing.size} معرّف غير موجود سيُتخطى")
+                        }
+                        if (duplicates > 0) append(" • $duplicates مكرر في الطلب سيُدمج")
+                    },
+                    badgeLabel = "نقل جماعي",
+                    mutation = OrganizerMutation.MoveAudiosToPersonFolder(
+                        itemIds = valid.map { it.id },
+                        itemTitles = valid.map { it.title },
+                        targetFolderId = target.id,
+                        targetFolderName = target.name
+                    )
+                )
+            )
+        }
+
         "edit_media_tags" -> {
             val mediaType = parseMediaType(args.argString("mediaType"))
                 ?: return errorJson("Invalid mediaType.")
@@ -665,7 +846,9 @@ internal fun commitOrganizerMutation(
     onDeletePersonFolder: (folderId: String) -> Unit,
     onDeleteEmptyFolders: (folderIds: List<String>) -> Int,
     onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit,
-    getFolders: () -> List<AiPersonFolder> = { emptyList() }
+    getFolders: () -> List<AiPersonFolder> = { emptyList() },
+    onMoveAudiosToFolder: (itemIds: List<String>, targetFolderId: String) -> BulkMoveOutcome =
+        { _, _ -> BulkMoveOutcome(emptyList(), emptyList(), emptyList()) }
 ): Result<String> {
     fun findMedia(mediaType: MediaType, id: String): MediaItemData? =
         if (mediaType == MediaType.AUDIO) {
@@ -816,6 +999,38 @@ internal fun commitOrganizerMutation(
                 fail("تعذّر نقل «${mutation.itemTitle}» إلى «${mutation.targetFolderName}».")
             } else {
                 Result.success("تم نقل «${mutation.itemTitle}» إلى «${mutation.targetFolderName}».")
+            }
+        }
+        is OrganizerMutation.MoveAudiosToPersonFolder -> {
+            getFolders().firstOrNull { it.id == mutation.targetFolderId }
+                ?: return fail(
+                    "لم يعد مجلد «${mutation.targetFolderName}» موجوداً، فلم يُنقل أي مقطع."
+                )
+            if (mutation.itemIds.isEmpty()) {
+                return fail("لا مقاطع مطلوبة للنقل الجماعي.")
+            }
+            val outcome = onMoveAudiosToFolder(
+                mutation.itemIds, mutation.targetFolderId
+            )
+            val detail = buildString {
+                append("نُقل ${outcome.movedCount}")
+                if (outcome.alreadyThereCount > 0) {
+                    append("، و${outcome.alreadyThereCount} كان في المجلد أصلاً")
+                }
+                if (outcome.notFoundCount > 0) {
+                    append("، و${outcome.notFoundCount} لم يعد موجوداً")
+                }
+                if (outcome.duplicateCount > 0) {
+                    append("، و${outcome.duplicateCount} مكرر دُمج")
+                }
+                append(" إلى «${mutation.targetFolderName}». يمكن التراجع عن الدفعة من زر التراجع.")
+            }
+            when {
+                outcome.movedCount == 0 && outcome.alreadyThereCount == 0 ->
+                    fail("لم يُنقل أي مقطع: $detail")
+                outcome.notFoundCount > 0 ->
+                    fail("نقل جزئي: $detail")
+                else -> Result.success("تم النقل الجماعي: $detail")
             }
         }
         is OrganizerMutation.EditMediaTags -> {
