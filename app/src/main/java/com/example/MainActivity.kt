@@ -371,6 +371,30 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNavigationIntent(intent: Intent?) {
         if (intent == null) return
+        // البند 3022 (أمني): ضغط إشعار اكتمال التحديث
+        // يفتح التطبيق بإصدار ومسار ملف — المعالج ينادي
+        // installFromNotification فيعيد verifyApk وفحص
+        // canInstall لحظة الضغط (كان الإشعار يفتح
+        // المثبّت مباشرة فملف مبدَّل يصله بلا تحقق).
+        // الإضافتان تُزالان حتى لا يعيد تدوير الشاشة
+        // فتح المثبّت.
+        val installVersion = intent.getStringExtra(
+            com.example.util.UpdateDownloader.EXTRA_INSTALL_VERSION
+        )
+        val installFile = intent.getStringExtra(
+            com.example.util.UpdateDownloader.EXTRA_INSTALL_FILE
+        )
+        if (installVersion != null || installFile != null) {
+            intent.removeExtra(
+                com.example.util.UpdateDownloader.EXTRA_INSTALL_VERSION
+            )
+            intent.removeExtra(
+                com.example.util.UpdateDownloader.EXTRA_INSTALL_FILE
+            )
+            com.example.util.UpdateDownloader.installFromNotification(
+                this, installFile, installVersion
+            )
+        }
         // الجولة 21 (حزمة E): اختصار شاشة رئيسية أو
         // ويدجت — يفتح تبويب المهمة مباشرة (تحميل/
         // استماع/تشغيل). قيمة مجهولة تُتجاهَل، والمفتاح

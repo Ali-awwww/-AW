@@ -734,6 +734,10 @@ class DownloadWorker(
         if (isHlsContentType(contentType)) return null
         val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
         val chunks = planDownloadChunks(totalBytes)
+        // البند 3004: بقية مؤقت من قتل عملية وسط كتابة
+        // حالة سابقة تُكنَس قبل القراءة — الحالة نفسها
+        // إما سابقة كاملة أو جديدة كاملة بفضل الذرية.
+        cleanupDownloadStateTemp(stateFile)
         val saved = SegmentedState.decode(
             runCatching { stateFile.readText() }.getOrNull()
         )
@@ -748,11 +752,13 @@ class DownloadWorker(
         val doneLock = Any()
         fun persistState() {
             synchronized(doneLock) {
-                runCatching {
-                    stateFile.writeText(
-                        SegmentedState(totalBytes, done.toList(), fileIdentity).encode()
-                    )
-                }
+                // البند 3004: كتابة ذرية (مؤقت+fsync+
+                // rename) — قتل العملية وسطها يبقي
+                // الحالة السابقة فلا تضيع الاستئنافة.
+                writeDownloadStateAtomically(
+                    stateFile,
+                    SegmentedState(totalBytes, done.toList(), fileIdentity).encode()
+                )
             }
         }
         persistState()
@@ -929,6 +935,7 @@ class DownloadWorker(
         val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, resolvedMime)
         partFile.delete()
         stateFile.delete()
+        cleanupDownloadStateTemp(stateFile)
         return DownloadOutcome(savedUri, totalBytes, resolvedMime)
     }
 
@@ -1037,6 +1044,9 @@ class DownloadWorker(
         // الجولة 2: استئناف من المقطع التالي إن طابقت
         // القائمة الجديدة وبايتات الجزئي الحالة المحفوظة؛
         // غير ذلك بدء نظيف (لا لصق مقاطع من قائمة أخرى).
+        // البند 3004: كنس بقية مؤقت كتابة مقتولة قبل
+        // قراءة حالة HLS (كما في المسار المجزأ).
+        cleanupDownloadStateTemp(stateFile)
         val savedState = HlsResumeState.decode(
             runCatching { stateFile.readText() }.getOrNull()
         )
@@ -1186,14 +1196,16 @@ class DownloadWorker(
                     )
                 }
                 output.flush()
-                runCatching {
-                    stateFile.writeText(
-                        HlsResumeState(
-                            segmentUrls.size, index + 1, totalBytesRead,
-                            playlistIdentity
-                        ).encode()
-                    )
-                }
+                // البند 3004: حالة HLS ذرية أيضاً
+                // (مؤقت+fsync+rename) لا writeText في
+                // المكان يضيع الاستئنافة عند قتل العملية.
+                writeDownloadStateAtomically(
+                    stateFile,
+                    HlsResumeState(
+                        segmentUrls.size, index + 1, totalBytesRead,
+                        playlistIdentity
+                    ).encode()
+                )
                 publishProgress(
                     notificationId = notificationId,
                     progress = ((index + 1) * 100 / segmentUrls.size).coerceIn(0, 100),
@@ -1213,6 +1225,7 @@ class DownloadWorker(
         val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, mime)
         partFile.delete()
         stateFile.delete()
+        cleanupDownloadStateTemp(stateFile)
         return DownloadOutcome(savedUri, totalBytesRead, mime)
     }
 

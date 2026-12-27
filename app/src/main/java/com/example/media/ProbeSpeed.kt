@@ -89,20 +89,43 @@ class InspectionCache(
 
 /** قرار استئناف منصة عامة بعد إعادة الاستخراج. */
 sealed interface GenericResumeChoice {
-    /** الملف نفسه (حجم مطابق): يُحفَظ الجزئي ويُستأنَف. */
+    /** الملف نفسه (تطابق وحيد لا لبس فيه): يُحفَظ الجزئي ويُستأنَف. */
     data class SameFile(val option: ResolvedMediaOption) : GenericResumeChoice
-    /** ملف مختلف فعلاً: بدء من الصفر بتنبيه صادق. */
+    /** ملف مختلف أو ملتبس: بدء من الصفر بتنبيه صادق. */
     data class Restart(val option: ResolvedMediaOption) : GenericResumeChoice
+}
+
+/**
+ * البند 1273 — مرشح الحجم المطابق الوحيد لا لبس فيه:
+ * تطابق الحجم وحده كان دليل «الملف نفسه» فيُركَّب
+ * جزئي درجة على بايتات درجة أخرى تساوت معها حجماً
+ * فيفسد الملف. الآن SameFile فقط إن وُجد مرشح واحد
+ * بالحجم الأصلي (تكرار الرابط نفسه مرشح واحد — بايتاته
+ * نفسها مهما اختلفت تسميته)؛ تعدد روابط بالحجم نفسه
+ * (درجتان متساويتان) التباس لا دليل، فيعيد null
+ * ويبدأ المستدعي من الصفر بتنبيه صادق. درز نقي.
+ */
+fun uniqueSameSizeResumeOption(
+    options: List<ResolvedMediaOption>,
+    totalBytes: Long
+): ResolvedMediaOption? {
+    if (totalBytes <= 0L) return null
+    return options
+        .filter { it.sizeBytes == totalBytes }
+        .distinctBy { it.url }
+        .singleOrNull()
 }
 
 /**
  * الجولة 9 (لقطة علي 2026-12-12 19:58): استئناف يوتيوب
  * كان يحذف الجزئي دائماً ويبدأ من الصفر مع رسالة «تغيّر
  * رابط الفيديو» حتى لو كان الملف نفسه — الرابط الموقّع
- * يتغيّر كل استخراج بطبيعته، لا الملف. الآن: خيار بحجم
- * مطابق لحجم التنزيل الأصلي = الملف نفسه فيُستأنَف من
- * الجزئي بـ Range؛ ولا إعادة من الصفر إلا عند اختلاف
- * الحجم فعلاً أو غياب دليل المطابقة مع جزئي موجود.
+ * يتغيّر كل استخراج بطبيعته، لا الملف. الآن: خيار وحيد
+ * بحجم مطابق لحجم التنزيل الأصلي = الملف نفسه
+ * فيُستأنَف من الجزئي بـ Range؛ وإعادة من الصفر عند
+ * اختلاف الحجم أو غياب دليل المطابقة أو التباسه
+ * (البند 1273: درجتان بالحجم نفسه لا يُركَّب جزئي
+ * إحداهما على الأخرى).
  */
 fun genericResumeChoice(
     options: List<ResolvedMediaOption>,
@@ -114,9 +137,7 @@ fun genericResumeChoice(
         val chosen = selectDefaultQualityOption(options) ?: options.first()
         return GenericResumeChoice.SameFile(chosen)
     }
-    val sameSize = options.firstOrNull {
-        totalBytes > 0 && it.sizeBytes == totalBytes
-    }
+    val sameSize = uniqueSameSizeResumeOption(options, totalBytes)
     if (sameSize != null) return GenericResumeChoice.SameFile(sameSize)
     val chosen = selectDefaultQualityOption(options) ?: options.first()
     return GenericResumeChoice.Restart(chosen)

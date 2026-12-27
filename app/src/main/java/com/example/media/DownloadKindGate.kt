@@ -472,10 +472,12 @@ fun resumeIdentityMissingMessage(mediaLabel: String): String =
         "لن يُستأنَف التنزيل بوسيط آخر. احذف التنزيل أو أعد فحص الرابط لاختيار وسيط من جديد."
 
 /**
- * قرار استئناف واعٍ بنوع العنصر: الملف نفسه بحجم مطابق
- * يُستأنَف من الجزئي، وإلا اختيار الزر نفسه لنوعه ويبدأ
- * من الصفر بتنبيه (كما في [genericResumeChoice] لكن بلا
- * اختيار فيديو لعنصر صوتي أو صوت لعنصر فيديو).
+ * قرار استئناف واعٍ بنوع العنصر: الملف نفسه بتطابق
+ * حجم وحيد لا لبس فيه يُستأنَف من الجزئي، وإلا اختيار
+ * الزر نفسه لنوعه ويبدأ من الصفر بتنبيه (كما في
+ * [genericResumeChoice] لكن بلا اختيار فيديو لعنصر
+ * صوتي أو صوت لعنصر فيديو). البند 1273: درجتان
+ * بالحجم الأصلي نفسه التباس لا دليل نفس ملف.
  */
 fun resumeChoiceForMediaType(
     options: List<ResolvedMediaOption>,
@@ -486,9 +488,8 @@ fun resumeChoiceForMediaType(
     val candidates = resumeCandidateOptions(options, mediaType)
     if (candidates.isEmpty()) return null
     if (bytesDownloaded > 0L) {
-        candidates.firstOrNull {
-            totalBytes > 0 && it.sizeBytes == totalBytes
-        }?.let { return GenericResumeChoice.SameFile(it) }
+        uniqueSameSizeResumeOption(candidates, totalBytes)
+            ?.let { return GenericResumeChoice.SameFile(it) }
     }
     val choice = if (mediaType == MediaType.VIDEO) {
         videoDownloadChoice(options)

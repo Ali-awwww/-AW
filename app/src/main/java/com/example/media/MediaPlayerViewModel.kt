@@ -9995,8 +9995,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             )
                         }
                         persistDownloads()
+                        // البند 1273: التنبيه يشمل التباس
+                        // الحجم (درجتان متساويتان) لا تغيّر
+                        // الرابط وحده — بصدق في الحالتين.
                         _downloadDeleteNotice.value =
-                            "تغيّر رابط الفيديو منذ بدء التنزيل — سيبدأ التنزيل من جديد من الصفر."
+                            "تعذّر التأكد أن الرابط الجديد هو الملف نفسه — سيبدأ التنزيل من جديد من الصفر حتى لا يفسد الملف."
                         // حذف الجزئي وحالتيه تحت القفل قبل
                         // الإدراج (الجولة 12 حزمة B).
                         deletePartialsThen(item.id) {

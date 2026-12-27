@@ -52,6 +52,17 @@ import java.util.concurrent.TimeUnit
  */
 object UpdateDownloader {
 
+    /**
+     * البند 3022 (أمني): إشعار اكتمال التحديث يفتح
+     * التطبيق بهاتين الإضافتين (إصدار + مسار ملف) لا
+     * المثبّت مباشرة — المعالج في MainActivity ينادي
+     * [installFromNotification] فيعيد [verifyApk]
+     * وفحص [canInstall] لحظة الضغط، فملف بُدِّل بين
+     * الاكتمال والضغط لا يصل المثبّت أبداً.
+     */
+    const val EXTRA_INSTALL_VERSION = "extra_install_update_version"
+    const val EXTRA_INSTALL_FILE = "extra_install_update_file"
+
     sealed interface State {
         data object Idle : State
 
@@ -213,6 +224,10 @@ object UpdateDownloader {
     private fun updatesDir(context: Context): File =
         File(context.cacheDir, "updates").apply { mkdirs() }
 
+    /** اسم ملف APK التحديث لإصدار بعينه داخل مجلد التحديثات. */
+    fun updateApkFileName(version: String): String =
+        "aw-player-${sanitizeVersionForFileName(version)}.apk"
+
     /**
      * ينزّل APK التحديث إلى ذاكرة التطبيق مع تحديث التقدم،
      * ثم يفتح المثبّت إن كان الإذن ممنوحاً، وإلا يبقى
@@ -266,10 +281,7 @@ object UpdateDownloader {
         }
         _state.value = State.Downloading(0L, -1L, update.version)
         val dir = updatesDir(context)
-        val target = File(
-            dir,
-            "aw-player-${sanitizeVersionForFileName(update.version)}.apk"
-        )
+        val target = File(dir, updateApkFileName(update.version))
         // حارس اجتياز أخير: الهدف داخل مجلد التحديثات حتماً.
         if (target.canonicalFile.parentFile != dir.canonicalFile) {
             _state.value = State.Failed(
@@ -427,6 +439,14 @@ object UpdateDownloader {
                     }
                     State.ReadyToInstall(target)
                 }
+            } catch (e: CancellationException) {
+                // البند 200: إلغاء العامل (إيقاف المستخدم
+                // أو إيقاف نظام مؤقت) كان يُبتلَع هنا فيُحسَب
+                // فشل اتصال ويُعلَن ويُنهى العامل فشلاً.
+                // الإلغاء يُعاد رميه كما هو فيصل download()
+                // فيعيد الحالة للخمول، ويصل العامل فيقرر
+                // Result.retry عند إيقاف النظام المؤقت.
+                throw e
             } catch (_: Exception) {
                 // الجولة 32 (حزمة E): الاستثناء الشامل
                 // يشمل امتلاء التخزين وخطأ الخادم لا
@@ -566,6 +586,18 @@ object UpdateDownloader {
             )
             return
         }
+        // البند 3022: فحص إذن التثبيت هنا مركزياً لا عند
+        // كل مستدعٍ — مسار الإشعار يصل install مباشرة،
+        // وبلا إذن يبقى الملف المتحقق منه جاهزاً في
+        // الواجهة وتُفتَح إعدادات الإذن بدل مثبّت يرفضه
+        // النظام صامتاً.
+        if (!canInstall(context)) {
+            _state.value = State.ReadyToInstall(
+                apkFile, expectedVersion.orEmpty()
+            )
+            requestInstallPermission(context)
+            return
+        }
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.updateprovider",
@@ -587,5 +619,41 @@ object UpdateDownloader {
                     Toast.LENGTH_LONG
                 ).show()
             }
+    }
+
+    /**
+     * البند 3022 (أمني) — معالج ضغط إشعار اكتمال
+     * التحديث: الإشعار يفتح التطبيق بإصدار ومسار ملف،
+     * وهنا لا يُقبَل إلا ملف داخل مجلد تحديثات التطبيق
+     * نفسه وباسم إصداره المتوقع حرفياً، ثم [install]
+     * يعيد [verifyApk] (حزمة/إصدار/توقيع) وفحص
+     * [canInstall] لحظة الضغط. ملف بُدِّل بعد الاكتمال
+     * أو مسار من خارج المجلد يُرفَض بحالة صادقة ولا
+     * يصل المثبّت. يعيد true إن قُبِل الطلب وسُلِّم
+     * لـ[install] (فتح مثبّت أو طلب إذن)، وfalse عند
+     * الرفض.
+     */
+    fun installFromNotification(
+        context: Context,
+        filePath: String?,
+        version: String?
+    ): Boolean {
+        val expectedVersion = version.orEmpty()
+        val dir = updatesDir(context)
+        val candidate = filePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+        if (candidate == null ||
+            candidate.parentFile != dir.canonicalFile ||
+            candidate.name != updateApkFileName(expectedVersion)
+        ) {
+            _state.value = State.Failed(
+                "ملف التحديث ليس في مكانه المتوقع — رُفض التثبيت حفاظاً على جهازك",
+                expectedVersion
+            )
+            return false
+        }
+        install(context, candidate, expectedVersion)
+        return _state.value !is State.Failed
     }
 }
