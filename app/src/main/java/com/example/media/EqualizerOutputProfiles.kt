@@ -105,11 +105,16 @@ const val EQ_MAX_BANDS = 32
 /** حد مستوى نطاق محفوظ؛ مدى العتاد الفعلي يقصّه عند التطبيق. */
 const val EQ_BAND_LEVEL_LIMIT_DB = 30
 
+// رقم النطاق بصورته القانونية حصراً (بلا أصفار
+// بادئة): مفتاح band_007 كان يجتاز الفحص ويُستعاد
+// ويُعدّ مستعاداً، بينما القراءة بالمفتاح القانوني
+// band_7 وحده فتضيع القيمة صامتاً (مهمة 1421).
 private val EQ_PROFILE_KEY_REGEX = Regex(
     """eqp_(speaker|wired|usb|bluetooth|generic)_""" +
-        """(enabled|preset|bass|preamp|band_(\d+))"""
+        """(enabled|preset|bass|preamp|band_(0|[1-9]\d*))"""
 )
-private val EQ_LEGACY_BAND_KEY_REGEX = Regex("""eq_band_(\d+)""")
+private val EQ_LEGACY_BAND_KEY_REGEX =
+    Regex("""eq_band_(0|[1-9]\d*)""")
 
 /** هل المفتاح مفتاح ملف مخرج معادل صالح الشكل؟ */
 fun isEqProfileSettingKey(key: String): Boolean {

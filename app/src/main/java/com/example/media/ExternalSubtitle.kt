@@ -946,6 +946,14 @@ internal fun storedExternalSubtitleBytes(
     val normalized = runCatching {
         normalizeExternalSubtitleBytes(bytes)
     }.getOrDefault(bytes)
+    // مهمة 366: تطبيع TTML إلى UTF-8 يبقي إعلان XML
+    // بترميزه القديم (utf-16/windows-1256) فيقرأ
+    // مفكّك Media3 البايتات الجديدة بالترميز المعلن
+    // القديم فتتشوّه الترجمة أو تفشل — يُعاد كتابة
+    // الإعلان إلى UTF-8 بعد التطبيع.
+    if (format == ExternalSubtitleFormat.TTML) {
+        return rewriteTtmlEncodingDeclaration(normalized)
+    }
     if (format != ExternalSubtitleFormat.ASS) return normalized
     return runCatching {
         enhanceAssSubtitle(
@@ -953,6 +961,38 @@ internal fun storedExternalSubtitleBytes(
         ).toByteArray(Charsets.UTF_8)
     }.getOrDefault(normalized)
 }
+
+/**
+ * إعادة كتابة `encoding` في إعلان XML الافتتاحي إلى
+ * UTF-8 (البايتات مطبَّعة إليه أصلاً). بلا إعلان أو
+ * بلا سمة ترميز يبقى النص كما هو (الافتراض UTF-8)،
+ * وبايتات ليست UTF-8 صالحاً (فشل التطبيع) تُترك
+ * حرفياً فلا يُكذَّب إعلانها.
+ */
+internal fun rewriteTtmlEncodingDeclaration(
+    utf8Bytes: ByteArray
+): ByteArray {
+    if (!isValidUtf8(utf8Bytes)) return utf8Bytes
+    val text = String(utf8Bytes, Charsets.UTF_8)
+    val declaration = TTML_XML_DECLARATION.find(text)
+        ?: return utf8Bytes
+    val rewritten = TTML_ENCODING_ATTRIBUTE.replace(
+        declaration.value
+    ) { match ->
+        "${match.groupValues[1]}UTF-8${match.groupValues[2]}"
+    }
+    if (rewritten == declaration.value) return utf8Bytes
+    return text.replaceRange(
+        declaration.range, rewritten
+    ).toByteArray(Charsets.UTF_8)
+}
+
+private val TTML_XML_DECLARATION = Regex(
+    """\A\s*<\?xml\s[^?]*\?>"""
+)
+private val TTML_ENCODING_ATTRIBUTE = Regex(
+    """(?i)(encoding\s*=\s*["'])[^"']*(["'])"""
+)
 
 /**
  * الجولة 27 — ترحيل ترجمات مخزّنة قبل معالجتها:
