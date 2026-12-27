@@ -354,6 +354,10 @@ internal fun fetchPlatformPage(
             try {
                 Thread.sleep(700L)
             } catch (_: InterruptedException) {
+                // إلغاء مقصود من الأعلى: يُعاد العلم حتى
+                // يراه المستدعي (عامل يوتيوب مثلاً) فلا
+                // يضع نتيجة بعد الإلغاء ولا ينهار.
+                Thread.currentThread().interrupt()
                 return result
             }
         } catch (_: Exception) {
@@ -361,6 +365,10 @@ internal fun fetchPlatformPage(
             try {
                 Thread.sleep(700L)
             } catch (_: InterruptedException) {
+                // إلغاء مقصود من الأعلى: يُعاد العلم حتى
+                // يراه المستدعي (عامل يوتيوب مثلاً) فلا
+                // يضع نتيجة بعد الإلغاء ولا ينهار.
+                Thread.currentThread().interrupt()
                 return PlatformFetch.NetworkError
             }
         }
@@ -501,6 +509,10 @@ internal fun postPlatformJson(
             try {
                 Thread.sleep(800L)
             } catch (_: InterruptedException) {
+                // إلغاء مقصود من الأعلى: يُعاد العلم حتى
+                // يراه المستدعي (عامل يوتيوب مثلاً) فلا
+                // يضع نتيجة بعد الإلغاء ولا ينهار.
+                Thread.currentThread().interrupt()
                 return result
             }
         } catch (_: Exception) {
@@ -508,6 +520,10 @@ internal fun postPlatformJson(
             try {
                 Thread.sleep(800L)
             } catch (_: InterruptedException) {
+                // إلغاء مقصود من الأعلى: يُعاد العلم حتى
+                // يراه المستدعي (عامل يوتيوب مثلاً) فلا
+                // يضع نتيجة بعد الإلغاء ولا ينهار.
+                Thread.currentThread().interrupt()
                 return PlatformFetch.NetworkError
             }
         }

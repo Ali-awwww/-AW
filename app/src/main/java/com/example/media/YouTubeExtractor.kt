@@ -414,40 +414,115 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
         PlatformFailureKind.LIVE_STREAM,
         PlatformFailureKind.CLIP_LINK
     )
+    return raceYouTubeClients(
+        clientCount = YOUTUBE_CLIENTS.size,
+        terminal = terminal
+    ) { index -> tryClient(YOUTUBE_CLIENTS[index]) }
+}
+
+/**
+ * عامل عميل واحد في السباق — درز داخلي للاختبار.
+ *
+ * كراش مثبت (قسم الكراشات، 3 مرات على 1.0.78/1.0.79):
+ * عند فوز عميل أو فشل نهائي تُقاطع بقية الخيوط، وخيط
+ * أنهى عمله للتوّ كان يضع نتيجته بـ`results.put(...)`
+ * والعلم مضبوط، فترمي `put` ‏InterruptedException غير
+ * ملتقطة (قفلها interruptibly حتى والطابور غير ممتلئ)
+ * فينهار التطبيق كله. المقاطعة هنا إلغاء مقصود لا خطأ:
+ * تُبتلع في كل مرحلة (النوم المتدرج، عمل العميل، وضع
+ * النتيجة)، يُعاد علم المقاطعة، ويخرج العامل بصمت دون
+ * أي نتيجة — فلا نتيجة بعد الإلغاء ولا انهيار.
+ *
+ * @return true إن وُضعت النتيجة في الطابور فعلاً.
+ */
+internal fun runYouTubeClientWorker(
+    index: Int,
+    staggerMs: Long,
+    results: java.util.concurrent.BlockingQueue<PlatformMediaOutcome>,
+    tryClient: () -> PlatformMediaOutcome
+): Boolean {
+    if (index > 0 && staggerMs > 0) {
+        try {
+            Thread.sleep(staggerMs * index)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        }
+    }
+    val outcome = try {
+        tryClient()
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        return false
+    } catch (_: Exception) {
+        // عميل رمى استثناء غير متوقع: فشل شبكة مصنَّف
+        // يوضع في الطابور بدل موت الخيط وعلوق المستقبِل
+        // منتظراً نتيجة لن تأتي أبداً.
+        PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+    }
+    // أُلغي أثناء عمل العميل وابتلع العميلُ المقاطعةَ
+    // داخلياً (مثلاً نوم إعادة المحاولة في postPlatformJson):
+    // لا نتيجة بعد الإلغاء، والعلم يبقى مضبوطاً كما هو.
+    if (Thread.currentThread().isInterrupted) return false
+    return try {
+        results.put(outcome)
+        true
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
+    }
+}
+
+/**
+ * سباق العملاء المتدرج — درز داخلي للاختبار بلا شبكة.
+ * أول نجاح أو فشل نهائي يفوز ويقاطع البقية؛ ومقاطعة
+ * الخيط المستدعي أثناء `take()` (إلغاء من الأعلى) تقاطع
+ * العمال وتعيد علم المقاطعة وتخرج بأفضل فشل معروف بصمت
+ * بدل انهيار غير ملتقط في خيط المستدعي.
+ */
+internal fun raceYouTubeClients(
+    clientCount: Int,
+    staggerMs: Long = 1_200L,
+    terminal: Set<PlatformFailureKind>,
+    tryClient: (Int) -> PlatformMediaOutcome
+): PlatformMediaOutcome {
     val results = java.util.concurrent.LinkedBlockingQueue<PlatformMediaOutcome>()
-    val threads = YOUTUBE_CLIENTS.mapIndexed { index, client ->
+    val threads = (0 until clientCount).map { index ->
         Thread {
-            if (index > 0) {
-                try {
-                    Thread.sleep(1_200L * index)
-                } catch (_: InterruptedException) {
-                    return@Thread
-                }
-            }
-            results.put(tryClient(client))
-        }.apply { isDaemon = true; start() }
+            runYouTubeClientWorker(index, staggerMs, results) { tryClient(index) }
+        }.apply {
+            name = "aw-youtube-client-$index"
+            isDaemon = true
+            start()
+        }
     }
     var bestFailure = PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
-    repeat(YOUTUBE_CLIENTS.size) {
-        val outcome = results.take()
-        when (outcome) {
-            is PlatformMediaOutcome.Resolved -> {
-                threads.forEach { it.interrupt() }
-                return outcome
-            }
-            is PlatformMediaOutcome.Failed -> {
-                if (youTubeFailurePriority(outcome.kind) > youTubeFailurePriority(bestFailure.kind) ||
-                    (youTubeFailurePriority(outcome.kind) == youTubeFailurePriority(bestFailure.kind) &&
-                        bestFailure.detail.isNullOrBlank() && !outcome.detail.isNullOrBlank())
-                ) {
-                    bestFailure = outcome
-                }
-                if (outcome.kind in terminal) {
+    try {
+        repeat(clientCount) {
+            val outcome = results.take()
+            when (outcome) {
+                is PlatformMediaOutcome.Resolved -> {
                     threads.forEach { it.interrupt() }
                     return outcome
                 }
+                is PlatformMediaOutcome.Failed -> {
+                    if (youTubeFailurePriority(outcome.kind) > youTubeFailurePriority(bestFailure.kind) ||
+                        (youTubeFailurePriority(outcome.kind) == youTubeFailurePriority(bestFailure.kind) &&
+                            bestFailure.detail.isNullOrBlank() && !outcome.detail.isNullOrBlank())
+                    ) {
+                        bestFailure = outcome
+                    }
+                    if (outcome.kind in terminal) {
+                        threads.forEach { it.interrupt() }
+                        return outcome
+                    }
+                }
             }
         }
+    } catch (_: InterruptedException) {
+        threads.forEach { it.interrupt() }
+        Thread.currentThread().interrupt()
+        return bestFailure
     }
     return bestFailure
 }
