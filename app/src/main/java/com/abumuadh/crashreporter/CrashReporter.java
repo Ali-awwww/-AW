@@ -152,16 +152,44 @@ public final class CrashReporter {
         }, "crash-reporter-anr").start();
     }
 
+    // First-run watermark sentinel: record "now" and report
+    // nothing from before it.
+    static final long EXIT_FIRST_RUN = -1L;
+
+    /**
+     * Task 2347: which exit timestamp may be reported against?
+     * On the first run ever (no marker file, or an unreadable
+     * one read back as 0) there is no watermark, and the old
+     * code compared against 0 — so every historical exit the
+     * system still held was sent, attributed to the current
+     * version even if it predated this install/update. First
+     * run therefore reports nothing: the caller stamps the
+     * marker with "now" and only exits after that are sent.
+     *
+     * @return the stored watermark, or {@link #EXIT_FIRST_RUN}
+     */
+    static long resolveExitWatermark(boolean markerPresent, long stored) {
+        if (!markerPresent || stored <= 0) return EXIT_FIRST_RUN;
+        return stored;
+    }
+
     // Android 11+: why did the previous process die? Catches native
     // crashes, ANR kills and low-memory kills the handler never saw.
     private static void collectExitReasons(Context app) {
         if (Build.VERSION.SDK_INT < 30) return;
         try {
+            long lastChecked = resolveExitWatermark(
+                    stateFile(app, "exit-checked-at").exists(),
+                    readLong(app, "exit-checked-at"));
+            if (lastChecked == EXIT_FIRST_RUN) {
+                // First run: stamp the marker, send no history.
+                writeLong(app, "exit-checked-at", System.currentTimeMillis());
+                return;
+            }
             ActivityManager am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
             if (am == null) return;
             List<ApplicationExitInfo> exits =
                     am.getHistoricalProcessExitReasons(app.getPackageName(), 0, 5);
-            long lastChecked = readLong(app, "exit-checked-at");
             long newest = lastChecked;
             for (ApplicationExitInfo exit : exits) {
                 if (exit.getTimestamp() <= lastChecked) continue;

@@ -1,5 +1,8 @@
 package com.example.media
 
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 /**
  * مصدر واحد للحقيقة لتصنيف الوسائط (البندان 132 و146 و131، v1.0.8).
  *
@@ -18,7 +21,9 @@ package com.example.media
  *
  * الملف خالٍ تماماً من واجهات Android (لا `Uri` ولا `Context`)،
  * فيُختبر باختبارات وحدة عادية دون Robolectric — انظر
- * `MediaClassificationTest`.
+ * `MediaClassificationTest`. تحليل المضيف/السلطة يمرّ بـ
+ * `HttpUrl` من OkHttp نفسه (مهمة 2025) فلا يختلف حكم
+ * البوابة عن وجهة الطلب الفعلية.
  */
 
 /**
@@ -459,76 +464,54 @@ fun resolveMimeTypeForFile(
 // ---------------------------------------------------------------------
 
 /**
- * يستخرج مضيف (host) رابط ما دون الاعتماد على `android.net.Uri`،
- * ليبقى الكشف خالصاً وقابلاً لاختبار الوحدة. يزيل المخطط ومعلومات
- * المستخدم والمنفذ، ويعيد المضيف بصيغة صغيرة، أو null إن لم يكن
- * للرابط مضيف صالح.
+ * مهمة 2025 (أمنية) — تحليل الرابط بمحلِّل OkHttp نفسه
+ * (`HttpUrl`)، لا بتقطيع نصي يدوي. التقطيع القديم لم يُنهِ
+ * السلطة عند الشرطة الخلفية، فصيغة
+ * `https://attacker.example\@www.facebook.com/reel/123`
+ * كانت تُقرأ مضيفها فيسبوك (معلومات مستخدم تنتهي عند `@`)
+ * بينما OkHttp ينهي السلطة عند `\` ويرسل الطلب — مع
+ * كوكيز الجلسة — إلى مضيف المهاجم. بالمثل اختلف الحكم
+ * عند `@` متعددة ومنفذ غير صالح وتبويبات داخل الرابط.
+ * الآن المضيف الذي تراه البوابات هو المضيف الذي يصله
+ * الطلب حرفياً، ورابط لا يقبله OkHttp لا مضيف له هنا.
+ * http/https فقط كما يقبل OkHttp؛ غيرهما null.
  */
-fun extractUrlHost(url: String): String? {
-    val afterScheme = url.trim().substringAfter("://", "")
-    if (afterScheme.isEmpty()) return null
-    val authority = afterScheme
-        .substringBefore('/')
-        .substringBefore('?')
-        .substringBefore('#')
-    if (authority.isBlank()) return null
-    // أزل معلومات المستخدم (user@host) ثم المنفذ (host:port).
-    val hostPort = authority.substringAfter('@', authority)
-    val host = if (hostPort.startsWith("[")) {
-        hostPort.substringBefore(']')
-            .removePrefix("[")
-            .ifBlank { return null }
-    } else {
-        hostPort.substringBefore(':')
-    }
-    return host.lowercase().ifBlank { null }
-}
+private fun parseHttpUrl(url: String): HttpUrl? =
+    url.trim().toHttpUrlOrNull()
+
+/**
+ * يستخرج مضيف (host) رابط ما دون الاعتماد على
+ * `android.net.Uri`، ليبقى الكشف خالصاً وقابلاً لاختبار
+ * الوحدة. يزيل المخطط ومعلومات المستخدم والمنفذ، ويعيد
+ * المضيف بصيغة صغيرة (IPv6 بلا أقواس، IDN بصيغة
+ * punycode كما يرسلها OkHttp)، أو null إن لم يكن للرابط
+ * مضيف صالح عند OkHttp.
+ */
+fun extractUrlHost(url: String): String? =
+    parseHttpUrl(url)?.host?.ifBlank { null }
 
 /**
  * الجولة 34 (حزمة B) — سلطة الرابط كاملة كما تُكتب في
- * URL: المضيف مع منفذه إن وُجد، وأقواس IPv6 محفوظة
- * (`example.org:8443`، `[2001:db8::1]:8443`). منصات
- * فدرالية (Mastodon/PeerTube) تعيد بناء رابط واجهتها
- * من مضيف النسخة، وحذف المنفذ/الأقواس في
- * [extractUrlHost] كان يوجّه الطلب لمنفذ 443 أو يصنع
- * URL غير صالح. منفذ غير رقمي/خارج 1..65535 → null.
- * معلومات المستخدم تُحذف كما في [extractUrlHost].
+ * URL: المضيف مع منفذه غير الافتراضي إن وُجد، وأقواس
+ * IPv6 محفوظة (`example.org:8443`،
+ * `[2001:db8::1]:8443`). منصات فدرالية
+ * (Mastodon/PeerTube) تعيد بناء رابط واجهتها من مضيف
+ * النسخة، وحذف المنفذ/الأقواس في [extractUrlHost] كان
+ * يوجّه الطلب لمنفذ 443 أو يصنع URL غير صالح. منفذ غير
+ * رقمي/خارج 1..65535 → null (يرفضه OkHttp أصلاً).
+ * معلومات المستخدم تُحذف كما في [extractUrlHost]،
+ * والمنفذ الافتراضي الصريح (`:443` لـ https) يُحذف
+ * لأنه مكافئ تماماً لغيابه عند إعادة البناء.
  */
 fun extractUrlAuthority(url: String): String? {
-    val afterScheme = url.trim().substringAfter("://", "")
-    if (afterScheme.isEmpty()) return null
-    val authority = afterScheme
-        .substringBefore('/')
-        .substringBefore('?')
-        .substringBefore('#')
-    if (authority.isBlank()) return null
-    val hostPort = authority.substringAfter('@', authority)
-    if (hostPort.isBlank()) return null
-    val host: String
-    val portText: String?
-    if (hostPort.startsWith("[")) {
-        val close = hostPort.indexOf(']')
-        if (close <= 1) return null
-        host = hostPort.substring(0, close + 1)
-        val rest = hostPort.substring(close + 1)
-        portText = when {
-            rest.isEmpty() -> null
-            rest.startsWith(":") -> rest.substring(1)
-            else -> return null
-        }
+    val parsed = parseHttpUrl(url) ?: return null
+    val host = parsed.host.ifBlank { return null }
+    val hostPart = if (':' in host) "[$host]" else host
+    return if (parsed.port == HttpUrl.defaultPort(parsed.scheme)) {
+        hostPart
     } else {
-        host = hostPort.substringBefore(':')
-        portText = if (':' in hostPort) {
-            hostPort.substringAfter(':')
-        } else {
-            null
-        }
-        if (host.isBlank() || host.any { it.isWhitespace() }) return null
+        "$hostPart:${parsed.port}"
     }
-    if (portText == null) return host.lowercase()
-    val port = portText.toIntOrNull()
-        ?.takeIf { it in 1..65535 } ?: return null
-    return "${host.lowercase()}:$port"
 }
 
 /** هل المضيف هو النطاق نفسه أو نطاق فرعي منه؟ (`x.com` أو `sub.x.com`). */
@@ -757,19 +740,30 @@ const val PROBE_FAILURE_NOTE: String = "تعذّر الوصول إلى الرا�
  * (بلا Uri) ليبقى قابلاً لاختبار الوحدة.
  */
 fun extractUrlPath(url: String): String {
+    // مهمة 2025: السلطة تنتهي عند الشرطة الخلفية أيضاً
+    // كما عند OkHttp، والشرطة الخلفية في المسار نفسه
+    // فاصل مقاطع عنده — فمسار البوابة هو مسار الطلب.
+    // العقد القديم محفوظ: "" بلا مسار، و"/" لمسار جذري
+    // صريح، والنص الخام بلا فكّ ترميز.
     val afterScheme = url.trim().substringAfter("://", "")
     if (afterScheme.isEmpty()) return ""
-    val slash = afterScheme.indexOf('/')
+    val slash = afterScheme.indexOfFirst {
+        it == '/' || it == '\\' || it == '?' || it == '#'
+    }
     if (slash < 0) return ""
-    return afterScheme.substring(slash).substringBefore('?').substringBefore('#')
+    if (afterScheme[slash] == '?' || afterScheme[slash] == '#') return ""
+    return afterScheme.substring(slash)
+        .substringBefore('?').substringBefore('#')
+        .replace('\\', '/')
 }
 
 /** v1.0.21 — سلسلة الاستعلام في رابط ما (بعد '?' وقبل '#')، أو "" إن غابت. */
 private fun extractUrlQuery(url: String): String {
+    // الاستعلام بعد '?' وقبل '#': '?' داخل الجزء
+    // (fragment) ليس استعلاماً عند OkHttp فلا يُقرأ هنا.
     val afterScheme = url.trim().substringAfter("://", "")
-    val query = afterScheme.substringAfter('?', "")
-    if (query.isEmpty()) return ""
-    return query.substringBefore('#')
+        .substringBefore('#')
+    return afterScheme.substringAfter('?', "")
 }
 
 /** v1.0.21 — هل يحمل استعلام الرابط معاملاً باسم ما بقيمة غير فارغة؟ */
@@ -974,18 +968,11 @@ fun selectBrowserPackages(
  * أو نسبي للمخطط ('//…')، أو نسبي لمسار الأساس ('reel/5').
  */
 fun resolveRedirectLocation(baseUrl: String, location: String): String {
+    // مهمة 2025: الحلّ بمحلِّل OkHttp نفسه — السلطة
+    // اليدوية القديمة لم تنهِ عند الشرطة الخلفية ولم
+    // تحسم النقاط (`../`) كما يفعل الطلب الفعلي، وكل
+    // قفزة تُفحص بوابة الكوكيز بعدها على ناتج هذا الحلّ.
     val trimmed = location.trim()
-    if (trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
-    ) {
-        return trimmed
-    }
-    val base = baseUrl.trim()
-    val scheme = base.substringBefore("://", "")
-    val afterScheme = base.substringAfter("://", "")
-    val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
-    if (trimmed.startsWith("//")) return "$scheme:$trimmed"
-    if (trimmed.startsWith("/")) return "$scheme://$authority$trimmed"
-    val dir = extractUrlPath(base).substringBeforeLast('/', "")
-    return "$scheme://$authority$dir/$trimmed"
+    val resolved = parseHttpUrl(baseUrl)?.resolve(trimmed)
+    return resolved?.toString() ?: trimmed
 }
