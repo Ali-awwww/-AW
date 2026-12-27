@@ -7,8 +7,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,17 +33,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -46,6 +53,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -147,6 +155,16 @@ fun DownloaderScreen(
     // v1.0.24 (خطة §8 خطوة 7): فحص الحافظة عند دخول مركز
     // التحميل مرة واحدة — رابط منصة مدعومة منسوخ يُلصَق
     // ويُفحَص تلقائياً (كما يراقب SnapTube الحافظة).
+    val downloadsListState = rememberLazyListState()
+    var lastTopDownloadId by remember { mutableStateOf(activeDownloads.firstOrNull()?.id) }
+    val currentTopDownloadId = activeDownloads.firstOrNull()?.id
+    LaunchedEffect(currentTopDownloadId) {
+        if (currentTopDownloadId != null && currentTopDownloadId != lastTopDownloadId) {
+            downloadsListState.animateScrollToItem(0)
+        }
+        lastTopDownloadId = currentTopDownloadId
+    }
+
     LaunchedEffect(Unit) {
         viewModel.checkClipboardForShareableLink()
     }
@@ -421,17 +439,23 @@ fun DownloaderScreen(
                 }
             }
 
-            linkInspection?.let { info ->
-                Spacer(modifier = Modifier.height(14.dp))
-                // v1.0.22 (الشريحة B، N5): الجودة المختارة —
-                // تُعاد إلى الافتراضي (SD) عند كل فحص جديد
-                // (مفتاح info.url)؛ null بلا خيارات محلولة.
-                var selectedQualityOption by remember(info.url) {
-                    mutableStateOf(
-                        selectDefaultQualityOption(info.resolvedOptions)
-                            ?: info.resolvedOptions.firstOrNull()
-                    )
-                }
+            AnimatedVisibility(
+                visible = linkInspection != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                linkInspection?.let { info ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        // v1.0.22 (الشريحة B، N5): الجودة المختارة —
+                        // تُعاد إلى الافتراضي (SD) عند كل فحص جديد
+                        // (مفتاح info.url)؛ null بلا خيارات محلولة.
+                        var selectedQualityOption by remember(info.url) {
+                            mutableStateOf(
+                                selectDefaultQualityOption(info.resolvedOptions)
+                                    ?: info.resolvedOptions.firstOrNull()
+                            )
+                        }
                 if (info.isSupportedPlatformPage) {
                     SectionContainer(title = null) {
                         Column(
@@ -449,7 +473,7 @@ fun DownloaderScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "رابط منصة خارجية: ${info.platformName}",
+                                    text = "رابط منصة خارجية: \u2066${info.platformName}\u2069",
                                     color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.titleMedium
                                 )
@@ -464,6 +488,14 @@ fun DownloaderScreen(
                                     text = info.refusalReason,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (info.showRecheck) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "يمكنك إعادة الفحص أو فتح الرابط في متصفح التطبيق لالتقاط الفيديو مباشرة.",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium
                                 )
                             }
                             // v1.0.21 (الشريحة 5): الرابط النهائي
@@ -488,60 +520,22 @@ fun DownloaderScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(12.dp))
-                            FilledTonalButton(
-                                onClick = {
-                                    // v1.0.21 (الشريحة 3): فتح في
-                                    // متصفح فعلاً (تقاطع الاستعلامين)
-                                    // على الرابط المحلول إن وُجد،
-                                    // وإلا الملصوق؛ وبلا متصفح رسالة
-                                    // بدل الصمت.
-                                    openUrlInBrowser(context, info.resolvedUrl ?: info.url) {
-                                        Toast.makeText(
-                                            context,
-                                            "لا يوجد متصفح متاح لفتح هذا الرابط",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("open_external_platform_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
-                            }
-                            // v1.0.24 (خطة §8 خطوة 9): فتح في
-                            // متصفح التطبيق الداخلي — يعرض
-                            // الصفحة داخل التطبيق ويكتشف روابط
-                            // الفيديو فيها؛ وكوكيز جلسته (إن
-                            // سجّل المستخدم دخوله بنفسه) تُرفَق
-                            // باستخراج فيسبوك فتُفتَح روابط
-                            // عامة كانت تردّ بجدار تسجيل.
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = { inAppBrowserUrl = info.resolvedUrl ?: info.url },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("open_in_app_browser_button")
-                            ) {
-                                Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("فتح في متصفح التطبيق", style = MaterialTheme.typography.labelLarge)
-                            }
-                            // v1.0.22 (الشريحة B، حكم 11): إعادة
-                            // فحص الرابط — لـ V-1 وF-5 وF-6 فقط
-                            // (showRecheck)؛ وسائر الرفض بلا زر.
                             if (info.showRecheck) {
+                                FilledTonalButton(
+                                    onClick = { inAppBrowserUrl = info.resolvedUrl ?: info.url },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_in_app_browser_button")
+                                ) {
+                                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("فتح في متصفح التطبيق", style = MaterialTheme.typography.labelLarge)
+                                }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 OutlinedButton(
-                                    onClick = {
-                                        viewModel.recheckDownloadUrl()
-                                    },
+                                    onClick = { viewModel.recheckDownloadUrl() },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -549,6 +543,61 @@ fun DownloaderScreen(
                                         .testTag("recheck_link_button")
                                 ) {
                                     Text("إعادة فحص الرابط", style = MaterialTheme.typography.labelLarge)
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        openUrlInBrowser(context, info.resolvedUrl ?: info.url) {
+                                            Toast.makeText(
+                                                context,
+                                                "لا يوجد متصفح متاح لفتح هذا الرابط",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_external_platform_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        openUrlInBrowser(context, info.resolvedUrl ?: info.url) {
+                                            Toast.makeText(
+                                                context,
+                                                "لا يوجد متصفح متاح لفتح هذا الرابط",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_external_platform_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("فتح الرابط في المتصفح", style = MaterialTheme.typography.labelLarge)
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = { inAppBrowserUrl = info.resolvedUrl ?: info.url },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_in_app_browser_button")
+                                ) {
+                                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("فتح في متصفح التطبيق", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -559,124 +608,175 @@ fun DownloaderScreen(
                             modifier = Modifier
                                 .heightIn(max = inspectionCardMaxHeight)
                                 .verticalScroll(rememberScrollState())
-                                .padding(16.dp)
+                                .padding(14.dp)
                         ) {
-                            // الجولة 9: غلاف الفيديو بجانب
-                            // العنوان — البطاقة كانت نصاً فقط.
-                            if (info.thumbnailUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = info.thumbnailUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(120.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                            }
-                            Text(
-                                // v1.0.14 (203 — بقية): الاسم المخترَع
-                                // لا يُعرَض ملفَّقاً في البطاقة — بل
-                                // «اسم الملف غير معروف» حتى يختار المستخدم
-                                // «فيديو» أو «صوت» فيُسمّى صحيحاً
-                                // بالآلية القائمة (retypeInventedFallbackName).
-                                text = if (isInventedFallbackName(info.suggestedFileName)) {
-                                    "اسم الملف غير معروف"
-                                } else {
-                                    info.suggestedFileName
-                                },
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            // الحجم حجم الجودة المختارة فعلاً لا
-                            // الافتراضية بعد تغيير الاختيار.
-                            val displayedSizeBytes =
-                                selectedQualityOption?.sizeBytes
-                                    ?.takeIf { it > 0 }
-                                    ?: info.contentLengthBytes
-                            val sizeStr = if (displayedSizeBytes > 0) {
-                                formatSize(displayedSizeBytes)
-                            } else {
-                                "حجم غير محدد"
-                            }
-                            // v1.0.15 (234): الكلمة الأساسية من النوع
-                            // المكتشَف («فيديو»/«صوت»)؛ MIME تفصيل
-                            // ثانوي بين قوسين فقط، لا الكلمة نفسها.
-                            val typeLabel = mediaTypeArabicLabel(info.detectedMediaType)
-                            val mimeDetail = info.mimeType?.let { " (${it})" } ?: ""
-                            // لا ادعاء استئناف لخيارات محلولة لم
-                            // يُفحص Range لها (تدقيق P1).
-                            val resumeLabel = when {
-                                info.resolvedOptions.isNotEmpty() -> ""
-                                info.supportsRange -> " • يدعم الاستئناف"
-                                else -> " • تحميل متواصل"
-                            }
-                            val platformLabel =
-                                if (info.platformName != "رابط مباشر") {
-                                    "${info.platformName} • "
-                                } else {
-                                    ""
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (info.thumbnailUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = info.thumbnailUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(width = 96.dp, height = 64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
                                 }
-                            Text(
-                                text = "$platformLabel$typeLabel$mimeDetail • $sizeStr$resumeLabel",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isInventedFallbackName(info.suggestedFileName)) {
+                                            "اسم الملف غير معروف"
+                                        } else {
+                                            info.suggestedFileName
+                                        },
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    val displayedSizeBytes =
+                                        selectedQualityOption?.sizeBytes
+                                            ?.takeIf { it > 0 }
+                                            ?: info.contentLengthBytes
+                                    val sizeStr = if (displayedSizeBytes > 0) {
+                                        formatSize(displayedSizeBytes)
+                                    } else {
+                                        "حجم غير محدد"
+                                    }
+                                    val typeLabel = mediaTypeArabicLabel(info.detectedMediaType)
+                                    val mimeDetail = info.mimeType?.let { " (\u2066$it\u2069)" } ?: ""
+                                    val resumeLabel = when {
+                                        info.resolvedOptions.isNotEmpty() -> ""
+                                        info.supportsRange -> " • يدعم الاستئناف"
+                                        else -> " • تحميل متواصل"
+                                    }
+                                    val platformLabel =
+                                        if (info.platformName != "رابط مباشر") {
+                                            "\u2066${info.platformName}\u2069 • "
+                                        } else {
+                                            ""
+                                        }
+                                    Text(
+                                        text = "$platformLabel$typeLabel$mimeDetail • \u2066$sizeStr\u2069$resumeLabel",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
 
-                            // v1.0.22 (الشريحة B، N5): ملاحظة
-                            // الاستخدام الشخصي + اختيار الجودة —
-                            // فقط حين حُلَّ فيديو فيسبوك فعلاً
-                            // (خيارات غير فارغة). الملاحظة سطر
-                            // مستقل يلتف، والخيارات صفوف بملء
-                            // العرض (حارس التفاف النص: لا Row
-                            // يحمل نصاً بلا weight، ولا maxLines=1).
                             if (info.resolvedOptions.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = FACEBOOK_PERSONAL_USE_NOTE,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    info.resolvedOptions.forEachIndexed { optionIndex, option ->
-                                        val optionSize = if (option.sizeBytes > 0) {
-                                            formatSize(option.sizeBytes)
-                                        } else {
-                                            "≈ ${formatSize(com.example.media.estimatedBytesPerMinute(option.quality))}/دقيقة"
+                                var qualityMenuExpanded by remember(info.url) { mutableStateOf(false) }
+                                val activeOption = selectedQualityOption ?: info.resolvedOptions.first()
+                                val activeOptionSize = if (activeOption.sizeBytes > 0) {
+                                    formatSize(activeOption.sizeBytes)
+                                } else {
+                                    "≈ ${formatSize(com.example.media.estimatedBytesPerMinute(activeOption.quality))}/دقيقة"
+                                }
+                                val activeOptionLabel = com.example.media.resolvedOptionLabel(activeOption, activeOptionSize)
+
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .organizerGlass(
+                                                shape = RoundedCornerShape(14.dp),
+                                                borderTint = MaterialTheme.colorScheme.primary,
+                                                borderAlphaTop = 0.34f,
+                                                borderAlphaBottom = 0.10f,
+                                                fillAlphaTop = 0.14f,
+                                                elevation = 4.dp
+                                            )
+                                            .clickable { qualityMenuExpanded = true }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                            .testTag("quality_dropdown_button"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Tune,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "الجودة: ",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "\u2066$activeOptionLabel\u2069",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        val optionLabel = com.example.media.resolvedOptionLabel(option, optionSize)
-                                        val isSelected = selectedQualityOption?.url == option.url
-                                        if (isSelected) {
-                                            FilledTonalButton(
-                                                onClick = { selectedQualityOption = option },
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
-                                            ) {
-                                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(optionLabel, style = MaterialTheme.typography.labelLarge)
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowDown,
+                                            contentDescription = "اختر الجودة",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = qualityMenuExpanded,
+                                        onDismissRequest = { qualityMenuExpanded = false }
+                                    ) {
+                                        info.resolvedOptions.forEachIndexed { optionIndex, option ->
+                                            val optionSize = if (option.sizeBytes > 0) {
+                                                formatSize(option.sizeBytes)
+                                            } else {
+                                                "≈ ${formatSize(com.example.media.estimatedBytesPerMinute(option.quality))}/دقيقة"
                                             }
-                                        } else {
-                                            OutlinedButton(
-                                                onClick = { selectedQualityOption = option },
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button")
-                                            ) {
-                                                Text(optionLabel, style = MaterialTheme.typography.labelLarge)
-                                            }
+                                            val optionLabel = com.example.media.resolvedOptionLabel(option, optionSize)
+                                            val isSelected = selectedQualityOption?.url == option.url
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "\u2066$optionLabel\u2069",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                },
+                                                leadingIcon = if (isSelected) {
+                                                    {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Check,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                } else null,
+                                                onClick = {
+                                                    selectedQualityOption = option
+                                                    qualityMenuExpanded = false
+                                                },
+                                                modifier = Modifier.testTag(
+                                                    "facebook_quality_${option.quality.name.lowercase()}_${optionIndex}_button"
+                                                )
+                                            )
                                         }
                                     }
                                 }
@@ -891,6 +991,8 @@ fun DownloaderScreen(
                     }
                 }
             }
+            }
+            }
 
             if (linkInspection == null && !isInspecting && downloadUrl.isNotBlank()) {
                 // الجولة 12 (P0): رابط معروف النوع من امتداده
@@ -1047,6 +1149,7 @@ fun DownloaderScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = downloadsListState,
                         modifier = Modifier.weight(1f),
                         // حشوة سفلية تتيح تمرير آخر صف فوق
                         // شريط التنقل العائم.

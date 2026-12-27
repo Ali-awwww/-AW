@@ -194,8 +194,46 @@ class DownloadWorker(
          * ويُستأنَف لاحقاً. النافذة والحدّ ثابتان هنا
          * ليُختبرا باختبار وحدة دون عامل.
          */
-        const val STALL_CHECK_WINDOW_MS: Long = 60_000L
+        const val STALL_CHECK_WINDOW_MS: Long = 90_000L
         const val STALL_MIN_BYTES: Long = 1024L
+
+        private const val DOWNLOAD_CONNECT_TIMEOUT_SEC = 45L
+        private const val DOWNLOAD_READ_TIMEOUT_SEC = 90L
+        private const val DOWNLOAD_WRITE_TIMEOUT_SEC = 45L
+        private const val INLINE_MAX_RETRIES = 2
+
+        /** عميل OkHttp مشترك لكل التحميلات بمهلات مناسبة للشبكة الضعيفة وإعادة اتصال تلقائية. */
+        val sharedDownloadClient: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            OkHttpClient.Builder()
+                .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .readTimeout(DOWNLOAD_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .writeTimeout(DOWNLOAD_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
+        private fun isTransientHttpCode(code: Int): Boolean =
+            code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+
+        private fun resolveDownloadUserAgent(url: String): String =
+            mediaUserAgentForUrl(url) ?: BROWSER_DESKTOP_UA
+
+        internal fun describeDownloadError(e: Exception): String = when (e) {
+            is java.net.SocketTimeoutException ->
+                "انتهت مهلة الاتصال — يمكنك استئناف التحميل"
+            is java.net.UnknownHostException ->
+                "تعذّر الوصول إلى الخادم — تحقق من الإنترنت ثم استأنف"
+            is javax.net.ssl.SSLException ->
+                "انقطع الاتصال الآمن بالخادم — أعد المحاولة"
+            is java.net.ConnectException ->
+                "فشل الاتصال بالخادم — تحقق من الشبكة ثم استأنف"
+            else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "تعذر تحميل الملف"
+        }
+
+        private class TransientHttpException(val code: Int) :
+            java.io.IOException("خطأ من الخادم: HTTP $code")
     }
 
     init {
@@ -332,16 +370,10 @@ class DownloadWorker(
                 // رسالتها الخام («timeout») لا تُقال للمستخدم —
                 // تُستبدَل برسالة الاستئناف نفسها، والجزئي محفوظ
                 // كما في كل مسار خطأ هنا.
-                val msg = if (e is java.net.SocketTimeoutException) {
-                    "توقف التحميل — يمكنك استئنافه"
-                } else {
-                    e.localizedMessage ?: "تعذر تحميل الملف"
-                }
-                // الجولة 9: خطأ شبكة عابر يعيد المحاولة
-                // تلقائياً في الخلفية (حتى 5 مرات بتراجع
-                // متباعد) بدل إيقاف التحميل عند خروج
-                // المستخدم أو انقطاع لحظي.
-                if (e is java.io.IOException && runAttemptCount < 5) {
+                val msg = describeDownloadError(e)
+                // إعادة المحاولة تلقائياً في الخلفية عند أخطاء الشبكة العابرة
+                // (حتى 6 مرات بتراجع متباعد) بدل إيقاف التحميل عند انقطاع لحظي.
+                if (e is java.io.IOException && runAttemptCount < 6) {
                     Result.retry()
                 } else {
                     showFailureNotification(terminalNotificationId, fileName, msg)
@@ -434,30 +466,26 @@ class DownloadWorker(
         // يُعتمد مكتملاً، وحجم نهائي مخالف للمعلن لا
         // يُحفَظ «مكتملاً» أبداً. ردّ لا يُوثق به → رمي
         // الجزئي وطلب من الصفر مرة واحدة بصدق.
-        val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        val client = sharedDownloadClient
+        val downloadUserAgent = resolveDownloadUserAgent(url)
 
-        var attempt = 0
+        var freshRestartCount = 0
+        var transientRetries = 0
         while (true) {
-            attempt++
+            if (isStopped) {
+                return DownloadOutcome("", if (partFile.exists()) partFile.length() else 0L, mediaType)
+            }
             // جزئي مجزّأ (حالة أجزاء موجودة) ملف مُسبق
             // الحجم لا يُستأنف أحادياً — يُكتب فوقه من الصفر
             // وتُحذف حالته عند الحفظ فلا تبقى يتيمة.
-            val existingBytes = if (attempt == 1 && partFile.exists() && !segStateFile.exists()) {
+            val existingBytes = if (freshRestartCount == 0 && partFile.exists() && !segStateFile.exists()) {
                 partFile.length()
             } else 0L
 
             val requestBuilder = Request.Builder()
                 .url(url)
-                // الجولة 21 (حزمة B): روابط وسائط موقّعة
-                // مربوطة بوكيل المتصفح الذي استخرجها
-                // (okcdn يرد 400 على وكيل آخر — مثبت حياً)
-                // فالتنزيل بوكيل الاستخراج نفسه.
-                .header("User-Agent", BROWSER_DESKTOP_UA)
+                // مطابقة User-Agent مع العميل الذي استخرج الرابط (خصوصاً YouTube وokcdn).
+                .header("User-Agent", downloadUserAgent)
             // الجولة 23ب: منصات تحجب الربط الساخن (Imgur
             // مثبت حياً) تحتاج Referer مضيفها وإلا ردّت HTML.
             mediaRefererForUrl(url)?.let {
@@ -467,33 +495,38 @@ class DownloadWorker(
                 requestBuilder.header("Range", "bytes=$existingBytes-")
             }
 
-            val response = client.newCall(requestBuilder.build()).execute()
-            // null = ردّ استئناف غير موثوق: رُمِي الجزئي
-            // ويُعاد الطلب من الصفر (مرة واحدة).
-            val outcome: DownloadOutcome? = response.use { resp ->
-                val contentType = resp.header("Content-Type")?.substringBefore(";")?.trim()
-                val verdict = resumeRangeVerdict(
-                    resp.code, resp.header("Content-Range"),
-                    existingBytes, expectedTotalBytes
-                )
-                if (verdict == ResumeRangeVerdict.COMPLETE_ALREADY) {
-                    // جزئي مكتمل الحجم قُتل قبل حفظه: يُعتمد
-                    // مكتملاً الآن بدل 416 في كل استئناف.
-                    val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
-                    val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, resolvedMime)
-                    DownloadPartGuard.deletePartialFiles(partialDir, downloadId)
-                    return DownloadOutcome(savedUri, existingBytes, resolvedMime)
-                }
-                if (verdict == ResumeRangeVerdict.RESTART_FRESH && existingBytes > 0L) {
-                    if (attempt >= 2) {
-                        throw IllegalStateException("تعذر استئناف التحميل من حيث توقف — أعد المحاولة")
+            val outcome: DownloadOutcome? = try {
+                val response = client.newCall(requestBuilder.build()).execute()
+                // null = ردّ استئناف غير موثوق: رُمِي الجزئي
+                // ويُعاد الطلب من الصفر (مرة واحدة).
+                response.use { resp ->
+                    val contentType = resp.header("Content-Type")?.substringBefore(";")?.trim()
+                    val verdict = resumeRangeVerdict(
+                        resp.code, resp.header("Content-Range"),
+                        existingBytes, expectedTotalBytes
+                    )
+                    if (verdict == ResumeRangeVerdict.COMPLETE_ALREADY) {
+                        // جزئي مكتمل الحجم قُتل قبل حفظه: يُعتمد
+                        // مكتملاً الآن بدل 416 في كل استئناف.
+                        val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
+                        val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, resolvedMime)
+                        DownloadPartGuard.deletePartialFiles(partialDir, downloadId)
+                        return DownloadOutcome(savedUri, existingBytes, resolvedMime)
                     }
-                    DownloadPartGuard.deletePartialFiles(partialDir, downloadId)
-                    return@use null
-                }
-                if (!resp.isSuccessful && resp.code != 206) {
-                    throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
-                }
+                    if (verdict == ResumeRangeVerdict.RESTART_FRESH && existingBytes > 0L) {
+                        freshRestartCount++
+                        if (freshRestartCount >= 2) {
+                            throw IllegalStateException("تعذر استئناف التحميل من حيث توقف — أعد المحاولة")
+                        }
+                        DownloadPartGuard.deletePartialFiles(partialDir, downloadId)
+                        return@use null
+                    }
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        if (isTransientHttpCode(resp.code)) {
+                            throw TransientHttpException(resp.code)
+                        }
+                        throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                    }
 
                 val body = resp.body ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
                 if (isHlsContentType(contentType)) {
@@ -622,6 +655,16 @@ class DownloadWorker(
                 val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, resolvedMime)
                 DownloadPartGuard.deletePartialFiles(partialDir, downloadId)
                 DownloadOutcome(savedUri, totalBytesRead, resolvedMime)
+                }
+            } catch (e: java.io.IOException) {
+                if (isStopped || transientRetries >= INLINE_MAX_RETRIES) throw e
+                transientRetries++
+                try {
+                    Thread.sleep(1_200L * transientRetries)
+                } catch (_: InterruptedException) {
+                    throw e
+                }
+                null
             }
             if (outcome != null) return outcome
         }
@@ -645,15 +688,16 @@ class DownloadWorker(
         partFile: File,
         stateFile: File
     ): DownloadOutcome? {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        val host = extractUrlHost(url)
+        if (host != null && (host == "googlevideo.com" || host.endsWith(".googlevideo.com"))) {
+            // خوادم YouTube قد ترفض تعدد الاتصالات المتوازية بـ HTTP 403 — المسار الأحادي أكثر ثباتاً.
+            return null
+        }
+        val client = sharedDownloadClient
+        val downloadUserAgent = resolveDownloadUserAgent(url)
 
         val probeBuilder = Request.Builder().url(url)
-            .header("User-Agent", BROWSER_DESKTOP_UA)
+            .header("User-Agent", downloadUserAgent)
             .header("Range", "bytes=0-0")
         mediaRefererForUrl(url)?.let { probeBuilder.header("Referer", it) }
         val probe = probeBuilder.build()
@@ -735,10 +779,11 @@ class DownloadWorker(
             Thread {
                 try {
                     var offset = chunk.start + done[chunk.index]
+                    var chunkRetries = 0
                     while (offset <= chunk.endInclusive) {
                         if (isStopped) return@Thread
                         val requestBuilder = Request.Builder().url(url)
-                            .header("User-Agent", BROWSER_DESKTOP_UA)
+                            .header("User-Agent", downloadUserAgent)
                             .header("Range", "bytes=$offset-${chunk.endInclusive}")
                         mediaRefererForUrl(url)?.let {
                             requestBuilder.header("Referer", it)
@@ -749,6 +794,9 @@ class DownloadWorker(
                         try {
                             call.execute().use { resp ->
                                 if (resp.code != 206) {
+                                    if (isTransientHttpCode(resp.code)) {
+                                        throw TransientHttpException(resp.code)
+                                    }
                                     throw IllegalStateException(
                                         "خطأ من الخادم: HTTP ${resp.code}"
                                     )
@@ -799,6 +847,17 @@ class DownloadWorker(
                                         "توقف التحميل — يمكنك استئنافه"
                                     )
                                 }
+                                if (receivedThisResponse > 0L) {
+                                    chunkRetries = 0
+                                }
+                            }
+                        } catch (e: java.io.IOException) {
+                            if (isStopped || chunkRetries >= INLINE_MAX_RETRIES) throw e
+                            chunkRetries++
+                            try {
+                                Thread.sleep(1_200L * chunkRetries)
+                            } catch (_: InterruptedException) {
+                                throw e
                             }
                         } finally {
                             activeCalls.remove(call)
@@ -891,29 +950,42 @@ class DownloadWorker(
         partFile: File,
         stateFile: File
     ): DownloadOutcome {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        val client = sharedDownloadClient
 
         fun fetchText(target: String): String {
-            val builder = Request.Builder().url(target)
-            for ((name, value) in browserRequestHeaders()) builder.header(name, value)
-            mediaRefererForUrl(target)?.let { builder.header("Referer", it) }
-            val response = client.newCall(builder.get().build()).execute()
-            response.use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+            var lastErr: Exception? = null
+            repeat(INLINE_MAX_RETRIES + 1) { attempt ->
+                try {
+                    val builder = Request.Builder().url(target)
+                    for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+                    mediaUserAgentForUrl(target)?.let { builder.header("User-Agent", it) }
+                    mediaRefererForUrl(target)?.let { builder.header("Referer", it) }
+                    val response = client.newCall(builder.get().build()).execute()
+                    response.use { resp ->
+                        if (!resp.isSuccessful) {
+                            if (isTransientHttpCode(resp.code)) {
+                                throw TransientHttpException(resp.code)
+                            }
+                            throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                        }
+                        val stream = resp.body?.byteStream()
+                            ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                        return String(
+                            stream.use { readCappedBytes(it, 4 * 1024 * 1024) },
+                            Charsets.UTF_8
+                        )
+                    }
+                } catch (e: java.io.IOException) {
+                    lastErr = e
+                    if (isStopped || attempt >= INLINE_MAX_RETRIES) throw e
+                    try {
+                        Thread.sleep(1_200L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        throw e
+                    }
                 }
-                val stream = resp.body?.byteStream()
-                    ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
-                return String(
-                    stream.use { readCappedBytes(it, 4 * 1024 * 1024) },
-                    Charsets.UTF_8
-                )
             }
+            throw lastErr ?: IllegalStateException("تعذر جلب قائمة البث")
         }
 
         var playlistUrl = url
@@ -1019,6 +1091,7 @@ class DownloadWorker(
                 }
                 val builder = Request.Builder().url(segment.url)
                 for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+                mediaUserAgentForUrl(segment.url)?.let { builder.header("User-Agent", it) }
                 mediaRefererForUrl(segment.url)?.let {
                     builder.header("Referer", it)
                 }
@@ -1041,6 +1114,9 @@ class DownloadWorker(
                         )
                     }
                     if (!resp.isSuccessful && resp.code != 206) {
+                        if (isTransientHttpCode(resp.code)) {
+                            throw TransientHttpException(resp.code)
+                        }
                         throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
                     }
                     val segmentType = resp.header("Content-Type")

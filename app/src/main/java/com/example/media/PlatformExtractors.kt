@@ -55,36 +55,47 @@ enum class PlatformFailureKind {
     NOT_MEDIA_FILE
 }
 
-/** رسالة الفشل العربية الدقيقة باسم المنصة. */
-fun platformFailureMessage(platformName: String, kind: PlatformFailureKind): String =
-    when (kind) {
+/** عزل الأسماء اللاتينية داخل الجمل العربية لمنع انقلاب ترتيب الكلمات. */
+internal fun bidiLtr(text: String): String = "\u2066$text\u2069"
+
+/** رسالة الفشل العربية الدقيقة باسم المنصة وسبب اختياري مختصر. */
+fun platformFailureMessage(
+    platformName: String,
+    kind: PlatformFailureKind,
+    detail: String? = null
+): String {
+    val safeName = bidiLtr(platformName)
+    val base = when (kind) {
         PlatformFailureKind.NOT_SINGLE_VIDEO ->
-            "الرابط ليس فيديو واحداً على $platformName — الصق رابط الفيديو نفسه"
+            "الرابط ليس فيديو واحداً على $safeName — الصق رابط الفيديو نفسه"
         PlatformFailureKind.NO_VIDEO_FOUND ->
-            "لم أجد فيديو في هذا الرابط على $platformName — قد يكون محذوفاً أو غير متاح"
+            "لم أجد فيديو في هذا الرابط على $safeName — قد يكون محذوفاً أو غير متاح"
         PlatformFailureKind.LOGIN_WALL_OR_PRIVATE ->
-            "هذا المحتوى خاص أو يحتاج تسجيل دخول في $platformName — التطبيق لا يطلب كلمة مرورك أبداً"
+            "هذا المحتوى خاص أو يحتاج تسجيل دخول في $safeName — التطبيق لا يطلب كلمة مرورك أبداً"
         PlatformFailureKind.AGE_RESTRICTED ->
-            "هذا الفيديو مقيّد بالعمر في $platformName ويحتاج تسجيل دخول — لا يُنزَّل هنا"
+            "هذا الفيديو مقيّد بالعمر في $safeName ويحتاج تسجيل دخول — لا يُنزَّل هنا"
         PlatformFailureKind.PAGE_STRUCTURE_CHANGED ->
-            "غيّر $platformName شكل صفحته — أعد فحص الرابط بعد تحديث التطبيق"
+            "غيّر $safeName شكل صفحته — أعد فحص الرابط بعد تحديث التطبيق"
         PlatformFailureKind.NETWORK_FAILURE ->
-            "تعذّر الاتصال بـ$platformName — تحقق من الإنترنت ثم أعد المحاولة"
+            "تعذّر الاتصال بـ$safeName — تحقق من الإنترنت ثم أعد المحاولة"
         PlatformFailureKind.PLATFORM_BLOCKED ->
-            "رفض $platformName الطلب مؤقتاً — أعد المحاولة بعد قليل أو افتح الرابط في متصفح التطبيق"
+            "رفض $safeName الطلب مؤقتاً — أعد المحاولة بعد قليل أو افتح الرابط في متصفح التطبيق"
         PlatformFailureKind.LIVE_STREAM ->
-            "هذا بث مباشر على $platformName — لا يُنزَّل أثناء البث. أعد فحص الرابط بعد انتهاء البث وتحوّله إلى فيديو"
+            "هذا بث مباشر على $safeName — لا يُنزَّل أثناء البث. أعد فحص الرابط بعد انتهاء البث وتحوّله إلى فيديو"
         PlatformFailureKind.CLIP_LINK ->
-            "هذا رابط مقطع قصير (Clip) من فيديو على $platformName — الصق رابط الفيديو الأصلي نفسه لتنزيله"
+            "هذا رابط مقطع قصير (Clip) من فيديو على $safeName — الصق رابط الفيديو الأصلي نفسه لتنزيله"
         PlatformFailureKind.GEO_BLOCKED ->
-            "هذا الفيديو محجوب جغرافياً في بلدك على $platformName — لا يمكن تنزيله من هنا"
+            "هذا الفيديو محجوب جغرافياً في بلدك على $safeName — لا يمكن تنزيله من هنا"
         PlatformFailureKind.MEDIA_TOO_BIG ->
-            "هذا الملف أكبر مما يعرضه $platformName في صفحته العامة، فلا يمكن تنزيله من هنا — افتح الرابط في تطبيق $platformName نفسه لتنزيله"
+            "هذا الملف أكبر مما يعرضه $safeName في صفحته العامة، فلا يمكن تنزيله من هنا — افتح الرابط في تطبيق $safeName نفسه لتنزيله"
         PlatformFailureKind.NOT_MEDIA_FILE ->
-            "هذا الرابط على $platformName ليس ملف فيديو أو صوت — الصق رابط فيديو أو مقطع صوتي"
+            "هذا الرابط على $safeName ليس ملف فيديو أو صوت — الصق رابط فيديو أو مقطع صوتي"
         PlatformFailureKind.VIRUS_SCAN_CONFIRMATION ->
-            "هذا الملف كبير ولا يستطيع Google Drive فحصه من الفيروسات، ويطلب تأكيداً صريحاً قبل التنزيل — التطبيق لا يتجاوز هذا التحذير نيابة عنك. افتح الرابط في متصفح التطبيق واقرأ تحذير Google ثم نزّله بنفسك إن وثقت بمصدره"
+            "هذا الملف كبير ولا يستطيع ${bidiLtr("Google Drive")} فحصه من الفيروسات، ويطلب تأكيداً صريحاً قبل التنزيل — التطبيق لا يتجاوز هذا التحذير نيابة عنك. افتح الرابط في متصفح التطبيق واقرأ تحذير Google ثم نزّله بنفسك إن وثقت بمصدره"
     }
+    val cleanDetail = detail?.trim()?.takeIf { it.isNotBlank() }
+    return if (cleanDetail != null) "$base\nالسبب: $cleanDetail" else base
+}
 
 /** هل يعرض فحص إعادة المحاولة بعد هذا الفشل؟ (شبكة/رفض فقط). */
 fun platformFailureShowsRecheck(kind: PlatformFailureKind): Boolean = when (kind) {
@@ -265,10 +276,13 @@ sealed class PlatformMediaOutcome {
         val thumbnailUrl: String? = null
     ) : PlatformMediaOutcome()
 
-    data class Failed(val kind: PlatformFailureKind) : PlatformMediaOutcome()
+    data class Failed(
+        val kind: PlatformFailureKind,
+        val detail: String? = null
+    ) : PlatformMediaOutcome()
 }
 
-internal const val PLATFORM_FETCH_TIMEOUT_MS: Long = 12_000
+internal const val PLATFORM_FETCH_TIMEOUT_MS: Long = 25_000
 internal const val PLATFORM_BODY_CAP_BYTES: Int = 4 * 1024 * 1024
 
 /**
@@ -291,7 +305,9 @@ private val sharedPlatformHttpClient: OkHttpClient by lazy(
     OkHttpClient.Builder()
         .connectTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .callTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .writeTimeout(PLATFORM_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .callTimeout(PLATFORM_FETCH_TIMEOUT_MS + 10_000L, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 }
@@ -306,30 +322,47 @@ internal sealed class PlatformFetch {
     object NetworkError : PlatformFetch()
 }
 
+private fun isTransientHttpStatus(code: Int): Boolean =
+    code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+
 /**
  * جلب GET بترويسات متصفح (بلا Accept-Encoding يدوي —
- * درس Brotli). الترويسات الإضافية فوق الافتراضية.
+ * درس Brotli) مع إعادة محاولة سريعة واحدة عند تعثر الشبكة.
  */
 internal fun fetchPlatformPage(
     url: String,
     extraHeaders: Map<String, String> = emptyMap()
 ): PlatformFetch {
-    return try {
-        val builder = Request.Builder().url(url)
-        for ((name, value) in browserRequestHeaders()) builder.header(name, value)
-        for ((name, value) in extraHeaders) builder.header(name, value)
-        val response = platformHttpClient().newCall(builder.get().build()).execute()
+    repeat(2) { attempt ->
         try {
-            val stream = response.body?.byteStream()
-            val text = if (stream == null) "" else
-                String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
-            PlatformFetch.Body(response.code, text)
-        } finally {
-            response.close()
+            val builder = Request.Builder().url(url)
+            for ((name, value) in browserRequestHeaders()) builder.header(name, value)
+            for ((name, value) in extraHeaders) builder.header(name, value)
+            val response = platformHttpClient().newCall(builder.get().build()).execute()
+            val result = try {
+                val stream = response.body?.byteStream()
+                val text = if (stream == null) "" else
+                    String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
+                PlatformFetch.Body(response.code, text)
+            } finally {
+                response.close()
+            }
+            if (!isTransientHttpStatus(result.code) || attempt == 1) return result
+            try {
+                Thread.sleep(700L)
+            } catch (_: InterruptedException) {
+                return result
+            }
+        } catch (_: Exception) {
+            if (attempt == 1) return PlatformFetch.NetworkError
+            try {
+                Thread.sleep(700L)
+            } catch (_: InterruptedException) {
+                return PlatformFetch.NetworkError
+            }
         }
-    } catch (_: Exception) {
-        PlatformFetch.NetworkError
     }
+    return PlatformFetch.NetworkError
 }
 
 /**
@@ -392,6 +425,30 @@ fun mediaRefererForUrl(url: String): String? {
     }
 }
 
+/**
+ * مطابقة User-Agent أثناء تنزيل واستئناف روابط وسائط YouTube
+ * (`googlevideo.com`) مع نفس العميل الذي استخرجها — يمنع رفض
+ * HTTP 403 المتكرر عند الاستئناف أو التنزيل الطويل.
+ */
+fun mediaUserAgentForUrl(url: String): String? {
+    val host = extractUrlHost(url) ?: return null
+    if (!host.endsWith(".googlevideo.com") && host != "googlevideo.com") return null
+    val query = url.substringAfter('?', "")
+    val clientTag = query.split('&')
+        .firstOrNull { it.startsWith("c=") }
+        ?.substringAfter('=')
+        ?.substringBefore('#')
+        ?.uppercase()
+        .orEmpty()
+    return when {
+        clientTag == "IOS" -> YOUTUBE_IOS_UA
+        clientTag == "ANDROID_VR" -> YOUTUBE_ANDROID_VR_UA
+        clientTag == "MWEB" -> YOUTUBE_MWEB_UA
+        clientTag.startsWith("TVHTML5") || clientTag == "TV" -> YOUTUBE_TV_UA
+        else -> null
+    }
+}
+
 internal fun probeRemoteFileSize(url: String): Long {
     return try {
         val builder = Request.Builder().url(url)
@@ -417,28 +474,42 @@ internal fun probeRemoteFileSize(url: String): Long {
     }
 }
 
-/** جلب POST JSON (واجهات Innertube وأمثالها) بلا Accept-Encoding يدوي. */
+/** جلب POST JSON (واجهات Innertube وأمثالها) بلا Accept-Encoding يدوي مع إعادة سريعة عند التعثر العابر. */
 internal fun postPlatformJson(
     url: String,
     jsonBody: String,
     headers: Map<String, String>
 ): PlatformFetch {
-    return try {
-        val builder = Request.Builder().url(url)
-            .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        for ((name, value) in headers) builder.header(name, value)
-        val response = platformHttpClient().newCall(builder.build()).execute()
+    repeat(2) { attempt ->
         try {
-            val stream = response.body?.byteStream()
-            val text = if (stream == null) "" else
-                String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
-            PlatformFetch.Body(response.code, text)
-        } finally {
-            response.close()
+            val builder = Request.Builder().url(url)
+                .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            for ((name, value) in headers) builder.header(name, value)
+            val response = platformHttpClient().newCall(builder.build()).execute()
+            val result = try {
+                val stream = response.body?.byteStream()
+                val text = if (stream == null) "" else
+                    String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
+                PlatformFetch.Body(response.code, text)
+            } finally {
+                response.close()
+            }
+            if (!isTransientHttpStatus(result.code) || attempt == 1) return result
+            try {
+                Thread.sleep(800L)
+            } catch (_: InterruptedException) {
+                return result
+            }
+        } catch (_: Exception) {
+            if (attempt == 1) return PlatformFetch.NetworkError
+            try {
+                Thread.sleep(800L)
+            } catch (_: InterruptedException) {
+                return PlatformFetch.NetworkError
+            }
         }
-    } catch (_: Exception) {
-        PlatformFetch.NetworkError
     }
+    return PlatformFetch.NetworkError
 }
 
 /**

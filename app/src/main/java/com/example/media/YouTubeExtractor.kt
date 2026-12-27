@@ -59,6 +59,15 @@ fun isYouTubeClipUrl(url: String): Boolean {
     return segments.size >= 2 && segments[0] == "clip"
 }
 
+internal const val YOUTUBE_IOS_UA =
+    "com.google.ios.youtube/20.20.7 (iPhone16,2; U; CPU iOS 18_4 like Mac OS X;)"
+internal const val YOUTUBE_ANDROID_VR_UA =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+internal const val YOUTUBE_TV_UA =
+    "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
+internal const val YOUTUBE_MWEB_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
 private data class InnertubeClient(
     val clientName: String,
     val clientVersion: String,
@@ -70,26 +79,66 @@ private data class InnertubeClient(
 private val YOUTUBE_CLIENTS = listOf(
     InnertubeClient(
         clientName = "IOS",
-        clientVersion = "20.10.4",
+        clientVersion = "20.20.7",
         clientIdHeader = "5",
-        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-        contextJson = """{"clientName":"IOS","clientVersion":"20.10.4","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.3.2.22D82","hl":"en","gl":"US"}"""
+        userAgent = YOUTUBE_IOS_UA,
+        contextJson = """{"clientName":"IOS","clientVersion":"20.20.7","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.4.0.22E240","hl":"en","gl":"US"}"""
     ),
     InnertubeClient(
         clientName = "ANDROID_VR",
         clientVersion = "1.65.10",
         clientIdHeader = "28",
-        userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        userAgent = YOUTUBE_ANDROID_VR_UA,
         contextJson = """{"clientName":"ANDROID_VR","clientVersion":"1.65.10","deviceMake":"Oculus","deviceModel":"Quest 3","androidSdkVersion":32,"osName":"Android","osVersion":"12L","hl":"en","gl":"US"}"""
     ),
     InnertubeClient(
+        clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        clientVersion = "2.0",
+        clientIdHeader = "85",
+        userAgent = YOUTUBE_TV_UA,
+        contextJson = """{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"US"}"""
+    ),
+    InnertubeClient(
         clientName = "MWEB",
-        clientVersion = "2.20250101.00.00",
+        clientVersion = "2.20250501.00.00",
         clientIdHeader = "2",
-        userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        contextJson = """{"clientName":"MWEB","clientVersion":"2.20250101.00.00","hl":"en","gl":"US"}"""
+        userAgent = YOUTUBE_MWEB_UA,
+        contextJson = """{"clientName":"MWEB","clientVersion":"2.20250501.00.00","hl":"en","gl":"US"}"""
     )
 )
+
+@Volatile
+private var cachedVisitorData: Pair<String, Long>? = null
+private const val VISITOR_CACHE_TTL_MS = 15 * 60 * 1000L
+
+/** جلب visitorData اختياري من YouTube لتقليل الحجب المؤقت عند فحص الروابط العامة. */
+private fun fetchYouTubeVisitorData(): String? {
+    val now = System.currentTimeMillis()
+    cachedVisitorData?.let { (value, expiresAt) ->
+        if (now < expiresAt && value.isNotBlank()) return value
+    }
+    val fetch = postPlatformJson(
+        url = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
+        jsonBody = """{"context":{"client":{"clientName":"IOS","clientVersion":"20.20.7","hl":"en","gl":"US"}}}""",
+        headers = mapOf(
+            "Content-Type" to "application/json",
+            "User-Agent" to YOUTUBE_IOS_UA,
+            "X-YouTube-Client-Name" to "5",
+            "X-YouTube-Client-Version" to "20.20.7",
+            "Origin" to "https://www.youtube.com",
+            "Accept-Language" to "en-US,en;q=0.9,ar;q=0.8"
+        )
+    )
+    if (fetch !is PlatformFetch.Body || fetch.code !in 200..299) return null
+    val data = runCatching {
+        JSONObject(fetch.text)
+            .optJSONObject("responseContext")
+            ?.optString("visitorData")
+            ?.takeIf { it.isNotBlank() }
+    }.getOrNull() ?: return null
+    cachedVisitorData = data to (now + VISITOR_CACHE_TTL_MS)
+    return data
+}
 
 /** جسم طلب Innertube لفيديو وعميل — خالص للاختبار. */
 fun youTubePlayerRequestBody(videoId: String, clientContextJson: String): String =
@@ -122,24 +171,27 @@ fun youTubePlayerOutcome(jsonText: String): PlatformMediaOutcome {
     val reason = status?.optString("reason").orEmpty()
     if (statusText != "OK") {
         val lower = reason.lowercase()
-        return PlatformMediaOutcome.Failed(
-            when {
-                // بث لم يبدأ/جارٍ يردّ بهذه الصيغ — رسالة
-                // بث صادقة لا «محذوف» (تدقيق P1).
-                statusText == "LIVE_STREAM_OFFLINE" ||
-                    "live event" in lower || "live stream" in lower ->
-                    PlatformFailureKind.LIVE_STREAM
-                "age" in lower -> PlatformFailureKind.AGE_RESTRICTED
-                statusText == "LOGIN_REQUIRED" && "bot" in lower ->
-                    PlatformFailureKind.PLATFORM_BLOCKED
-                statusText == "LOGIN_REQUIRED" || "private" in lower ||
-                    "sign in" in lower -> PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
-                "unavailable" in lower || "removed" in lower ->
-                    PlatformFailureKind.NO_VIDEO_FOUND
-                statusText == "UNPLAYABLE" -> PlatformFailureKind.PLATFORM_BLOCKED
-                else -> PlatformFailureKind.NO_VIDEO_FOUND
-            }
-        )
+        val (kind, detail) = when {
+            // بث لم يبدأ/جارٍ يردّ بهذه الصيغ — رسالة
+            // بث صادقة لا «محذوف» (تدقيق P1).
+            statusText == "LIVE_STREAM_OFFLINE" ||
+                "live event" in lower || "live stream" in lower ->
+                PlatformFailureKind.LIVE_STREAM to null
+            "age" in lower ->
+                PlatformFailureKind.AGE_RESTRICTED to null
+            statusText == "LOGIN_REQUIRED" && "bot" in lower ->
+                PlatformFailureKind.PLATFORM_BLOCKED to "طلب تحقق أمني مؤقت (${bidiLtr("bot check")})"
+            statusText == "LOGIN_REQUIRED" || "private" in lower ||
+                "sign in" in lower ->
+                PlatformFailureKind.LOGIN_WALL_OR_PRIVATE to null
+            "unavailable" in lower || "removed" in lower ->
+                PlatformFailureKind.NO_VIDEO_FOUND to null
+            statusText == "UNPLAYABLE" ->
+                PlatformFailureKind.PLATFORM_BLOCKED to "ردّ الخادم بحالة عدم قابلية التشغيل (${bidiLtr("UNPLAYABLE")})"
+            else ->
+                PlatformFailureKind.NO_VIDEO_FOUND to statusText.takeIf { it.isNotBlank() }?.let { bidiLtr(it) }
+        }
+        return PlatformMediaOutcome.Failed(kind, detail)
     }
     val details = root.optJSONObject("videoDetails")
     if (details?.optBoolean("isLive") == true) {
@@ -260,12 +312,40 @@ private fun needsYouTubeMux(
     return true
 }
 
+private fun youTubeFailurePriority(kind: PlatformFailureKind): Int = when (kind) {
+    PlatformFailureKind.LOGIN_WALL_OR_PRIVATE,
+    PlatformFailureKind.AGE_RESTRICTED,
+    PlatformFailureKind.NO_VIDEO_FOUND,
+    PlatformFailureKind.LIVE_STREAM,
+    PlatformFailureKind.CLIP_LINK,
+    PlatformFailureKind.GEO_BLOCKED -> 4
+    PlatformFailureKind.PLATFORM_BLOCKED -> 3
+    PlatformFailureKind.PAGE_STRUCTURE_CHANGED -> 2
+    PlatformFailureKind.NETWORK_FAILURE -> 1
+    else -> 2
+}
+
+private fun probeYouTubeStreamOk(url: String, userAgent: String): Boolean {
+    return try {
+        val req = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Range", "bytes=0-1")
+            .get()
+            .build()
+        platformHttpClient().newCall(req).execute().use { resp ->
+            resp.code != 403 && resp.code != 401
+        }
+    } catch (_: Exception) {
+        // خطأ شبكة لحظي أثناء الفحص لا يعني 403؛ يُقبل الرابط ويعالجه محرك التحميل.
+        true
+    }
+}
+
 /**
- * الاستخراج الكامل: عميل IOS أولاً، وإن لم يرد خلال
- * 3 ثوانٍ تنطلق البدائل بالتوازي (سباق متدرج — الجولة 9:
- * على شبكة ضعيفة كان انتظار مهلة عميل كاملة ثم التالي
- * يضاعف زمن الفحص). أول نجاح يفوز، وفشل نهائي
- * (خاص/عمر/محذوف) يوقف السلسلة فوراً.
+ * الاستخراج الكامل: عميل IOS أولاً، وإن لم يرد أو ردّ 403
+ * تنطلق البدائل تباعاً (سباق متدرج). أول نجاح يتحقق من صلاحية
+ * البث فعلياً يفوز، وعند فشل الجميع يُحفظ أدق سبب رفض.
  */
 fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
     if (isYouTubeClipUrl(url)) {
@@ -274,28 +354,54 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
     val videoId = extractYouTubeVideoId(url)
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
 
+    val visitorData = fetchYouTubeVisitorData()
+
     fun tryClient(client: InnertubeClient): PlatformMediaOutcome {
+        val headers = mutableMapOf(
+            "Content-Type" to "application/json",
+            "User-Agent" to client.userAgent,
+            "X-YouTube-Client-Name" to client.clientIdHeader,
+            "X-YouTube-Client-Version" to client.clientVersion,
+            "X-Goog-Api-Format-Version" to "2",
+            "Origin" to "https://www.youtube.com",
+            "Accept-Language" to "en-US,en;q=0.9,ar;q=0.8"
+        )
+        if (!visitorData.isNullOrBlank()) {
+            headers["X-Goog-Visitor-Id"] = visitorData
+        }
         val fetch = postPlatformJson(
             url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
             jsonBody = youTubePlayerRequestBody(videoId, client.contextJson),
-            headers = mapOf(
-                "Content-Type" to "application/json",
-                "User-Agent" to client.userAgent,
-                "X-YouTube-Client-Name" to client.clientIdHeader,
-                "X-YouTube-Client-Version" to client.clientVersion,
-                "Origin" to "https://www.youtube.com"
-            )
+            headers = headers
         )
         return when (fetch) {
             is PlatformFetch.NetworkError ->
-                PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
+                PlatformMediaOutcome.Failed(
+                    PlatformFailureKind.NETWORK_FAILURE,
+                    "تعذّر الوصول لخادم ${bidiLtr("YouTube")}"
+                )
             is PlatformFetch.Body ->
                 if (fetch.code !in 200..299) {
                     PlatformMediaOutcome.Failed(
-                        PlatformFailureKind.PLATFORM_BLOCKED
+                        PlatformFailureKind.PLATFORM_BLOCKED,
+                        "استجابة ${bidiLtr("HTTP ${fetch.code}")}"
                     )
                 } else {
-                    youTubePlayerOutcome(fetch.text)
+                    val outcome = youTubePlayerOutcome(fetch.text)
+                    if (outcome is PlatformMediaOutcome.Resolved) {
+                        val probeTarget = selectDefaultQualityOption(outcome.options)
+                            ?: outcome.options.firstOrNull()
+                        if (probeTarget != null && !probeYouTubeStreamOk(probeTarget.url, client.userAgent)) {
+                            PlatformMediaOutcome.Failed(
+                                PlatformFailureKind.PLATFORM_BLOCKED,
+                                "رفض خادم البث الوصول (${bidiLtr("HTTP 403")})"
+                            )
+                        } else {
+                            outcome
+                        }
+                    } else {
+                        outcome
+                    }
                 }
         }
     }
@@ -313,7 +419,7 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
         Thread {
             if (index > 0) {
                 try {
-                    Thread.sleep(3_000L * index)
+                    Thread.sleep(1_200L * index)
                 } catch (_: InterruptedException) {
                     return@Thread
                 }
@@ -321,7 +427,7 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
             results.put(tryClient(client))
         }.apply { isDaemon = true; start() }
     }
-    var lastFailure: PlatformFailureKind = PlatformFailureKind.NETWORK_FAILURE
+    var bestFailure = PlatformMediaOutcome.Failed(PlatformFailureKind.NETWORK_FAILURE)
     repeat(YOUTUBE_CLIENTS.size) {
         val outcome = results.take()
         when (outcome) {
@@ -330,7 +436,12 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
                 return outcome
             }
             is PlatformMediaOutcome.Failed -> {
-                lastFailure = outcome.kind
+                if (youTubeFailurePriority(outcome.kind) > youTubeFailurePriority(bestFailure.kind) ||
+                    (youTubeFailurePriority(outcome.kind) == youTubeFailurePriority(bestFailure.kind) &&
+                        bestFailure.detail.isNullOrBlank() && !outcome.detail.isNullOrBlank())
+                ) {
+                    bestFailure = outcome
+                }
                 if (outcome.kind in terminal) {
                     threads.forEach { it.interrupt() }
                     return outcome
@@ -338,5 +449,5 @@ fun extractYouTubeVideo(url: String): PlatformMediaOutcome {
             }
         }
     }
-    return PlatformMediaOutcome.Failed(lastFailure)
+    return bestFailure
 }

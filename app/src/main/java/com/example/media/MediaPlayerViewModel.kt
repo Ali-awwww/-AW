@@ -2212,6 +2212,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * و`onCleared` مع مهمات العامل.
      */
     private val resumeExtractJobs = mutableMapOf<String, Job>()
+    /** حارس لمنع إعادة الاستخراج التلقائية المتكررة عند رد HTTP 403/410. */
+    private val autoReextractAttemptedIds = mutableSetOf<String>()
 
     init {
         try {
@@ -2291,7 +2293,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         _allAudios.value = mergedAudios
         _playbackHistory.value = snapshot.history
         _playCounts.value = snapshot.playCounts
-        _activeDownloads.value = snapshot.downloads
+        val dedupedDownloads = deduplicateInactiveDownloads(snapshot.downloads)
+        _activeDownloads.value = dedupedDownloads
+        if (dedupedDownloads.size != snapshot.downloads.size) {
+            val removedIds = snapshot.downloads.map { it.id }.toSet() - dedupedDownloads.map { it.id }.toSet()
+            cleanupRemovedDownloadArtifacts(removedIds)
+            storage.saveDownloads(dedupedDownloads)
+        }
         // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
         // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
         // رابط أصله المحفوظ (اسم المستخدم فيه). الجولة 13
@@ -9105,7 +9113,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     supportsRange = false,
                     detectedMediaType = MediaType.VIDEO,
                     resolvedUrl = canonicalUrl.takeIf { it != pastedUrl },
-                    refusalReason = platformFailureMessage(platform, outcome.kind),
+                    refusalReason = platformFailureMessage(platform, outcome.kind, outcome.detail),
                     showRecheck = platformFailureShowsRecheck(outcome.kind)
                 )
                 _isInspectingLink.value = false
@@ -9537,6 +9545,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             mediaLabel = mediaLabel
         )
 
+        // حذف التحميلات المكررة الفاشلة أو المتوقفة لنفس الرابط والنوع تلقائياً منعاً لتكدّس البطاقات.
+        cleanupDuplicateInactiveDownloads(
+            originUrl = originUrl,
+            url = cleanUrl,
+            mediaType = mediaType
+        )
+
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
         persistDownloads()
         _downloadUrl.value = ""
@@ -9657,6 +9672,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun resumeDownload(id: String) {
         val item = _activeDownloads.value.find { it.id == id } ?: return
         if (item.status != DownloadStatus.PAUSED && item.status != DownloadStatus.FAILED) return
+        autoReextractAttemptedIds.remove(id)
         val wm = workManager
         if (wm == null) {
             resumeDownloadChecked(item)
@@ -10010,7 +10026,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     updateDownloadItem(item.id) {
                         it.copy(
                             status = DownloadStatus.FAILED,
-                            errorMessage = platformFailureMessage(platform, outcome.kind)
+                            errorMessage = platformFailureMessage(platform, outcome.kind, outcome.detail)
                         )
                     }
                     persistDownloads()
@@ -10131,6 +10147,77 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (chosenOption.quality == FacebookVideoQuality.AUDIO_ONLY) return
         if (!isAudioSplitSourceUrl(chosenOption.url)) return
         registerFacebookAudioSplit(item.id, audioSplitTargetName(item.fileName))
+    }
+
+    private fun downloadIdentityKey(originUrl: String, url: String): String =
+        originUrl.trim().takeIf { it.isNotBlank() } ?: url.trim()
+
+    private fun deduplicateInactiveDownloads(items: List<DownloadItem>): List<DownloadItem> {
+        val seenKeys = mutableSetOf<Pair<String, MediaType>>()
+        val kept = mutableListOf<DownloadItem>()
+        for (item in items) {
+            val key = downloadIdentityKey(item.originUrl, item.url) to item.mediaType
+            val isInactive = item.status == DownloadStatus.FAILED || item.status == DownloadStatus.PAUSED
+            if (isInactive && key in seenKeys) continue
+            seenKeys.add(key)
+            kept.add(item)
+        }
+        return kept
+    }
+
+    private fun cleanupDuplicateInactiveDownloads(
+        originUrl: String,
+        url: String,
+        mediaType: MediaType
+    ) {
+        val targetOrigin = originUrl.trim()
+        val targetUrl = url.trim()
+        val removed = _activeDownloads.value.filter { item ->
+            (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.PAUSED) &&
+                item.mediaType == mediaType &&
+                (
+                    (targetOrigin.isNotBlank() && item.originUrl.trim() == targetOrigin) ||
+                        item.url.trim() == targetUrl
+                )
+        }
+        if (removed.isEmpty()) return
+        val removedIds = removed.map { it.id }.toSet()
+        cleanupRemovedDownloadArtifacts(removedIds)
+        _activeDownloads.value = _activeDownloads.value.filterNot { it.id in removedIds }
+    }
+
+    private fun cleanupRemovedDownloadArtifacts(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val editor = downloadPrefs.edit()
+        for (id in ids) {
+            editor
+                .remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id")
+                .remove(downloadCoverUrlPrefKey(id))
+                .remove(hlsTargetHeightPrefKey(id))
+                .remove("fb_mux_$id")
+                .remove("fb_split_$id")
+            DownloadPartGuard.markDeleted(id)
+            workManager?.cancelUniqueWork("dl_$id")
+            activeWorkJobs.remove(id)?.cancel()
+            resumeExtractJobs.remove(id)?.cancel()
+        }
+        editor.apply()
+        val partialDir = File(
+            getApplication<Application>().cacheDir, "partial_downloads"
+        )
+        BackgroundTasks.launchDetached {
+            for (id in ids) {
+                val lock = DownloadPartGuard.lockFor(id)
+                lock.lock()
+                try {
+                    if (DownloadPartGuard.isDeleted(id)) {
+                        DownloadPartGuard.deletePartialFiles(partialDir, id)
+                    }
+                } finally {
+                    lock.unlock()
+                }
+            }
+        }
     }
 
     fun removeDownload(id: String) {
@@ -10510,22 +10597,33 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             updateDownloadItem(downloadId) {
                                 it.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0L)
                             }
+                            persistDownloads()
+                        } else if (
+                            (err?.contains("HTTP 403") == true || err?.contains("HTTP 410") == true) &&
+                            currentItem.originUrl.isNotBlank() &&
+                            autoReextractAttemptedIds.add(downloadId)
+                        ) {
+                            // انتهى الرابط الموقّع أو رُفض مؤقتاً: أعد الاستخراج تلقائياً مرة واحدة واستأنف من الجزئي.
+                            val refreshed = currentItem.copy(
+                                expiresAtMs = 0L,
+                                status = DownloadStatus.QUEUED,
+                                speedBytesPerSec = 0L,
+                                errorMessage = null
+                            )
+                            updateDownloadItem(downloadId) { refreshed }
+                            persistDownloads()
+                            resumeDownloadChecked(refreshed)
                         } else {
                             updateDownloadItem(downloadId) {
                                 it.copy(
                                     status = DownloadStatus.FAILED,
                                     speedBytesPerSec = 0L,
-                                    // v1.0.23 (580): عنصر قديم بلا
-                                    // أصل فشل بـ HTTP 4xx → رسالة
-                                    // انتهاء الصلاحية القابلة للفعل
-                                    // بدل الرمز الخام؛ وغير ذلك
-                                    // الرسالة كما هي.
                                     errorMessage = mapExpiredResumeError(err, it.url, it.originUrl)
                                         ?: err ?: "تعذر إكمال التحميل"
                                 )
                             }
+                            persistDownloads()
                         }
-                        persistDownloads()
                     }
                     WorkInfo.State.CANCELLED -> {
                         // إلغاء بعلم إيقاف أو بدونه (زر إشعار
@@ -10995,53 +11093,63 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         destFile: File,
         onProgress: ((Int) -> Unit)? = null
     ): Boolean {
-        return try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-            val requestBuilder = Request.Builder().url(url)
-            for ((name, value) in browserRequestHeaders()) {
-                requestBuilder.header(name, value)
-            }
-            val response = client.newCall(requestBuilder.get().build()).execute()
+        val client = DownloadWorker.sharedDownloadClient
+        val resolvedUa = mediaUserAgentForUrl(url)
+        repeat(2) { attempt ->
             try {
-                if (!response.isSuccessful) return false
-                val body = response.body ?: return false
-                // الجولة 29: نسبة من الحجم المعلن إن
-                // وُجد؛ بلا حجم يبقى التقدم غير محدد.
-                val totalBytes = body.contentLength()
-                body.byteStream().use { input ->
-                    destFile.outputStream().use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        var copied = 0L
-                        var lastPercent = -1
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            out.write(buffer, 0, read)
-                            copied += read
-                            if (totalBytes > 0L) {
-                                val percent = (
-                                    copied.coerceAtMost(totalBytes) *
-                                        100 / totalBytes
-                                    ).toInt().coerceAtMost(99)
-                                if (percent != lastPercent) {
-                                    lastPercent = percent
-                                    onProgress?.invoke(percent)
+                val requestBuilder = Request.Builder().url(url)
+                for ((name, value) in browserRequestHeaders()) {
+                    requestBuilder.header(name, value)
+                }
+                if (resolvedUa != null) {
+                    requestBuilder.header("User-Agent", resolvedUa)
+                }
+                mediaRefererForUrl(url)?.let { requestBuilder.header("Referer", it) }
+                val response = client.newCall(requestBuilder.get().build()).execute()
+                try {
+                    if (!response.isSuccessful) {
+                        if ((response.code == 429 || response.code >= 500) && attempt == 0) {
+                            Thread.sleep(1_000L)
+                            return@repeat
+                        }
+                        return false
+                    }
+                    val body = response.body ?: return false
+                    val totalBytes = body.contentLength()
+                    body.byteStream().use { input ->
+                        destFile.outputStream().use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            var copied = 0L
+                            var lastPercent = -1
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                                copied += read
+                                if (totalBytes > 0L) {
+                                    val percent = (
+                                        copied.coerceAtMost(totalBytes) *
+                                            100 / totalBytes
+                                        ).toInt().coerceAtMost(99)
+                                    if (percent != lastPercent) {
+                                        lastPercent = percent
+                                        onProgress?.invoke(percent)
+                                    }
                                 }
                             }
                         }
                     }
+                    if (destFile.exists() && destFile.length() > 0L) return true
+                } finally {
+                    response.close()
                 }
-                destFile.exists() && destFile.length() > 0L
-            } finally {
-                response.close()
+            } catch (_: Exception) {
+                if (attempt == 0) {
+                    runCatching { Thread.sleep(1_000L) }
+                }
             }
-        } catch (_: Exception) {
-            false
         }
+        return false
     }
 
     /**
