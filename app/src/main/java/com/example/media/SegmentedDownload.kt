@@ -1,5 +1,8 @@
 package com.example.media
 
+import java.io.File
+import java.io.FileOutputStream
+
 /**
  * الجولة المستمرة 2 (2026-12-12) — منطق نقي لتعدد
  * الاتصالات والاستئناف الجزئي، قابل للاختبار بلا عامل:
@@ -156,4 +159,63 @@ fun hlsResumeFromSegment(
     if (!downloadIdentitiesMatch(saved.identity, currentIdentity)) return 0
     if (saved.completedSegments <= 0) return 0
     return saved.completedSegments
+}
+
+/**
+ * البند 3004 — مؤقت كتابة حالة التنزيل: بجانب ملف
+ * الحالة نفسه ومشتق من اسمه الكامل، فمؤقت كل مسار
+ * مميز (معرّف التنزيل ونوع الحالة في الاسم:
+ * `<id>.segstate.tmp` غير `<id>.hlsstate.tmp` وغير
+ * مؤقت تنزيل آخر) ولا يتصادم مساران أبداً.
+ */
+fun downloadStateTempFile(stateFile: File): File =
+    File(stateFile.parentFile, stateFile.name + ".tmp")
+
+/** كنس بقايا مؤقت حالة (قتل عملية وسط كتابة سابقة). */
+fun cleanupDownloadStateTemp(stateFile: File) {
+    runCatching { downloadStateTempFile(stateFile).delete() }
+}
+
+/**
+ * البند 3004 — كتابة حالة تنزيل ذرية: كانت
+ * `writeText` في المكان فقصّت الملف أولاً، وقتل
+ * العملية وسط الكتابة يترك حالة مبتورة لا تُقرأ
+ * فتضيع الاستئنافة كلها. الآن: كتابة المؤقت بجانب
+ * الهدف + flush + fsync ثم rename فوق الهدف —
+ * القتل في أي لحظة يبقي إما الحالة السابقة كاملة
+ * أو الجديدة كاملة، والمؤقت المبتور بقية تُكنَس
+ * ([cleanupDownloadStateTemp] عند البدء والحذف
+ * والاكتمال). فشل الكتابة/إعادة التسمية يكنس
+ * المؤقت ويبقي السابقة كما هي ويعيد false — لا
+ * حذف للهدف قبل rename أبداً فلا نافذة بلا حالة.
+ *
+ * [writeTemp] درز اختبار: كاتب المؤقت الافتراضي
+ * يكتب ويسync؛ الاختبار يحقن كاتباً يموت وسط
+ * الكتابة بعد بايتات مبتورة فيثبت بقاء السابقة.
+ */
+fun writeDownloadStateAtomically(
+    stateFile: File,
+    text: String,
+    writeTemp: (File) -> Unit = { tmp ->
+        FileOutputStream(tmp).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            out.fd.sync()
+        }
+    }
+): Boolean {
+    val tmp = downloadStateTempFile(stateFile)
+    return try {
+        stateFile.parentFile?.mkdirs()
+        writeTemp(tmp)
+        if (!tmp.renameTo(stateFile)) {
+            cleanupDownloadStateTemp(stateFile)
+            false
+        } else {
+            true
+        }
+    } catch (_: Exception) {
+        cleanupDownloadStateTemp(stateFile)
+        false
+    }
 }

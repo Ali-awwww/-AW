@@ -40,11 +40,17 @@ object DownloadPartGuard {
 
     fun isDeleted(downloadId: String): Boolean = downloadId in deletedIds
 
-    /** حذف ملفات الجزئي الثلاثة — يُستدعى والقفل ممسوك. */
+    /**
+     * حذف ملفات الجزئي وحالتيه ومؤقتي كتابتهما الذرية
+     * (البند 3004: بقايا `.tmp` لا تبقى يتيمة بعد حذف
+     * التنزيل) — يُستدعى والقفل ممسوك.
+     */
     fun deletePartialFiles(partialDir: File, downloadId: String) {
         File(partialDir, "$downloadId.part").delete()
         File(partialDir, "$downloadId.segstate").delete()
         File(partialDir, "$downloadId.hlsstate").delete()
+        cleanupDownloadStateTemp(File(partialDir, "$downloadId.segstate"))
+        cleanupDownloadStateTemp(File(partialDir, "$downloadId.hlsstate"))
     }
 }
 

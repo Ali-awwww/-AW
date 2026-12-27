@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.core.content.FileProvider
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
@@ -18,7 +17,19 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.media.backgroundTaskPercent
+import com.example.media.shouldRetryVoiceprintScan
 import kotlinx.coroutines.CancellationException
+
+/**
+ * البند 200 — هل إيقاف عامل تنزيل التحديث مؤقت يستحق
+ * Result.retry؟ أسباب إيقاف النظام نفسها التي يعيد
+ * عندها مسح البصمة المحاولة (حصة/مهلة خدمة أمامية/
+ * قيود جهاز): التنزيل يستأنف الجزئي `.part` بـRange
+ * فلا خسارة. إلغاء المستخدم/التطبيق والمجهول لا
+ * يعيدان — لا يُبعَث تنزيل أوقفه صاحبه. درز نقي.
+ */
+fun shouldRetryUpdateDownload(stopReason: Int): Boolean =
+    shouldRetryVoiceprintScan(stopReason)
 
 /**
  * الجولة 21 (حزمة F، قاعدة علي 2026-12-13): تنزيل
@@ -65,6 +76,13 @@ class UpdateDownloadWorker(
                 }
             }
         } catch (e: CancellationException) {
+            // البند 200: إيقاف نظام مؤقت (حصة/قيود) يعيد
+            // المحاولة بتراجع فيستأنف الجزئي، لا فشل
+            // اتصال معلن. إلغاء المستخدم/التطبيق يُعاد
+            // رميه فينتهي العمل ملغياً كما طلب صاحبه.
+            if (isStopped && shouldRetryUpdateDownload(stopReason)) {
+                return Result.retry()
+            }
             throw e
         }
         // جولة 25 (حزمة E): حالة إصدار آخر لا تُحسب
@@ -75,7 +93,7 @@ class UpdateDownloadWorker(
                 UpdateDownloader.isStateForVersion(
                     state, update.version
                 ) -> {
-                notifyReadyToInstall(state.apkFile)
+                notifyReadyToInstall(state.apkFile, update.version)
                 Result.success()
             }
             state is UpdateDownloader.State.Failed &&
@@ -97,6 +115,9 @@ class UpdateDownloadWorker(
     ) {
         try {
             setForeground(createForegroundInfo(doneBytes, totalBytes))
+        } catch (e: CancellationException) {
+            // البند 200: إلغاء العامل لا يُبتلَع هنا أيضاً.
+            throw e
         } catch (_: Exception) {
             // رفض الترقية الأمامية لا يوقف التنزيل.
         }
@@ -165,38 +186,26 @@ class UpdateDownloadWorker(
         )
     }
 
-    /** اكتمل التنزيل: إشعار يفتح المثبّت عند ضغطه. */
-    private fun notifyReadyToInstall(apkFile: java.io.File) {
+    /**
+     * اكتمل التنزيل: إشعار يفتح التطبيق عند ضغطه
+     * بإضافة إصدار وملف (البند 3022 أمني) — كان يفتح
+     * المثبّت مباشرة بـACTION_VIEW فملف بُدِّل بعد
+     * الاكتمال يصل المثبّت بلا إعادة verifyApk. الآن
+     * معالج MainActivity ينادي install فيعيد التحقق
+     * وفحص canInstall لحظة الضغط.
+     */
+    private fun notifyReadyToInstall(
+        apkFile: java.io.File,
+        version: String
+    ) {
         createChannel()
-        val uri = runCatching {
-            FileProvider.getUriForFile(
-                applicationContext,
-                "${applicationContext.packageName}.updateprovider",
-                apkFile
-            )
-        }.getOrNull()
-        val installIntent = if (uri != null) {
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    uri, "application/vnd.android.package-archive"
-                )
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        } else {
-            null
-        }
-        val pendingIntent = if (installIntent != null) {
-            PendingIntent.getActivity(
-                applicationContext,
-                COMPLETE_NOTIFICATION_ID,
-                installIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            openAppIntent()
-        }
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            COMPLETE_NOTIFICATION_ID,
+            readyToInstallIntent(applicationContext, apkFile, version),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
         val notification = NotificationCompat.Builder(
             applicationContext, CHANNEL_ID
         )
@@ -266,6 +275,28 @@ class UpdateDownloadWorker(
         const val KEY_DONE_BYTES = "done_bytes"
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_ERROR = "error"
+
+        /**
+         * نية ضغط إشعار الاكتمال (البند 3022): تفتح
+         * MainActivity بإصدار ومسار ملف فقط — بلا
+         * ACTION_VIEW ولا URI حزمة، فلا طريق من الإشعار
+         * إلى المثبّت إلا عبر إعادة التحقق في التطبيق.
+         */
+        fun readyToInstallIntent(
+            context: Context,
+            apkFile: java.io.File,
+            version: String
+        ): Intent = Intent(
+            context, com.example.MainActivity::class.java
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(UpdateDownloader.EXTRA_INSTALL_VERSION, version)
+            putExtra(
+                UpdateDownloader.EXTRA_INSTALL_FILE,
+                apkFile.absolutePath
+            )
+        }
 
         /** إدراج معجَّل فريد — تنزيل جارٍ لا يُكرَّر. */
         fun enqueue(
