@@ -1,5 +1,8 @@
 package com.example.media
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
 /**
  * تنزيل HLS (دعم جميع المنصات 2026-12-12): ديلي موشن
  * وساوند كلاود يعطيان بث HLS فقط. القائمة تُقرأ،
@@ -65,6 +68,39 @@ data class HlsPlaylist(
 ) {
     /** روابط المقاطع وحدها (توافق/هوية القائمة). */
     val segmentUrls: List<String> get() = segments.map { it.url }
+}
+
+/** ردّ HTTP غير ناجح عند جلب قائمة HLS، بكوده. */
+internal class HlsPlaylistHttpException(val code: Int) :
+    java.io.IOException("HTTP $code")
+
+/**
+ * البند 502 — جلب قائمة HLS مع رابطها النهائي بعد إعادة
+ * التوجيه: الروابط النسبية (درجات/مقاطع/خريطة تهيئة)
+ * تُحلّ ضد الرابط النهائي لا الأصلي، فقائمة مختصرة
+ * تُوجَّه لمجلد CDN آخر لا تُنزّل مقاطعها من المسار
+ * القديم. يعيد (النص، الرابط النهائي).
+ */
+internal fun fetchHlsPlaylistText(
+    client: OkHttpClient,
+    target: String,
+    headers: Map<String, String>
+): Pair<String, String> {
+    val builder = Request.Builder().url(target)
+    for ((name, value) in headers) builder.header(name, value)
+    val response = client.newCall(builder.get().build()).execute()
+    response.use { resp ->
+        if (!resp.isSuccessful) {
+            throw HlsPlaylistHttpException(resp.code)
+        }
+        val stream = resp.body?.byteStream()
+            ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+        val text = String(
+            stream.use { readCappedBytes(it, 4 * 1024 * 1024) },
+            Charsets.UTF_8
+        )
+        return text to resp.request.url.toString()
+    }
 }
 
 /** حلّ رابط نسبي ضد رابط القائمة. */

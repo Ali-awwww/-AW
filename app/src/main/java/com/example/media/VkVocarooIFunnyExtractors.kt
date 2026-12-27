@@ -67,6 +67,28 @@ private val VK_VIDEO_SEGMENT =
 /** مرجع فيديو VK واحد: مالك ومعرّف. */
 data class VkVideoRef(val ownerId: Long, val videoId: Long)
 
+/** فكّ ترميز %XX مرة واحدة؛ التسلسل الفاسد يبقى حرفياً. */
+private fun percentDecodeOnce(value: String): String {
+    if ('%' !in value) return value
+    val bytes = java.io.ByteArrayOutputStream()
+    var i = 0
+    while (i < value.length) {
+        val hex = if (value[i] == '%' && i + 2 < value.length) {
+            value.substring(i + 1, i + 3).toIntOrNull(16)
+        } else {
+            null
+        }
+        if (hex != null) {
+            bytes.write(hex)
+            i += 3
+        } else {
+            bytes.write(value[i].toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+}
+
 /**
  * مرجع فيديو من `video<oid>_<id>`/`clip<oid>_<id>`
  * على مضيفات VK نفسها حصراً، أو تضمين
@@ -102,7 +124,11 @@ fun extractVkVideoRef(url: String): VkVideoRef? {
     }
     val candidate = segments.firstOrNull()
         ?.takeIf { VK_VIDEO_SEGMENT.matches(it) }
-        ?: params["z"]?.substringBefore('/')
+        // البند 1074: قيمة z تأتي مرمّزة (%2F) في روابط
+        // المشاركة الشائعة — فكّ ترميزها مرة واحدة قبل
+        // القطع عند / (لا مرتين: %252F يبقى مرمّزاً).
+        ?: params["z"]?.let { percentDecodeOnce(it) }
+            ?.substringBefore('/')
             ?.takeIf { VK_VIDEO_SEGMENT.matches(it) }
         ?: return null
     val match = VK_VIDEO_SEGMENT.matchEntire(candidate)

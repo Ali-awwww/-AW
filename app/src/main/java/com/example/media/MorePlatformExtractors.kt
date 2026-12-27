@@ -217,7 +217,10 @@ internal fun threadsTitleAuthor(html: String): Pair<String?, String?> {
 
 fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMediaOption> {
     val codeIndex = html.indexOf("\"code\":\"$postCode\"")
-    val searchRegion = if (codeIndex >= 0) html.substring(0, codeIndex) else html
+    // البند 895: غياب كود المنشور = لا خيارات — البحث في
+    // الصفحة كلها كان يأخذ فيديو رد/مقترح كأنه المطلوب.
+    if (codeIndex < 0) return emptyList()
+    val searchRegion = html.substring(0, codeIndex)
     val versionsIndex = searchRegion.lastIndexOf("\"video_versions\":[")
     if (versionsIndex < 0) return emptyList()
     val arrayStart = searchRegion.indexOf('[', versionsIndex)

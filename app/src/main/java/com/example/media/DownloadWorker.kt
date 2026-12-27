@@ -959,28 +959,36 @@ class DownloadWorker(
     ): DownloadOutcome {
         val client = sharedDownloadClient
 
-        fun fetchText(target: String): String {
+        // البند 502: يعيد النص والرابط النهائي بعد التوجيه
+        // معاً — التحليل في المستويين ضد النهائي.
+        fun fetchText(target: String): Pair<String, String> {
             var lastErr: Exception? = null
             repeat(INLINE_MAX_RETRIES + 1) { attempt ->
                 try {
-                    val builder = Request.Builder().url(target)
-                    for ((name, value) in browserRequestHeaders()) builder.header(name, value)
-                    mediaUserAgentForUrl(target)?.let { builder.header("User-Agent", it) }
-                    mediaRefererForUrl(target)?.let { builder.header("Referer", it) }
-                    val response = client.newCall(builder.get().build()).execute()
-                    response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            if (isTransientHttpCode(resp.code)) {
-                                throw TransientHttpException(resp.code)
-                            }
-                            throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
-                        }
-                        val stream = resp.body?.byteStream()
-                            ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
-                        return String(
-                            stream.use { readCappedBytes(it, 4 * 1024 * 1024) },
-                            Charsets.UTF_8
+                    val headers = browserRequestHeaders().toMutableMap()
+                    mediaUserAgentForUrl(target)?.let {
+                        headers["User-Agent"] = it
+                    }
+                    mediaRefererForUrl(target)?.let {
+                        headers["Referer"] = it
+                    }
+                    return fetchHlsPlaylistText(client, target, headers)
+                } catch (e: HlsPlaylistHttpException) {
+                    if (!isTransientHttpCode(e.code)) {
+                        throw IllegalStateException(
+                            "خطأ من الخادم: HTTP ${e.code}"
                         )
+                    }
+                    lastErr = e
+                    if (isStopped || attempt >= INLINE_MAX_RETRIES) {
+                        throw IllegalStateException(
+                            "خطأ من الخادم: HTTP ${e.code}"
+                        )
+                    }
+                    try {
+                        Thread.sleep(1_200L * (attempt + 1))
+                    } catch (_: InterruptedException) {
+                        throw e
                     }
                 } catch (e: java.io.IOException) {
                     lastErr = e
@@ -996,7 +1004,9 @@ class DownloadWorker(
         }
 
         var playlistUrl = url
-        var playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
+        val (masterText, masterFinalUrl) = fetchText(playlistUrl)
+        playlistUrl = masterFinalUrl
+        var playlist = parseHlsPlaylist(playlistUrl, masterText)
         if (playlist.variants.isNotEmpty()) {
             val chosen = selectHlsVariant(
                 playlist.variants,
@@ -1009,8 +1019,10 @@ class DownloadWorker(
                         "لن يُنزَّل فيديو صامت"
                 )
             }
-            playlistUrl = chosen.url
-            playlist = parseHlsPlaylist(playlistUrl, fetchText(playlistUrl))
+            val (variantText, variantFinalUrl) =
+                fetchText(chosen.url)
+            playlistUrl = variantFinalUrl
+            playlist = parseHlsPlaylist(playlistUrl, variantText)
         }
         if (playlist.encrypted) {
             throw IllegalStateException("هذا البث مشفَّر ولا يمكن تنزيله")
