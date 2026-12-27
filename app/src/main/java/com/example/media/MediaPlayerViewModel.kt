@@ -3110,13 +3110,31 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    /** بصمة غلاف واحد من رابطه (ملف ذاكرة أو محتوى ألبوم). */
+    /**
+     * بصمة غلاف واحد من رابطه (ملف ذاكرة أو محتوى
+     * ألبوم). كراش LMK: الفكّ كان inSampleSize=4
+     * ثابتاً فغلاف ألبوم 4000×4000 يفكّ 4MB عابرة
+     * لبصمة 9×8؛ الآن حدود أولاً ثم فكّ بأطول ضلع
+     * ≤64px (coverHashSampleSize) — عشرات KB كحد
+     * أقصى مهما كان المصدر. إعادة فتح الدفق بين
+     * المرورين أرخص من احتجاز صورة عملاقة.
+     */
     private fun computeCoverHash(context: Context, artworkUri: String): Long? {
         val uri = Uri.parse(artworkUri)
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = coverHashSampleSize(
+            bounds.outWidth, bounds.outHeight
+        )
         val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(
                 stream, null,
-                BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.Options().apply { inSampleSize = sample }
             )
         } ?: return null
         val scaled = Bitmap.createScaledBitmap(bitmap, 9, 8, true)
@@ -4748,7 +4766,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * رخص فقط؛ التحديث على Main وإزالة الطيران خارج الرخصة
      * (رخصة لا تُحمَل عبر تبديل خيوط أبداً).
      */
-    private val thumbnailSemaphore = Semaphore(3)
+    private val thumbnailSemaphore =
+        Semaphore(VIDEO_THUMBNAIL_MAX_CONCURRENT)
 
     /**
      * v1.0.16 (P2 الشريحة 2) — يضمن مصغّراً حقيقياً لفيديو
@@ -5009,7 +5028,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * v1.0.18 (521) — غلاف يدوي لمقطع: قراءة الصورة المختارة
-     * بسقف 20MB (`MAX_SIBLING_COVER_BYTES` — حارس الصور
+     * بسقف 8MiB (`MAX_SIBLING_COVER_BYTES` — حارس الصور
      * العملاقة نفسه)، كتابتها `manual_<id>.jpg` بضلع أقصى
      * 512، وضبط `artworkUri` عبر [updateItemArtwork] (صف
      * واحد — البند A2، فكل اختيار يدوي كان سيكلّف إعادة
@@ -5275,7 +5294,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         cacheAudioArtwork(
                             context,
                             item.id,
-                            extractImportMetadata(context, Uri.parse(item.mediaUri)),
+                            extractImportMetadata(
+                                context, Uri.parse(item.mediaUri),
+                                includeEmbeddedPicture = true
+                            ),
                             item.mediaUri
                         )
                     } catch (_: Exception) {
@@ -6324,7 +6346,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     )
                 }
-                val metadata = extractImportMetadata(context, uri)
+                val metadata = extractImportMetadata(
+                    context, uri, includeEmbeddedPicture = true
+                )
                 val (title, desc, durationMs) = applyImportMetadata(fileName, metadata, isVideo)
                 // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
                 // المضمّنة تُكتب باسمه في ذاكرة الغلاف (صوت فقط —
@@ -6553,7 +6577,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.docId)
                 // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
                 // Dispatchers.IO أصلاً عبر importFolderAsPlaylist).
-                val metadata = extractImportMetadata(context, fileUri)
+                val metadata = extractImportMetadata(
+                    context, fileUri, includeEmbeddedPicture = true
+                )
                 val (title, desc, durationMs) =
                     applyImportMetadata(doc.name, metadata, type == MediaType.VIDEO)
                 // v1.0.16 (P2 الشريحة 2): المعرّف الحتمي
@@ -8251,7 +8277,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
                     // البند 83: بيانات وصفية من الملف نفسه (يعمل هنا على
                     // Dispatchers.IO أصلاً).
-                    val metadata = extractImportMetadata(context, uri)
+                    val metadata = extractImportMetadata(
+                    context, uri, includeEmbeddedPicture = true
+                )
                     val (title, desc, durationMs) =
                         applyImportMetadata(fileName, metadata, isVideo)
                     // v1.0.16 (P2 الشريحة 2): المعرّف أولاً، فالصورة
@@ -11454,7 +11482,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     getApplication<Application>(),
                     mediaId,
                     extractImportMetadata(
-                        getApplication<Application>(), Uri.parse(savedUri)
+                        getApplication<Application>(), Uri.parse(savedUri),
+                        includeEmbeddedPicture = true
                     ),
                     savedUri
                 )

@@ -93,6 +93,9 @@ import com.example.media.WhatsAppStatusItem
 import com.example.media.WhatsAppStatusKind
 import com.example.media.WhatsAppStatusState
 import com.example.media.filterWhatsAppStatuses
+import com.example.media.WHATSAPP_THUMBNAIL_HEIGHT_PX
+import com.example.media.WHATSAPP_THUMBNAIL_WIDTH_PX
+import com.example.media.WhatsAppThumbnailCache
 import com.example.media.generateVideoThumbnail
 import com.example.media.isWhatsAppStatusSaved
 import com.example.media.whatsAppStatusAgeLabel
@@ -104,6 +107,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -1194,19 +1198,9 @@ internal fun WhatsAppStatusFilterChip(
     )
 }
 
-/**
- * ذاكرة مصغّرات فيديو الحالات بعمر العملية (الجولة
- * 23): توليدها عند كل تمرير/إعادة تركيب كان يثقل
- * القائمة. حدّها 90 مصغّرة.
- */
-private val whatsAppThumbnailCache: MutableMap<String, Bitmap> =
-    java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, Bitmap>(96, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, Bitmap>?
-            ): Boolean = size > 90
-        }
-    )
+// كاش مصغّرات الحالات في WhatsAppThumbnailCache
+// بسقف بايتات صريح (كان 90 بالعدد ≈ 49MiB —
+// كراش LMK) ويُفرَّغ عند ضغط الذاكرة.
 
 /**
  * مصغرة حالة نظيفة داخل حاوية الشبكة: الصورة/الإطار/
@@ -1265,20 +1259,30 @@ private fun WhatsAppStatusCard(
             }
             WhatsAppStatusKind.VIDEO -> {
                 val thumbnail by produceState<Bitmap?>(
-                    initialValue = whatsAppThumbnailCache[item.uri],
+                    initialValue = WhatsAppThumbnailCache.get(item.uri),
                     item.uri
                 ) {
                     if (value == null) {
-                        value = withContext(Dispatchers.IO) {
-                            generateVideoThumbnail(
-                                context,
-                                Uri.parse(item.uri),
-                                Size(360, 400)
-                            )?.also { generated ->
-                                whatsAppThumbnailCache[item.uri] =
-                                    generated
+                        // تزامن توليد محدود: انتظار
+                        // الرخصة يُلغى بمغادرة البطاقة،
+                        // فلا مفكّات متزامنة بلا سقف.
+                        value = WhatsAppThumbnailCache
+                            .generationSemaphore.withPermit {
+                                withContext(Dispatchers.IO) {
+                                    generateVideoThumbnail(
+                                        context,
+                                        Uri.parse(item.uri),
+                                        Size(
+                                            WHATSAPP_THUMBNAIL_WIDTH_PX,
+                                            WHATSAPP_THUMBNAIL_HEIGHT_PX
+                                        )
+                                    )?.also { generated ->
+                                        WhatsAppThumbnailCache.put(
+                                            item.uri, generated
+                                        )
+                                    }
+                                }
                             }
-                        }
                     }
                 }
                 val bitmap = thumbnail

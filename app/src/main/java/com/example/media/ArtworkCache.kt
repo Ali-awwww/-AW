@@ -97,6 +97,10 @@ fun writeArtworkBytes(
     bytes: ByteArray,
     maxDimensionPx: Int
 ): String? {
+    // كراش LMK: مصدر غلاف عملاق يُرفض قبل أي فكّ —
+    // الهدف 512px وسقف المصدر 8MiB (MemoryBudget)؛
+    // المضمّن المرفوض يسقط للمجاور في cacheAudioArtwork.
+    if (!artworkSourceBytesAcceptable(bytes.size.toLong())) return null
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -237,7 +241,7 @@ fun evictArtworkIfNeeded(context: Context) {
  * v1.0.18 (521) — يقرأ دفقاً كاملاً بسقف بايتات: يعيد
  * البايتات إن كان الحجم ≤ `maxBytes`، وإلا null — بلا
  * تخصيص غير محدود من صورة عملاقة (الحارس نفسه المستعمل
- * للغلاف المجاور: `MAX_SIBLING_COVER_BYTES` = 20MB).
+ * للغلاف المجاور: `MAX_SIBLING_COVER_BYTES`).
  * قابلة لاختبار الوحدة بـ `ByteArrayInputStream`.
  */
 fun readCappedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
@@ -363,11 +367,13 @@ private fun writeBitmapToCache(
 }
 
 /**
- * v1.0.17 (255) — الحد الأقصى لحجم ملف غلاف مجاور يُقرأ
- * (20MB): حارس ضد ملف عملاق باسم `folder.jpg` يبتلع الذاكرة
- * عند قراءته كاملاً؛ غلاف حقيقي أصغر من ذلك بكثير.
+ * v1.0.17 (255) — الحد الأقصى لحجم ملف غلاف مجاور يُقرأ:
+ * حارس ضد ملف عملاق باسم `folder.jpg` يبتلع الذاكرة
+ * عند قراءته كاملاً. كراش LMK: خُفّض من 20MB إلى
+ * سقف مصدر الغلاف الموحّد 8MiB (MemoryBudget) —
+ * الهدف 512px وغلاف حقيقي أصغر من ذلك بكثير.
  */
-const val MAX_SIBLING_COVER_BYTES: Long = 20L * 1024 * 1024
+const val MAX_SIBLING_COVER_BYTES: Long = MAX_ARTWORK_SOURCE_BYTES
 
 /**
  * v1.0.17 (255) — يحلّ رابط وسائط إلى مسار ملف مطلق، بأفضل
@@ -411,7 +417,11 @@ fun siblingCoverBytes(audioFilePath: String): ByteArray? {
         val coverName = siblingCoverFileName(names) ?: return null
         val coverFile = File(parent, coverName)
         if (!coverFile.isFile || coverFile.length() > MAX_SIBLING_COVER_BYTES) return null
-        coverFile.readBytes()
+        // قراءة بسقف لا readBytes: ملف نما بين فحص
+        // الطول والقراءة لا يتجاوز السقف في الذاكرة.
+        coverFile.inputStream().use { stream ->
+            readCappedBytes(stream, MAX_SIBLING_COVER_BYTES)
+        }
     } catch (_: Exception) {
         null
     }

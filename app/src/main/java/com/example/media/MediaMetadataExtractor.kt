@@ -111,7 +111,15 @@ fun importMetadataOrNull(metadata: ImportMetadata): ImportMetadata? =
  * MediaPlayerViewModel تعمل على Dispatchers.IO (أو تنقل الاستخراج
  * إليه داخل importLocalMedia).
  */
-fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
+fun extractImportMetadata(
+    context: Context,
+    uri: Uri,
+    // كراش LMK: الصورة المضمّنة أكبر تخصيص في
+    // الاستخراج وكانت تُقرأ حتى حيث تُرمى فوراً
+    // (مدة حالات واتساب ×4 متزامنة، الوسوم
+    // الأصلية). تُقرأ فقط حيث تُكتب غلافاً فعلاً.
+    includeEmbeddedPicture: Boolean = false
+): ImportMetadata? {
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(context, uri)
@@ -123,7 +131,15 @@ fun extractImportMetadata(context: Context, uri: Uri): ImportMetadata? {
                 ?.toLongOrNull(),
             // v1.0.16 (P2 الشريحة 2): صورة الغلاف المضمّنة —
             // تُكتب في ذاكرة الغلاف عند الاستيراد (ArtworkCache).
-            embeddedPicture = retriever.embeddedPicture,
+            // فوق سقف مصدر الغلاف تُسقَط فوراً فلا تُحتجز
+            // ولا تُفكّ (يسقط الغلاف للمجاور/الأيقونة).
+            embeddedPicture = if (includeEmbeddedPicture) {
+                retriever.embeddedPicture?.takeIf {
+                    artworkSourceBytesAcceptable(it.size.toLong())
+                }
+            } else {
+                null
+            },
             // v1.0.20 (557): رقم المقطع والقرص من الوسوم.
             trackNumber = parseTrackNumber(
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
