@@ -191,9 +191,11 @@ class VoiceprintExtractor(
                     ) {
                         continue
                     }
-                    // الجولة 32: غير المنتهي القليل
-                    // يُصفَّر قبل المحرك فلا يسمّمه؛
-                    // الطاقة أعلاه حُسبت على الخام.
+                    // الجولة 32 + مهمة 768: غير المنتهي
+                    // يُستبعَد في الدمج قبل إعادة العيّنة
+                    // ويُصفَّر ما بقي قبل المحرك فلا
+                    // يسمّمه؛ ونسبة تالف الخام دخلت
+                    // بوابة الطاقة أعلاه قصّاً صادقاً.
                     val embedding = engine.embed(
                         sanitizeVoiceSamples(samples.samples16k)
                     )
@@ -258,7 +260,7 @@ class VoiceprintExtractor(
         val attempts = mutableListOf<
             Triple<AudioWindowDecoder.Result, WindowEnergy?, VoiceWindow>
             >(
-            Triple(first, windowEnergy(first.samples16k), window)
+            Triple(first, windowEnergy(first.samples16k, first.rawCorruptRatio), window)
         )
         if (usable(attempts[0].second!!)) return attempts[0]
         // الجولة 30: البحث نحو المنتصف أولاً — نافذة
@@ -268,7 +270,7 @@ class VoiceprintExtractor(
             if (shifted.startMs == window.startMs) continue
             val attempt = decoder.decodeWindow(item.mediaUri, shifted)
             val energy = (attempt as? AudioWindowDecoder.Result.Success)
-                ?.let { windowEnergy(it.samples16k) }
+                ?.let { windowEnergy(it.samples16k, it.rawCorruptRatio) }
             attempts.add(Triple(attempt, energy, shifted))
             if (energy != null && usable(energy)) {
                 return Triple(attempt, energy, shifted)

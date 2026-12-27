@@ -335,6 +335,31 @@ data class WindowEnergy(val rms: Float, val clippingRatio: Float) {
     }
 }
 
+/**
+ * طاقة نافذة مع نسبة تلف الخام (مهمة 768): غير
+ * المنتهي يُستبعَد في [mixToMono] قبل إعادة العيّنة
+ * فلا ينتشر، لكن كثرته في الخام تبقى قصّاً صادقاً —
+ * نسبة الإطارات التالفة على الخام تدخل بوابة
+ * القصّ كما هي، فلا تختفي نافذة أغلبها تالف خلف
+ * تنظيفها ولا تُعاقَب نافذة 0.2% منها تالف.
+ */
+fun windowEnergy(
+    samples: FloatArray,
+    rawCorruptRatio: Float
+): WindowEnergy {
+    val base = windowEnergy(samples)
+    val corrupt = if (rawCorruptRatio.isFinite()) {
+        rawCorruptRatio.coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+    return if (corrupt > base.clippingRatio) {
+        base.copy(clippingRatio = corrupt)
+    } else {
+        base
+    }
+}
+
 fun windowEnergy(samples: FloatArray): WindowEnergy {
     if (samples.isEmpty()) return WindowEnergy(0f, 0f)
     var sumSquares = 0.0
@@ -365,19 +390,59 @@ fun windowEnergy(samples: FloatArray): WindowEnergy {
 }
 
 /**
- * دمج قنوات متداخلة (interleaved) إلى mono بمتوسطها.
- * قناة واحدة تعود كما هي (نسخة).
+ * نسبة إطارات الخام التالفة (مهمة 768): إطار فيه
+ * عيّنة غير منتهية واحدة على الأقل، على عدد
+ * الإطارات كلها — تُحسب على الخام قبل الدمج وإعادة
+ * العيّنة وتُمرَّر لبوابة الطاقة
+ * ([windowEnergy] بوسيطين) فتبقى الكثرة مقصوصة
+ * بصدق ولو نُظّف الخرج.
+ */
+fun rawCorruptRatio(interleaved: FloatArray, channels: Int): Float {
+    val channelCount = channels.coerceAtLeast(1)
+    val frames = interleaved.size / channelCount
+    if (frames == 0) return 0f
+    var corruptFrames = 0
+    for (frame in 0 until frames) {
+        for (channel in 0 until channelCount) {
+            if (!interleaved[frame * channelCount + channel].isFinite()) {
+                corruptFrames++
+                break
+            }
+        }
+    }
+    return corruptFrames.toFloat() / frames
+}
+
+/**
+ * دمج قنوات متداخلة (interleaved) إلى mono بمتوسط
+ * قنواتها المنتهية (مهمة 768): عيّنة NaN/Infinity
+ * في قناة كانت تسمّم الإطار كله ولو أختها سليمة،
+ * ثم يوزّعها مرشح إعادة العيّنة على نحو 32 عيّنة
+ * خرج فتتجاوز نافذة 0.2% تالفة عتبة القص الشديد.
+ * الآن التالفة تُستبعَد وحدها قبل إعادة العيّنة:
+ * إطار قناة سليمة واحدة = قيمتها، وكلها تالفة =
+ * صفر، وقناة واحدة تُصفَّر تالفتها. نسبة التالف
+ * على الخام في [rawCorruptRatio] لبوابة الطاقة.
  */
 fun mixToMono(interleaved: FloatArray, channels: Int): FloatArray {
-    if (channels <= 1) return interleaved.copyOf()
+    if (channels <= 1) {
+        return FloatArray(interleaved.size) { index ->
+            interleaved[index].takeIf { it.isFinite() } ?: 0f
+        }
+    }
     val frames = interleaved.size / channels
     val mono = FloatArray(frames)
     for (frame in 0 until frames) {
         var sum = 0f
+        var finite = 0
         for (channel in 0 until channels) {
-            sum += interleaved[frame * channels + channel]
+            val sample = interleaved[frame * channels + channel]
+            if (sample.isFinite()) {
+                sum += sample
+                finite++
+            }
         }
-        mono[frame] = sum / channels
+        mono[frame] = if (finite > 0) sum / finite else 0f
     }
     return mono
 }
@@ -534,9 +599,21 @@ fun combineWindowEmbeddings(
     }
     val kept = usable.indices.filter { i ->
         val others = usable.indices.filter { it != i }
-        val medianToOthers = others
+        // مهمة 1452: وسيط حقيقي لعدد زوجي = متوسط
+        // الوسطيين. بثلاث نوافذ others=2 وكان
+        // sorted()[1] يأخذ التشابه الأكبر لا الوسيط،
+        // فنافذة ضيف تشابهها 0.2 و0.0 مع مضيفين
+        // متفقين 0.5 بقيت في المركز (وسيطها الحقيقي
+        // 0.1 دون 0.15 فيجب استبعادها كما وُثّق).
+        val sortedSimilarities = others
             .map { similarities[i][it] }
-            .sorted()[others.size / 2]
+            .sorted()
+        val medianToOthers = if (sortedSimilarities.size % 2 == 1) {
+            sortedSimilarities[sortedSimilarities.size / 2]
+        } else {
+            (sortedSimilarities[sortedSimilarities.size / 2 - 1] +
+                sortedSimilarities[sortedSimilarities.size / 2]) / 2f
+        }
         val othersMutual = if (others.size >= 2) {
             similarities[others[0]][others[1]]
         } else {

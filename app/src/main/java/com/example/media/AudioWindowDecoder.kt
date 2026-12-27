@@ -27,11 +27,24 @@ class AudioWindowDecoder(private val context: Context) {
 
     /** نتيجة فك نافذة: عيّنات mono 16kHz أو سبب صادق. */
     sealed interface Result {
-        data class Success(val samples16k: FloatArray) : Result {
+        data class Success(
+            val samples16k: FloatArray,
+            /**
+             * نسبة إطارات الخام التالفة (غير منتهية)
+             * قبل الدمج وإعادة العيّنة (مهمة 768) —
+             * الخرج منظَّف منها، وبوابة الطاقة تحسبها
+             * قصّاً على الخام فتبقى الكثرة مقصوصة.
+             */
+            val rawCorruptRatio: Float = 0f
+        ) : Result {
             override fun equals(other: Any?): Boolean =
-                other is Success && samples16k.contentEquals(other.samples16k)
+                other is Success &&
+                    rawCorruptRatio == other.rawCorruptRatio &&
+                    samples16k.contentEquals(other.samples16k)
 
-            override fun hashCode(): Int = samples16k.contentHashCode()
+            override fun hashCode(): Int =
+                31 * samples16k.contentHashCode() +
+                    rawCorruptRatio.hashCode()
         }
 
         data class Failure(val reason: String) : Result
@@ -324,12 +337,17 @@ class AudioWindowDecoder(private val context: Context) {
             if (interleaved.isEmpty()) {
                 return Result.Failure("لا صوت قابل للفك حول منتصف المقطع")
             }
-            val mono = mixToMono(interleaved, channels.coerceAtLeast(1))
+            val channelCount = channels.coerceAtLeast(1)
+            // مهمة 768: نسبة التالف على الخام قبل أن
+            // يستبعد mixToMono غيرَ المنتهي ويمنع
+            // انتشاره في مرشح إعادة العيّنة.
+            val corruptRatio = rawCorruptRatio(interleaved, channelCount)
+            val mono = mixToMono(interleaved, channelCount)
             val resampled = resampleMono(mono, sampleRate)
             if (resampled.size < VOICE_SAMPLE_RATE / 2) {
                 return Result.Failure("صوت أقصر من أن يُبصَم")
             }
-            return Result.Success(resampled)
+            return Result.Success(resampled, corruptRatio)
         } catch (_: Exception) {
             return Result.Failure("تعذّر فكّ صوت المقطع على هذا الجهاز")
         } finally {
