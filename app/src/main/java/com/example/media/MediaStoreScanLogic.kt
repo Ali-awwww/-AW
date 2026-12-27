@@ -72,6 +72,34 @@ data class MediaStoreRow(
     val track: Int = 0
 )
 
+/**
+ * مجلد صف المسح النسبي بصيغة `RELATIVE_PATH` نفسها
+ * (`Music/Rock/` بشرطة أخيرة، و«/» لملف في جذر
+ * التخزين): قيمة العمود إن وُجدت، وإلا مشتقّ من عمود
+ * DATA. الاشتقاق هو طريق Android 7–9 (API 24–28):
+ * عمود `RELATIVE_PATH` وُلد في API 29، فإسقاطه في
+ * الاستعلام قبلها يُفشل الاستعلام كله (101) — لذلك لا
+ * يُسقَط هناك أصلاً (انظر MediaStoreScanner) ويُشتقّ
+ * المجلد من DATA الذي يعمل في كل الإصدارات. مسار
+ * خارج جذور التخزين المعروفة → null (لا مجلد مخترَع).
+ */
+fun scanRowRelativeFolder(
+    relativePath: String?,
+    dataPath: String?
+): String? {
+    relativePath?.trim()?.takeIf { it.isNotBlank() }
+        ?.let { return it }
+    val path = dataPath?.trim()?.takeIf { it.isNotBlank() }
+        ?: return null
+    folderRelativePathOfMediaPath(path)?.let { return "$it/" }
+    // ملف في جذر التخزين نفسه: لا مجلد أب نسبي،
+    // وصيغة RELATIVE_PATH له «/» صراحة.
+    val atStorageRoot =
+        Regex("^/storage/(emulated/\\d+|[^/]+)/[^/]+$")
+            .matches(path)
+    return if (atStorageRoot) "/" else null
+}
+
 /** رابط المحتوى لصف MediaStore: content://media/external/<audio|video>/media/<id>. */
 fun contentUriFor(mediaType: MediaType, mediaId: Long): String {
     val kind = if (mediaType == MediaType.VIDEO) "video" else "audio"
@@ -163,8 +191,11 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         category = MEDIASTORE_CATEGORY,
         isLocal = true,
         // مجلد الشخص: RELATIVE_PATH هو إشارة المجلد الوحيدة
-        // لمقطع مسح بلا مسار ملف — يُحفَظ كما هو.
-        folderPath = relativePath?.trim().orEmpty()
+        // لمقطع مسح بلا مسار ملف — يُحفَظ كما هو؛ وقبل
+        // API 29 (101) لا عمود أصلاً فيُشتقّ من DATA.
+        folderPath = scanRowRelativeFolder(
+            relativePath, dataPath
+        ).orEmpty()
     )
 }
 

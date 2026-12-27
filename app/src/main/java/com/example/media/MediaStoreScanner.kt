@@ -86,6 +86,61 @@ data class MediaStoreScanOutcome(
 )
 
 /**
+ * أعمدة إسقاط استعلام الصوت (101): `RELATIVE_PATH`
+ * عمود API 29+، وإسقاطه على Android 7–9
+ * (minSdk 24) يُفشل الاستعلام كله فلا يُمسح شيء —
+ * يُضاف فقط من SDK 29، وقبلها يُشتقّ المجلد من عمود
+ * DATA ([scanRowRelativeFolder]). أسماء الأعمدة من
+ * ثوابت SDK نفسها (§7c) لا نصوص حرفية: كل المشترك
+ * من MediaStore.MediaColumns، وIS_MUSIC/ALBUM_ID/
+ * TRACK صوتية فقط فتبقى من MediaStore.Audio.Media.
+ */
+internal fun audioScanColumns(sdkInt: Int): Array<String> =
+    buildList {
+        add(MediaStore.MediaColumns._ID)
+        add(MediaStore.MediaColumns.TITLE)
+        add(MediaStore.MediaColumns.ARTIST)
+        add(MediaStore.MediaColumns.ALBUM)
+        add(MediaStore.MediaColumns.DURATION)
+        add(MediaStore.MediaColumns.SIZE)
+        add(MediaStore.MediaColumns.DATE_ADDED)
+        add(MediaStore.MediaColumns.DATA)
+        add(MediaStore.MediaColumns.MIME_TYPE)
+        add(MediaStore.Audio.Media.IS_MUSIC)
+        add(MediaStore.MediaColumns.DISPLAY_NAME)
+        // v1.0.15 (P2 الشريحة 1): معرّف الألبوم لرابط الغلاف.
+        add(MediaStore.Audio.Media.ALBUM_ID)
+        // v1.0.20 (557): عمود TRACK — يرقّم القرص والمقطع
+        // معاً (انظر decodeMediaStoreTrack)؛ صوت فقط.
+        add(MediaStore.Audio.Media.TRACK)
+        if (sdkInt >= 29) {
+            // v1.0.18 (527): المسار النسبي لمطابقة
+            // المجلدات المستبعَدة (لا عمود DATA —
+            // غالباً null في API 29+).
+            add(MediaStore.MediaColumns.RELATIVE_PATH)
+        }
+    }.toTypedArray()
+
+/** أعمدة إسقاط استعلام الفيديو — حارس 101 نفسه. */
+internal fun videoScanColumns(sdkInt: Int): Array<String> =
+    buildList {
+        add(MediaStore.MediaColumns._ID)
+        add(MediaStore.MediaColumns.TITLE)
+        add(MediaStore.MediaColumns.ARTIST)
+        add(MediaStore.MediaColumns.ALBUM)
+        add(MediaStore.MediaColumns.DURATION)
+        add(MediaStore.MediaColumns.SIZE)
+        add(MediaStore.MediaColumns.DATE_ADDED)
+        add(MediaStore.MediaColumns.DATA)
+        add(MediaStore.MediaColumns.MIME_TYPE)
+        add(MediaStore.MediaColumns.DISPLAY_NAME)
+        if (sdkInt >= 29) {
+            // v1.0.18 (527): كما في الصوت — المسار النسبي.
+            add(MediaStore.MediaColumns.RELATIVE_PATH)
+        }
+    }.toTypedArray()
+
+/**
  * يمسح مكتبة الوسائط عبر MediaStore: صوت ثم فيديو، كل منهما في
  * استعلام واحد. فشل أحد الاستعلامين (مثلاً رفض الإذن في منتصف المسح)
  * لا يُسقط الآخر — يعيد ما نجح جمعه.
@@ -118,52 +173,10 @@ fun scanMediaStore(
     val items = mutableListOf<MediaItemData>()
     val resolver = context.contentResolver
 
-    // أسماء أعمدة من ثوابت SDK نفسها (§7c: كانت ثوابت Audio تُستخدم
-    // حتى لاستعلام الفيديو — القيم النصية نفسها، لكنها مضلّلة).
-    // لا نصوص حرفية هنا: كل الأعمدة المشتركة من
-    // MediaStore.MediaColumns (القاعدة المشتركة للصوت والفيديو)،
-    // فيستحيل أن ينحرف اسم عمود عن القيمة الحقيقية في SDK —
-    // الخطأ الذي كسر المسح في النسخة الأولى (‏"display_name" /
-    // ‏"size"‏ بدل ‏"_display_name" / "_size"‏) لا يمكن أن يتكرر.
-    // الاستثناء الوحيد: IS_MUSIC عمود صوتي فقط (لا مقابل له في
-    // MediaColumns)، فيبقى MediaStore.Audio.Media.IS_MUSIC.
-    val audioColumns = arrayOf(
-        MediaStore.MediaColumns._ID,
-        MediaStore.MediaColumns.TITLE,
-        MediaStore.MediaColumns.ARTIST,
-        MediaStore.MediaColumns.ALBUM,
-        MediaStore.MediaColumns.DURATION,
-        MediaStore.MediaColumns.SIZE,
-        MediaStore.MediaColumns.DATE_ADDED,
-        MediaStore.MediaColumns.DATA,
-        MediaStore.MediaColumns.MIME_TYPE,
-        MediaStore.Audio.Media.IS_MUSIC,
-        MediaStore.MediaColumns.DISPLAY_NAME,
-        // v1.0.15 (P2 الشريحة 1): معرّف الألبوم لرابط الغلاف.
-        MediaStore.Audio.Media.ALBUM_ID,
-        // v1.0.20 (557): عمود TRACK — يرقّم القرص والمقطع
-        // معاً (انظر decodeMediaStoreTrack)؛ صوت فقط.
-        MediaStore.Audio.Media.TRACK,
-        // v1.0.18 (527): المسار النسبي لمطابقة المجلدات
-        // المستبعَدة (لا عمود DATA — غالباً null في API 29+).
-        MediaStore.MediaColumns.RELATIVE_PATH
-    )
-    // ملاحظة: ترتيب الأعمدة هنا لا يهم — queryOne يقرأ بالاسم عبر
-    // getColumnIndex، لا بالموضع.
-    val videoColumns = arrayOf(
-        MediaStore.MediaColumns._ID,
-        MediaStore.MediaColumns.TITLE,
-        MediaStore.MediaColumns.ARTIST,
-        MediaStore.MediaColumns.ALBUM,
-        MediaStore.MediaColumns.DURATION,
-        MediaStore.MediaColumns.SIZE,
-        MediaStore.MediaColumns.DATE_ADDED,
-        MediaStore.MediaColumns.DATA,
-        MediaStore.MediaColumns.MIME_TYPE,
-        MediaStore.MediaColumns.DISPLAY_NAME,
-        // v1.0.18 (527): كما في الصوت — المسار النسبي.
-        MediaStore.MediaColumns.RELATIVE_PATH
-    )
+    // 101: الإسقاطان بحارس SDK — RELATIVE_PATH من
+    // API 29 فقط، وقبلها المجلد من DATA.
+    val audioColumns = audioScanColumns(Build.VERSION.SDK_INT)
+    val videoColumns = videoScanColumns(Build.VERSION.SDK_INT)
 
     /**
      * يستعلم نوعاً واحداً ويعيد صفوفه (مقتصرة على الحدّ لكل نوع) مع
@@ -209,7 +222,16 @@ fun scanMediaStore(
                 val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 // v1.0.18 (527): عمود RELATIVE_PATH بحارس —
                 // إن غاب (مزود قديم) يبقى null فلا يطابق مجلداً.
-                val relativePathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                // 101: قبل API 29 لا يُسقَط العمود أصلاً
+                // ولا يُبحَث عنه — المجلد يُشتقّ من DATA.
+                val relativePathCol =
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        cursor.getColumnIndex(
+                            MediaStore.MediaColumns.RELATIVE_PATH
+                        )
+                    } else {
+                        -1
+                    }
                 while (cursor.moveToNext()) {
                     totalRead++
                     cumulativeRowsRead++
@@ -219,6 +241,9 @@ fun scanMediaStore(
                     if (rows.size >= MAX_MEDIASTORE_SCAN_ITEMS_PER_KIND) continue
                     if (idCol < 0) continue
                     val id = cursor.getLong(idCol)
+                    val dataPath =
+                        if (dataCol >= 0) cursor.getString(dataCol)
+                        else null
                     rows.add(
                         MediaStoreRow(
                             mediaId = id,
@@ -229,7 +254,7 @@ fun scanMediaStore(
                             durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L,
                             sizeBytes = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
                             dateAddedSecs = if (addedCol >= 0) cursor.getLong(addedCol) else 0L,
-                            dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null,
+                            dataPath = dataPath,
                             mimeType = if (mimeCol >= 0) cursor.getString(mimeCol).orEmpty() else "",
                             mediaType = mediaType,
                             // R2: يقرأ عمود IS_MUSIC فعلاً بحارس — إن غاب العمود
@@ -247,7 +272,17 @@ fun scanMediaStore(
                             // (قرص 0، مقطع 0) — مجهول لا مخترَع.
                             track = if (trackCol >= 0) cursor.getInt(trackCol).coerceAtLeast(0) else 0,
                             // v1.0.18 (527): RELATIVE_PATH بحارس.
-                            relativePath = if (relativePathCol >= 0) cursor.getString(relativePathCol) else null
+                            // 101: غيابه (قبل API 29) لا يعني
+                            // بلا مجلد — يُشتقّ من DATA فيعمل
+                            // الاستبعاد وشجرة المجلدات هناك.
+                            relativePath = scanRowRelativeFolder(
+                                relativePath = if (relativePathCol >= 0) {
+                                    cursor.getString(relativePathCol)
+                                } else {
+                                    null
+                                },
+                                dataPath = dataPath
+                            )
                         )
                     )
                 }

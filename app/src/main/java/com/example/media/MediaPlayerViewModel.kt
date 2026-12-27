@@ -3771,21 +3771,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * (صف واحد محلي)؛ تعذّر التحديد → null والواجهة تنبّه.
      */
     fun resolveFolderRelativePath(context: Context, item: MediaItemData): String? {
+        // 101: مجلد المسح المحفوظ أولاً — قبل API 29
+        // اشتُقّ من DATA عند المسح وحُفظ في folderPath،
+        // فلا استعلام RELATIVE_PATH يفشل هناك أصلاً.
+        item.folderPath.trim().takeIf { it.isNotBlank() }
+            ?.let { return it }
         extractMediaPath(item.mediaUri)?.let { path ->
             folderRelativePathOfMediaPath(path)?.let { return it }
         }
         if (!item.mediaUri.startsWith("content://media/external/")) return null
         item.mediaUri.substringAfterLast("/").toLongOrNull() ?: return null
+        // 101: RELATIVE_PATH عمود API 29+؛ قبلها يُقرأ
+        // DATA ويُشتقّ منه المجلد بالصيغة نفسها.
+        val column = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.MediaColumns.RELATIVE_PATH
+        } else {
+            MediaStore.MediaColumns.DATA
+        }
         return try {
             context.contentResolver.query(
                 Uri.parse(item.mediaUri),
-                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                arrayOf(column),
                 null, null, null
             )?.use { cursor ->
                 if (!cursor.moveToFirst()) return@use null
-                val col = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-                if (col < 0) null
-                else cursor.getString(col)?.trim()?.takeIf { it.isNotBlank() }
+                val col = cursor.getColumnIndex(column)
+                if (col < 0) {
+                    null
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    cursor.getString(col)?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                } else {
+                    scanRowRelativeFolder(
+                        relativePath = null,
+                        dataPath = cursor.getString(col)
+                    )
+                }
             }
         } catch (_: Exception) {
             null

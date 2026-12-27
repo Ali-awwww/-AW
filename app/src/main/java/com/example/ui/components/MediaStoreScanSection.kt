@@ -270,6 +270,56 @@ fun MediaStoreScanSection(
                             }
                         }
                     }
+                    // 112: نوع مُنح إذنه وفشل استعلامه —
+                    // صفّ صريح كصفّ غير الممنوح أعلاه، فلا
+                    // تدّعي النتيجة اكتمالاً؛ زرّه إعادة
+                    // المسح لا منح إذن (الإذن ممنوح أصلاً).
+                    if (state.audioQueryFailed ||
+                        state.videoQueryFailed
+                    ) {
+                        val failedKinds = listOfNotNull(
+                            "الصوت".takeIf {
+                                state.audioQueryFailed
+                            },
+                            "الفيديو".takeIf {
+                                state.videoQueryFailed
+                            }
+                        ).joinToString(" و")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(
+                                    "media_store_query_failed_row"
+                                ),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "لم يُمسح $failedKinds — " +
+                                    "تعذّر استعلامه في هذا " +
+                                    "المسح، فالنتيجة جزئية.",
+                                color = MaterialTheme
+                                    .colorScheme.onSurface,
+                                style = MaterialTheme
+                                    .typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(
+                                        "media_store_rescan_button"
+                                    ),
+                                onClick = { onScanClick() }
+                            ) {
+                                Text(
+                                    "إعادة المسح",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     // الجولة 20 (حزمة D): منح بصري جزئي —
                     // زر يعيد طلب الإذن فيعرض النظام توسيع
                     // الاختيار أو منح الكل.
