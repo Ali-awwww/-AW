@@ -2066,10 +2066,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
         beginRedownload(
             title = item.title,
-            sourceUrl = item.sourceUrl.takeIf { it.isNotBlank() }
-                ?: download?.let {
-                    redownloadableSourceUrl(it.originUrl, it.url)
-                },
+            // البند 107: رابط العنصر عبر فحص http(s) نفسه
+            // مع سقوط لأصل صف التنزيل ورابطه، فلا يعلّق
+            // الحوار على فحص لن يبدأ.
+            sourceUrl = redownloadSourceForItem(
+                item.sourceUrl, download?.originUrl, download?.url
+            ),
             sourceChannel = item.sourceChannel.ifBlank {
                 download?.sourceChannel.orEmpty()
             }
@@ -4727,6 +4729,8 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         artworkUri: String,
         mediaType: MediaType
     ) {
+        // البند 113: لا عنصر دائم مكسور — http(s) بمضيف فقط.
+        if (!isValidStreamUrl(uri)) return
         val newItem = MediaItemData(
             id = UUID.randomUUID().toString(),
             title = title.ifBlank { "بث مباشر" },

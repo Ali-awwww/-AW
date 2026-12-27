@@ -148,7 +148,7 @@ fun BackgroundShieldDialog(
 
             ProtectionStatusRow(
                 title = "قفل التنبيه والشبكة",
-                subtitle = "مفعّل برمجياً لإبقاء البث الصوتي والمحمل يعملان",
+                subtitle = "يُمسك أثناء التشغيل والتحميل ويُحرَّر عند الانتهاء",
                 isProtected = true,
                 icon = Icons.Default.Shield
             )

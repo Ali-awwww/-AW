@@ -27,7 +27,7 @@ jobs:
           PACKAGE: com.aistudio.awplayer.kxmpzq
           APK_NAME: app-release.apk
         run: |
-          pip install --quiet bsdiff4
+          pip install --quiet "bsdiff4==1.4.4"
           # السكربت داخل هذا المستودع (scripts/make-delta.py)؛
           # جلبه من مستودع خاص برابط raw يعيد 404.
           TAG="${{ github.event.release.tag_name || inputs.tag }}"

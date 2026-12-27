@@ -19,6 +19,43 @@ package com.example.media
 const val REDOWNLOAD_NO_SOURCE_NOTE: String =
     "لا يوجد رابط أصلي محفوظ لهذا العنصر — تعذّرت إعادة التحميل بصيغة أخرى. النسخة الحالية كما هي."
 
+/**
+ * البند 107 — رابط إعادة التحميل من عنصر مكتبة: رابط
+ * العنصر المحفوظ إن كان http(s)، وإلا أصل صف تنزيله
+ * ثم رابطه المباشر. تمرير رابط العنصر خاماً كان يعلّق
+ * الحوار على «جارٍ الفحص» إن لم يكن http(s).
+ */
+fun redownloadSourceForItem(
+    itemSourceUrl: String,
+    downloadOriginUrl: String?,
+    downloadUrl: String?
+): String? = redownloadableSourceUrl(itemSourceUrl, "")
+    ?: redownloadableSourceUrl(
+        downloadOriginUrl.orEmpty(), downloadUrl.orEmpty()
+    )
+
+/** حالة حوار إعادة التحميل — درز نقي (البند 107). */
+enum class RedownloadDialogState {
+    FAILURE_NOTE,
+    INSPECTING,
+    /** انتهى الفحص بلا نتيجة مطابقة: فشل صريح لا تعليق. */
+    INSPECTION_FAILED,
+    OPTIONS
+}
+
+fun resolveRedownloadDialogState(
+    failureNote: String?,
+    isInspecting: Boolean,
+    hasMatchingInspection: Boolean
+): RedownloadDialogState = when {
+    !failureNote.isNullOrBlank() ->
+        RedownloadDialogState.FAILURE_NOTE
+    isInspecting -> RedownloadDialogState.INSPECTING
+    !hasMatchingInspection ->
+        RedownloadDialogState.INSPECTION_FAILED
+    else -> RedownloadDialogState.OPTIONS
+}
+
 /** رسالة صادقة: فُحص الرابط لكن لا صيغة قابلة للتحميل فيه. */
 const val REDOWNLOAD_NO_FORMAT_NOTE: String =
     "لا توجد صيغة أخرى قابلة للتحميل في الرابط الأصلي الآن — النسخة الحالية كما هي."

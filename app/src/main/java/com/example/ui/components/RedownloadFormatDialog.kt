@@ -35,7 +35,9 @@ import com.example.media.MediaPlayerViewModel
 import com.example.media.MediaType
 import com.example.media.redownloadFailureMessage
 import com.example.media.redownloadFormatOptions
+import com.example.media.RedownloadDialogState
 import com.example.media.redownloadInspectionMatches
+import com.example.media.resolveRedownloadDialogState
 import com.example.ui.screens.formatSize
 
 /**
@@ -95,10 +97,15 @@ fun RedownloadFormatHost(viewModel: MediaPlayerViewModel) {
                 val matchingInspection = inspection?.takeIf {
                     redownloadInspectionMatches(current.sourceUrl, it)
                 }
-                when {
-                    !failureNote.isNullOrBlank() -> {
+                // البند 107: انتهاء الفحص بلا نتيجة مطابقة
+                // فشل صريح بزر إعادة فحص، لا «جارٍ الفحص» أبداً.
+                when (resolveRedownloadDialogState(
+                    failureNote, isInspecting,
+                    matchingInspection != null
+                )) {
+                    RedownloadDialogState.FAILURE_NOTE -> {
                         Text(
-                            text = failureNote,
+                            text = failureNote.orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.testTag(
@@ -106,7 +113,7 @@ fun RedownloadFormatHost(viewModel: MediaPlayerViewModel) {
                             )
                         )
                     }
-                    isInspecting || matchingInspection == null -> {
+                    RedownloadDialogState.INSPECTING -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
@@ -121,14 +128,39 @@ fun RedownloadFormatHost(viewModel: MediaPlayerViewModel) {
                             )
                         }
                     }
-                    else -> {
+                    RedownloadDialogState.INSPECTION_FAILED -> {
+                        Text(
+                            text = "تعذّر فحص الرابط الأصلي — تحقق من الاتصال ثم أعد الفحص. النسخة الحالية كما هي.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.testTag(
+                                "redownload_failure_note"
+                            )
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.retryRedownloadInspection()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                                .fillMaxWidth()
+                                .testTag("redownload_retry_button")
+                        ) {
+                            Text(
+                                "إعادة فحص الرابط",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+                    RedownloadDialogState.OPTIONS -> {
                         val options = redownloadFormatOptions(
-                            matchingInspection
+                            matchingInspection!!
                         )
                         if (options.isEmpty()) {
                             Text(
                                 text = redownloadFailureMessage(
-                                    matchingInspection
+                                    matchingInspection!!
                                 ).orEmpty(),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.tertiary,

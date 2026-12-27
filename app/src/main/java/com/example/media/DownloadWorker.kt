@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.PowerManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -134,6 +136,33 @@ internal fun sanitizeFileName(name: String, mediaType: MediaType): String {
     return "media_${System.currentTimeMillis()}.$ext"
 }
 
+/**
+ * البند 105 — حارس أقفال التحميل (درز نقي قابل
+ * للاختبار): إمساك واحد وتحرير واحد مهما تكرر النداء،
+ * فلا قفل يتيم يبقى بعد انتهاء التحميل ولا تحرير مزدوج.
+ * التوصيل الفعلي (WakeLock + WifiLock) في `doWork`.
+ */
+class DownloadLockGuard(
+    private val acquireLocks: () -> Unit,
+    private val releaseLocks: () -> Unit
+) {
+    private var held = false
+
+    @Synchronized
+    fun acquire() {
+        if (held) return
+        acquireLocks()
+        held = true
+    }
+
+    @Synchronized
+    fun release() {
+        if (!held) return
+        held = false
+        releaseLocks()
+    }
+}
+
 class DownloadWorker(
     context: Context,
     workerParams: WorkerParameters
@@ -241,6 +270,52 @@ class DownloadWorker(
     }
 
     override suspend fun doWork(): Result {
+        // البند 105: قفل تنبيه + واي فاي طوال التحميل فعلاً
+        // (كان صف «قفل التنبيه والشبكة» أخضر بلا قفل
+        // للتحميل). يُحرَّران في finally عند كل خروج:
+        // نجاحاً أو إيقافاً أو خطأ أو إعادة محاولة.
+        val wakeLock = runCatching {
+            val pm = applicationContext.getSystemService(
+                Context.POWER_SERVICE
+            ) as PowerManager
+            pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "awplayer:download"
+            ).apply { setReferenceCounted(false) }
+        }.getOrNull()
+        val wifiLock = runCatching {
+            val wm = applicationContext.applicationContext
+                .getSystemService(Context.WIFI_SERVICE)
+                as WifiManager
+            @Suppress("DEPRECATION")
+            wm.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                "awplayer:download"
+            ).apply { setReferenceCounted(false) }
+        }.getOrNull()
+        val guard = DownloadLockGuard(
+            acquireLocks = {
+                runCatching { wakeLock?.acquire() }
+                runCatching { wifiLock?.acquire() }
+            },
+            releaseLocks = {
+                runCatching {
+                    if (wakeLock?.isHeld == true) wakeLock.release()
+                }
+                runCatching {
+                    if (wifiLock?.isHeld == true) wifiLock.release()
+                }
+            }
+        )
+        guard.acquire()
+        return try {
+            doWorkInternal()
+        } finally {
+            guard.release()
+        }
+    }
+
+    private suspend fun doWorkInternal(): Result {
         val downloadId = inputData.getString(KEY_DOWNLOAD_ID) ?: id.toString()
         currentDownloadId = downloadId
         val url = inputData.getString(KEY_URL) ?: return Result.failure(

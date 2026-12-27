@@ -109,6 +109,7 @@ import com.example.media.MediaType
 import com.example.media.OneShotGuard
 import com.example.media.SleepTimerMode
 import com.example.media.addablePlaylists
+import com.example.media.isValidStreamUrl
 import com.example.media.librarySortDirectionLabel
 import com.example.media.librarySortLabel
 import com.example.media.librarySortNaturalAscending
@@ -636,14 +637,15 @@ fun AddStreamDialog(
         title = "إضافة رابط بث مباشر",
         confirmLabel = "تشغيل وإضافة",
         onConfirm = {
-            if (url.isNotBlank()) {
+            // البند 113: http(s) بمضيف فقط، وإلا لا حفظ.
+            if (isValidStreamUrl(url)) {
                 onAdd(title, desc, url.trim(), selectedType)
                 onDismiss()
             }
         },
         onDismiss = onDismiss,
         confirmColor = MaterialTheme.colorScheme.primary,
-        isConfirmEnabled = url.isNotBlank(),
+        isConfirmEnabled = isValidStreamUrl(url),
         confirmTestTag = "submit_stream_button",
         titleLeadingIcon = Icons.Default.Link,
         content = {
@@ -676,6 +678,19 @@ fun AddStreamDialog(
                     label = { Text("رابط البث (.mp4, .m3u8, .mp3)") },
                     placeholder = { Text("https://example.com/stream.mp4") },
                     singleLine = true,
+                    isError = url.isNotBlank() &&
+                        !isValidStreamUrl(url),
+                    supportingText = if (url.isNotBlank() &&
+                        !isValidStreamUrl(url)
+                    ) {
+                        {
+                            Text(
+                                "أدخل رابطاً كاملاً يبدأ بـ https:// أو http://"
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     shape = RoundedCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,

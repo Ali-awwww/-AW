@@ -617,6 +617,15 @@ fun isHttpUrlText(text: String): Boolean {
         trimmed.startsWith("https://", ignoreCase = true)
 }
 
+/**
+ * البند 113 — رابط بث يُحفَظ في المكتبة: http(s) بمضيف
+ * فعلي. نص حر أو file:// أو مخطط ناقص أو «https://»
+ * بلا مضيف كان يصير عنصراً دائماً مكسوراً؛ يُرفَض في
+ * الحوار قبل الحفظ، ويحرسه `addCustomMedia` أيضاً.
+ */
+fun isValidStreamUrl(text: String): Boolean =
+    isHttpUrlText(text) && extractUrlHost(text.trim()) != null
+
 fun detectExternalPlatform(url: String): String? {
     val host = extractUrlHost(url) ?: return null
     return when {
