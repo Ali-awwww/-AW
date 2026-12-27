@@ -88,6 +88,23 @@ sealed class RutubeParseResult {
 }
 
 /**
+ * مهمة 1554: هل رابط قائمة رئيسية على بنية Rutube
+ * نفسها؟ يُفحص مخططاً ومضيفاً عبر `HttpUrl` لا ببادئة
+ * https وحدها التي قبلت أي مضيف غريب. المضيفات
+ * المشروعة بدليل الكود/الاختبارات الحية الشكل: نطاق
+ * المنصة ونطاقاته الفرعية (القائمة الحية على
+ * `bl.rutube.ru` وبديلتها `river-1.rutube.ru`) وشبكة
+ * توصيلها `rtbcdn.ru` ونطاقاتها الفرعية (درجات
+ * القائمة الحية وصورتها عليها). غيرها مرفوض ولو
+ * https سليم الشكل.
+ */
+private fun isRutubeMasterUrl(url: String): Boolean {
+    val host = parseHttpsUrl(url)?.host ?: return false
+    return isHostOrSubdomain(host, "rutube.ru") ||
+        isHostOrSubdomain(host, "rtbcdn.ru")
+}
+
+/**
  * تحليل ردّ `/api/play/options/` — درز نقي للاختبار.
  * جسم `detail` (404) يُصنَّف باسمه الحي، والتثبيت على
  * `video_id` قبل أي حلّ، والخصوصية/العمر/البث جدران
@@ -140,7 +157,7 @@ fun parseRutubePlayOptions(
     }
     val masterUrl = root.optJSONObject("video_balancer")
         ?.optString("m3u8")
-        ?.takeIf { it.startsWith("https://") }
+        ?.takeIf { isRutubeMasterUrl(it) }
     val liveStreams = root.optJSONObject("live_streams")
     val isLive = root.optString("stream_type") == "broadcast" ||
         (liveStreams != null && liveStreams.length() > 0)

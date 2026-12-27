@@ -4,6 +4,63 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+
+/**
+ * قرار مشاركة عنصر — درز نقي للاختبار (مهمة 1532).
+ * المرفق `content://` وحده: هو وحده ما يقبل منح قراءة
+ * مؤقتاً ويفتحه المستقبِل. كل ما عداه نص أو رفض واضح،
+ * فلا يتحول معرّف غريب إلى مرفق لا يفتح.
+ */
+internal sealed class ShareMediaDecision {
+    /** ملف محلي يُرفَق بمنح قراءة. */
+    data class Attachment(val uri: String) : ShareMediaDecision()
+
+    /** يُشارَك نصاً كما هو (بعد قصّ المسافات). */
+    data class Text(val text: String) : ShareMediaDecision()
+
+    /** لا شيء صالحاً يُشارَك — رفض واضح لا مرفق ميت. */
+    object Rejected : ShareMediaDecision()
+}
+
+/**
+ * مهمة 1532: التفرع القديم لم يعرف إلا http(s) وfile،
+ * فكل معرّف آخر — فارغ، مسار صريح، https بمسافة بادئة،
+ * نسبي — سقط إلى فرع المرفق وصار `EXTRA_STREAM` لا
+ * يفتحه مستقبِل. الآن: قصّ مسافات أولاً، والمرفق
+ * `content://` بسلطة غير فارغة فقط، وhttp(s) وfile
+ * والمسار الصريح والنسبي وأي مخطط آخر نصاً، والفارغ
+ * (أو `content://` بلا سلطة) رفضاً واضحاً.
+ */
+internal fun shareMediaDecision(
+    mediaUri: String,
+    title: String
+): ShareMediaDecision {
+    val uriString = mediaUri.trim()
+    if (uriString.isEmpty()) return ShareMediaDecision.Rejected
+    return when {
+        uriString.startsWith("content://", true) -> {
+            // سلطة فارغة (`content://` وحدها أو `content:///x`)
+            // مرفق لا يفتح حتماً — رفض واضح بدل Chooser ميت.
+            val authority = uriString.substring(10)
+                .substringBefore('/').substringBefore('?')
+                .substringBefore('#')
+            if (authority.isBlank()) {
+                ShareMediaDecision.Rejected
+            } else {
+                ShareMediaDecision.Attachment(uriString)
+            }
+        }
+        uriString.startsWith("http://", true) ||
+            uriString.startsWith("https://", true) ->
+            ShareMediaDecision.Text(uriString)
+        // file:// والمسار الصريح والنسبي وأي مخطط آخر:
+        // نصاً مع العنوان، لا مرفقاً — تمرير file:// مرفقاً
+        // يرمي FileUriExposedException على أندرويد 7+،
+        // والمسار/النسبي بلا منح قراءة لا يفتحه مستقبِل.
+        else -> ShareMediaDecision.Text("$title\n$uriString")
+    }
+}
 
 /**
  * v1.0.13 (206) — مشاركة مقطع من قائمته: الآلية الواحدة
@@ -18,39 +75,48 @@ import android.net.Uri
  *   كلها `content://` أصلاً، فالمنح المباشر يكفي.
  * - رابط بث (`http(s)://`): لا ملف محلي يُرفَق — يُشارَك
  *   الرابط نفسه نصاً (`text/plain`).
- * - `file://` (نظرياً فقط — لا مسار في التطبيق ينتجها):
- *   تُشارَك نصاً كمسار لا كمرفق، فتمرير `file://` كمرفق
- *   يرمي `FileUriExposedException` على أندرويد 7+.
+ * - `file://` ومسار صريح ونسبي (مهمة 1532): نصاً كمسار
+ *   لا كمرفق. وفارغ: رفض واضح برسالة، بلا Chooser.
  */
 fun shareMediaItem(context: Context, item: MediaItemData) {
-    val uriString = item.mediaUri
-    if (uriString.startsWith("http://", true) || uriString.startsWith("https://", true)) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, uriString)
-            putExtra(Intent.EXTRA_SUBJECT, item.title)
+    when (val decision = shareMediaDecision(item.mediaUri, item.title)) {
+        is ShareMediaDecision.Rejected -> {
+            Toast.makeText(
+                context,
+                "لا يوجد رابط صالح لمشاركة «${item.title}»",
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        context.startActivity(Intent.createChooser(send, "مشاركة «${item.title}»"))
-        return
-    }
-    if (uriString.startsWith("file://", true)) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "${item.title}\n$uriString")
-            putExtra(Intent.EXTRA_SUBJECT, item.title)
+        is ShareMediaDecision.Text -> {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, decision.text)
+                putExtra(Intent.EXTRA_SUBJECT, item.title)
+            }
+            context.startActivity(
+                Intent.createChooser(send, "مشاركة «${item.title}»")
+            )
         }
-        context.startActivity(Intent.createChooser(send, "مشاركة «${item.title}»"))
-        return
+        is ShareMediaDecision.Attachment -> {
+            val uri = Uri.parse(decision.uri)
+            val mime = mimeTypeForExtension(mediaExtensionOf(item.title))
+                ?: mimeTypeForExtension(mediaExtensionOf(decision.uri))
+                ?: if (item.mediaType == MediaType.AUDIO) {
+                    "audio/*"
+                } else {
+                    "video/*"
+                }
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newUri(
+                    context.contentResolver, item.title, uri
+                )
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(send, "مشاركة «${item.title}»")
+            )
+        }
     }
-    val uri = Uri.parse(uriString)
-    val mime = mimeTypeForExtension(mediaExtensionOf(item.title))
-        ?: mimeTypeForExtension(mediaExtensionOf(uriString))
-        ?: if (item.mediaType == MediaType.AUDIO) "audio/*" else "video/*"
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = mime
-        putExtra(Intent.EXTRA_STREAM, uri)
-        clipData = ClipData.newUri(context.contentResolver, item.title, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    context.startActivity(Intent.createChooser(send, "مشاركة «${item.title}»"))
 }
