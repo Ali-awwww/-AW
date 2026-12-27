@@ -29,11 +29,33 @@ import kotlinx.coroutines.flow.asStateFlow
  * مرآة لآخر ملف مطبّق (رجوع لإصدار أقدم يقرأ ضبطاً
  * حقيقياً، ونسخ احتياطي قديم يُرحَّل عند استعادته).
  */
-class AudioEqualizerManager(
+class AudioEqualizerManager internal constructor(
     private val context: Context,
+    /**
+     * مصانع مؤثرات العتاد — تُحقن في الاختبارات
+     * لمحاكاة فشل إنشاء عابر ثم نجاحه (مهمة 1467)؛
+     * الافتراضي إنشاء النظام الحقيقي.
+     */
+    private val equalizerFactory: (Int) -> EqualizerEffect =
+        { sessionId ->
+            AndroidEqualizerEffect(Equalizer(0, sessionId))
+        },
+    private val bassBoostFactory: (Int) -> BassBoostEffect =
+        { sessionId ->
+            AndroidBassBoostEffect(BassBoost(0, sessionId))
+        },
+    private val loudnessEnhancerFactory:
+        (Int) -> LoudnessEnhancerEffect =
+        { sessionId ->
+            AndroidLoudnessEnhancerEffect(
+                LoudnessEnhancer(sessionId)
+            )
+        },
     /**
      * كاشف المخرج الحالي — يُحقن في الاختبارات
      * لتبديل المخرج بلا عتاد؛ الافتراضي كشف النظام.
+     * أخيراً حتى يبقى اللامدا الختامي في مواضع
+     * الاستدعاء القديمة له لا لمصنع مؤثر.
      */
     private val outputKindProvider: () -> EqOutputKind =
         { detectOutputKind(context) }
@@ -41,9 +63,9 @@ class AudioEqualizerManager(
 
     private val prefs: SharedPreferences = context.getSharedPreferences("vibe_player_eq", Context.MODE_PRIVATE)
 
-    private var androidEqualizer: Equalizer? = null
-    private var androidBassBoost: BassBoost? = null
-    private var androidLoudnessEnhancer: LoudnessEnhancer? = null
+    private var androidEqualizer: EqualizerEffect? = null
+    private var androidBassBoost: BassBoostEffect? = null
+    private var androidLoudnessEnhancer: LoudnessEnhancerEffect? = null
     private var currentSessionId: Int = 0
 
     private val _equalizerState = MutableStateFlow(loadInitialState())
@@ -236,38 +258,78 @@ class AudioEqualizerManager(
         // المخرج قد يكون تبدّل والمدير حي بلا جلسة —
         // يُكشف قبل التطبيق فلا يُطبَّق ملف مخرج سابق.
         refreshOutputKind()
-        if (audioSessionId <= 0 || audioSessionId == currentSessionId) return
+        if (audioSessionId <= 0) return
+        if (audioSessionId == currentSessionId) {
+            // مهمة 1467: فشل عابر في إنشاء مؤثر (جلسة
+            // غير جاهزة/حد مؤثرات) كان يعطّله طوال
+            // الجلسة لأن تسجيل الجلسة سبق الإنشاء
+            // والعودة المبكرة منعت أي إعادة محاولة،
+            // رغم أن المتصل ينادي عند كل STATE_READY.
+            // الآن الناقص وحده يُعاد إنشاؤه عند كل ربط
+            // لنفس الجلسة، والسليم لا يُلمس.
+            if (androidEqualizer != null &&
+                androidBassBoost != null &&
+                androidLoudnessEnhancer != null
+            ) {
+                return
+            }
+            createMissingEffects(audioSessionId)
+            adoptHardwareBands()
+            applyCurrentStateToHardware()
+            return
+        }
         currentSessionId = audioSessionId
 
         releaseEffects()
-
-        try {
-            androidEqualizer = Equalizer(0, audioSessionId).apply {
-                enabled = _equalizerState.value.isEnabled
-            }
-        } catch (_: Exception) {
-            androidEqualizer = null
-        }
-
-        try {
-            androidBassBoost = BassBoost(0, audioSessionId).apply {
-                enabled = _equalizerState.value.isEnabled
-            }
-        } catch (_: Exception) {
-            androidBassBoost = null
-        }
-
-        try {
-            androidLoudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
-                enabled = _equalizerState.value.isEnabled && _equalizerState.value.preampGainPercent > 0
-            }
-        } catch (_: Exception) {
-            androidLoudnessEnhancer = null
-        }
-
+        createMissingEffects(audioSessionId)
         adoptHardwareBands()
         applyCurrentStateToHardware()
     }
+
+    /** إنشاء المؤثرات الناقصة وحدها؛ فشل واحد لا يلغي الباقي. */
+    private fun createMissingEffects(audioSessionId: Int) {
+        if (androidEqualizer == null) {
+            try {
+                androidEqualizer =
+                    equalizerFactory(audioSessionId).apply {
+                        enabled = _equalizerState.value.isEnabled
+                    }
+            } catch (_: Exception) {
+                androidEqualizer = null
+            }
+        }
+
+        if (androidBassBoost == null) {
+            try {
+                androidBassBoost =
+                    bassBoostFactory(audioSessionId).apply {
+                        enabled = _equalizerState.value.isEnabled
+                    }
+            } catch (_: Exception) {
+                androidBassBoost = null
+            }
+        }
+
+        if (androidLoudnessEnhancer == null) {
+            try {
+                androidLoudnessEnhancer =
+                    loudnessEnhancerFactory(audioSessionId).apply {
+                        enabled = _equalizerState.value.isEnabled &&
+                            _equalizerState.value.preampGainPercent > 0
+                    }
+            } catch (_: Exception) {
+                androidLoudnessEnhancer = null
+            }
+        }
+    }
+
+    /** وجود مؤثرات العتاد فعلاً — لاختبارات إعادة الإنشاء. */
+    internal fun hasHardwareEffects(): Triple<Boolean, Boolean, Boolean> =
+        Triple(
+            androidEqualizer != null,
+            androidBassBoost != null,
+            androidLoudnessEnhancer != null
+        )
 
     /**
      * الجولة 14: لا افتراض خمسة نطاقات ±10dB — يُقرأ
@@ -532,4 +594,76 @@ class AudioEqualizerManager(
             }
         }
     }
+}
+
+/**
+ * واجهات مؤثرات المعادل بحدّ ما يستعمله المدير
+ * فعلاً — تتيح حقن مؤثرات وهمية في الاختبارات
+ * (فشل إنشاء عابر، عتاد بعشرة نطاقات) بلا عتاد
+ * صوت، والمحولات تحتها هي مؤثرات النظام الحقيقية.
+ */
+internal interface EqualizerEffect {
+    var enabled: Boolean
+    val numberOfBands: Short
+    val bandLevelRange: ShortArray
+    fun getCenterFreq(band: Short): Int
+    fun setBandLevel(band: Short, level: Short)
+    fun release()
+}
+
+internal interface BassBoostEffect {
+    var enabled: Boolean
+    fun setStrength(strength: Short)
+    fun release()
+}
+
+internal interface LoudnessEnhancerEffect {
+    var enabled: Boolean
+    fun setTargetGain(gainMb: Int)
+    fun release()
+}
+
+private class AndroidEqualizerEffect(
+    private val effect: Equalizer
+) : EqualizerEffect {
+    override var enabled: Boolean
+        get() = effect.enabled
+        set(value) {
+            effect.enabled = value
+        }
+    override val numberOfBands: Short
+        get() = effect.numberOfBands
+    override val bandLevelRange: ShortArray
+        get() = effect.bandLevelRange
+    override fun getCenterFreq(band: Short): Int =
+        effect.getCenterFreq(band)
+    override fun setBandLevel(band: Short, level: Short) =
+        effect.setBandLevel(band, level)
+    override fun release() = effect.release()
+}
+
+private class AndroidBassBoostEffect(
+    private val effect: BassBoost
+) : BassBoostEffect {
+    override var enabled: Boolean
+        get() = effect.enabled
+        set(value) {
+            effect.enabled = value
+        }
+    override fun setStrength(strength: Short) =
+        effect.setStrength(strength)
+    override fun release() = effect.release()
+}
+
+private class AndroidLoudnessEnhancerEffect(
+    private val effect: LoudnessEnhancer
+) : LoudnessEnhancerEffect {
+    override var enabled: Boolean
+        get() = effect.enabled
+        set(value) {
+            effect.enabled = value
+        }
+    override fun setTargetGain(gainMb: Int) =
+        effect.setTargetGain(gainMb)
+    override fun release() = effect.release()
 }

@@ -472,6 +472,86 @@ internal fun <T> restoreOriginalOrder(
     return restored
 }
 
+/**
+ * مهمة 111 — نقل يدوي أثناء الخلط يُحدّث الترتيب
+ * الأصلي المحفوظ بنفس النقل، فلا ينساه إيقاف الخلط:
+ * العنصر المنقول (بظهوره بين مكررات معرّفه) يُرفع من
+ * الأصلي ويُزرع بجوار جاره الجديد في الطابور بعد
+ * النقل (قبل التالي، أو بعد السابق إن صار أخيراً)،
+ * وبقية العناصر تعود عند إيقاف الخلط لترتيبها قبل
+ * الخلط كما كانت. عنصر أُضيف أثناء الخلط (غير موجود
+ * في الأصلي) يُزرع في الأصلي بجوار جاره أيضاً فيثبت
+ * موضعه اليدوي بدل إلحاقه بالذيل؛ وجار أُضيف أثناء
+ * الخلط لا موضع له في الأصلي فيُلحق المنقول بالذيل
+ * حيث سيظهر جاره عند الاستعادة.
+ */
+internal fun <T> applyManualQueueMoveToOriginalOrder(
+    original: List<T>,
+    queueBeforeMove: List<T>,
+    fromIndex: Int,
+    toIndex: Int,
+    idOf: (T) -> String
+): List<T> {
+    if (fromIndex !in queueBeforeMove.indices ||
+        toIndex !in queueBeforeMove.indices ||
+        fromIndex == toIndex
+    ) {
+        return original
+    }
+    val moved = queueBeforeMove[fromIndex]
+    val movedId = idOf(moved)
+    val movedOrdinal = queueBeforeMove
+        .subList(0, fromIndex).count { idOf(it) == movedId }
+    val queueAfterMove = queueBeforeMove.toMutableList()
+        .apply { add(toIndex, removeAt(fromIndex)) }
+    // الأصلي بلا ظهور المنقول نفسه (إن وُجد فيه).
+    val base = original.toMutableList()
+    var seen = 0
+    val baseIterator = base.listIterator()
+    while (baseIterator.hasNext()) {
+        if (idOf(baseIterator.next()) == movedId) {
+            if (seen == movedOrdinal) {
+                baseIterator.remove()
+                break
+            }
+            seen++
+        }
+    }
+    // الجار الذي يُزرع المنقول بجواره وجانبه منه.
+    val anchorAfter = queueAfterMove.getOrNull(toIndex + 1)
+    val anchor = anchorAfter
+        ?: queueAfterMove.getOrNull(toIndex - 1)
+        ?: return base + moved
+    val insertBeforeAnchor = anchorAfter != null
+    val anchorId = idOf(anchor)
+    // ظهور الجار بين مكرراته في الطابور بعد النقل
+    // بلا المنقول، حتى يُطابَق ظهوره في الأصلي.
+    val anchorIndex =
+        if (insertBeforeAnchor) toIndex + 1 else toIndex - 1
+    val anchorOrdinal = queueAfterMove
+        .subList(0, anchorIndex)
+        .filterIndexed { index, item ->
+            index != toIndex && idOf(item) == anchorId
+        }.size
+    var anchorSeen = 0
+    for (index in base.indices) {
+        if (idOf(base[index]) == anchorId) {
+            if (anchorSeen == anchorOrdinal) {
+                base.add(
+                    if (insertBeforeAnchor) index else index + 1,
+                    moved
+                )
+                return base
+            }
+            anchorSeen++
+        }
+    }
+    // جار مضاف أثناء الخلط: موضعه عند الاستعادة
+    // الذيل، فيُلحق المنقول به.
+    base.add(moved)
+    return base
+}
+
 /** رقم ظهور العنصر عند [index] بين مكررات معرّفه (0 للأول). */
 internal fun occurrenceOrdinalAt(ids: List<String>, index: Int): Int {
     if (index !in ids.indices) return 0
@@ -1820,12 +1900,23 @@ object PlaybackManager {
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        val q = _queue.value.toMutableList()
+        val queueBeforeMove = _queue.value
+        val q = queueBeforeMove.toMutableList()
         if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
         ensurePlayerSyncedToQueue()
         val item = q.removeAt(fromIndex)
         q.add(toIndex, item)
         _queue.value = q
+        // مهمة 111: نقل يدوي أثناء الخلط كان يُنسى عند
+        // إيقافه لأن الاستعادة من الأصلي المحفوظ وحده —
+        // يُحدَّث الأصلي بنفس النقل فيثبت الموضع اليدوي.
+        queueOriginalOrder?.let { original ->
+            queueOriginalOrder =
+                applyManualQueueMoveToOriginalOrder(
+                    original, queueBeforeMove,
+                    fromIndex, toIndex
+                ) { it.id }
+        }
 
         val curIdx = _queueIndex.value
         _queueIndex.value = when {
