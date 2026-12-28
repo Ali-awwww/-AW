@@ -152,9 +152,6 @@ fun DownloaderScreen(
             viewModel.clearDownloadDeleteNotice()
         }
     }
-    // v1.0.24 (خطة §8 خطوة 7): فحص الحافظة عند دخول مركز
-    // التحميل مرة واحدة — رابط منصة مدعومة منسوخ يُلصَق
-    // ويُفحَص تلقائياً (كما يراقب SnapTube الحافظة).
     val downloadsListState = rememberLazyListState()
     var lastTopDownloadId by remember { mutableStateOf(activeDownloads.firstOrNull()?.id) }
     val currentTopDownloadId = activeDownloads.firstOrNull()?.id
@@ -165,9 +162,9 @@ fun DownloaderScreen(
         lastTopDownloadId = currentTopDownloadId
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.checkClipboardForShareableLink()
-    }
+    // دفعة 5: فحص الحافظة لم يعد هنا ولا لصقاً صامتاً —
+    // عند دخول التطبيق/عودته للواجهة تظهر بطاقة رابط
+    // مكتشَف بزرّي تحميل/تجاهل (MainActivity + LinkDetect).
     // v1.0.24 (خطة §8 خطوة 9): رابط المتصفح الداخلي
     // المفتوح حالياً؛ null = المركز نفسه.
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
