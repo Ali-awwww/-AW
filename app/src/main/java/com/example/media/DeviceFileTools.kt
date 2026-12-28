@@ -664,10 +664,8 @@ class DeviceFileEngine(
         /** محرك حقيقي على تخزين الهاتف مع مسح MediaStore. */
         fun create(context: Context): DeviceFileEngine {
             val appContext = context.applicationContext
-            val trash = File(
-                appContext.getExternalFilesDir(null) ?: appContext.filesDir,
-                "aw-trash"
-            )
+            // سلة واحدة مشتركة مع «أصلح كل شيء».
+            val trash = organizerTrashDir(appContext)
             return DeviceFileEngine(
                 storageRoot = Environment.getExternalStorageDirectory(),
                 trashDir = trash,

@@ -145,6 +145,7 @@ fun SettingsScreen(
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
         LinkDetectSettingsSection(viewModel = viewModel)
         PlaybackSettingsSection()
+        NightSortSettingsSection()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -328,6 +329,69 @@ internal fun excludeFolderToastText(
     "هذا المجلد مستبعَد أصلاً"
 } else {
     "تم استبعاد المجلد من المكتبة"
+}
+
+/**
+ * فرز ليلي تلقائي: مغلق افتراضياً ولا يعمل إلا بتفعيل
+ * صريح هنا أو في شاشة المنظّم؛ عند الشحن والواي فاي
+ * فقط، وإيقافه يلغي العمل المجدول فوراً. تقرير صباحي
+ * قصير واحد في شاشة المنظّم.
+ */
+@Composable
+private fun NightSortSettingsSection() {
+    val context = LocalContext.current
+    var enabled by remember {
+        mutableStateOf(
+            com.example.media.NightSortStore(context).isEnabled()
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .organizerGlass(
+                shape = RoundedCornerShape(22.dp),
+                borderAlphaTop = 0.24f,
+                borderAlphaBottom = 0.07f,
+                fillAlphaTop = 0.12f,
+                elevation = 4.dp
+            )
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "فرز ليلي تلقائي",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = if (enabled) {
+                        "مفعّل: يفرز ليلاً عند الشحن والواي فاي فقط، " +
+                            "وبيانات وصفية فقط ما لم تكن موافقة " +
+                            "العينات مفتوحة. التقرير في شاشة المنظّم."
+                    } else {
+                        "مغلق افتراضياً: فعّله بنفسك إن أردت فرزاً " +
+                            "ليلياً عند الشحن والواي فاي فقط."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = { value ->
+                    enabled = value
+                    com.example.media.NightSortScheduler
+                        .setEnabled(context, value)
+                },
+                modifier = Modifier.testTag("settings_night_sort_switch")
+            )
+        }
+    }
 }
 
 /** عنوان مجموعة إعدادات. */

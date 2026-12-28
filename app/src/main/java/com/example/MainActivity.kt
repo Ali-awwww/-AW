@@ -248,6 +248,11 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         handleNavigationIntent(intent)
+        // فرز ليلي مفعَّل صراحة: إعادة تأكيد جدولته
+        // (شحن + واي فاي فقط)؛ مغلقاً لا شيء يُجدول.
+        runCatching {
+            com.example.media.NightSortScheduler.ensureScheduled(this)
+        }
 
         setContent {
             MyApplicationTheme {

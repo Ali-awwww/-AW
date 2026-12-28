@@ -31,6 +31,20 @@ import java.util.UUID
  *   السلة ويُبلَّغ — لا نسختان ولا ضياع.
  */
 
+
+/**
+ * سلة التطبيق الواحدة: أدوات الملفات الفيزيائية
+ * (batch5) و«أصلح كل شيء» (batch6) يتشاركان الجذر
+ * نفسه حتى لا تتفرق ملفات المستخدم بين سلتين.
+ * على التخزين الخارجي الخاص بالتطبيق ليبقى النقل
+ * إعادة تسمية على الحجم نفسه للملفات الكبيرة،
+ * مع رجوع للتخزين الداخلي عند غيابه.
+ */
+fun organizerTrashDir(context: Context): File = File(
+    context.getExternalFilesDir(null) ?: context.filesDir,
+    "organizer-trash"
+)
+
 /** سجل عنصر في السلة: كل ما يلزم للتراجع الصادق. */
 data class TrashEntry(
     val id: String,
@@ -326,9 +340,8 @@ internal fun sha256OfStream(input: InputStream): String {
 class OrganizerFixAllStore(context: Context) {
 
     private val appContext = context.applicationContext
-    private val trashCore = OrganizerTrashCore(
-        File(appContext.filesDir, "organizer-trash")
-    )
+    private val trashRoot = organizerTrashDir(appContext)
+    private val trashCore = OrganizerTrashCore(trashRoot)
     private val backupDir = File(appContext.filesDir, "organizer-backups")
 
     // ---- حجم وبصمة -------------------------------------------------
@@ -410,9 +423,8 @@ class OrganizerFixAllStore(context: Context) {
         uri: Uri,
         batchId: String
     ): Result<TrashEntry> {
-        val batchDir = File(
-            File(appContext.filesDir, "organizer-trash"), batchId
-        ).apply { mkdirs() }
+        val batchDir = File(trashRoot, batchId)
+            .apply { mkdirs() }
         val displayName = ensureFileExtension(
             queryDisplayName(uri) ?: item.title.ifBlank { item.id },
             item.title, item.mediaUri
