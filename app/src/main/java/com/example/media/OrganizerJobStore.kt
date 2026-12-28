@@ -107,7 +107,12 @@ class OrganizerJobStore(context: Context) {
         private const val KEY_JOB = "organizer_job_v1"
         private const val KEY_CACHE = "organizer_decision_cache_v1"
         private const val KEY_BULK_UNDO = "organizer_bulk_move_undo_v1"
-        private const val MAX_CACHE_ENTRIES = 5000
+        // دفعة LMK (2026-12-28): الكاش يُقرأ ويُفرز
+        // ويُعاد كتابته JSON كاملاً عند كل دفعة، وعدد
+        // العناقيد لا يتجاوز عناصر المكتبة (1527 عند
+        // علي) فـ5000 مدخل احتجاز بلا فائدة: سلسلة
+        // تفضيلات وشجرة JSON أكبر بثلاثة أضعاف الحاجة.
+        private const val MAX_CACHE_ENTRIES = 1600
         private const val MAX_DECISION_LOG = 4000
     }
 

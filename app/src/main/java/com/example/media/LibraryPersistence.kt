@@ -840,9 +840,12 @@ class LibraryPersistence(
         }
     }
 
-    fun loadHistory(): List<PlaybackHistoryEntry> = runBlocking(Dispatchers.IO) {
-        ensureMigrated()
-        db.historyDao().getAll().mapNotNull { it.toEntry() }
+    fun loadHistory(): List<PlaybackHistoryEntry> {
+        flushPendingSaves()
+        return runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.historyDao().getAll().mapNotNull { it.toEntry() }
+        }
     }
 
     fun saveHistory(entries: List<PlaybackHistoryEntry>) = runBlocking(Dispatchers.IO) {
@@ -869,9 +872,12 @@ class LibraryPersistence(
 
     fun saveAudios(items: List<MediaItemData>) = saveMediaList(LIST_AUDIOS, items)
 
-    fun loadPlaylists(): List<Playlist> = runBlocking(Dispatchers.IO) {
-        ensureMigrated()
-        db.playlistDao().getAll().map { it.toPlaylist() }
+    fun loadPlaylists(): List<Playlist> {
+        flushPendingSaves()
+        return runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.playlistDao().getAll().map { it.toPlaylist() }
+        }
     }
 
     fun savePlaylists(playlists: List<Playlist>) = runBlocking(Dispatchers.IO) {
@@ -885,13 +891,17 @@ class LibraryPersistence(
         }
     }
 
-    fun loadDownloads(): List<DownloadItem> = runBlocking(Dispatchers.IO) {
-        ensureMigrated()
-        db.downloadTaskDao().getAll().map { it.toDownloadItem() }
+    fun loadDownloads(): List<DownloadItem> {
+        flushPendingSaves()
+        return runBlocking(Dispatchers.IO) {
+            ensureMigrated()
+            db.downloadTaskDao().getAll().map { it.toDownloadItem() }
+        }
     }
 
     fun saveDownloads(items: List<DownloadItem>): Int = runBlocking(Dispatchers.IO) {
         ensureMigrated()
+        cancelPendingSave("downloads")
         // v1.0.21 (الشريحة 5.3): يعيد كم أقدم عنصر أُسقِط
         // بالقصّ (0 إن لم يُقصَّ شيء) — فتُبنى عليه ملاحظة
         // السقف في الواجهة بدل الاختفاء الصامت.
@@ -1026,6 +1036,16 @@ class LibraryPersistence(
     // الفشل يُبتلع والحالة في الذاكرة وحدها حتى
     // الإقلاع التالي فيضيع التعديل صامتاً.
     private val saveAttempts = mutableMapOf<String, Int>()
+    // دفعة ANR (2026-12-28): قوائم التشغيل والسجل
+    // والتنزيلات كانت تُحفظ runBlocking من الخيط
+    // الرئيسي عند كل تعديل (إعادة كتابة جدول كامل
+    // وJSON عناصر قائمة التنزيلات التي قد تحمل مئات
+    // العناصر) فينتظر الخيط الرئيسي الكتابة كلها.
+    // الآن معلّقة مجمّعة على منفّذ الحفظ نفسه كقوائم
+    // الوسائط: آخر حالة لكل مفتاح وحدها تُكتب،
+    // وflushPendingSaves يفرّغها قبل أي قراءة/لقطة.
+    private val pendingTypedSaves = mutableMapOf<String, Any>()
+    private val inFlightTypedSaves = mutableMapOf<String, Any>()
     private val saveWriteLock = Any()
     private var saveScheduled = false
 
@@ -1033,6 +1053,8 @@ class LibraryPersistence(
     private fun cancelPendingSave(key: String) {
         pendingSaves.remove(key)
         inFlightSaves.remove(key)
+        pendingTypedSaves.remove(key)
+        inFlightTypedSaves.remove(key)
         saveAttempts.remove(key)
         // جيل جديد: كتابة معلّقة التقطها المنفّذ قبل الإلغاء
         // لا تكتب فوق الحفظ المتزامن الأحدث.
@@ -1045,12 +1067,19 @@ class LibraryPersistence(
         saveGenerations[key] = generation
         saveAttempts.remove(key)
         pendingSaves[key] = items
+        ensureSaveDrainScheduledLocked()
+    }
+
+    /** يبدأ حلقة تصريف الحفظ إن لم تكن جارية — تحت قفل this. */
+    private fun ensureSaveDrainScheduledLocked() {
         if (saveScheduled) return
         saveScheduled = true
         saveExecutor.execute {
             while (true) {
-                val batch = synchronized(this) {
-                    if (pendingSaves.isEmpty()) {
+                val (batch, typedBatch) = synchronized(this) {
+                    if (pendingSaves.isEmpty() &&
+                        pendingTypedSaves.isEmpty()
+                    ) {
                         saveScheduled = false
                         return@execute
                     }
@@ -1064,7 +1093,18 @@ class LibraryPersistence(
                     copy.forEach { (key, items, _) ->
                         inFlightSaves[key] = items
                     }
-                    copy
+                    val typedCopy =
+                        pendingTypedSaves.entries.map {
+                            Triple(
+                                it.key, it.value,
+                                saveGenerations[it.key] ?: 0L
+                            )
+                        }
+                    pendingTypedSaves.clear()
+                    typedCopy.forEach { (key, value, _) ->
+                        inFlightTypedSaves[key] = value
+                    }
+                    copy to typedCopy
                 }
                 batch.forEach { (key, items, generation) ->
                     var settled = false
@@ -1125,8 +1165,93 @@ class LibraryPersistence(
                         }
                     }
                 }
+                typedBatch.forEach { (key, value, generation) ->
+                    var settled = false
+                    runCatching {
+                        synchronized(saveWriteLock) {
+                            val current = synchronized(this) {
+                                saveGenerations[key]
+                            }
+                            if (current == generation) {
+                                ensureMigrated()
+                                val latest = synchronized(this) {
+                                    inFlightTypedSaves[key]
+                                } ?: value
+                                writeTypedSave(key, latest)
+                            }
+                            synchronized(this) {
+                                if (inFlightTypedSaves[key] === value ||
+                                    current == generation
+                                ) {
+                                    inFlightTypedSaves.remove(key)
+                                }
+                                if (current == generation) {
+                                    saveAttempts.remove(key)
+                                }
+                            }
+                            settled = true
+                        }
+                    }
+                    if (!settled) {
+                        synchronized(this) {
+                            val attempts =
+                                saveAttempts[key] ?: 0
+                            if (saveGenerations[key] ==
+                                generation &&
+                                key !in pendingTypedSaves &&
+                                attempts < 2
+                            ) {
+                                saveAttempts[key] =
+                                    attempts + 1
+                                pendingTypedSaves[key] =
+                                    inFlightTypedSaves[key]
+                                        ?: value
+                            }
+                            inFlightTypedSaves.remove(key)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /** كتابة حفظ مكتوب النوع — تحت قفل الكتابة حصراً. */
+    private fun writeTypedSave(key: String, value: Any) {
+        when (key) {
+            "playlists" -> {
+                @Suppress("UNCHECKED_CAST")
+                val playlists = value as List<Playlist>
+                db.playlistDao().replaceAll(
+                    playlists.map { it.toEntity() }
+                )
+                bumpLibraryWriteGeneration()
+            }
+            "history" -> {
+                @Suppress("UNCHECKED_CAST")
+                val entries =
+                    value as List<PlaybackHistoryEntry>
+                db.historyDao().replaceAll(
+                    entries.take(MAX_HISTORY).map { it.toEntity() }
+                )
+                bumpLibraryWriteGeneration()
+            }
+            "downloads" -> {
+                @Suppress("UNCHECKED_CAST")
+                val items = value as List<DownloadItem>
+                db.downloadTaskDao().replaceAll(
+                    items.take(MAX_DOWNLOADS).map { it.toEntity() }
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    private fun scheduleTypedSave(key: String, value: Any) {
+        val generation = (saveGenerations[key] ?: 0L) + 1L
+        saveGenerations[key] = generation
+        saveAttempts.remove(key)
+        pendingTypedSaves[key] = value
+        ensureSaveDrainScheduledLocked()
     }
 
     /**
@@ -1149,6 +1274,25 @@ class LibraryPersistence(
 
     fun saveAudiosAsync(items: List<MediaItemData>) =
         scheduleSave(LIST_AUDIOS, items)
+
+    fun saveDownloadedMediaAsync(items: List<MediaItemData>) =
+        scheduleSave(LIST_DOWNLOADED, items)
+
+    /** حفظ قوائم غير حاجب للخيط الرئيسي (انظر pendingTypedSaves). */
+    fun savePlaylistsAsync(playlists: List<Playlist>) =
+        scheduleTypedSave("playlists", playlists)
+
+    fun saveHistoryAsync(entries: List<PlaybackHistoryEntry>) =
+        scheduleTypedSave("history", entries)
+
+    /**
+     * حفظ تنزيلات غير حاجب؛ عدد المقصوص بالسقف حساب
+     * نقي من الحجم وحده فيُعاد فوراً كما المتزامن.
+     */
+    fun saveDownloadsAsync(items: List<DownloadItem>): Int {
+        scheduleTypedSave("downloads", items)
+        return countDownloadsTrimmed(items.size)
+    }
 
     /**
      * v1.0.18 (A2 — 515 remainder) — تحديث صف واحد: غلاف
@@ -1219,6 +1363,40 @@ class LibraryPersistence(
             // قفل الكتابة — حفظ قوائم كامل متزامن بين
             // القراءة والكتابة كان يُدهس بJSON أقدم.
             synchronized(saveWriteLock) {
+                // حفظ قوائم معلّق التقط حالة قبل الغلاف:
+                // يُرقَّع كقوائم الوسائط فلا يدهس الصف.
+                synchronized(this@LibraryPersistence) {
+                    fun patch(value: Any?): Any? {
+                        @Suppress("UNCHECKED_CAST")
+                        val playlists =
+                            value as? List<Playlist> ?: return value
+                        return playlists.map { playlist ->
+                            if (playlist.id != playlistId) {
+                                playlist
+                            } else {
+                                playlist.copy(
+                                    items = playlist.items.map {
+                                        if (it.id == itemId) {
+                                            it.copy(
+                                                artworkUri = artworkUri
+                                            )
+                                        } else {
+                                            it
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    pendingTypedSaves["playlists"]?.let {
+                        pendingTypedSaves["playlists"] =
+                            patch(it)!!
+                    }
+                    inFlightTypedSaves["playlists"]?.let {
+                        inFlightTypedSaves["playlists"] =
+                            patch(it)!!
+                    }
+                }
                 val row = db.playlistDao().getById(playlistId)
                     ?: return@runBlocking false
                 val (items, skipped) =
@@ -1267,6 +1445,34 @@ class LibraryPersistence(
             // الجولة 26: كالقوائم — قراءة/تعديل/كتابة
             // صفوف السجل تحت قفل الكتابة ضد حفظ كامل.
             synchronized(saveWriteLock) {
+            synchronized(this@LibraryPersistence) {
+                fun patch(value: Any?): Any? {
+                    @Suppress("UNCHECKED_CAST")
+                    val entries =
+                        value as? List<PlaybackHistoryEntry>
+                            ?: return value
+                    return entries.map { entry ->
+                        val uri = updates[entry.item.id]
+                        if (uri == null ||
+                            entry.item.artworkUri == uri
+                        ) {
+                            entry
+                        } else {
+                            entry.copy(
+                                item = entry.item.copy(
+                                    artworkUri = uri
+                                )
+                            )
+                        }
+                    }
+                }
+                pendingTypedSaves["history"]?.let {
+                    pendingTypedSaves["history"] = patch(it)!!
+                }
+                inFlightTypedSaves["history"]?.let {
+                    inFlightTypedSaves["history"] = patch(it)!!
+                }
+            }
             var changed = 0
             for (entity in db.historyDao().getAll()) {
                 val item = runCatching {

@@ -40,6 +40,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class CrashReporter {
 
@@ -72,6 +73,16 @@ public final class CrashReporter {
      * startup crash still reports despite the loop.
      */
     public static synchronized void install(Context ctx, String id, String ver) {
+        // دفعة ANR (2026-12-28): لا تركيب أصلاً في بيئة
+        // اختبار/JVM — AwApp.onCreate يعمل تحت Robolectric
+        // في كل اختبار واجهة، فكان المراقب يبدأ وخيط
+        // الواجهة الموقوف (paused looper) لا يرد على النبض
+        // أبداً فيُرسَل «ANR» من JVM الاختبار لا من هاتف:
+        // مجموعة 37 مرة بصمتها java.base@17 وخيط
+        // ThreadPoolExecutor خامل، ومجموعات مفردة بصماتها
+        // $$robo$$/org.robolectric صريحة. الإرسال من بيئة
+        // اختبار ممنوع قطعاً، فلا معالج ولا مراقب ولا إفراغ.
+        if (isTestEnvironment()) return;
         if (appId != null) return;
         appId = id;
         version = ver;
@@ -125,29 +136,165 @@ public final class CrashReporter {
         enqueue(app, "native", message, stack);
     }
 
+    /**
+     * هل هذه بيئة اختبار/JVM لا هاتف؟ درز نقي مختبَر.
+     * Robolectric يضبط FINGERPRINT="robolectric" ويحقن
+     * أصنافه؛ اختبار JVM عادي آلة افتراضية ليست Dalvik/ART؛
+     * واختبار مُجهَّز (instrumented) على جهاز يحمل صنف
+     * InstrumentationRegistry في عمليته ولا يحمله الإنتاج.
+     */
+    static boolean isTestEnvironment(
+            String fingerprint, String vmName,
+            boolean robolectricPresent,
+            boolean instrumentationPresent,
+            String robolectricProperty) {
+        if (robolectricPresent || instrumentationPresent) return true;
+        if (robolectricProperty != null) return true;
+        if (fingerprint != null
+                && fingerprint.equalsIgnoreCase("robolectric")) {
+            return true;
+        }
+        return vmName != null
+                && !vmName.contains("Dalvik")
+                && !vmName.contains("ART");
+    }
+
+    private static boolean classPresent(String name) {
+        try {
+            Class.forName(name, false,
+                    CrashReporter.class.getClassLoader());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean isTestEnvironment() {
+        return isTestEnvironment(
+                Build.FINGERPRINT,
+                System.getProperty("java.vm.name"),
+                classPresent("org.robolectric.Robolectric"),
+                classPresent("androidx.test.platform.app."
+                        + "InstrumentationRegistry"),
+                System.getProperty("robolectric.offline"));
+    }
+
+    /**
+     * هل بصمة خيط تصلح دليل تجميد واجهة حقيقي؟ درز نقي.
+     * تُرفض بصمة JVM/Robolectric مهما كان مصدرها، وبصمة
+     * خيط عامل خامل ينتظر مهمة (مجموعة الـ37: خيط
+     * ThreadPoolExecutor في LinkedBlockingQueue.take لا
+     * الخيط الرئيسي)، وبصمة خيط رئيسي خامل في
+     * nativePollOnce (النبض لم يُجدوَل/العملية مجمّدة،
+     * لا عمل يحجب الواجهة). الخيط الرئيسي المحجوب فعلاً
+     * قمته عمل التطبيق/النظام لا انتظار خمول.
+     */
+    static boolean isReportableAnrStack(String[] frames) {
+        if (frames == null || frames.length == 0) return false;
+        boolean idleWorker = false;
+        for (String frame : frames) {
+            if (frame == null) continue;
+            if (frame.contains("$$robo$$")
+                    || frame.contains("org.robolectric")
+                    || frame.startsWith("java.base@")
+                    || frame.contains("/java.base@")) {
+                return false;
+            }
+            if (frame.contains("LinkedBlockingQueue.take")
+                    || frame.contains("ThreadPoolExecutor.getTask")) {
+                idleWorker = true;
+            }
+        }
+        if (idleWorker) return false;
+        for (int i = 0; i < Math.min(3, frames.length); i++) {
+            String frame = frames[i];
+            if (frame != null
+                    && (frame.contains("MessageQueue.nativePollOnce")
+                    || frame.contains("MessageQueue.next"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean isReportableAnrStack(StackTraceElement[] stack) {
+        if (stack == null) return false;
+        String[] frames = new String[stack.length];
+        for (int i = 0; i < stack.length; i++) {
+            frames[i] = String.valueOf(stack[i]);
+        }
+        return isReportableAnrStack(frames);
+    }
+
+    /**
+     * دليل سبب خروج النظام: الوصف وحده كان فارغاً في
+     * تقارير LMK التسعة فلا بصمة ولا حجم ذاكرة يُحكَم
+     * به. PSS/RSS (كيلوبايت من ApplicationExitInfo)
+     * وحالة الخروج يجعلان التقرير التالي قابلاً للحكم:
+     * قتل خلفية صغيرة الذاكرة غير قتل عملية منتفخة.
+     */
+    static String formatExitEvidence(
+            String description, long pssKb, long rssKb,
+            int status, int reason) {
+        StringBuilder out = new StringBuilder();
+        if (description != null && !description.trim().isEmpty()) {
+            out.append(description.trim()).append('\n');
+        }
+        out.append("exitReason=").append(reason)
+                .append(" status=").append(status)
+                .append(" pssKb=").append(pssKb)
+                .append(" rssKb=").append(rssKb);
+        return out.toString();
+    }
+
     private static void startAnrWatchdog(final Context app) {
         final Handler main = new Handler(Looper.getMainLooper());
-        final long[] lastPing = {System.currentTimeMillis()};
         final boolean[] reported = {false};
-        main.post(() -> lastPing[0] = System.currentTimeMillis());
         new Thread(() -> {
             while (true) {
                 try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-                final long[] answered = {0};
-                main.post(() -> answered[0] = System.currentTimeMillis());
+                // AtomicLong: كتابة الخيط الرئيسي وقراءة
+                // المراقب بلا تزامن كانتا بلا happens-before
+                // فقراءة صفر قديمة إيجابية كاذبة ممكنة نظرياً.
+                final AtomicLong answeredAt = new AtomicLong(0);
+                main.post(() -> answeredAt.set(System.currentTimeMillis()));
                 try { Thread.sleep(ANR_THRESHOLD_MS); } catch (InterruptedException e) { return; }
-                if (answered[0] == 0 && !reported[0]) {
-                    reported[0] = true;
-                    StringBuilder stack = new StringBuilder("main thread unresponsive >5s\n");
-                    for (StackTraceElement el : Looper.getMainLooper().getThread().getStackTrace()) {
-                        stack.append("    at ").append(el).append('\n');
-                        if (stack.length() > STACK_MAX - 100) break;
-                    }
-                    enqueue(app, "native", "ANR: تجميد الواجهة", stack.toString());
-                    flush(app);
-                } else if (answered[0] != 0) {
+                if (answeredAt.get() != 0) {
                     reported[0] = false;
+                    continue;
                 }
+                if (reported[0]) continue;
+                // تأكيد ثانٍ قبل الإبلاغ: عملية مجمّدة في
+                // الخلفية/شاشة مطفأة تستيقظ فيسبق المراقب
+                // الخيطَ الرئيسي إلى الجدولة فيبدو تجميداً.
+                // نبض ثانٍ ومهلة قصيرة: إن ردّ فلا تقرير،
+                // وإن لم يرد فالبصمة الملتقطة بعده هي
+                // بصمة الخيط الرئيسي نفسه لحظة الحكم.
+                final AtomicLong confirmAt = new AtomicLong(0);
+                main.post(() -> confirmAt.set(System.currentTimeMillis()));
+                try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+                if (confirmAt.get() != 0 || answeredAt.get() != 0) {
+                    reported[0] = false;
+                    continue;
+                }
+                Thread mainThread = Looper.getMainLooper().getThread();
+                StackTraceElement[] trace = mainThread.getStackTrace();
+                if (!isReportableAnrStack(trace)) {
+                    // خامل/JVM/عامل منتظر: ليس تجميد واجهة
+                    // مثبتاً فلا يُبلَّغ ولا يُعلَّم مبلغاً،
+                    // فتجميد حقيقي لاحق ما زال يُلتقط.
+                    continue;
+                }
+                reported[0] = true;
+                StringBuilder stack = new StringBuilder(
+                        "main thread unresponsive >6s (thread=")
+                        .append(mainThread.getName()).append(")\n");
+                for (StackTraceElement el : trace) {
+                    stack.append("    at ").append(el).append('\n');
+                    if (stack.length() > STACK_MAX - 100) break;
+                }
+                enqueue(app, "native", "ANR: تجميد الواجهة", stack.toString());
+                flush(app);
             }
         }, "crash-reporter-anr").start();
     }
@@ -206,9 +353,13 @@ public final class CrashReporter {
                         break; // crash (Java) already reported by handler
                 }
                 if (kind != null) {
-                    String desc = exit.getDescription();
+                    String evidence = formatExitEvidence(
+                            exit.getDescription(),
+                            exit.getPss(), exit.getRss(),
+                            exit.getStatus(), exit.getReason());
                     enqueue(app, "native", kind,
-                            desc == null ? "" : desc.substring(0, Math.min(desc.length(), STACK_MAX)));
+                            evidence.substring(0,
+                                    Math.min(evidence.length(), STACK_MAX)));
                 }
             }
             if (newest > lastChecked) writeLong(app, "exit-checked-at", newest);
@@ -226,6 +377,7 @@ public final class CrashReporter {
     }
 
     static synchronized void enqueue(Context app, String kind, String message, String stack) {
+        if (isTestEnvironment()) return;
         try {
             String json = "{"
                     + "\"app_id\":\"" + esc(appId) + "\","
@@ -250,6 +402,7 @@ public final class CrashReporter {
 
     /** Send everything queued; failures stay for the next launch. */
     public static void flush(Context app) {
+        if (isTestEnvironment()) return;
         File[] files = queueDir(app).listFiles();
         if (files == null) return;
         Arrays.sort(files, Comparator.comparingLong(File::lastModified));
