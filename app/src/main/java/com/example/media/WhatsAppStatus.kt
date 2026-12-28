@@ -981,6 +981,28 @@ fun whatsAppStatusStateFor(
 }
 
 /**
+ * البند 2295 — هل الوصول التلقائي مفعّل فعلاً؟
+ * أندرويد 11+ بموافقة «جميع الملفات» وحدها. API 29
+ * مع targetSdk 35 تخزينه مقيّد: إذن التخزين القديم
+ * الممنوح لا يفتح مجلد .Statuses التابع لواتساب،
+ * فادعاء التفعيل به وحده كان يخفي بديل SAF ويترك
+ * المستخدم بلا حالات وبلا طريق — لا تفعيل على 29
+ * إلا إن قُرئ أحد المجلدين فعلاً. قبل 29 الإذن
+ * القديم هو الطريق القائم كما كان.
+ */
+fun whatsAppAutoAccessEnabled(
+    sdkInt: Int,
+    externalStorageManager: Boolean,
+    legacyPermissionGranted: Boolean,
+    anyStatusDirReadable: Boolean
+): Boolean = when {
+    sdkInt >= 30 -> externalStorageManager
+    sdkInt == 29 ->
+        legacyPermissionGranted && anyStatusDirReadable
+    else -> legacyPermissionGranted
+}
+
+/**
  * ما تعرضه واجهة الحالات من أزرار الوصول (2026-12-22):
  * الوصول التلقائي هو الطريق الأساسي — عند تفعيله تختفي
  * أزرار المنح المنفصل (واتساب أعمال أيضاً/مجلد آخر)
