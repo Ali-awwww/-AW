@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -95,8 +94,10 @@ import com.example.media.WhatsAppStatusState
 import com.example.media.filterWhatsAppStatuses
 import com.example.media.WHATSAPP_THUMBNAIL_HEIGHT_PX
 import com.example.media.WHATSAPP_THUMBNAIL_WIDTH_PX
-import com.example.media.WhatsAppThumbnailCache
+import com.example.media.WhatsAppThumbnailState
 import com.example.media.generateVideoThumbnail
+import com.example.media.loadWhatsAppThumbnail
+import com.example.media.whatsAppThumbnailInitialState
 import com.example.media.isWhatsAppStatusSaved
 import com.example.media.whatsAppStatusAgeLabel
 import com.example.media.whatsAppStatusExpiryLabel
@@ -107,7 +108,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -1203,6 +1203,74 @@ internal fun WhatsAppStatusFilterChip(
 // كراش LMK) ويُفرَّغ عند ضغط الذاكرة.
 
 /**
+ * بديل مصغّرة فيديو لم تجهز أو فشل إطارها: خلفية
+ * مفهومة وأيقونة فيلم كبيرة تظهر حول زر التشغيل
+ * (الأيقونة القديمة 36dp كانت خلف دائرة التشغيل
+ * 36dp بالضبط فاختفت كلياً) ونصّ يفرّق التحميل من
+ * الفشل. زر التشغيل والمدة والحفظ فوقه كما هي.
+ */
+@Composable
+internal fun WhatsAppVideoThumbnailPlaceholder(
+    failed: Boolean,
+    itemName: String
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                androidx.compose.ui.graphics.Brush
+                    .verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme
+                                .primaryContainer,
+                            MaterialTheme.colorScheme
+                                .surfaceContainerHighest
+                        )
+                    )
+            )
+            .testTag(
+                if (failed) {
+                    "whatsapp_status_thumb_fallback_$itemName"
+                } else {
+                    "whatsapp_status_thumb_loading_$itemName"
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Default.Movie,
+                contentDescription = if (failed) {
+                    "فيديو تعذّرت مصغّرته"
+                } else {
+                    "جارٍ توليد مصغّرة الفيديو"
+                },
+                tint = MaterialTheme.colorScheme
+                    .onPrimaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.size(72.dp)
+            )
+            Spacer(modifier = Modifier.height(26.dp))
+            if (failed) {
+                Text(
+                    text = "تعذّرت المصغّرة",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    maxLines = 1
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+            }
+        }
+    }
+}
+
+/**
  * مصغرة حالة نظيفة داخل حاوية الشبكة: الصورة/الإطار/
  * الموجة هي العنصر كله — لا بطاقة ولا ظل ولا نصوص
  * تحتها. على الصورة فقط: شارة مدة أو نوع أسفل البداية،
@@ -1212,7 +1280,7 @@ internal fun WhatsAppStatusFilterChip(
  * في معاينة الصورة، لا مكررة تحت كل حالة.
  */
 @Composable
-private fun WhatsAppStatusCard(
+internal fun WhatsAppStatusCard(
     item: WhatsAppStatusItem,
     saved: Boolean,
     saving: Boolean,
@@ -1258,50 +1326,50 @@ private fun WhatsAppStatusCard(
                 }
             }
             WhatsAppStatusKind.VIDEO -> {
-                val thumbnail by produceState<Bitmap?>(
-                    initialValue = WhatsAppThumbnailCache.get(item.uri),
+                // توليد كسول عند ظهور الخلية فقط؛
+                // مغادرتها تلغي produceState فيُلغى
+                // انتظار الرخصة ولا يُخزَّن إطار متأخر.
+                // التحميل والفشل حالتان ظاهرتان لا
+                // فراغ واحد كما في لقطة علي.
+                val thumbnail by produceState(
+                    initialValue =
+                        whatsAppThumbnailInitialState(item.uri),
                     item.uri
                 ) {
-                    if (value == null) {
-                        // تزامن توليد محدود: انتظار
-                        // الرخصة يُلغى بمغادرة البطاقة،
-                        // فلا مفكّات متزامنة بلا سقف.
-                        value = WhatsAppThumbnailCache
-                            .generationSemaphore.withPermit {
-                                withContext(Dispatchers.IO) {
-                                    generateVideoThumbnail(
-                                        context,
-                                        Uri.parse(item.uri),
-                                        Size(
-                                            WHATSAPP_THUMBNAIL_WIDTH_PX,
-                                            WHATSAPP_THUMBNAIL_HEIGHT_PX
-                                        )
-                                    )?.also { generated ->
-                                        WhatsAppThumbnailCache.put(
-                                            item.uri, generated
-                                        )
-                                    }
-                                }
+                    if (value is WhatsAppThumbnailState.Loading) {
+                        value = loadWhatsAppThumbnail(item.uri) {
+                            withContext(Dispatchers.IO) {
+                                generateVideoThumbnail(
+                                    context,
+                                    Uri.parse(item.uri),
+                                    Size(
+                                        WHATSAPP_THUMBNAIL_WIDTH_PX,
+                                        WHATSAPP_THUMBNAIL_HEIGHT_PX
+                                    )
+                                )
                             }
+                        }
                     }
                 }
-                val bitmap = thumbnail
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
+                when (val state = thumbnail) {
+                    is WhatsAppThumbnailState.Ready -> Image(
+                        bitmap = state.bitmap.asImageBitmap(),
                         contentDescription = "إطار من فيديو الحالة",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("whatsapp_status_thumb_${item.name}")
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(36.dp)
-                    )
+                    WhatsAppThumbnailState.Loading ->
+                        WhatsAppVideoThumbnailPlaceholder(
+                            failed = false,
+                            itemName = item.name
+                        )
+                    WhatsAppThumbnailState.Failed ->
+                        WhatsAppVideoThumbnailPlaceholder(
+                            failed = true,
+                            itemName = item.name
+                        )
                 }
                 Box(
                     modifier = Modifier

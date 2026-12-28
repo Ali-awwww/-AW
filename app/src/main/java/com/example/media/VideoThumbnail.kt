@@ -11,11 +11,26 @@ import android.util.Size
  * v1.0.16 (عيب الأيقونة/الصورة — P2 الشريحة 2) — توليد مصغّر
  * فيديو حقيقي (إطار من الفيديو) بدل أيقونة Videocam.
  *
- * - API 29+: `ContentResolver.loadThumbnail` — الطريق الرسمي
- *   الموصى به لرابط محتوى، مع تخزين مؤقت على مستوى النظام.
- * - API 24–28: `MediaMetadataRetriever.getFrameAtTime` عند
- *   الثانية الأولى، مع تصغير يحافظ على نسبة الأبعاد (بلا
- *   تكبير أبداً).
+ * - `content://` على API 29+: `ContentResolver.loadThumbnail`
+ *   — الطريق الرسمي الموصى به لرابط محتوى، مع تخزين مؤقت
+ *   على مستوى النظام؛ وفشله (مزوّد بلا مصغّرات) يسقط إلى
+ *   المستخرج لا إلى أيقونة.
+ * - `file://` على كل API، و`content://` قبل 29:
+ *   `MediaMetadataRetriever` بإطار مصغّر أثناء الفكّ
+ *   (`getScaledFrameAtTime` من API 27) عند الثانية الأولى.
+ *   سبب الفصل (لقطة علي 2026-12-27، حالات واتساب 15):
+ *   الوصول التلقائي يقرأ `.Statuses` مباشرة فيبني
+ *   `Uri.fromFile`، و`loadThumbnail` يطلب المصغّرة من
+ *   مزوّد محتوى (`openTypedAssetFile`) فلا مزوّد لـ
+ *   `file://` ويرمي فوراً؛ كان الاستثناء يُبتلع إلى null
+ *   بلا احتياط فكل فيديو حالة بلا مصغّرة على هاتف حديث،
+ *   بينما الصور (Coil) والمدة (المستخرج نفسه) تعملان.
+ *   فيديوهات المكتبة `content://` من MediaStore فأخفت
+ *   العيب. الإطار المصغّر أثناء الفكّ يبقي التخصيص
+ *   العابر ≤ صندوق المصغّرة (360×400×4=576,000 بايت
+ *   لحالات واتساب) بدل إطار كامل 1080×1920×4≈8.3MB
+ *   لكل توليد متزامن — سقفا الكاش 8MiB والتزامن 2 في
+ *   MemoryBudget كما هما بلا رفع.
  * - الحجم المثبّت `Size(640, 480)` — مثال توثيق Android
  *   نفسه؛ بطاقة الفيديو 166dp ارتفاعاً وبعرض الشاشة، فـ 640
  *   بكسل عرضاً كافية وتبقي الملفات صغيرة.
@@ -40,30 +55,131 @@ val VIDEO_THUMBNAIL_SIZE = Size(640, 480)
 /** موضع الإطار للمسار الاحتياطي (API 24–28): الثانية الأولى بالميكروثانية. */
 const val VIDEO_THUMBNAIL_FRAME_TIME_US = 1_000_000L
 
+/** طريق توليد مصغّرة الفيديو حسب مخطط الرابط وإصدار النظام. */
+internal enum class VideoThumbnailRoute {
+    /** رابط بث/غير محلي: لا توليد ولا شبكة. */
+    REJECT,
+
+    /** مزوّد المحتوى أولاً، والمستخرج احتياط عند فشله. */
+    PROVIDER_THEN_RETRIEVER,
+
+    /** المستخرج مباشرة — `file://` لا مزوّد له أصلاً. */
+    RETRIEVER
+}
+
+/**
+ * درز نقي لحسم الطريق: `loadThumbnail` خدمة مزوّد محتوى
+ * فلا يعمل إلا لـ`content://` من API 29؛ إرسال `file://`
+ * إليه (حالات الوصول التلقائي) فشل صامت مضمون.
+ */
+internal fun videoThumbnailRoute(
+    scheme: String?,
+    sdkInt: Int
+): VideoThumbnailRoute = when (scheme) {
+    "file" -> VideoThumbnailRoute.RETRIEVER
+    "content" -> if (sdkInt >= 29) {
+        VideoThumbnailRoute.PROVIDER_THEN_RETRIEVER
+    } else {
+        VideoThumbnailRoute.RETRIEVER
+    }
+    else -> VideoThumbnailRoute.REJECT
+}
+
+/**
+ * مواضع الإطار المرشحة بالميكروثانية: الثانية الأولى
+ * عادة (تتجاوز إطاراً افتتاحياً أسود)، وفيديو أقصر منها
+ * منتصفه، والصفر أخيراً دائماً — فشل موضع لا يعني غياب
+ * كل إطار.
+ */
+internal fun videoThumbnailFrameTimesUs(
+    durationMs: Long?
+): List<Long> {
+    val first = if (durationMs != null &&
+        durationMs in 1 until 1_000L
+    ) {
+        durationMs * 500L
+    } else {
+        VIDEO_THUMBNAIL_FRAME_TIME_US
+    }
+    return listOf(first, 0L).distinct()
+}
+
+/**
+ * أبعاد الإطار المصغّر المطلوبة من المستخرج: داخل الصندوق
+ * بنسبة الأبعاد الأصلية وبلا تكبير، مع مبادلة العرض/
+ * الارتفاع لتدوير 90/270. null = أبعاد مصدر غير معروفة
+ * فيُطلب إطار كامل ويُصغّر بعده (احتياط نادر).
+ */
+internal fun videoThumbnailTargetSize(
+    videoWidth: Int,
+    videoHeight: Int,
+    rotationDegrees: Int,
+    maxWidth: Int,
+    maxHeight: Int
+): Pair<Int, Int>? {
+    if (videoWidth <= 0 || videoHeight <= 0 ||
+        maxWidth <= 0 || maxHeight <= 0
+    ) {
+        return null
+    }
+    val rotated = rotationDegrees == 90 || rotationDegrees == 270
+    val effectiveWidth = if (rotated) videoHeight else videoWidth
+    val effectiveHeight = if (rotated) videoWidth else videoHeight
+    return scaledSize(
+        effectiveWidth, effectiveHeight, maxWidth, maxHeight
+    ) ?: (effectiveWidth to effectiveHeight)
+}
+
 fun generateVideoThumbnail(
     context: Context,
     uri: Uri,
     size: Size = VIDEO_THUMBNAIL_SIZE
+): Bitmap? = generateVideoThumbnail(
+    uri = uri,
+    size = size,
+    sdkInt = Build.VERSION.SDK_INT,
+    providerLoader = {
+        val bitmap =
+            context.contentResolver.loadThumbnail(uri, size, null)
+        scaleBitmapToFit(bitmap, size.width, size.height)
+    },
+    retrieverLoader = {
+        generateVideoThumbnailViaRetriever(context, uri, size)
+    }
+)
+
+/**
+ * قلب التوليد بحقن الطريقين ليُختبر الفشل والاحتياط بلا
+ * جهاز: فشل المزوّد (استثناء أو null) لا ينهي المحاولة
+ * ما دام المستخرج يستطيع فتح الملف نفسه — كما يفتحه
+ * لاستخراج المدة أصلاً.
+ */
+internal fun generateVideoThumbnail(
+    uri: Uri,
+    size: Size,
+    sdkInt: Int,
+    providerLoader: () -> Bitmap?,
+    retrieverLoader: () -> Bitmap?
 ): Bitmap? {
     // v1.0.16: روابط البث (http/https) بلا ملف محلي — توليد
-    // إطار لها يعني جلباً شبكياً (خاصة في مسار الاحتياطي
-    // `setDataSource` على API 24–28)، والمواصفة تمنع أي
-    // اتصال شبكي؛ تُرفض فوراً فيبقى احتياط الأيقونة.
-    if (uri.scheme != "content" && uri.scheme != "file") return null
-    return try {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val bitmap = context.contentResolver.loadThumbnail(uri, size, null)
-            scaleBitmapToFit(bitmap, size.width, size.height)
-        } else {
-            generateVideoThumbnailLegacy(context, uri, size)
-        }
-    } catch (_: Exception) {
-        null
+    // إطار لها يعني جلباً شبكياً، والمواصفة تمنع أي اتصال
+    // شبكي؛ تُرفض فوراً فيبقى احتياط الأيقونة.
+    return when (videoThumbnailRoute(uri.scheme, sdkInt)) {
+        VideoThumbnailRoute.REJECT -> null
+        VideoThumbnailRoute.RETRIEVER ->
+            runCatching { retrieverLoader() }.getOrNull()
+        VideoThumbnailRoute.PROVIDER_THEN_RETRIEVER ->
+            runCatching { providerLoader() }.getOrNull()
+                ?: runCatching { retrieverLoader() }.getOrNull()
     }
 }
 
-/** المسار الاحتياطي API 24–28: إطار عند الثانية الأولى ثم تصغير. */
-private fun generateVideoThumbnailLegacy(
+/**
+ * مسار المستخرج: إطار مصغّر أثناء الفكّ من API 27 فلا
+ * يُخصَّص إطار كامل أصلاً؛ قبله إطار كامل ثم تصغير كما
+ * كان. مواضع مرشحة متتابعة حتى ينجح إطار.
+ */
+private fun generateVideoThumbnailViaRetriever(
     context: Context,
     uri: Uri,
     size: Size
@@ -71,9 +187,43 @@ private fun generateVideoThumbnailLegacy(
     val retriever = MediaMetadataRetriever()
     return try {
         retriever.setDataSource(context, uri)
-        val frame = retriever.getFrameAtTime(VIDEO_THUMBNAIL_FRAME_TIME_US)
-            ?: return null
-        scaleBitmapToFit(frame, size.width, size.height)
+        val durationMs = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_DURATION
+        )?.toLongOrNull()
+        val target = if (Build.VERSION.SDK_INT >= 27) {
+            videoThumbnailTargetSize(
+                videoWidth = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+                )?.toIntOrNull() ?: 0,
+                videoHeight = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+                )?.toIntOrNull() ?: 0,
+                rotationDegrees = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+                )?.toIntOrNull() ?: 0,
+                maxWidth = size.width,
+                maxHeight = size.height
+            )
+        } else {
+            null
+        }
+        var frame: Bitmap? = null
+        for (timeUs in videoThumbnailFrameTimesUs(durationMs)) {
+            frame = if (target != null &&
+                Build.VERSION.SDK_INT >= 27
+            ) {
+                retriever.getScaledFrameAtTime(
+                    timeUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    target.first,
+                    target.second
+                )
+            } else {
+                retriever.getFrameAtTime(timeUs)
+            }
+            if (frame != null) break
+        }
+        frame?.let { scaleBitmapToFit(it, size.width, size.height) }
     } catch (_: Exception) {
         null
     } finally {
