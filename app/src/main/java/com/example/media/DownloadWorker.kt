@@ -353,6 +353,21 @@ class DownloadWorker(
         const val KEY_DEFER_COMPLETION_NOTIFICATION =
             "defer_completion_notification"
 
+        /** دفعة 5 — الرابط الأصلي: Referer طلب التجديد بعد 403. */
+        const val KEY_ORIGIN_URL = "origin_url"
+
+        /**
+         * دفعة 5 — عند 403/410 سيعيد ViewModel استخراج
+         * الأصل تلقائياً (محاولات متبقية): العامل يكتم
+         * إشعار الفشل فلا يرى المستخدم فشلاً نهائياً
+         * كاذباً أثناء الاسترداد الجاري.
+         */
+        const val KEY_403_RECOVERY_WILL_RETRY =
+            "http403_recovery_will_retry"
+
+        /** دفعة 5 — محاولات إعادة استخراج 403 المستهلكة. */
+        const val KEY_403_ATTEMPTS_USED = "http403_attempts_used"
+
         /** معرّف التنزيل في قصد زر إيقاف الإشعار. */
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
 
@@ -420,6 +435,15 @@ class DownloadWorker(
 
         private class TransientHttpException(val code: Int) :
             java.io.IOException("خطأ من الخادم: HTTP $code")
+
+        /**
+         * دفعة 5 — رفض HTTP غير عابر برمزه مكتوباً:
+         * 403/410 يُستردّان بتجديد الترويسات/الجلسة مرة
+         * في العامل ثم بإعادة استخراج الأصل في
+         * ViewModel، وغيرهما فشل صادق كما كان.
+         */
+        internal class HttpStatusException(val code: Int) :
+            IllegalStateException("خطأ من الخادم: HTTP $code")
     }
 
     init {
@@ -610,9 +634,39 @@ class DownloadWorker(
                 if (e is java.io.IOException && runAttemptCount < 6) {
                     Result.retry()
                 } else {
-                    postDownloadFailureNotification(
-                        applicationContext, downloadId, fileName, msg
-                    )
+                    // دفعة 5: 403/410 مع إعادة استخراج
+                    // تلقائية قادمة لا إشعار فشل نهائي
+                    // كاذباً؛ وإلا رسالة صادقة محددة بما
+                    // جُرّب فعلاً وزر إعادة المحاولة في
+                    // الإشعار والبطاقة.
+                    val httpCode =
+                        (e as? HttpStatusException)?.code
+                    val recoveryWillRetry =
+                        (httpCode == 403 || httpCode == 410) &&
+                            inputData.getBoolean(
+                                KEY_403_RECOVERY_WILL_RETRY, false
+                            )
+                    if (!recoveryWillRetry) {
+                        val shownMsg = if (
+                            httpCode == 403 || httpCode == 410
+                        ) {
+                            download403HonestMessage(
+                                httpCode,
+                                hasOrigin = !inputData.getString(
+                                    KEY_ORIGIN_URL
+                                ).isNullOrBlank(),
+                                attemptsUsed = inputData.getInt(
+                                    KEY_403_ATTEMPTS_USED, 0
+                                )
+                            )
+                        } else {
+                            msg
+                        }
+                        postDownloadFailureNotification(
+                            applicationContext, downloadId,
+                            fileName, shownMsg
+                        )
+                    }
                     Result.failure(workDataOf(KEY_ERROR_MESSAGE to msg))
                 }
             }
@@ -633,6 +687,34 @@ class DownloadWorker(
      */
     private class HlsPlaylistSignal : Exception()
 
+    /**
+     * دفعة 5 — ترويسات طلب التحميل على الباني: عادية
+     * كما كانت، أو مجدَّدة بعد 403/410 تحاكي طلب وسائط
+     * متصفح الهاتف (Referer الرابط الأصلي وsec-fetch
+     * لعنصر وسائط) وبلا Accept-Encoding يدوي أبداً.
+     * انظر [downloadRequestHeaders].
+     */
+    private fun applyDownloadHeaders(
+        builder: Request.Builder,
+        url: String,
+        mediaType: String,
+        refreshed: Boolean
+    ): Request.Builder {
+        val headers = downloadRequestHeaders(
+            url = url,
+            originUrl = inputData.getString(KEY_ORIGIN_URL)
+                .orEmpty(),
+            mediaType = runCatching {
+                MediaType.valueOf(mediaType)
+            }.getOrDefault(MediaType.VIDEO),
+            refreshed = refreshed,
+            userAgent = resolveDownloadUserAgent(url),
+            mediaReferer = mediaRefererForUrl(url)
+        )
+        for ((name, value) in headers) builder.header(name, value)
+        return builder
+    }
+
     private fun downloadToScopedStorage(
         downloadId: String,
         url: String,
@@ -640,23 +722,49 @@ class DownloadWorker(
         mediaType: String,
         notificationId: Int
     ): DownloadOutcome {
-        return try {
-            downloadDirectToScopedStorage(
-                downloadId, url, fileName, mediaType, notificationId
-            )
-        } catch (_: HlsPlaylistSignal) {
-            val partialDir = File(
-                applicationContext.cacheDir, "partial_downloads"
-            ).apply { if (!exists()) mkdirs() }
-            downloadHlsToScopedStorage(
-                downloadId = downloadId,
-                url = url,
-                fileName = fileName,
-                mediaType = mediaType,
-                notificationId = notificationId,
-                partFile = File(partialDir, "$downloadId.part"),
-                stateFile = File(partialDir, "$downloadId.hlsstate")
-            )
+        // دفعة 5: 403/410 أثناء التحميل (أحادي/مجزّأ/HLS)
+        // لا فشل نهائي فوراً — إعادة محاولة واحدة
+        // بترويسات مجدَّدة وجلسة جديدة (إفراغ مجمّع
+        // الاتصالات) والجزئي محفوظ يستأنف من حيث توقف؛
+        // بقي الرفض صعد الاستثناء لإعادة استخراج الأصل
+        // في ViewModel بحدّها المعلن.
+        var refreshedHeaders = false
+        while (true) {
+            try {
+                return try {
+                    downloadDirectToScopedStorage(
+                        downloadId, url, fileName, mediaType,
+                        notificationId, refreshedHeaders
+                    )
+                } catch (_: HlsPlaylistSignal) {
+                    val partialDir = File(
+                        applicationContext.cacheDir,
+                        "partial_downloads"
+                    ).apply { if (!exists()) mkdirs() }
+                    downloadHlsToScopedStorage(
+                        downloadId = downloadId,
+                        url = url,
+                        fileName = fileName,
+                        mediaType = mediaType,
+                        notificationId = notificationId,
+                        partFile = File(
+                            partialDir, "$downloadId.part"
+                        ),
+                        stateFile = File(
+                            partialDir, "$downloadId.hlsstate"
+                        ),
+                        refreshedHeaders = refreshedHeaders
+                    )
+                }
+            } catch (e: HttpStatusException) {
+                if ((e.code != 403 && e.code != 410) ||
+                    refreshedHeaders || isStopped
+                ) {
+                    throw e
+                }
+                refreshedHeaders = true
+                sharedDownloadClient.connectionPool.evictAll()
+            }
         }
     }
 
@@ -665,7 +773,8 @@ class DownloadWorker(
         url: String,
         fileName: String,
         mediaType: String,
-        notificationId: Int
+        notificationId: Int,
+        refreshedHeaders: Boolean = false
     ): DownloadOutcome {
         val partialDir = File(applicationContext.cacheDir, "partial_downloads").apply {
             if (!exists()) mkdirs()
@@ -681,7 +790,8 @@ class DownloadWorker(
                 mediaType = mediaType,
                 notificationId = notificationId,
                 partFile = partFile,
-                stateFile = File(partialDir, "$downloadId.hlsstate")
+                stateFile = File(partialDir, "$downloadId.hlsstate"),
+                refreshedHeaders = refreshedHeaders
             )
         }
         val expectedTotalBytes = inputData.getLong(KEY_EXPECTED_TOTAL_BYTES, -1L)
@@ -692,7 +802,8 @@ class DownloadWorker(
             downloadId = downloadId,
             url = url, fileName = fileName, mediaType = mediaType,
             notificationId = notificationId, partFile = partFile,
-            stateFile = segStateFile
+            stateFile = segStateFile,
+            refreshedHeaders = refreshedHeaders
         )
         if (segmented != null) return segmented
 
@@ -703,7 +814,6 @@ class DownloadWorker(
         // يُحفَظ «مكتملاً» أبداً. ردّ لا يُوثق به → رمي
         // الجزئي وطلب من الصفر مرة واحدة بصدق.
         val client = sharedDownloadClient
-        val downloadUserAgent = resolveDownloadUserAgent(url)
 
         var freshRestartCount = 0
         var transientRetries = 0
@@ -718,15 +828,14 @@ class DownloadWorker(
                 partFile.length()
             } else 0L
 
-            val requestBuilder = Request.Builder()
-                .url(url)
-                // مطابقة User-Agent مع العميل الذي استخرج الرابط (خصوصاً YouTube وokcdn).
-                .header("User-Agent", downloadUserAgent)
-            // الجولة 23ب: منصات تحجب الربط الساخن (Imgur
-            // مثبت حياً) تحتاج Referer مضيفها وإلا ردّت HTML.
-            mediaRefererForUrl(url)?.let {
-                requestBuilder.header("Referer", it)
-            }
+            // مطابقة User-Agent مع العميل الذي استخرج
+            // الرابط (خصوصاً YouTube وokcdn)، وReferer
+            // منصة تحجب الربط الساخن (Imgur مثبت حياً) —
+            // أو الترويسات المجدَّدة بعد 403 (دفعة 5).
+            val requestBuilder = applyDownloadHeaders(
+                Request.Builder().url(url),
+                url, mediaType, refreshedHeaders
+            )
             if (existingBytes > 0L) {
                 requestBuilder.header("Range", "bytes=$existingBytes-")
             }
@@ -761,7 +870,7 @@ class DownloadWorker(
                         if (isTransientHttpCode(resp.code)) {
                             throw TransientHttpException(resp.code)
                         }
-                        throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                        throw HttpStatusException(resp.code)
                     }
 
                 val body = resp.body ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
@@ -922,7 +1031,8 @@ class DownloadWorker(
         mediaType: String,
         notificationId: Int,
         partFile: File,
-        stateFile: File
+        stateFile: File,
+        refreshedHeaders: Boolean = false
     ): DownloadOutcome? {
         val host = extractUrlHost(url)
         if (host != null && (host == "googlevideo.com" || host.endsWith(".googlevideo.com"))) {
@@ -930,12 +1040,11 @@ class DownloadWorker(
             return null
         }
         val client = sharedDownloadClient
-        val downloadUserAgent = resolveDownloadUserAgent(url)
 
-        val probeBuilder = Request.Builder().url(url)
-            .header("User-Agent", downloadUserAgent)
-            .header("Range", "bytes=0-0")
-        mediaRefererForUrl(url)?.let { probeBuilder.header("Referer", it) }
+        val probeBuilder = applyDownloadHeaders(
+            Request.Builder().url(url),
+            url, mediaType, refreshedHeaders
+        ).header("Range", "bytes=0-0")
         val probe = probeBuilder.build()
         // الجولة 12 (حزمة B): فحص النطاق يتحقق من
         // Content-Range نفسه (يبدأ 0 وينتهي 0 وحجم كلي
@@ -943,6 +1052,13 @@ class DownloadWorker(
         // فلا يكمل ملف آخر بالحجم نفسه على أجزاء غريبة.
         val probeResult = try {
             client.newCall(probe).execute().use { resp ->
+                // دفعة 5: 403/410 في الفحص رفض رابط لا
+                // «لا تجزئة» — يُرمى مكتوباً فيُجدَّد
+                // الطلب/يُعاد استخراج الأصل بدل طلب
+                // أحادي محكوم عليه بالرفض نفسه.
+                if (resp.code == 403 || resp.code == 410) {
+                    throw HttpStatusException(resp.code)
+                }
                 if (resp.code != 206) return null
                 val range = parseContentRange(resp.header("Content-Range"))
                     ?: return null
@@ -957,6 +1073,8 @@ class DownloadWorker(
                     )
                 )
             }
+        } catch (e: HttpStatusException) {
+            throw e
         } catch (_: Exception) {
             return null
         }
@@ -1024,12 +1142,13 @@ class DownloadWorker(
                     var chunkRetries = 0
                     while (offset <= chunk.endInclusive) {
                         if (isStopped) return@Thread
-                        val requestBuilder = Request.Builder().url(url)
-                            .header("User-Agent", downloadUserAgent)
-                            .header("Range", "bytes=$offset-${chunk.endInclusive}")
-                        mediaRefererForUrl(url)?.let {
-                            requestBuilder.header("Referer", it)
-                        }
+                        val requestBuilder = applyDownloadHeaders(
+                            Request.Builder().url(url),
+                            url, mediaType, refreshedHeaders
+                        ).header(
+                            "Range",
+                            "bytes=$offset-${chunk.endInclusive}"
+                        )
                         val request = requestBuilder.build()
                         val call = client.newCall(request)
                         activeCalls.add(call)
@@ -1039,9 +1158,7 @@ class DownloadWorker(
                                     if (isTransientHttpCode(resp.code)) {
                                         throw TransientHttpException(resp.code)
                                     }
-                                    throw IllegalStateException(
-                                        "خطأ من الخادم: HTTP ${resp.code}"
-                                    )
+                                    throw HttpStatusException(resp.code)
                                 }
                                 // لا كتابة إلا بنطاق يبدأ عند
                                 // الإزاحة المطلوبة وينتهي داخل
@@ -1191,7 +1308,8 @@ class DownloadWorker(
         mediaType: String,
         notificationId: Int,
         partFile: File,
-        stateFile: File
+        stateFile: File,
+        refreshedHeaders: Boolean = false
     ): DownloadOutcome {
         val client = sharedDownloadClient
 
@@ -1201,25 +1319,45 @@ class DownloadWorker(
             var lastErr: Exception? = null
             repeat(INLINE_MAX_RETRIES + 1) { attempt ->
                 try {
-                    val headers = browserRequestHeaders().toMutableMap()
+                    // دفعة 5: بعد 403 تُجدَّد ترويسات
+                    // القائمة أيضاً (Referer الأصل
+                    // وsec-fetch وسائط) بلا Accept-Encoding.
+                    val headers = if (refreshedHeaders) {
+                        downloadRequestHeaders(
+                            url = target,
+                            originUrl = inputData.getString(
+                                KEY_ORIGIN_URL
+                            ).orEmpty(),
+                            mediaType = runCatching {
+                                MediaType.valueOf(mediaType)
+                            }.getOrDefault(MediaType.VIDEO),
+                            refreshed = true,
+                            userAgent = resolveDownloadUserAgent(
+                                target
+                            ),
+                            mediaReferer = mediaRefererForUrl(
+                                target
+                            )
+                        ).toMutableMap()
+                    } else {
+                        browserRequestHeaders().toMutableMap()
+                    }
                     mediaUserAgentForUrl(target)?.let {
                         headers["User-Agent"] = it
                     }
                     mediaRefererForUrl(target)?.let {
-                        headers["Referer"] = it
+                        if (!refreshedHeaders) {
+                            headers["Referer"] = it
+                        }
                     }
                     return fetchHlsPlaylistText(client, target, headers)
                 } catch (e: HlsPlaylistHttpException) {
                     if (!isTransientHttpCode(e.code)) {
-                        throw IllegalStateException(
-                            "خطأ من الخادم: HTTP ${e.code}"
-                        )
+                        throw HttpStatusException(e.code)
                     }
                     lastErr = e
                     if (isStopped || attempt >= INLINE_MAX_RETRIES) {
-                        throw IllegalStateException(
-                            "خطأ من الخادم: HTTP ${e.code}"
-                        )
+                        throw HttpStatusException(e.code)
                     }
                     try {
                         Thread.sleep(1_200L * (attempt + 1))
@@ -1348,10 +1486,21 @@ class DownloadWorker(
                     return DownloadOutcome("", totalBytesRead, "application/octet-stream")
                 }
                 val builder = Request.Builder().url(segment.url)
-                for ((name, value) in browserRequestHeaders()) builder.header(name, value)
-                mediaUserAgentForUrl(segment.url)?.let { builder.header("User-Agent", it) }
-                mediaRefererForUrl(segment.url)?.let {
-                    builder.header("Referer", it)
+                if (refreshedHeaders) {
+                    // دفعة 5: مقاطع بترويسات مجدَّدة بعد 403.
+                    applyDownloadHeaders(
+                        builder, segment.url, mediaType, true
+                    )
+                } else {
+                    for ((name, value) in browserRequestHeaders()) {
+                        builder.header(name, value)
+                    }
+                    mediaUserAgentForUrl(segment.url)?.let {
+                        builder.header("User-Agent", it)
+                    }
+                    mediaRefererForUrl(segment.url)?.let {
+                        builder.header("Referer", it)
+                    }
                 }
                 if (segment.byteRangeLength > 0) {
                     builder.header(
@@ -1363,6 +1512,11 @@ class DownloadWorker(
                 val response = client.newCall(builder.get().build()).execute()
                 var segmentBytes = 0L
                 response.use { resp ->
+                    // دفعة 5: 403/410 مقطع رفض رابط يُستردّ
+                    // بتجديد/إعادة استخراج لا «توقف» عام.
+                    if (resp.code == 403 || resp.code == 410) {
+                        throw HttpStatusException(resp.code)
+                    }
                     if (segment.byteRangeLength > 0 && resp.code != 206) {
                         // خادم تجاهل النطاق وأرسل الملف كاملاً:
                         // لصقه يكرر المحتوى — خطأ قابل
@@ -1375,7 +1529,7 @@ class DownloadWorker(
                         if (isTransientHttpCode(resp.code)) {
                             throw TransientHttpException(resp.code)
                         }
-                        throw IllegalStateException("خطأ من الخادم: HTTP ${resp.code}")
+                        throw HttpStatusException(resp.code)
                     }
                     val segmentType = resp.header("Content-Type")
                         ?.substringBefore(";")?.trim()
