@@ -760,6 +760,58 @@ enum class WhatsAppCopyFailure {
     OTHER
 }
 
+/**
+ * مهمة 831: تنسيق طلبات إعادة قراءة الحالات مع
+ * القراءة الجارية بقفل واحد يحسم الفحص والانتهاء
+ * معاً. طلب يصل أثناء قراءة يُعلَّم فيعيد
+ * [finishScan] ‏true فتُعاد القراءة داخل المهمة
+ * نفسها؛ وطلب يصل بعد فحص الانتهاء يجد النشاط
+ * مصفّراً ذرياً فيبدأ قراءة جديدة — لا طلب معلّم
+ * بلا من ينفّذه، لا عند نهاية الحلقة ولا عند
+ * استثناء القراءة (المستدعي يفحص الانتهاء بعده).
+ */
+internal class WhatsAppRescanCoordinator {
+    private var active = false
+    private var requested = false
+
+    /** true إن على المستدعي بدء قراءة الآن. */
+    @Synchronized
+    fun request(): Boolean {
+        if (active) {
+            requested = true
+            return false
+        }
+        active = true
+        requested = false
+        return true
+    }
+
+    @Synchronized
+    fun isActive(): Boolean = active
+
+    /**
+     * انتهت قراءة واحدة: true إن وُجد طلب معلّم
+     * فتُعاد القراءة فوراً (النشاط يبقى)، وإلا
+     * يُصفَّر النشاط ذرياً مع الفحص نفسه.
+     */
+    @Synchronized
+    fun finishScan(): Boolean {
+        if (requested) {
+            requested = false
+            return true
+        }
+        active = false
+        return false
+    }
+
+    /** إلغاء المهمة: لا نشاط ولا طلب معلّق بعده. */
+    @Synchronized
+    fun abort() {
+        active = false
+        requested = false
+    }
+}
+
 class WhatsAppSavingKeys {
     private val counts = mutableMapOf<String, Int>()
 

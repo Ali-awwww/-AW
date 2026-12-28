@@ -279,6 +279,72 @@ internal fun removeDownloadFromLibraryLists(
 internal fun mediaStoreDeleteFailed(rowsDeleted: Int?): Boolean = (rowsDeleted ?: 0) <= 0
 
 /**
+ * مهمة 835: نسخ ملف إلى مجلد تنزيلات ما قبل أندرويد
+ * 10 دون دهس ملف سابق بنفس الاسم — الاسم الفريد
+ * يُحجز ذرياً بـ`createNewFile` (لاحقة «(2)» فصاعداً
+ * كمسار حالات واتساب)، وفشل النسخ يحذف الناقص
+ * المحجوز ويعيد null فلا يبقى ملف مقتطع متنكراً.
+ */
+internal fun copyToUniqueDownloadsFile(
+    destDir: File,
+    fileName: String,
+    sourceFile: File
+): File? {
+    val base = fileName.substringBeforeLast('.', "")
+    val ext = fileName.substringAfterLast('.', "")
+    var dest = File(destDir, fileName)
+    var suffix = 2
+    try {
+        while (!dest.createNewFile()) {
+            dest = File(
+                destDir,
+                when {
+                    base.isEmpty() -> "$fileName ($suffix)"
+                    ext.isEmpty() -> "$base ($suffix)"
+                    else -> "$base ($suffix).$ext"
+                }
+            )
+            suffix++
+        }
+    } catch (_: Exception) {
+        return null
+    }
+    return try {
+        FileInputStream(sourceFile).use { input ->
+            dest.outputStream().use { out -> input.copyTo(out) }
+        }
+        dest
+    } catch (_: Exception) {
+        runCatching { dest.delete() }
+        null
+    }
+}
+
+/**
+ * مهمة 826: حفظ دفعة بصمات أغلفة عبر بوابة
+ * الاستعادة — جيل التقطته المهمة قبل بدء استعادة
+ * صار بالياً فلا كتابة فوق البصمات المستعادة ولا
+ * خلط ببصمات ما قبلها، ويعيد null فيعيد المستدعي
+ * الحساب بعد الاستعادة على حالتها. وإلا تُدمج
+ * الدفعة فوق الحالة الجارية وتُكتب ذرياً ضد بدء
+ * استعادة ([RestoreGate.runIfNotStale]).
+ */
+internal fun flushCoverHashBatch(
+    gate: RestoreGate,
+    generation: Int,
+    current: Map<String, Long>,
+    batch: Map<String, Long>,
+    write: (Map<String, Long>) -> Unit
+): Map<String, Long>? {
+    var merged: Map<String, Long>? = null
+    val applied = gate.runIfNotStale(generation) {
+        merged = current + batch
+        write(merged!!)
+    }
+    return if (applied) merged else null
+}
+
+/**
  * v1.0.12 (F2) — أي تنبيه يُعرض بعد محاولة حذف ملف تنزيل؟
  * كان تنبيه v1.0.11 واحداً عاماً يُطلق أيضاً عندما كان الملف
  * غير موجود أصلاً — فلا يميّز المستخدم بين «الملف كان غائباً»
@@ -1744,8 +1810,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val whatsAppSaveBatchCounter = AtomicLong(0)
     private val whatsAppActiveSaveBatches = AtomicInteger(0)
     // طلب إعادة قراءة وصل أثناء قراءة جارية (منح مجلد
-    // جديد مثلاً): يُنفَّذ بعدها بدل ابتلاعه.
-    private val whatsAppRescanRequested = AtomicBoolean(false)
+    // جديد مثلاً): يُنفَّذ بعدها بدل ابتلاعه. مهمة
+    // 831: المنسّق يحسم الفحص والانتهاء بقفل واحد.
+    private val whatsAppRescan = WhatsAppRescanCoordinator()
     @Volatile
     private var whatsAppLastScanFinishedMs = 0L
     // ذاكرة مدد الحالات بهويتها: استخراج مدة كل فيديو/
@@ -3069,7 +3136,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         items.filter {
             it.mediaType == MediaType.VIDEO && it.artworkUri.isBlank()
         }.forEach { ensureVideoThumbnail(it) }
-        if (missing.isEmpty()) return
+        // مهمة 826: أثناء استعادة لا يُحسم الفراغ على
+        // حالة ما قبلها — المهمة تنتظر البوابة ثم
+        // تعيد الحساب على البصمات المستعادة.
+        if (missing.isEmpty() && !restoreGate.isRestoring()) return
         // حزمة F: بصمات أغلفة مكتبة كبيرة عملية طويلة —
         // خلفية بإشعار تقدم، وتُحفَظ تزايدياً كل 50 غلافاً
         // فموت العملية لا يضيع ما حُسب (كان الحفظ في
@@ -3079,36 +3149,71 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             title = "بصمات الأغلفة"
         ) { report ->
             val app = getApplication<Application>()
-            val computed = mutableMapOf<String, Long>()
-            suspend fun flushComputed() {
-                if (computed.isEmpty()) return
-                val batch = computed.toMap()
-                computed.clear()
-                withContext(Dispatchers.Main) {
-                    _coverHashes.value = _coverHashes.value + batch
-                    prefs.edit().putStringSet(
-                        KEY_COVER_HASHES,
-                        _coverHashes.value.map { (key, hash) -> "$key\t$hash" }.toSet()
-                    ).apply()
+            // مهمة 826: كل تمريرة بجيل بوابة الاستعادة؛
+            // استعادة تبدأ أثناءها تُبطل حفظها فلا كتابة
+            // فوق المستعاد، وتُعاد التمريرة بعدها على
+            // المكتبة والبصمات المستعادة.
+            while (true) {
+                val generation = restoreGate.captureGeneration()
+                val itemsNow = _allAudios.value + _allVideos.value
+                val missingNow = missingCoverHashItems(
+                    itemsNow, _coverHashes.value.keys,
+                    coverHashAttemptedKeys
+                )
+                if (missingNow.isEmpty()) break
+                val computed = mutableMapOf<String, Long>()
+                var stale = false
+                suspend fun flushComputed(): Boolean {
+                    if (computed.isEmpty()) return true
+                    val batch = computed.toMap()
+                    computed.clear()
+                    return withContext(Dispatchers.Main) {
+                        val merged = flushCoverHashBatch(
+                            restoreGate, generation,
+                            _coverHashes.value, batch
+                        ) { hashes ->
+                            _coverHashes.value = hashes
+                            prefs.edit().putStringSet(
+                                KEY_COVER_HASHES,
+                                hashes.map { (key, hash) ->
+                                    "$key\t$hash"
+                                }.toSet()
+                            ).apply()
+                        }
+                        merged != null
+                    }
                 }
-            }
-            for ((index, item) in missing.withIndex()) {
-                ensureActive()
-                report(index, missing.size)
-                val hash = runCatching {
-                    computeCoverHash(app, item.artworkUri)
-                }.getOrNull()
-                if (hash == null || isGenericCoverHash(hash)) {
-                    // الجولة 33: عام/متعذّر يُذكَر
-                    // للجلسة فلا يُعاد فكّه عند كل فتح.
-                    coverHashAttemptedKeys.add(personTrackKey(item))
-                    continue
+                for ((index, item) in missingNow.withIndex()) {
+                    ensureActive()
+                    report(index, missingNow.size)
+                    val hash = runCatching {
+                        computeCoverHash(app, item.artworkUri)
+                    }.getOrNull()
+                    if (hash == null || isGenericCoverHash(hash)) {
+                        // الجولة 33: عام/متعذّر يُذكَر
+                        // للجلسة فلا يُعاد فكّه عند كل فتح.
+                        coverHashAttemptedKeys.add(
+                            personTrackKey(item)
+                        )
+                        continue
+                    }
+                    computed[personTrackKey(item)] = hash
+                    if (computed.size >= 50 && !flushComputed()) {
+                        stale = true
+                        break
+                    }
                 }
-                computed[personTrackKey(item)] = hash
-                if (computed.size >= 50) flushComputed()
+                if (!stale) {
+                    report(missingNow.size, missingNow.size)
+                    stale = !flushComputed() ||
+                        restoreGate.isStale(generation)
+                }
+                if (!stale) break
+                // أغلفة ما قبل الاستعادة قد لا تصف
+                // المستعادة — محاولاتها تُنسى وتُعاد
+                // التمريرة بعد انتهاء الاستعادة.
+                coverHashAttemptedKeys.clear()
             }
-            report(missing.size, missing.size)
-            flushComputed()
         }
     }
 
@@ -7349,19 +7454,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * المجلدات مثلاً) فلا قراءتان متتاليتان عبثاً.
      */
     fun refreshWhatsAppStatuses(fromResume: Boolean = false) {
-        if (fromResume &&
+        // مهمة 831: الخنق لا يبتلع طلباً أثناء قراءة
+        // جارية — عودة الواجهة قد تحمل منحاً/إلغاءً
+        // جديداً فيُعلَّم لإعادة قراءة بعد الجارية.
+        if (fromResume && !whatsAppRescan.isActive() &&
             System.currentTimeMillis() -
             whatsAppLastScanFinishedMs < 15_000L
         ) {
             return
         }
-        // القفل عبر الإطلاق نفسه: نداءان متزامنان لا
-        // يمرّان معاً قبل تسجيل المهمة فيضيع طلب الثاني.
-        synchronized(whatsAppRescanRequested) {
-            if (BackgroundTasks.isRunning(WHATSAPP_STATUS_SCAN_ID)) {
-                whatsAppRescanRequested.set(true)
-                return
-            }
+        if (whatsAppRescan.request()) {
             startWhatsAppStatusScan()
         }
     }
@@ -7377,33 +7479,53 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _whatsAppStatusState.value = WhatsAppStatusState.Loading
         }
         _whatsAppRefreshing.value = true
-        launchLongTask(
+        val scanJob = launchLongTask(
             id = WHATSAPP_STATUS_SCAN_ID,
             title = "قراءة حالات واتساب"
         ) { report ->
             val app = getApplication<Application>()
             try {
+                // مهمة 831: فحص الطلب المعلّم وتصفير
+                // النشاط ذريان عند انتهاء كل قراءة —
+                // طلب بعد الفحص يبدأ قراءة جديدة بنفسه،
+                // وطلب أثناءها (أو قبل استثنائها) يعيدها.
                 do {
-                    whatsAppRescanRequested.set(false)
-                    scanWhatsAppStatusesOnce(app, report)
-                } while (whatsAppRescanRequested.get())
+                    try {
+                        scanWhatsAppStatusesOnce(app, report)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // الجولة 34: Error أيضاً حالة فشل
+                        // صادقة لا خروج من التطبيق بعد
+                        // «جارٍ قراءة الحالات المشاهدة…».
+                        // رسالة عربية صادقة، والتفصيل التقني
+                        // بعدها لا وحده (كان يظهر خاماً بالإنجليزية).
+                        _whatsAppStatusState.value =
+                            WhatsAppStatusState.Failed(
+                                "تعذّرت قراءة مجلد الحالات — تأكد أن " +
+                                    "المنح ما زال قائماً ثم حدّث" +
+                                    (e.message?.let { " ($it)" } ?: "")
+                            )
+                    }
+                } while (whatsAppRescan.finishScan())
             } catch (e: CancellationException) {
+                whatsAppRescan.abort()
                 throw e
-            } catch (e: Throwable) {
-                // الجولة 34: Error أيضاً حالة فشل
-                // صادقة لا خروج من التطبيق بعد
-                // «جارٍ قراءة الحالات المشاهدة…».
-                // رسالة عربية صادقة، والتفصيل التقني
-                // بعدها لا وحده (كان يظهر خاماً بالإنجليزية).
-                _whatsAppStatusState.value = WhatsAppStatusState.Failed(
-                    "تعذّرت قراءة مجلد الحالات — تأكد أن " +
-                        "المنح ما زال قائماً ثم حدّث" +
-                        (e.message?.let { " ($it)" } ?: "")
-                )
             } finally {
                 whatsAppLastScanFinishedMs =
                     System.currentTimeMillis()
                 _whatsAppRefreshing.value = false
+            }
+        }
+        // مهمة 831: طلب وصل بعد فحص الانتهاء وقبل
+        // تحرير المهمة معرّفها يبدأ هنا لكن الإطلاق
+        // يعيد المهمة المنتهية نفسها ولا ينفّذ بلوكه
+        // — عند اكتمالها والمنسّق ما زال نشطاً يُعاد
+        // الإطلاق فعلاً. اكتمال قراءتنا نحن يجد
+        // النشاط مصفّراً فلا شيء.
+        scanJob.invokeOnCompletion {
+            if (whatsAppRescan.isActive()) {
+                startWhatsAppStatusScan()
             }
         }
     }
@@ -11245,10 +11367,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     if (!targetDir.exists()) targetDir.mkdirs()
                     val destDir = if (targetDir.canWrite()) targetDir
                     else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                    val dest = File(destDir, fileName)
-                    FileInputStream(sourceFile).use { input ->
-                        dest.outputStream().use { out -> input.copyTo(out) }
-                    }
+                    // مهمة 835: اسم فريد عند التصادم
+                    // وحذف الناقص عند فشل النسخ.
+                    val dest = copyToUniqueDownloadsFile(
+                        destDir, fileName, sourceFile
+                    ) ?: return null
                     Uri.fromFile(dest).toString()
                 } catch (_: Exception) {
                     null
@@ -11369,10 +11492,11 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     if (!targetDir.exists()) targetDir.mkdirs()
                     val destDir = if (targetDir.canWrite()) targetDir
                     else context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                    val dest = File(destDir, fileName)
-                    FileInputStream(sourceFile).use { input ->
-                        dest.outputStream().use { out -> input.copyTo(out) }
-                    }
+                    // مهمة 835: اسم فريد عند التصادم
+                    // وحذف الناقص عند فشل النسخ.
+                    val dest = copyToUniqueDownloadsFile(
+                        destDir, fileName, sourceFile
+                    ) ?: return null
                     Uri.fromFile(dest).toString()
                 } catch (_: Exception) {
                     null

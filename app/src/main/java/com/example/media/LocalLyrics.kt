@@ -1019,7 +1019,16 @@ fun loadLocalLyrics(context: Context, item: MediaItemData): LocalLyrics? {
     if (path != null) {
         siblingLyrics(path)?.let { return it }
         embeddedLyricsFromFile(path)?.let { return it }
-        return null
+        // مهمة 547: المسار المحلول من رابط محتوى قد
+        // يكون مفقوداً/غير مقروء مباشرة (مسار SAF أو
+        // عمود DATA قديم) بينما منح الرابط نفسه يفتحه
+        // — لا رجوع قبل تجربة openInputStream أدناه.
+        // ملف موجود مقروء بلا كلمات: لا كلمات فعلاً.
+        if (!uri.startsWith("content://") ||
+            File(path).let { it.isFile && it.canRead() }
+        ) {
+            return null
+        }
     }
     if (uri.startsWith("content://")) {
         return try {
