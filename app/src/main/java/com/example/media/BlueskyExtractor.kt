@@ -163,7 +163,13 @@ fun blueskyVideoOptions(
                 }
         }
     }
-    val dimensions = if (info.aspectWidth > 0 && info.aspectHeight > 0) {
+    // مهمة 2001: aspectRatio في البروتوكول نسبة قد تكون
+    // مختزلة (16:9) لا بكسلات مقاسة؛ معاملتها أبعاداً
+    // تسمّي فيديو 1080p ‏SD. لا تُعدّ مقاسة إلا إذا كان
+    // البعد الأقصر بحجم بكسل معقول، وإلا UNKNOWN بصدق.
+    val dimensions = if (
+        minOf(info.aspectWidth, info.aspectHeight) >= 100
+    ) {
         MeasuredDimensions(info.aspectWidth, info.aspectHeight)
     } else {
         null

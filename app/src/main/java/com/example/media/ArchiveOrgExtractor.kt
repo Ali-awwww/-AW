@@ -149,6 +149,19 @@ fun parseArchiveOrgMetadata(
             .sortedWith(
                 compareBy<Candidate> { it.isAudio }
                     .thenByDescending { it.height }
+                    // مهمة 2193: تفضيل mp3/m4a على flac/wav
+                    // في العمل الواحد أيضاً؛ الفرز بالحجم
+                    // وحده كان يبقي flac الضخم ويحذف mp3
+                    // عند distinctBy(quality).
+                    .thenBy {
+                        if (it.isAudio) {
+                            audioPreference.indexOf(it.extension)
+                                .takeIf { index -> index >= 0 }
+                                ?: Int.MAX_VALUE
+                        } else {
+                            0
+                        }
+                    }
                     .thenByDescending { it.option.sizeBytes }
             )
             .distinctBy { it.option.quality }

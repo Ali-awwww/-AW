@@ -563,7 +563,10 @@ private fun parseDashXmlReps(manifest: String): Pair<List<DashRep>, String?> {
         val baseUrl = DASH_XML_BASE_URL_REGEX.find(match.groupValues[2])
             ?.groupValues?.getOrNull(1)?.trim() ?: continue
         val url = unescapeHtmlEntities(baseUrl)
-        if (!url.startsWith("https://")) continue
+        // مهمة 2253: تمثيلات DASH تمرّ بفحص الوسائط نفسه
+        // (https ومضيف *.xx.fbcdn.net و.mp4 واستعلام موقّع)
+        // لا بادئة https لأي مضيف.
+        if (!isValidExtractedMediaUrl(url)) continue
         val mime = dashXmlAttr(attrs, "mimeType").orEmpty()
         val bandwidth = dashXmlAttr(attrs, "bandwidth")?.toLongOrNull() ?: 0L
         if (mime.startsWith("audio/")) {
@@ -607,7 +610,9 @@ fun parseFacebookDashOptions(
             if (objStart < 0 || objEnd < 0) continue
             val obj = manifest.substring(objStart, objEnd + 1)
             val url = unescapeFacebookJsonString(match.value)
-            if (url.isBlank()) continue
+            // مهمة 2253: مسار JSON أيضاً — لا رابط غير فارغ
+            // ولو http أو مضيفاً غريباً.
+            if (!isValidExtractedMediaUrl(url)) continue
             val height = DASH_REP_HEIGHT_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
             val width = DASH_REP_WIDTH_REGEX.find(obj)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (height != null && height > 0 && width != null && width > 0) {

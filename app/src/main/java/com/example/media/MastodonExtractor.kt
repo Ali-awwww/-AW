@@ -157,8 +157,11 @@ fun parseMastodonStatus(
             val item = attachments.optJSONObject(i) ?: continue
             val type = item.optString("type")
             if (type !in setOf("video", "gifv", "audio")) continue
+            // مهمة 2247: بادئة https وحدها تمرّر روابط
+            // بلا مضيف؛ التحليل يشترط مضيفاً صالحاً دون
+            // تثبيته على مضيف النسخة (فدرالية مشروعة).
             val mediaUrl = item.optString("url")
-                .takeIf { it.startsWith("https://") } ?: continue
+                .takeIf { parseHttpsUrl(it) != null } ?: continue
             val original = item.optJSONObject("meta")
                 ?.optJSONObject("original")
             val width = original?.optInt("width", 0) ?: 0
@@ -177,7 +180,7 @@ fun parseMastodonStatus(
             )
             if (thumbnail == null) {
                 thumbnail = item.optString("preview_url")
-                    .takeIf { it.startsWith("https://") }
+                    .takeIf { parseHttpsUrl(it) != null }
             }
         }
     }
