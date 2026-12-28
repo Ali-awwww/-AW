@@ -78,6 +78,11 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.MyApplication">
+        <!-- adjustResize صراحة (طلب علي 2026-12-27): بلا
+             ضبط كان النظام يختار إزاحة النافذة على بعض
+             الأجهزة فيُحسب ارتفاع الكيبورد مرتين مع حشو
+             IME في Compose وتبقى فجوة بين خانة الكتابة
+             والكيبورد. الحجز المتأقلم في ImeAdaptation. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -85,6 +90,7 @@
             android:launchMode="singleTop"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.MyApplication">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

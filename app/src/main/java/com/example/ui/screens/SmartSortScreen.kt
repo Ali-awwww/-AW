@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -195,9 +194,13 @@ fun SmartSortScreen(
     OrganizerGlassBackground(
         mood = organizerMood,
         palette = moodPalette,
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
+        // بلا imePadding هنا: الحجز السفلي المتأقلم مع
+        // ارتفاع الكيبورد يُحسب مرة واحدة في جذر Scaffold
+        // (MainActivity/ImeAdaptation)؛ إضافته هنا فوق حجز
+        // الشريط السفلي كانت تحسب الكيبورد مرتين وتترك فجوة
+        // فارغة بين خانة الكتابة والكيبورد (لقطة علي
+        // 2026-12-27).
+        modifier = Modifier.fillMaxSize()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(

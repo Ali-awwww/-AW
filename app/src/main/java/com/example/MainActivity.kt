@@ -29,6 +29,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -71,12 +72,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -105,7 +111,9 @@ import com.example.media.shouldRequestNotificationPermission
 import com.example.media.videoScreenItem
 import com.example.ui.components.BackgroundShieldDialog
 import com.example.ui.components.GeometricBackground
+import com.example.ui.components.ImeWindowTracker
 import com.example.ui.components.RedownloadFormatHost
+import com.example.ui.components.adaptiveImeBottomPadding
 import com.example.ui.components.UpdateCheckHost
 import com.example.ui.screens.BottomMiniPlayer
 import com.example.ui.screens.DownloaderScreen
@@ -823,7 +831,32 @@ fun MainAppContent(
             modifier = Modifier.fillMaxSize(),
             accentTint = ambientTint
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // تأقلم الكيبورد (طلب علي 2026-12-27): راصد
+            // انكماش/إزاحة النافذة وارتفاع الشريط السفلي
+            // المقاس، لحساب حجز سفلي واحد للمحتوى أدناه
+            // بدل imePadding داخل كل شاشة فوق حجز Scaffold
+            // (كان ارتفاع الكيبورد يُحسب مرتين فتبقى فجوة).
+            // يُعاد ضبط الراصد مع الاتجاه/حجم الشاشة حتى لا
+            // يُقرأ دوران الشاشة انكماشاً من الكيبورد.
+            val imeConfiguration = LocalConfiguration.current
+            val imeWindowTracker = remember(
+                imeConfiguration.orientation,
+                imeConfiguration.screenWidthDp,
+                imeConfiguration.screenHeightDp
+            ) { ImeWindowTracker() }
+            var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+            val imeInsets = WindowInsets.ime
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coordinates ->
+                        imeWindowTracker.onRootPositioned(
+                            heightPx = coordinates.size.height,
+                            topOnScreenPx =
+                                coordinates.positionOnScreen().y.toInt()
+                        )
+                    }
+            ) {
                 val useNavigationRail = maxWidth >= 600.dp
 
                 Scaffold(
@@ -836,6 +869,9 @@ fun MainAppContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .windowInsetsPadding(WindowInsets.navigationBars)
+                                    .onSizeChanged {
+                                        bottomBarHeightPx = it.height
+                                    }
                             ) {
                                 if (currentItem != null) {
                                     BottomMiniPlayer(viewModel = viewModel)
@@ -958,10 +994,29 @@ fun MainAppContent(
                         }
                     }
                 ) { innerPadding ->
+                    val contentTopPadding =
+                        innerPadding.calculateTopPadding()
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
+                            // حجز سفلي واحد يتأقلم مع ارتفاع
+                            // الكيبورد الفعلي: الأكبر بين
+                            // الشريط السفلي وارتفاع الكيبورد
+                            // بعد طرح ما طبّقه النظام من
+                            // انكماش/إزاحة، فتجلس خانة
+                            // الكتابة فوق الكيبورد مباشرة بلا
+                            // فجوة وبلا حساب مزدوج. القراءة في
+                            // مرحلة التخطيط فتتبع حركة الكيبورد
+                            // إطاراً بإطار بلا إعادة تركيب.
+                            .adaptiveImeBottomPadding(
+                                imeBottomPx = { imeInsets.getBottom(this) },
+                                bottomBarHeightPx = {
+                                    if (useNavigationRail) 0
+                                    else bottomBarHeightPx
+                                },
+                                tracker = imeWindowTracker,
+                                topPadding = contentTopPadding
+                            )
                     ) {
                         if (useNavigationRail) {
                             NavigationRail(
