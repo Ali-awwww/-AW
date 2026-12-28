@@ -145,8 +145,12 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.ai)
-  implementation(libs.firebase.appcheck.recaptcha)
-  // 3071: مزوّد App Check التصحيحي لنسخ debug فقط — لا يدخل release أبداً.
+  // App Check: الأساس لكل النسخ (تجديد التوكن قسرياً من main)،
+  // وPlay Integrity لrelease وحده، والتصحيحي لdebug وحده (3071).
+  // reCAPTCHA أُزيل: كان إرث AI Studio ورفض Firebase AI Logic
+  // توكناته بـ«token is invalid» على الجهاز الحقيقي.
+  implementation(libs.firebase.appcheck)
+  releaseImplementation(libs.firebase.appcheck.playintegrity)
   debugImplementation(libs.firebase.appcheck.debug)
 
   // Uncomment ALL THREE of the following dependencies together to use Google

@@ -1062,8 +1062,11 @@ suspend fun runOrganizerJob(
                                 clusterState.copy(
                                     status = OrganizerClusterStatus.FAILED,
                                     attempts = clusterState.attempts + attempt,
-                                    reason = failure?.localizedMessage
-                                        ?: "فشل طلب Gemini — يُستأنف لاحقاً"
+                                    // سبب عربي مصنّف، لا رسالة استثناء خام
+                                    // (App Check مثلاً بسببه وخطوته).
+                                    reason = failure?.let {
+                                        organizerErrorInfo(it).arabicMessage
+                                    } ?: "فشل طلب Gemini — يُستأنف لاحقاً"
                                 )
                             } else {
                                 val entry =

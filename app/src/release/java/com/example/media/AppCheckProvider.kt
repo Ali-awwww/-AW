@@ -4,27 +4,27 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 /**
- * 3071 (release فقط): مزوّد reCAPTCHA وحده — بلا أي مزوّد تصحيحي.
- * 3070: غياب مفتاح الموقع أو فراغه فشل صريح يصل الواجهة حالةً
- * مفسَّرة عبر [configureAppCheck]، لا سجلاً فقط كما كان.
+ * release فقط: مزوّد Play Integrity — المزوّد الصحيح لتطبيق
+ * أندرويد أصلي موزّع خارج Google Play أيضاً، بشرط تسجيل
+ * بصمة شهادة التوقيع في Firebase Console وإعدادات توزيع
+ * خارج Play المناسبة هناك.
+ *
+ * كان release يركّب reCAPTCHA بمفتاح موقع إرث AI Studio،
+ * فرفض Firebase AI Logic كل توكن بـ«App Check token is
+ * invalid» على هاتف علي (v1.0.82). لا مفتاح موقع هنا بعد
+ * اليوم، ولا مزوّد تصحيحي في release إطلاقاً (3071).
  */
-internal fun installVariantAppCheckProvider(context: Context, @Suppress("UNUSED_PARAMETER") intent: Intent?) {
-    val resId = context.resources.getIdentifier(
-        RECAPTCHA_SITE_KEY_RES,
-        "string",
-        context.packageName
-    )
-    check(resId != 0) { "recaptcha_site_key string resource not found in package." }
-    val siteKey = context.getString(resId)
-    check(siteKey.isNotBlank()) { "recaptcha_site_key resource string is blank." }
+internal fun installVariantAppCheckProvider(
+    @Suppress("UNUSED_PARAMETER") context: Context,
+    @Suppress("UNUSED_PARAMETER") intent: Intent?
+) {
     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+        PlayIntegrityAppCheckProviderFactory.getInstance()
     )
-    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+    Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed.")
 }

@@ -528,8 +528,10 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
                 Log.e(TAG, "Media Organizer chat failed", e)
                 appendMessage(
                     OrganizerChatMessage.ErrorCard(
-                        message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: "تعذّر إتمام الطلب الآن. حاول مرة أخرى.",
+                        // لا رسالة استثناء خام أبداً: سبب عربي
+                        // مصنّف ومحدد (App Check مثلاً بسببه
+                        // وخطوته) بدل إنجليزية Firebase العامة.
+                        message = organizerErrorInfo(e).arabicMessage,
                         retryPrompt = text
                     )
                 )

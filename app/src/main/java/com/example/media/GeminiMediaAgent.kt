@@ -416,6 +416,17 @@ class GeminiMediaAgent {
     private suspend fun <T> sendWithFailover(
         useFallback: Boolean,
         block: suspend (GenerativeModel) -> T
+    ): Pair<T, Boolean> =
+        // توكن App Check غير صالح: تجديد قسري وإعادة مرة واحدة
+        // قبل أي رسالة خطأ — كتلة النموذج وحدها تُعاد، تنفيذ
+        // الأدوات خارجها فلا يتكرر أثر جانبي.
+        runWithAppCheckTokenRefreshOnce(::forceRefreshAppCheckToken) {
+            sendWithFailoverOnce(useFallback, block)
+        }
+
+    private suspend fun <T> sendWithFailoverOnce(
+        useFallback: Boolean,
+        block: suspend (GenerativeModel) -> T
     ): Pair<T, Boolean> {
         if (useFallback) {
             val result = withTimeout(AGENT_FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
