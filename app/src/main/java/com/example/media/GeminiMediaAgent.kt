@@ -76,6 +76,7 @@ class GeminiMediaAgent {
                     description = "Search the user's audio/video library (670+ audio, 857+ video) by keyword with duration filters and stable pagination. Returns one page plus total/hasMore/nextOffset; never the whole library. Always call this before referencing an item ID. For 'longer than 15 minutes' use minDurationSec=900.",
                     parameters = mapOf(
                         "query" to Schema.string(description = "Search keyword (empty string browses by filters)"),
+                        "artist" to Schema.string(description = "Filter by artist/sheikh/channel name only (normalized Arabic matching), combinable with duration/type, e.g. artist='سمير مصطفى' + minDurationSec=900"),
                         "mediaType" to Schema.enumeration(
                             values = listOf("ALL", "AUDIO", "VIDEO"),
                             description = "Filter by media type"
@@ -90,7 +91,7 @@ class GeminiMediaAgent {
                         )
                     ),
                     optionalParameters = listOf(
-                        "mediaType", "minDurationSec", "maxDurationSec",
+                        "artist", "mediaType", "minDurationSec", "maxDurationSec",
                         "limit", "offset", "sort"
                     )
                 ),
@@ -271,6 +272,82 @@ class GeminiMediaAgent {
                     name = "clean_empty_person_folders",
                     description = "Detect empty AI person folders and show a confirmation card to delete them safely.",
                     parameters = emptyMap()
+                ),
+                FunctionDeclaration(
+                    name = "create_device_folder",
+                    description = "Request ONE confirmation to create a REAL folder on phone storage (visible in the file manager), e.g. Music/Sheiks/AbdulRazzaq. Path must be relative under Music/Movies/Download/Documents/Podcasts/Audiobooks/Recordings/DCIM/Pictures. Absolute/system/.. paths are rejected with an Arabic reason.",
+                    parameters = mapOf(
+                        "path" to Schema.string(description = "Relative folder path, e.g. Music/Sheiks/AbdulRazzaq")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "delete_device_folder",
+                    description = "Request ONE confirmation showing the exact file count to delete a REAL storage folder with its contents. Default permanent=false moves it to the app trash (undoable, auto-deleted after 7 days); permanent=true deletes forever with no undo — use only when the user explicitly asks for permanent deletion. Top-level roots like Music itself can never be deleted.",
+                    parameters = mapOf(
+                        "path" to Schema.string(description = "Relative folder path inside an allowed root, e.g. Music/Sheiks/Old"),
+                        "permanent" to Schema.boolean(description = "True only for explicit permanent deletion; default false = app trash")
+                    ),
+                    optionalParameters = listOf("permanent")
+                ),
+                FunctionDeclaration(
+                    name = "move_file_to_folder",
+                    description = "Request ONE confirmation to PHYSICALLY move an audio/video file (exact itemId from search_media) from its original path into a real storage folder, updating MediaStore. Name collisions auto-rename with a numeric suffix, never overwrite. Undoable via undo_last_file_operation.",
+                    parameters = mapOf(
+                        "itemId" to Schema.string(description = "Exact media item ID from search_media"),
+                        "destinationPath" to Schema.string(description = "Relative destination folder, e.g. Music/Sheiks/AbdulRazzaq")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "move_file_to_directory",
+                    description = "Alias of move_file_to_folder: physically move a media file into a real storage directory with one confirmation.",
+                    parameters = mapOf(
+                        "itemId" to Schema.string(description = "Exact media item ID from search_media"),
+                        "destinationPath" to Schema.string(description = "Relative destination folder, e.g. Music/Sheiks/AbdulRazzaq")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "copy_file",
+                    description = "Request ONE confirmation to PHYSICALLY copy an audio/video file (exact itemId from search_media) into a real storage folder, keeping the original, updating MediaStore. Name collisions auto-rename, never overwrite.",
+                    parameters = mapOf(
+                        "itemId" to Schema.string(description = "Exact media item ID from search_media"),
+                        "destinationPath" to Schema.string(description = "Relative destination folder, e.g. Music/Sheiks/AbdulRazzaq")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "rename_device_folder",
+                    description = "Request ONE confirmation to rename a REAL storage folder in place, updating MediaStore for its contents. Collisions auto-rename with a numeric suffix.",
+                    parameters = mapOf(
+                        "path" to Schema.string(description = "Relative folder path, e.g. Music/Sheiks/OldName"),
+                        "newName" to Schema.string(description = "New folder name only, no slashes")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "rename_file",
+                    description = "Request ONE confirmation to rename the actual file of a media item (exact itemId from search_media) on storage, updating MediaStore. Extension is kept if omitted. Collisions auto-rename.",
+                    parameters = mapOf(
+                        "itemId" to Schema.string(description = "Exact media item ID from search_media"),
+                        "newName" to Schema.string(description = "New file name only, no slashes")
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "delete_person_folders",
+                    description = "Request ONE confirmation card to bulk-delete many AI person folders at once by folderIds array (from get_library_overview). Deletes in-app folders only, never the original files; undoable as one batch. Prefer this over repeated delete_person_folder.",
+                    parameters = mapOf(
+                        "folderIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "Exact person folder IDs to delete (max 200)"
+                        )
+                    )
+                ),
+                FunctionDeclaration(
+                    name = "clean_non_scholar_folders",
+                    description = "Detect AI person folders that do NOT represent scholars/sheikhs (general channels, platforms, random names) and show them ALL in one confirmation card with reasons. Never deletes silently; manual folders are excluded.",
+                    parameters = emptyMap()
+                ),
+                FunctionDeclaration(
+                    name = "undo_last_file_operation",
+                    description = "Request ONE confirmation to undo the last physical file operation (create/move/copy/rename/trash-delete) from the operation log, restoring original paths and updating MediaStore.",
+                    parameters = emptyMap()
                 )
             )
         )
@@ -292,7 +369,12 @@ class GeminiMediaAgent {
             7) الفرز: لفرز الطويلة فقط مرّر minDurationSec=900 إلى sort_audio_by_speaker، ولمجموعة محددة مرّر audioIds من نتائج البحث. الفرز دفعات قابلة للاستئناف ويعيد processedCount/remainingCount؛ إن عاد خطأ فانقل سببه العربي وخطوته التالية حرفياً ولا تدّعِ نجاحاً.
             8) النقل الجماعي: لنقل مجموعة إلى مجلد شخص استخدم move_audios_to_person_folder مرة واحدة بـ itemIds كلها (بطاقة تأكيد واحدة) بدل تكرار النقل المفرد، واجمع المعرّفات من صفحات البحث عند الحاجة.
             9) لا تدّعِ إنجازاً بلا نتيجة أداة ناجحة، واذكر الأرقام كما عادت (total/processed/remaining) دون تقريب مخلّ.
-            10) حافظ على إجاباتك قصيرة ومنظمة ومفيدة.
+            10) ملفات فيزيائية مقابل مجلدات التطبيق: create_person_folder/move_audios_to_person_folder تنظيم داخل التطبيق فقط. أما create_device_folder وdelete_device_folder وmove_file_to_folder (أو move_file_to_directory) وcopy_file وrename_device_folder وrename_file فتلمس تخزين الهاتف فعلياً (مجلدات تظهر في مدير الملفات مثل Music/Sheiks/اسم الشيخ) وتحدّث MediaStore، وكلها ببطاقة تأكيد واحدة قبل التنفيذ — أخبر المستخدم أن البطاقة ظهرت ولا تدّعِ التنفيذ قبل تأكيده. المسارات نسبية داخل Music/Movies/Download/Documents/Podcasts/Audiobooks/Recordings/DCIM/Pictures فقط؛ لا مسارات مطلقة ولا «..» ولا مجلدات نظام.
+            11) حذف مجلد حقيقي: الافتراضي إلى سلة التطبيق قابلاً للتراجع (permanent=false)؛ لا تمرّر permanent=true إلا إن طلب المستخدم الحذف النهائي صراحة، واذكر له عدد الملفات كما في البطاقة. تعارض الأسماء يُحل بإعادة تسمية تلقائية بلاحقة رقمية دون كتابة فوق موجود أبداً، والاسم الفعلي يعود في النتيجة.
+            12) حذف جماعي وتنظيف: لحذف مجلدات أشخاص كثيرة استخدم delete_person_folders مرة واحدة بمصفوفة folderIds (بطاقة واحدة) بدل تكرار delete_person_folder. ولتنظيف ما لا يمثل علماء/شيوخاً (قنوات عامة، منصات، أسماء عشوائية) استخدم clean_non_scholar_folders، وللفارغة clean_empty_person_folders؛ كلاهما يعرض المرشحات دفعة واحدة للتأكيد ولا يحذف صامتاً أبداً، وحذف مجلدات الأشخاص لا يمس الملفات الأصلية.
+            13) بحث متقدم: اجمع الفلاتر في search_media واحداً — artist لاسم الفنان/الشيخ/القناة، mediaType للنوع، minDurationSec/maxDurationSec للمدة (أطول من 15 دقيقة = 900) — وتابع الصفحات بـ nextOffset حتى hasMore=false قبل ادعاء الإحاطة.
+            14) التراجع والأخطاء: undo_last_file_operation يتراجع عن آخر عملية ملفات فيزيائية من سجل العمليات. إن عاد خطأ مصنف (errorCode/hint) فانقل سببه العربي وخطوته التالية حرفياً ولا تدّعِ نجاحاً ولا تعيد المحاولة بصيغة أخرى دون إخبار المستخدم.
+            15) حافظ على إجاباتك قصيرة ومنظمة ومفيدة.
             """.trimIndent()
         )
     }

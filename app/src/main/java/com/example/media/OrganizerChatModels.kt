@@ -114,7 +114,73 @@ sealed interface OrganizerMutation {
         val itemTitle: String,
         val isFavorite: Boolean
     ) : OrganizerMutation
+
+    // ---- أدوات ملفات فيزيائية (طلب علي 2026-12-27): كلها
+    // خلف بطاقة تأكيد واحدة واضحة قبل أي تنفيذ على التخزين.
+
+    /** إنشاء مجلد حقيقي على التخزين (يظهر في مدير الملفات). */
+    data class CreateDeviceFolder(
+        val relativePath: String
+    ) : OrganizerMutation
+
+    /**
+     * حذف مجلد حقيقي بمحتوياته: افتراضياً إلى سلة التطبيق
+     * (قابل للتراجع)، و[permanent] حذف نهائي صريح يبين العدد.
+     */
+    data class DeleteDeviceFolder(
+        val relativePath: String,
+        val fileCount: Int,
+        val totalBytes: Long,
+        val permanent: Boolean
+    ) : OrganizerMutation
+
+    /** نقل أو نسخ ملف عنصر مكتبة فعلياً إلى مجلد حقيقي. */
+    data class MoveOrCopyFileToFolder(
+        val itemId: String,
+        val itemTitle: String,
+        val mediaType: MediaType,
+        val destRelativePath: String,
+        val copy: Boolean
+    ) : OrganizerMutation
+
+    data class RenameDeviceFolder(
+        val relativePath: String,
+        val newName: String
+    ) : OrganizerMutation
+
+    data class RenameDeviceFile(
+        val itemId: String,
+        val itemTitle: String,
+        val mediaType: MediaType,
+        val newName: String
+    ) : OrganizerMutation
+
+    /**
+     * حذف جماعي لمجلدات أشخاص (افتراضية) ببطاقة واحدة؛
+     * [reasonLabel] يميز التنظيف (فارغة/غير علماء) في البطاقة.
+     * لا يحذف الملفات الأصلية أبداً، وقابل للتراجع بلقطة.
+     */
+    data class DeletePersonFolders(
+        val folderIds: List<String>,
+        val folderNames: List<String>,
+        val totalItems: Int,
+        val reasonLabel: String = ""
+    ) : OrganizerMutation
+
+    /** تراجع عن آخر عملية ملفات فيزيائية من سجل العمليات. */
+    data class UndoLastFileOperation(
+        val descriptionArabic: String
+    ) : OrganizerMutation
 }
+
+/** طفرة تلمس التخزين فتُنفَّذ على خيط IO لا واجهة المستخدم. */
+val OrganizerMutation.isDeviceFileOperation: Boolean
+    get() = this is OrganizerMutation.CreateDeviceFolder ||
+        this is OrganizerMutation.DeleteDeviceFolder ||
+        this is OrganizerMutation.MoveOrCopyFileToFolder ||
+        this is OrganizerMutation.RenameDeviceFolder ||
+        this is OrganizerMutation.RenameDeviceFile ||
+        this is OrganizerMutation.UndoLastFileOperation
 
 data class PendingToolAction(
     val id: String = UUID.randomUUID().toString(),

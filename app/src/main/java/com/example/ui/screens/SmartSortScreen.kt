@@ -138,6 +138,7 @@ fun SmartSortScreen(
     val audioSortState by smartSortViewModel.audioState.collectAsState()
     val canRollbackSort by smartSortViewModel.canRollbackSort.collectAsState()
     val canUndoBulkMove by smartSortViewModel.canUndoBulkMove.collectAsState()
+    val canUndoFileOperation by smartSortViewModel.canUndoFileOperation.collectAsState()
     val sortDecisionLog by smartSortViewModel.sortDecisionLog.collectAsState()
     val firebaseInitState by FirebaseInitStatus.state.collectAsState()
 
@@ -414,7 +415,7 @@ fun SmartSortScreen(
                 }
             }
             if (audioSortState !is SmartAudioTaskState.Working &&
-                (canRollbackSort || canUndoBulkMove)
+                (canRollbackSort || canUndoBulkMove || canUndoFileOperation)
             ) {
                 Row(
                     modifier = Modifier
@@ -426,7 +427,13 @@ fun SmartSortScreen(
                         TextButton(
                             onClick = { smartSortViewModel.undoBulkMove() },
                             modifier = Modifier.testTag("organizer_bulk_move_undo_button")
-                        ) { Text("تراجع عن النقل الجماعي") }
+                        ) { Text("تراجع عن عملية المجلدات") }
+                    }
+                    if (canUndoFileOperation) {
+                        TextButton(
+                            onClick = { smartSortViewModel.undoLastFileOperation() },
+                            modifier = Modifier.testTag("organizer_file_op_undo_button")
+                        ) { Text("تراجع عن عملية الملفات") }
                     }
                     if (canRollbackSort) {
                         TextButton(

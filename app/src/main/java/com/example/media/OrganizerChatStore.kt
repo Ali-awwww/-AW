@@ -264,6 +264,48 @@ class OrganizerChatStore(context: Context) {
             .put("itemId", m.itemId)
             .put("itemTitle", m.itemTitle)
             .put("isFavorite", m.isFavorite)
+
+        is OrganizerMutation.CreateDeviceFolder -> JSONObject()
+            .put("kind", "create_device_folder")
+            .put("relativePath", m.relativePath)
+
+        is OrganizerMutation.DeleteDeviceFolder -> JSONObject()
+            .put("kind", "delete_device_folder")
+            .put("relativePath", m.relativePath)
+            .put("fileCount", m.fileCount)
+            .put("totalBytes", m.totalBytes)
+            .put("permanent", m.permanent)
+
+        is OrganizerMutation.MoveOrCopyFileToFolder -> JSONObject()
+            .put("kind", "move_or_copy_file")
+            .put("itemId", m.itemId)
+            .put("itemTitle", m.itemTitle)
+            .put("mediaType", m.mediaType.name)
+            .put("destRelativePath", m.destRelativePath)
+            .put("copy", m.copy)
+
+        is OrganizerMutation.RenameDeviceFolder -> JSONObject()
+            .put("kind", "rename_device_folder")
+            .put("relativePath", m.relativePath)
+            .put("newName", m.newName)
+
+        is OrganizerMutation.RenameDeviceFile -> JSONObject()
+            .put("kind", "rename_device_file")
+            .put("itemId", m.itemId)
+            .put("itemTitle", m.itemTitle)
+            .put("mediaType", m.mediaType.name)
+            .put("newName", m.newName)
+
+        is OrganizerMutation.DeletePersonFolders -> JSONObject()
+            .put("kind", "delete_person_folders")
+            .put("folderIds", JSONArray(m.folderIds))
+            .put("folderNames", JSONArray(m.folderNames))
+            .put("totalItems", m.totalItems)
+            .put("reasonLabel", m.reasonLabel)
+
+        is OrganizerMutation.UndoLastFileOperation -> JSONObject()
+            .put("kind", "undo_last_file_operation")
+            .put("descriptionArabic", m.descriptionArabic)
     }
 
     private fun decodeMutation(obj: JSONObject): OrganizerMutation? {
@@ -354,6 +396,49 @@ class OrganizerChatStore(context: Context) {
                 itemTitle = obj.optString("itemTitle"),
                 isFavorite = obj.optBoolean("isFavorite", false)
             )
+
+            "create_device_folder" -> OrganizerMutation.CreateDeviceFolder(
+                relativePath = obj.optString("relativePath")
+            )
+
+            "delete_device_folder" -> OrganizerMutation.DeleteDeviceFolder(
+                relativePath = obj.optString("relativePath"),
+                fileCount = obj.optInt("fileCount", 0),
+                totalBytes = obj.optLong("totalBytes", 0L),
+                permanent = obj.optBoolean("permanent", false)
+            )
+
+            "move_or_copy_file" -> OrganizerMutation.MoveOrCopyFileToFolder(
+                itemId = obj.optString("itemId"),
+                itemTitle = obj.optString("itemTitle"),
+                mediaType = mediaType("mediaType"),
+                destRelativePath = obj.optString("destRelativePath"),
+                copy = obj.optBoolean("copy", false)
+            )
+
+            "rename_device_folder" -> OrganizerMutation.RenameDeviceFolder(
+                relativePath = obj.optString("relativePath"),
+                newName = obj.optString("newName")
+            )
+
+            "rename_device_file" -> OrganizerMutation.RenameDeviceFile(
+                itemId = obj.optString("itemId"),
+                itemTitle = obj.optString("itemTitle"),
+                mediaType = mediaType("mediaType"),
+                newName = obj.optString("newName")
+            )
+
+            "delete_person_folders" -> OrganizerMutation.DeletePersonFolders(
+                folderIds = stringList("folderIds"),
+                folderNames = stringList("folderNames"),
+                totalItems = obj.optInt("totalItems", 0),
+                reasonLabel = obj.optString("reasonLabel")
+            )
+
+            "undo_last_file_operation" ->
+                OrganizerMutation.UndoLastFileOperation(
+                    descriptionArabic = obj.optString("descriptionArabic")
+                )
 
             else -> null
         }
