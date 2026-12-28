@@ -10023,8 +10023,55 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /**
+     * إعادة محاولة من زر إشعار فشل التحميل (دفعة 5):
+     * الإشعار يصل وقد لا يكون مراقب العمل طبّق حالة
+     * FAILED بعد (العنصر ما زال DOWNLOADING ظاهرياً)
+     * فـ[resumeDownload] وحده كان يبتلع الطلب. هنا
+     * انتظار قصير حتى تستقر الحالة فاشلة/موقوفة ثم
+     * الاستئناف الكامل نفسه (إعادة استخراج الرابط
+     * المنتهي عند 403)، وإلغاء إشعار الفشل فوراً.
+     */
+    fun retryDownloadFromNotification(id: String) {
+        cancelDownloadTerminalNotification(
+            getApplication<Application>(), id
+        )
+        val item = _activeDownloads.value.find { it.id == id }
+            ?: return
+        if (item.status == DownloadStatus.PAUSED ||
+            item.status == DownloadStatus.FAILED
+        ) {
+            resumeDownload(id)
+            return
+        }
+        BackgroundTasks.launchDetached {
+            val deadlineMs = System.currentTimeMillis() + 15_000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                val current = _activeDownloads.value
+                    .find { it.id == id } ?: return@launchDetached
+                if (current.status == DownloadStatus.PAUSED ||
+                    current.status == DownloadStatus.FAILED
+                ) {
+                    withContext(Dispatchers.Main) {
+                        resumeDownload(id)
+                    }
+                    return@launchDetached
+                }
+                if (current.status == DownloadStatus.COMPLETED) {
+                    return@launchDetached
+                }
+                kotlinx.coroutines.delay(250L)
+            }
+        }
+    }
+
     private fun resumeDownloadChecked(item: DownloadItem) {
         val id = item.id
+        // دفعة 5: إعادة المحاولة من أي طريق تزيل إشعار
+        // فشل التحميل نفسه — لا يبقى بجانب تقدم جديد.
+        cancelDownloadTerminalNotification(
+            getApplication<Application>(), id
+        )
         downloadPrefs.edit().remove("${DownloadWorker.PAUSED_FLAG_PREFIX}$id").apply()
         _activeDownloads.value = _activeDownloads.value.map {
             if (it.id == id) it.copy(status = DownloadStatus.QUEUED, errorMessage = null) else it
@@ -11235,53 +11282,26 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (announce) {
             runCatching {
                 showDownloadCompletionNotification(
-                    fileName, savedUri
+                    downloadId, fileName, savedUri
                 )
             }
         }
     }
 
-    /** إشعار اكتمال مؤجل لما بعد دمج/فصل الصوت. */
+    /**
+     * إشعار اكتمال مؤجل لما بعد دمج/فصل الصوت —
+     * بهوية نتيجة التحميل الثابتة (دفعة 5) فيحلّ
+     * محل إشعار فشل سابق للتحميل نفسه.
+     */
     private fun showDownloadCompletionNotification(
+        downloadId: String,
         fileName: String,
         savedUri: String
     ) {
-        val app = getApplication<Application>()
-        val openIntent = Intent(
-            app, com.example.MainActivity::class.java
-        ).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, true)
-            putExtra(DownloadWorker.KEY_SAVED_URI, savedUri)
-        }
-        val notificationId = allocateDownloadNotificationIds().second
-        val pendingIntent = android.app.PendingIntent.getActivity(
-            app,
-            notificationId,
-            openIntent,
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                android.app.PendingIntent.FLAG_IMMUTABLE
+        postDownloadCompletionNotification(
+            getApplication<Application>(),
+            downloadId, fileName, savedUri
         )
-        val notification = androidx.core.app.NotificationCompat
-            .Builder(app, DownloadWorker.CHANNEL_COMPLETE_ID)
-            .setContentTitle("اكتمل التحميل")
-            .setContentText("$fileName • اضغط للتشغيل الآن")
-            .setSmallIcon(com.example.R.drawable.ic_stat_download)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .setPriority(
-                androidx.core.app.NotificationCompat.PRIORITY_DEFAULT
-            )
-            .build()
-        try {
-            val manager = app.getSystemService(
-                Context.NOTIFICATION_SERVICE
-            ) as android.app.NotificationManager
-            manager.notify(notificationId, notification)
-        } catch (_: SecurityException) {
-            // إذن إشعارات مرفوض — الاكتمال ظاهر في التطبيق.
-        }
     }
 
     /**

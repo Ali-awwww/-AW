@@ -477,6 +477,20 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(Intent.EXTRA_TEXT)
             intent.removeExtra(Intent.EXTRA_SUBJECT)
         }
+        // دفعة 5: زر «إعادة المحاولة» في إشعار فشل
+        // تحميل — تبويب التنزيلات وإعادة بمسار
+        // الاستئناف الكامل (إعادة استخراج عند الحاجة).
+        // المفتاح يُزال حتى لا يعيد تدوير الشاشة المحاولة.
+        val retryDownloadId = intent.getStringExtra(
+            DownloadWorker.EXTRA_RETRY_DOWNLOAD_ID
+        )
+        if (!retryDownloadId.isNullOrBlank()) {
+            intent.removeExtra(
+                DownloadWorker.EXTRA_RETRY_DOWNLOAD_ID
+            )
+            viewModel.setTab(AppTab.DOWNLOADER)
+            viewModel.retryDownloadFromNotification(retryDownloadId)
+        }
         if (intent.getBooleanExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, false)) {
             // v1.0.12 (180): إشعار اكتمال التحميل كان يعد
             // بالتشغيل («اضغط للتشغيل») ثم يفتح تبويب التنزيلات
