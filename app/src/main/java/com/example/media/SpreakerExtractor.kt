@@ -128,15 +128,28 @@ fun parseSpreakerResponse(
         )
     }
     val downloadEnabled = episode.opt("download_enabled")
-    val streamUrl = listOf(
+    // مهمة 1202: تُرشَّح الروابط المثبَّتة فقط ثم يُختار
+    // أولها — رابط أول غير فارغ خارج الشكل المثبَّت لا
+    // يقتل بديلاً صالحاً بعده.
+    val pinnedPrefix =
+        "https://api.spreaker.com/v2/episodes/$episodeId/"
+    val candidates = listOf(
         if (downloadEnabled == false) {
             episode.optString("playback_url")
         } else {
             episode.optString("download_url")
         },
         episode.optString("playback_url")
-    ).firstOrNull { it.isNotBlank() }
+    )
+    val streamUrl = candidates.firstOrNull {
+        it.isNotBlank() && it.startsWith(pinnedPrefix)
+    }
     if (streamUrl.isNullOrBlank()) {
+        if (candidates.any { it.isNotBlank() }) {
+            return PlatformMediaOutcome.Failed(
+                PlatformFailureKind.PAGE_STRUCTURE_CHANGED
+            )
+        }
         // لا تيار مسجل: بث جارٍ لم ينتهِ، أو حلقة
         // محجوبة — النوع يحسم بصدق.
         val type = episode.optString("type").uppercase()
@@ -146,13 +159,6 @@ fun parseSpreakerResponse(
             } else {
                 PlatformFailureKind.LOGIN_WALL_OR_PRIVATE
             }
-        )
-    }
-    val pinnedPrefix =
-        "https://api.spreaker.com/v2/episodes/$episodeId/"
-    if (!streamUrl.startsWith(pinnedPrefix)) {
-        return PlatformMediaOutcome.Failed(
-            PlatformFailureKind.PAGE_STRUCTURE_CHANGED
         )
     }
     val extension = streamUrl.substringBefore('?')

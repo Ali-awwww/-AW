@@ -95,10 +95,16 @@ fun parseStreamableVideo(jsonText: String): PlatformMediaOutcome {
         val fileUrl = file.optString("url").takeIf { it.isNotBlank() }
             ?: continue
         val height = file.optInt("height", 0)
+        val normalizedUrl = normalizeStreamableFileUrl(fileUrl)
         candidates += Candidate(
             option = ResolvedMediaOption(
                 quality = streamableQualityForHeight(height),
-                url = normalizeStreamableFileUrl(fileUrl),
+                url = normalizedUrl,
+                // مهمة 1350: روابط CDN موقَّعة تحمل Expires؛
+                // يُحفظ الانتهاء ليُعاد الاستخراج قبل
+                // استئناف تنزيل متوقف برابط ميت.
+                expiresAtMs =
+                    extractMediaUrlExpiryMs(normalizedUrl) ?: 0L,
                 // الجولة 20: حجم 0 الحي (ملف moo) ليس حجماً
                 // فعلياً — مجهول بصدق -1 لا صفر يكسر المطابقة.
                 sizeBytes = file.optLong("size", -1L)

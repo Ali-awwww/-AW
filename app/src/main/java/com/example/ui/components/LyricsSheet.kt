@@ -97,6 +97,22 @@ fun LyricsSheet(
         }
     }
 
+    // مهمة 1247: تبدّل المقطع والورقة مفتوحة يبدأ من
+    // الأعلى لا بموضع تمرير السابق — غير المتزامنة وما
+    // قبل أول سطر موقوت لا يصحّحهما أثر المتابعة أعلاه.
+    LaunchedEffect(lyrics) {
+        if (lyrics != null &&
+            (!lyrics.isSynced || activeIndex < 0)
+        ) {
+            programmaticScroll = true
+            try {
+                listState.scrollToItem(0)
+            } finally {
+                programmaticScroll = false
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
