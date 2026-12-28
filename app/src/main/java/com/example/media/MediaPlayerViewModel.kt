@@ -2298,7 +2298,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         if (dedupedDownloads.size != snapshot.downloads.size) {
             val removedIds = snapshot.downloads.map { it.id }.toSet() - dedupedDownloads.map { it.id }.toSet()
             cleanupRemovedDownloadArtifacts(removedIds)
-            storage.saveDownloads(dedupedDownloads)
+            storage.saveDownloadsAsync(dedupedDownloads)
         }
         // مجلد الشخص: تعبئة رجعية لقناة عناصر منزّلة قبل
         // حفظ القناة — من عنصر التنزيل نفسه، وتيك توك من
@@ -2356,7 +2356,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             }
             val downloaded = backfill(savedDownloads)
             if (downloaded != savedDownloads) {
-                storage.saveDownloadedMedia(downloaded)
+                // دفعة ANR: لا كتابة runBlocking على
+                // الخيط الرئيسي أثناء الإقلاع.
+                storage.saveDownloadedMediaAsync(downloaded)
             }
         }
         // v1.0.21 (الشريحة 5.3): استعادة ملاحظة السقف — فقط
@@ -2485,7 +2487,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun persistPlaylists() {
         if (!restoreGate.runIfNotRestoring {
-                storage.savePlaylists(_playlists.value)
+                storage.savePlaylistsAsync(_playlists.value)
             }
         ) {
             deferPersistAfterRestore()
@@ -2496,7 +2498,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         entries: List<PlaybackHistoryEntry>
     ) {
         if (!restoreGate.runIfNotRestoring {
-                storage.saveHistory(entries)
+                storage.saveHistoryAsync(entries)
             }
         ) {
             deferPersistAfterRestore()
@@ -2535,7 +2537,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * اختفت الملاحظة. الجلوس عند 50 وحده لا يُشعِل شيئاً.
      */
     private fun persistDownloads() {
-        val dropped = storage.saveDownloads(_activeDownloads.value)
+        val dropped = storage.saveDownloadsAsync(_activeDownloads.value)
         if (dropped > 0) {
             downloadPrefs.edit().putInt(KEY_CAP_TRIM_COUNT, dropped).apply()
             _downloadCapTrimNote.value = capTrimNoteText(dropped)

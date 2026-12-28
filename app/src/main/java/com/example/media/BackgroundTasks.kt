@@ -1102,19 +1102,36 @@ class BackgroundTaskService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(
-        intent: Intent?,
-        flags: Int,
-        startId: Int
-    ): Int {
-        latestStartId = startId
-        // الجولة 34: بناء القناة/الإشعار كان خارج
-        // أي احتواء — فشله يسقط العملية والمهام
-        // جارية. كله داخل المحاولة نفسها الآن.
+    /**
+     * ترقية أمامية فورية بإشعار أدنى (دفعة ANR
+     * 2026-12-28): ‏ForegroundServiceDidNotStartInTime
+     * ظهر 5 مرات (1.0.74/1.0.78، بصمات أندرويد حقيقية)
+     * ولا ظهور بعدها — لكن المسار كان ينتظر رسالة
+     * onStartCommand ثم يبني قناة وإشعاراً كاملاً قبل
+     * startForeground، فخيط رئيسي مشغول أو إيقاف/بدء
+     * متسابقان قد يفوّتان مهلة النظام (~5 ثوانٍ).
+     * الآن الترقية في onCreate نفسها — أول رسالة تصل
+     * الخدمة — بإشعار أدنى، وonStartCommand يحدّثه
+     * بالكامل. فشل الكامل لا يعني الاستسلام: يُعاد
+     * بالأدنى قبل أي stopSelf، لأن إيقاف النفس قبل
+     * الترقية لا يعفي من استثناء المهلة.
+     */
+    override fun onCreate() {
+        super.onCreate()
+        promoteToForeground(minimal = true)
+    }
+
+    /** يعيد true إن صارت الخدمة أمامية فعلاً. */
+    private fun promoteToForeground(minimal: Boolean): Boolean {
+        // الجولة 34: بناء القناة/الإشعار داخل احتواء —
+        // فشله لا يسقط العملية والمهام جارية.
         try {
             createChannel()
-            val notification =
+            val notification = if (minimal) {
+                buildMinimalNotification()
+            } else {
                 buildNotification(BackgroundTasks.tasks.value)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     BackgroundTasks.NOTIFICATION_ID,
@@ -1124,9 +1141,30 @@ class BackgroundTaskService : Service() {
             } else {
                 startForeground(BackgroundTasks.NOTIFICATION_ID, notification)
             }
+            return true
         } catch (_: Exception) {
-            // رفض النظام الترقية الأمامية: لا نسقط شيئاً —
-            // المهام جارية في نطاق التطبيق وتكمل.
+            if (!minimal) return promoteToForeground(minimal = true)
+            return false
+        }
+    }
+
+    private fun buildMinimalNotification(): android.app.Notification =
+        NotificationCompat.Builder(this, BackgroundTasks.CHANNEL_ID)
+            .setContentTitle("مشغل AW يعمل في الخلفية")
+            .setSmallIcon(com.example.R.drawable.ic_stat_download)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+        latestStartId = startId
+        if (!promoteToForeground(minimal = false)) {
+            // رفض النظام الترقية حتى بالأدنى: لا نسقط
+            // شيئاً — المهام جارية في نطاق التطبيق وتكمل.
             stopSelf()
             return START_NOT_STICKY
         }
