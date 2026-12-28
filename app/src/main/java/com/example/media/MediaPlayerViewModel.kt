@@ -3101,6 +3101,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         persistPersonOverrides()
     }
 
+    /**
+     * دفعة 6: استعادة قرارات مجلد الشخص من نسخة خطة
+     * التنظيم الاحتياطية بضغطة واحدة (قابلة للتراجع
+     * كأي قرار يدوي عبر مكدس التراجع).
+     */
+    fun restorePersonOverridesSnapshot(snapshot: PersonOverrides) {
+        applyPersonOverrides(snapshot)
+    }
+
     /** رفض اقتراح دمج («ليس الشخص نفسه») — لا يتكرر. */
     fun rejectPersonMergeSuggestion(suggestion: PersonMergeSuggestion) {
         applyPersonOverrides(
@@ -3940,6 +3949,16 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             _allAudios.value = _allAudios.value.filterNot { it.id in ids }
             persistAudios()
         }
+    }
+
+    /**
+     * دفعة 6: إزالة عناصر من قوائم المكتبة بعد نقل
+     * ملفاتها إلى سلة المنظّم (المكررات المؤكدة) —
+     * الملفات محفوظة في السلة وقابلة للتراجع، وقوائم
+     * التشغيل والسجل يبقيان كما في الاستبعاد.
+     */
+    fun removeItemsFromLibraryByIds(ids: Set<String>) {
+        if (ids.isNotEmpty()) removeItemsFromLibraryLists(ids)
     }
 
     /** استبعاد مقطع واحد: يغادر المكتبة فوراً (قوائم التشغيل

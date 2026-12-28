@@ -148,6 +148,7 @@ fun SmartSortScreen(
     val context = LocalContext.current
     var inputText by rememberSaveable { mutableStateOf("") }
     var showFoldersSheet by remember { mutableStateOf(false) }
+    var showFixAllSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val lastTextLength = (messages.lastOrNull() as? OrganizerChatMessage.AssistantText)?.text?.length ?: 0
 
@@ -337,6 +338,28 @@ fun SmartSortScreen(
                 )
             }
 
+
+            // دفعة 6: «أصلح كل شيء» — تقرير قبل التنفيذ وتراجع بعده.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { showFixAllSheet = true },
+                    modifier = Modifier.testTag("organizer_fixall_button")
+                ) { Text("أصلح كل شيء") }
+                Text(
+                    text = "مجلدات فارغة/غير أشخاص، مكررات بالبصمة، " +
+                        "نسخة احتياطية وتراجع",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             // فرز واسع النطاق: تقدم منجز/متبقٍ ووقت تقديري وتحكم كامل.
             (audioSortState as? SmartAudioTaskState.Working)?.let { working ->
@@ -589,6 +612,13 @@ fun SmartSortScreen(
         }
     }
 
+    if (showFixAllSheet) {
+        FixAllSheet(
+            mediaViewModel = mediaViewModel,
+            smartSortViewModel = smartSortViewModel,
+            onDismiss = { showFixAllSheet = false }
+        )
+    }
     if (showFoldersSheet) {
         OrganizerFoldersSheet(
             folders = folders,

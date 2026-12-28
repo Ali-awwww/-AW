@@ -10,7 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1001,6 +1003,515 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         _canUndoBulkMove.value = false
     }
 
+    // -----------------------------------------------------------------
+    // دفعة 6 (اقتراحات علي): «أصلح كل شيء» + مكررات
+    // بالبصمة + نسخة خطة التنظيم. تقرير قبل التنفيذ
+    // دائماً، تأكيد واحد، نسخة احتياطية قبل أي نقل
+    // فيزيائي، سلة بدل حذف نهائي، وتراجع كامل.
+    // -----------------------------------------------------------------
+
+    private val fixAllStore by lazy {
+        OrganizerFixAllStore(getApplication())
+    }
+
+    private val _fixAllState =
+        MutableStateFlow<FixAllUiState>(FixAllUiState.Idle)
+    val fixAllState: StateFlow<FixAllUiState> = _fixAllState.asStateFlow()
+
+    private val _duplicateGroups =
+        MutableStateFlow<List<DuplicateGroup>>(emptyList())
+    val duplicateGroups: StateFlow<List<DuplicateGroup>> =
+        _duplicateGroups.asStateFlow()
+
+    /** تغيير المستخدم للنسخة الباقية: مجموعة ← عنصر. */
+    private val _duplicateKeepers =
+        MutableStateFlow<Map<String, String>>(emptyMap())
+    val duplicateKeepers: StateFlow<Map<String, String>> =
+        _duplicateKeepers.asStateFlow()
+
+    private val _planBackups =
+        MutableStateFlow<List<OrganizerPlanBackup>>(emptyList())
+    val planBackups: StateFlow<List<OrganizerPlanBackup>> =
+        _planBackups.asStateFlow()
+
+    private var fixAllJob: Job? = null
+
+    /** هل يوجد تراجع محفوظ (نسخة + دفعة سلة) ولو بعد إغلاق؟ */
+    val canUndoFixAll: Boolean
+        get() = consentPrefs.getString(KEY_FIXALL_UNDO_BACKUP, null) != null
+
+    fun refreshPlanBackups() {
+        _planBackups.value = fixAllStore.loadBackups()
+    }
+
+    fun dismissFixAll() {
+        if (_fixAllState.value is FixAllUiState.Executing ||
+            _fixAllState.value is FixAllUiState.Scanning
+        ) {
+            return
+        }
+        _fixAllState.value = FixAllUiState.Idle
+    }
+
+    fun cancelFixAllScan() {
+        fixAllJob?.cancel()
+        _fixAllState.value = FixAllUiState.Idle
+    }
+
+    fun setDuplicateKeeper(groupId: String, itemId: String) {
+        _duplicateKeepers.value = _duplicateKeepers.value + (groupId to itemId)
+    }
+
+    /**
+     * فحص بصمات المكررات: الأحجام أولاً، والبصمة
+     * للمترشحين فقط (حجم متطابق أو عنوان ومدة) فلا
+     * تُقرأ مكتبة كبيرة كلها. تقدم معروض، وقابل للإلغاء.
+     */
+    private suspend fun scanDuplicateGroups(
+        audios: List<MediaItemData>,
+        videos: List<MediaItemData>,
+        onProgress: (String, Float) -> Unit
+    ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
+        val items = (audios + videos).distinctBy { it.mediaType to it.id }
+        val sized = items.mapIndexed { index, item ->
+            if (index % 200 == 0) {
+                currentCoroutineContext().ensureActive()
+                onProgress(
+                    "جارٍ جرد أحجام المكتبة… ${index + 1} من ${items.size}",
+                    if (items.isEmpty()) 0f
+                    else (index + 1).toFloat() / items.size * 0.3f
+                )
+            }
+            DuplicateEntry(item = item, sizeBytes = fixAllStore.sizeOf(item))
+        }
+        val bySize = sized.filter { it.sizeBytes > 0 }
+            .groupBy { it.item.mediaType to it.sizeBytes }
+            .values.filter { it.size > 1 }.flatten()
+        // العنوان وحده مرشّحاً: عنقود المدة يحسمه المنطق
+        // النقي، فلا تفوت مدتان متقاربتان عند حدّ فاصل.
+        val byTitle = sized
+            .filter {
+                it.item.durationMs > 0 &&
+                    duplicateTitleKey(it.item.title).isNotBlank()
+            }
+            .groupBy { it.item.mediaType to duplicateTitleKey(it.item.title) }
+            .values.filter { it.size > 1 }.flatten()
+        val candidateIds = (bySize + byTitle).map { it.item.id }.toSet()
+        val candidates = sized.filter { it.item.id in candidateIds }
+        val hashed = candidates.mapIndexed { index, entry ->
+            currentCoroutineContext().ensureActive()
+            onProgress(
+                "جارٍ حساب بصمات المكررات… ${index + 1} من ${candidates.size}",
+                if (candidates.isEmpty()) 1f
+                else 0.3f + 0.7f * (index + 1).toFloat() / candidates.size
+            )
+            entry.copy(contentHash = fixAllStore.contentHashOf(entry.item))
+        }
+        findDuplicateGroups(hashed)
+    }
+
+    /** زر «أصلح كل شيء»: تقرير فقط — لا تنفيذ هنا. */
+    fun scanFixAll(mediaViewModel: MediaPlayerViewModel) {
+        if (fixAllJob?.isActive == true) return
+        val audios = mediaViewModel.allAudios.value
+        val videos = mediaViewModel.allVideos.value
+        fixAllJob = viewModelScope.launch {
+            _fixAllState.value = FixAllUiState.Scanning(
+                "جارٍ فحص المجلدات والمكررات…", 0f
+            )
+            try {
+                val groups = scanDuplicateGroups(audios, videos) { label, p ->
+                    _fixAllState.value = FixAllUiState.Scanning(label, p)
+                }
+                _duplicateGroups.value = groups
+                val report = buildFixAllReport(
+                    folders = _folders.value,
+                    audios = audios,
+                    videos = videos,
+                    duplicateGroups = groups
+                )
+                _fixAllState.value = FixAllUiState.Report(report)
+            } catch (_: CancellationException) {
+                _fixAllState.value = FixAllUiState.Idle
+            } catch (e: Exception) {
+                _fixAllState.value = FixAllUiState.Error(
+                    "تعذّر الفحص: ${e.message ?: "خطأ غير معروف"}"
+                )
+            }
+        }
+    }
+
+    /** فحص المكررات وحده لورقة المكررات. */
+    fun scanDuplicates(mediaViewModel: MediaPlayerViewModel) {
+        if (fixAllJob?.isActive == true) return
+        val audios = mediaViewModel.allAudios.value
+        val videos = mediaViewModel.allVideos.value
+        fixAllJob = viewModelScope.launch {
+            _fixAllState.value = FixAllUiState.Scanning(
+                "جارٍ فحص المكررات بالبصمة…", 0f
+            )
+            try {
+                val groups = scanDuplicateGroups(audios, videos) { label, p ->
+                    _fixAllState.value = FixAllUiState.Scanning(label, p)
+                }
+                _duplicateGroups.value = groups
+                _duplicateKeepers.value = emptyMap()
+                _fixAllState.value = FixAllUiState.DuplicatesReady(groups)
+            } catch (_: CancellationException) {
+                _fixAllState.value = FixAllUiState.Idle
+            } catch (e: Exception) {
+                _fixAllState.value = FixAllUiState.Error(
+                    "تعذّر فحص المكررات: ${e.message ?: "خطأ غير معروف"}"
+                )
+            }
+        }
+    }
+
+    /**
+     * نسخة احتياطية لخطة التنظيم الآن (قبل أي نقل
+     * فيزيائي). null = فشل الحفظ على القرص، وعلى
+     * المستدعي إيقاف أي نقل/حذف لا المضي بلا نسخة.
+     */
+    fun createPlanBackup(
+        mediaViewModel: MediaPlayerViewModel,
+        label: String = "نسخة يدوية"
+    ): OrganizerPlanBackup? {
+        val backup = buildOrganizerPlanBackup(
+            id = UUID.randomUUID().toString(),
+            createdAtMs = System.currentTimeMillis(),
+            label = label,
+            folders = _folders.value,
+            personOverrides = mediaViewModel.personOverrides.value,
+            items = mediaViewModel.allAudios.value +
+                mediaViewModel.allVideos.value
+        )
+        if (fixAllStore.saveBackup(backup).isFailure) return null
+        refreshPlanBackups()
+        return backup
+    }
+
+    /** زر النسخة اليدوية: نتيجة مصرَّح بها نجاحاً أو فشلاً. */
+    fun createPlanBackupManual(mediaViewModel: MediaPlayerViewModel) {
+        val backup = createPlanBackup(mediaViewModel)
+        _fixAllState.value = if (backup != null) {
+            FixAllUiState.Done(
+                lines = listOf(
+                    "أُنشئت نسخة احتياطية لخطة التنظيم: " +
+                        "${backup.folders.size} مجلداً و" +
+                        "${backup.assignedCount} إسناداً."
+                ),
+                canUndo = canUndoFixAll
+            )
+        } else {
+            FixAllUiState.Error(
+                "تعذّر حفظ النسخة الاحتياطية على الجهاز؛ لم يتغير شيء."
+            )
+        }
+    }
+
+    /**
+     * استعادة نسخة بضغطة واحدة + تحقق معروض: المجلدات
+     * والإسنادات وقرارات الشخص تعود كما كانت، وما
+     * غاب ملفه من المكتبة يُصرَّح به لا يُدّعى نجاحه.
+     */
+    fun restorePlanBackup(
+        backup: OrganizerPlanBackup,
+        mediaViewModel: MediaPlayerViewModel
+    ) {
+        // الاستعادة نفسها قابلة للتراجع: نسخة من الحالة
+        // الحالية أولاً، وفشلها يوقف الاستعادة.
+        val preBackup = createPlanBackup(
+            mediaViewModel, "قبل استعادة نسخة «${backup.label}»"
+        )
+        if (preBackup == null) {
+            _fixAllState.value = FixAllUiState.Error(
+                "تعذّر حفظ نسخة من الحالة الحالية قبل الاستعادة؛ " +
+                    "لم تُستعد النسخة ولم يتغير شيء."
+            )
+            return
+        }
+        updateAndPersistFolders(backup.folders)
+        // تثبيت ملف النسخة المستعادة حتى لا يطرده تقليم
+        // النسخ القديمة الذي أحدثته نسخة ما قبل الاستعادة.
+        fixAllStore.saveBackup(backup)
+        refreshPlanBackups()
+        mediaViewModel.restorePersonOverridesSnapshot(backup.personOverrides)
+        val currentIds = (mediaViewModel.allAudios.value +
+            mediaViewModel.allVideos.value).map { it.id }.toSet()
+        val verification = verifyOrganizerRestore(
+            backup = backup,
+            foldersAfter = _folders.value,
+            currentItemIds = currentIds
+        )
+        _fixAllState.value = FixAllUiState.Done(
+            lines = listOf(
+                "استُعيدت نسخة «${backup.label}» " +
+                    "(حالتك قبلها محفوظة نسخةً للرجوع).",
+                verification.summaryArabic()
+            ),
+            canUndo = canUndoFixAll
+        )
+    }
+
+    private fun rememberFixAllUndo(backupId: String, batchId: String) {
+        consentPrefs.edit()
+            .putString(KEY_FIXALL_UNDO_BACKUP, backupId)
+            .putString(KEY_FIXALL_UNDO_BATCH, batchId)
+            .apply()
+    }
+
+    /**
+     * تنفيذ الإصلاح بعد تأكيد واحد على التقرير:
+     * نسخة احتياطية أولاً، خطة المجلدات، ثم نقل
+     * زوائد المكررات المؤكدة إلى السلة بدفعات مع
+     * تقدم ونتيجة لكل عنصر فشل.
+     */
+    fun confirmFixAll(
+        selection: FixAllSelection,
+        mediaViewModel: MediaPlayerViewModel
+    ) {
+        val report = (_fixAllState.value as? FixAllUiState.Report)?.report
+            ?: return
+        if (fixAllJob?.isActive == true) return
+        fixAllJob = viewModelScope.launch {
+            try {
+                val backup = createPlanBackup(
+                    mediaViewModel, "قبل «أصلح كل شيء»"
+                ) ?: run {
+                    _fixAllState.value = FixAllUiState.Error(
+                        "تعذّر حفظ النسخة الاحتياطية قبل الإصلاح؛ " +
+                            "أُوقف كل شيء ولم يتغير شيء."
+                    )
+                    return@launch
+                }
+                val validIds = (mediaViewModel.allAudios.value +
+                    mediaViewModel.allVideos.value).map { it.id }.toSet()
+                val outcome = applyFixAllPlan(
+                    folders = _folders.value,
+                    report = report,
+                    selection = selection,
+                    validItemIds = validIds
+                )
+                updateAndPersistFolders(outcome.foldersAfter)
+                val lines = outcome.resultLines.toMutableList()
+                val batchId = UUID.randomUUID().toString()
+                if (selection.trashConfirmedDuplicates &&
+                    report.confirmedDuplicateGroups.isNotEmpty()
+                ) {
+                    val extraEntries =
+                        report.confirmedDuplicateGroups.flatMap { group ->
+                            val keeper = _duplicateKeepers.value[group.id]
+                                ?: group.suggestedKeeperId
+                            group.entries.filter { it.item.id != keeper }
+                        }
+                    val trashed = trashExtrasInBatches(
+                        extraEntries.map { it.item },
+                        batchId, mediaViewModel, lines
+                    )
+                    if (trashed > 0) {
+                        val freed = extraEntries
+                            .filter { it.sizeBytes > 0 }
+                            .sumOf { it.sizeBytes }
+                        lines += "نُقل $trashed ملفاً مكرراً مؤكداً إلى السلة" +
+                            " (تتحرر ${formatBytesArabic(freed)}" +
+                            " عند إفراغها؛ التراجع يعيدها)."
+                    }
+                }
+                rememberFixAllUndo(backup.id, batchId)
+                _duplicateGroups.value = emptyList()
+                _fixAllState.value = FixAllUiState.Done(lines, canUndo = true)
+            } catch (_: CancellationException) {
+                _fixAllState.value = FixAllUiState.Idle
+            } catch (e: Exception) {
+                _fixAllState.value = FixAllUiState.Error(
+                    "تعذّر تنفيذ الإصلاح: ${e.message ?: "خطأ غير معروف"}"
+                )
+            }
+        }
+    }
+
+    /**
+     * حذف مكررات مختارة من ورقة المكررات: المؤكدة
+     * كلها + المحتملة التي اختارها المستخدم صراحة فقط.
+     * نسخة قبلها، سلة لا حذف نهائي، نتيجة لكل عنصر.
+     */
+    fun deleteSelectedDuplicates(
+        selectedProbableGroupIds: Set<String>,
+        mediaViewModel: MediaPlayerViewModel
+    ) {
+        val groups = _duplicateGroups.value.filter { group ->
+            group.tier == DuplicateTier.CONFIRMED ||
+                group.id in selectedProbableGroupIds
+        }
+        if (groups.isEmpty() || fixAllJob?.isActive == true) return
+        fixAllJob = viewModelScope.launch {
+            try {
+                val backup = createPlanBackup(
+                    mediaViewModel, "قبل حذف المكررات"
+                ) ?: run {
+                    _fixAllState.value = FixAllUiState.Error(
+                        "تعذّر حفظ النسخة الاحتياطية قبل حذف المكررات؛ " +
+                            "أُوقف كل شيء ولم يتغير شيء."
+                    )
+                    return@launch
+                }
+                val batchId = UUID.randomUUID().toString()
+                val extras = groups.flatMap { group ->
+                    val keeper = _duplicateKeepers.value[group.id]
+                        ?: group.suggestedKeeperId
+                    group.entries.filter { it.item.id != keeper }
+                        .map { it.item }
+                }
+                val lines = mutableListOf<String>()
+                val trashed = trashExtrasInBatches(
+                    extras, batchId, mediaViewModel, lines
+                )
+                val freed = groups.sumOf { group ->
+                    val keeper = _duplicateKeepers.value[group.id]
+                        ?: group.suggestedKeeperId
+                    group.reclaimableBytes(keeper)
+                }
+                lines.add(
+                    0,
+                    "نُقل $trashed من ${extras.size} نسخة زائدة إلى السلة؛" +
+                        " مساحة تتحرر عند إفراغها: ${formatBytesArabic(freed)}."
+                )
+                rememberFixAllUndo(backup.id, batchId)
+                _duplicateGroups.value = _duplicateGroups.value
+                    .filterNot { it in groups }
+                _fixAllState.value = FixAllUiState.Done(lines, canUndo = true)
+            } catch (_: CancellationException) {
+                _fixAllState.value = FixAllUiState.Idle
+            } catch (e: Exception) {
+                _fixAllState.value = FixAllUiState.Error(
+                    "تعذّر حذف المكررات: ${e.message ?: "خطأ غير معروف"}"
+                )
+            }
+        }
+    }
+
+    /** نقل زوائد للسلة بدفعات 20 مع تقدم؛ يعيد عدد المنقول. */
+    private suspend fun trashExtrasInBatches(
+        extras: List<MediaItemData>,
+        batchId: String,
+        mediaViewModel: MediaPlayerViewModel,
+        lines: MutableList<String>
+    ): Int {
+        var trashed = 0
+        val trashedIds = mutableSetOf<String>()
+        extras.chunked(20).forEachIndexed { batchIndex, batch ->
+            batch.forEach { item ->
+                val result = withContext(Dispatchers.IO) {
+                    fixAllStore.trashItem(item, batchId)
+                }
+                result.onSuccess {
+                    trashed++
+                    trashedIds += item.id
+                }.onFailure { error ->
+                    lines += "تعذّر نقل «${item.title}»: ${error.message}"
+                }
+            }
+            _fixAllState.value = FixAllUiState.Executing(
+                label = "جارٍ نقل المكررات إلى السلة…",
+                done = minOf((batchIndex + 1) * 20, extras.size),
+                total = extras.size
+            )
+        }
+        if (trashedIds.isNotEmpty()) {
+            mediaViewModel.removeItemsFromLibraryByIds(trashedIds)
+            updateAndPersistFolders(
+                _folders.value.map { folder ->
+                    folder.copy(
+                        itemIds = folder.itemIds.filterNot { it in trashedIds }
+                    )
+                }
+            )
+        }
+        return trashed
+    }
+
+    /**
+     * تراجع كامل عن آخر إصلاح/حذف مكررات: استعادة
+     * ملفات السلة لدفعتها + نسخة الخطة، مع تحقق.
+     * العناصر تعود لقوائم المكتبة عند المسح التالي.
+     */
+    fun undoFixAll(mediaViewModel: MediaPlayerViewModel) {
+        val backupId = consentPrefs.getString(KEY_FIXALL_UNDO_BACKUP, null)
+        val batchId = consentPrefs.getString(KEY_FIXALL_UNDO_BATCH, null)
+        if (backupId == null || fixAllJob?.isActive == true) return
+        fixAllJob = viewModelScope.launch {
+            try {
+                val lines = mutableListOf<String>()
+                val entries = withContext(Dispatchers.IO) {
+                    fixAllStore.trashEntries()
+                        .filter { it.batchId == batchId }
+                }
+                var restored = 0
+                entries.chunked(20).forEachIndexed { batchIndex, batch ->
+                    batch.forEach { entry ->
+                        val result = withContext(Dispatchers.IO) {
+                            fixAllStore.restoreTrashEntry(entry)
+                        }
+                        result.onSuccess { restored++ }
+                            .onFailure { error ->
+                                lines += "تعذّرت استعادة «${entry.title}»: " +
+                                    error.message
+                            }
+                    }
+                    _fixAllState.value = FixAllUiState.Executing(
+                        label = "جارٍ التراجع واستعادة الملفات…",
+                        done = minOf((batchIndex + 1) * 20, entries.size),
+                        total = entries.size
+                    )
+                }
+                if (entries.isNotEmpty()) {
+                    lines.add(
+                        0,
+                        "استُعيد $restored من ${entries.size} ملف من السلة؛" +
+                            " تظهر في المكتبة بعد المسح التالي."
+                    )
+                }
+                val backup = fixAllStore.loadBackups()
+                    .firstOrNull { it.id == backupId }
+                if (backup != null) {
+                    updateAndPersistFolders(backup.folders)
+                    mediaViewModel.restorePersonOverridesSnapshot(
+                        backup.personOverrides
+                    )
+                    val currentIds = (mediaViewModel.allAudios.value +
+                        mediaViewModel.allVideos.value).map { it.id }.toSet() +
+                        entries.map { it.itemId }
+                    lines += verifyOrganizerRestore(
+                        backup, _folders.value, currentIds
+                    ).summaryArabic()
+                } else {
+                    lines += "نسخة الخطة الاحتياطية غير موجودة؛" +
+                        " استُعيدت الملفات فقط."
+                }
+                val fullyUndone = restored == entries.size &&
+                    backup != null
+                if (fullyUndone) {
+                    consentPrefs.edit()
+                        .remove(KEY_FIXALL_UNDO_BACKUP)
+                        .remove(KEY_FIXALL_UNDO_BATCH)
+                        .apply()
+                } else {
+                    // فشل جزئي: يبقى التراجع متاحاً لإعادة
+                    // محاولة ما تعذّر، لا يُمسح سجلّه.
+                    lines += "بقي التراجع متاحاً لإعادة محاولة ما تعذّر."
+                }
+                _fixAllState.value =
+                    FixAllUiState.Done(lines, canUndo = !fullyUndone)
+            } catch (_: CancellationException) {
+                _fixAllState.value = FixAllUiState.Idle
+            } catch (e: Exception) {
+                _fixAllState.value = FixAllUiState.Error(
+                    "تعذّر التراجع: ${e.message ?: "خطأ غير معروف"}"
+                )
+            }
+        }
+    }
+
     fun clearAllFolders() {
         updateAndPersistFolders(emptyList())
         _audioState.value = SmartAudioTaskState.Idle
@@ -1032,3 +1543,21 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
 
 private const val SMART_SORT_PREFS = "smart_sort_prefs"
 internal const val KEY_INCLUDE_AUDIO_SAMPLES = "include_audio_samples"
+
+/** حالة واجهة «أصلح كل شيء»/المكررات (دفعة 6). */
+sealed interface FixAllUiState {
+    data object Idle : FixAllUiState
+    data class Scanning(val label: String, val progress: Float) :
+        FixAllUiState
+    data class Report(val report: FixAllReport) : FixAllUiState
+    data class DuplicatesReady(val groups: List<DuplicateGroup>) :
+        FixAllUiState
+    data class Executing(val label: String, val done: Int, val total: Int) :
+        FixAllUiState
+    data class Done(val lines: List<String>, val canUndo: Boolean) :
+        FixAllUiState
+    data class Error(val message: String) : FixAllUiState
+}
+
+private const val KEY_FIXALL_UNDO_BACKUP = "fixall_undo_backup_id"
+private const val KEY_FIXALL_UNDO_BATCH = "fixall_undo_batch_id"
