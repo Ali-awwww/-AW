@@ -15,8 +15,12 @@ import com.example.media.toEntity
 import com.example.ui.screens.NewPersonNameVerdict
 import com.example.ui.screens.newPersonNameVerdict
 import com.example.util.UpdateDownloadWorker
+import com.example.util.UpdateDownloader
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -32,7 +36,7 @@ import org.robolectric.annotation.Config
 
 /**
  * دفعة 7 (بنود كونان 1561، 1562، 1564، 1611، 1673،
- * 1674): بصمة ببُعد خاطئ، عزل استثناء التزايدي،
+ * 1674، 1986): بصمة ببُعد خاطئ، عزل استثناء التزايدي،
  * «شخص جديد» باسم المصدر، إيقاف تنزيل التحديث ثم
  * بدؤه فوراً، إيقاف خدمة المهام عن مهمة جديدة،
  * وتصادم إشعارات فشل المهام الخلفية.
@@ -177,6 +181,156 @@ class Batch7VoiceUpdateTest {
             source.contains("UNIQUE_WORK, ENQUEUE_POLICY, request")
         )
         assertFalse(source.contains("ExistingWorkPolicy.KEEP"))
+    }
+
+    // ---- 1986: إيقاف تنزيل التحديث لا يتحول فشلاً/إشعاراً ----
+
+    @Test
+    fun `cancel during update progress is not failure`() =
+        runBlocking {
+            val version = "9.9.9"
+            val progressStarted = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            UpdateDownloader.setStateForTest(
+                UpdateDownloader.State.Downloading(0L, -1L, version)
+            )
+            // تركيب مسار الإنتاج نفسه: غلاف download حول
+            // تصنيف كتلة IO، والتقدم جارٍ حين يلغي المستخدم.
+            val job = async {
+                UpdateDownloader
+                    .runDownloadCatchingCancellation(version) {
+                        val result =
+                            UpdateDownloader.downloadIoResult {
+                                UpdateDownloader.setStateForTest(
+                                    UpdateDownloader.State
+                                        .Downloading(
+                                            1024L, 4096L, version
+                                        )
+                                )
+                                progressStarted.complete(Unit)
+                                gate.await()
+                                UpdateDownloader.State
+                                    .ReadyToInstall(
+                                        File("unused.apk"), version
+                                    )
+                            }
+                        // downloadInternal يكتب النتيجة فوق
+                        // الحالة — الإلغاء لا يجب أن يصل هنا
+                        // بنتيجة Failed تدهس Idle.
+                        UpdateDownloader.setStateForTest(result)
+                    }
+            }
+            progressStarted.await()
+            job.cancel()
+            var cancelled = false
+            try {
+                job.await()
+            } catch (_: CancellationException) {
+                cancelled = true
+            }
+            assertTrue(cancelled)
+            // لا Failed: الحالة عادت خمولاً كما تركها
+            // cancelDownload، وشرط إشعار notifyFailed في
+            // العامل (Failed مطابقة للإصدار) غير متحقق.
+            val state = UpdateDownloader.state.value
+            assertEquals(UpdateDownloader.State.Idle, state)
+            assertFalse(
+                state is UpdateDownloader.State.Failed &&
+                    UpdateDownloader.isStateForVersion(
+                        state, version
+                    )
+            )
+            UpdateDownloader.reset()
+        }
+
+    @Test
+    fun `real download error still fails honestly`() =
+        runBlocking {
+            val result = UpdateDownloader.downloadIoResult {
+                throw IOException("connection reset")
+            }
+            assertTrue(
+                result is UpdateDownloader.State.Failed
+            )
+            assertTrue(
+                (result as UpdateDownloader.State.Failed)
+                    .message.contains("تعذّر تنزيل التحديث")
+            )
+        }
+
+    @Test
+    fun `cancel of old version keeps newer download state`() =
+        runBlocking {
+            val newer = UpdateDownloader.State.Downloading(
+                2048L, 4096L, "10.0.0"
+            )
+            UpdateDownloader.setStateForTest(newer)
+            var cancelled = false
+            try {
+                UpdateDownloader
+                    .runDownloadCatchingCancellation("9.9.9") {
+                        throw CancellationException("stopped")
+                    }
+            } catch (_: CancellationException) {
+                cancelled = true
+            }
+            assertTrue(cancelled)
+            assertEquals(newer, UpdateDownloader.state.value)
+            UpdateDownloader.reset()
+        }
+
+    @Test
+    fun `cancellation rethrown in checker and verify paths`() {
+        // حارس مصدر: المساران ذوا الصلة المتبقيان —
+        // fetchLatestUpdate (suspend حول withContext)
+        // وverifyApk (داخل كتلة IO) — إعادة رمي CE قبل
+        // الالتقاط العام، والعامل يلتقط CE قبل قراءة
+        // الحالة وإشعار الفشل.
+        val checker = File(
+            "src/main/java/com/example/util/UpdateChecker.kt"
+        ).readText()
+        val fetchAt = checker.indexOf(
+            "suspend fun fetchLatestUpdate"
+        )
+        val checkerCancel = checker.indexOf(
+            "} catch (e: CancellationException) {", fetchAt
+        )
+        val checkerGeneric = checker.indexOf(
+            "} catch (e: Exception) {", checkerCancel
+        )
+        assertTrue(checkerCancel > fetchAt)
+        assertTrue(checkerGeneric > checkerCancel)
+        assertTrue(
+            checker.substring(checkerCancel, checkerGeneric)
+                .contains("throw e")
+        )
+
+        val downloader = File(
+            "src/main/java/com/example/util/UpdateDownloader.kt"
+        ).readText()
+        val verifyAt = downloader.indexOf("fun verifyApk")
+        val verifyCancel = downloader.indexOf(
+            "} catch (e: CancellationException) {", verifyAt
+        )
+        val verifyGeneric = downloader.indexOf(
+            "} catch (_: Exception) {", verifyCancel
+        )
+        assertTrue(verifyCancel > verifyAt)
+        assertTrue(verifyGeneric > verifyCancel)
+        assertTrue(
+            downloader.substring(verifyCancel, verifyGeneric)
+                .contains("throw e")
+        )
+
+        val worker = File(
+            "src/main/java/com/example/util/" +
+                "UpdateDownloadWorker.kt"
+        ).readText()
+        val workerCancel = worker.indexOf(
+            "} catch (e: CancellationException) {"
+        )
+        val notifyFailedAt = worker.indexOf("notifyFailed(")
+        assertTrue(workerCancel in 0 until notifyFailedAt)
     }
 
     // ---- 1673: خدمة المهام لا توقف نفسها عن مهمة جارية ----

@@ -3,6 +3,7 @@ package com.example.util
 import android.content.Context
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -315,6 +316,11 @@ object UpdateChecker {
                     connection.disconnect()
                 }
             }
+        } catch (e: CancellationException) {
+            // البند 1986: إلغاء المستدعي (مغادرة الشاشة)
+            // لا يُبتلَع فيُحسَب «لا اتصال» وتُطبَّق نتيجته
+            // على المخزّن رغم الإلغاء.
+            throw e
         } catch (e: Exception) {
             LatestCheckResult.Unreachable
         }

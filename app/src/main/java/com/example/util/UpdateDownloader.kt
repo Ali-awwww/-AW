@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -240,19 +241,61 @@ object UpdateDownloader {
         update: UpdateChecker.UpdateInfo,
         onProgress: (suspend (doneBytes: Long, totalBytes: Long) -> Unit)? = null
     ) {
-        try {
+        runDownloadCatchingCancellation(update.version) {
             downloadInternal(context, update, onProgress)
+        }
+    }
+
+    /**
+     * البند 1986 — غلاف إلغاء التنزيل (درز اختبار): إلغاء
+     * وسط التنزيل يعيد الحالة للخمول ثم يعيد رمي
+     * CancellationException كما يقتضي التعاون، فلا يتحول
+     * إيقاف المستخدم إلى Failed ولا إشعار فشل. إن بدأ
+     * تنزيل إصدار آخر فور الإيقاف فإلغاء القديم لا يدهس
+     * حالته الجديدة (الجولة 27).
+     */
+    @VisibleForTesting
+    internal suspend fun runDownloadCatchingCancellation(
+        version: String,
+        block: suspend () -> Unit
+    ) {
+        try {
+            block()
         } catch (e: CancellationException) {
-            // إلغاء وسط التنزيل: الحالة لا تبقى
-            // Downloading عالقة — إعادة للخمول ثم إعادة
-            // رمي الإلغاء كما يقتضي التعاون. الجولة 27:
-            // إن بدأ المستخدم تنزيل إصدار آخر فور الإيقاف
-            // فإلغاء العامل القديم لا يدهس حالته الجديدة.
-            if (isStateForVersion(_state.value, update.version)) {
+            if (isStateForVersion(_state.value, version)) {
                 reset()
             }
             throw e
         }
+    }
+
+    /**
+     * البند 1986 — تصنيف نتيجة كتلة تنزيل IO (درز
+     * اختبار): CancellationException تُعاد رمياً قبل
+     * الالتقاط العام — كانت تُبتلَع (هي وارثة Exception)
+     * حين يرميها ردّ التقدم بعد إيقاف المستخدم فيتحول
+     * الإلغاء إلى Failed ويُعلَن بإشعار فشل. غيرها من
+     * الاستثناءات (اتصال/خادم/تخزين) فشل صادق.
+     */
+    @VisibleForTesting
+    internal suspend fun downloadIoResult(
+        block: suspend () -> State
+    ): State =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            State.Failed(
+                "تعذّر تنزيل التحديث الآن — قد يكون الاتصال " +
+                    "أو الخادم أو مساحة التخزين، حاول مجدداً"
+            )
+        }
+
+    /** ضبط الحالة لاختبار الإلغاء أثناء التقدم (1986). */
+    @VisibleForTesting
+    internal fun setStateForTest(state: State) {
+        _state.value = state
     }
 
     private suspend fun downloadInternal(
@@ -302,7 +345,7 @@ object UpdateDownloader {
             return
         }
         val result = withContext(Dispatchers.IO) {
-            try {
+            downloadIoResult {
                 val client = OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
@@ -329,7 +372,7 @@ object UpdateDownloader {
                         resp.close()
                         hops++
                         if (location.isNullOrBlank() || hops > MAX_REDIRECTS) {
-                            return@withContext State.Failed(
+                            return@downloadIoResult State.Failed(
                                 "تحويلات تنزيل التحديث غير سليمة — حاول مجدداً"
                             )
                         }
@@ -337,7 +380,7 @@ object UpdateDownloader {
                             java.net.URI(url).resolve(location).toString()
                         }.getOrNull()
                         if (next == null || !isTrustedRedirectUrl(next)) {
-                            return@withContext State.Failed(
+                            return@downloadIoResult State.Failed(
                                 "حوّل خادم التحديث التنزيل إلى وجهة غير موثوقة — رُفض حفاظاً على جهازك"
                             )
                         }
@@ -347,7 +390,7 @@ object UpdateDownloader {
                         break
                     }
                 }
-                val finalResponse = response ?: return@withContext State.Failed(
+                val finalResponse = response ?: return@downloadIoResult State.Failed(
                     "تعذّر تنزيل التحديث — حاول مجدداً"
                 )
                 finalResponse.use { resp ->
@@ -357,16 +400,16 @@ object UpdateDownloader {
                         // — يُحذف ليبدأ التالي نظيفاً، والفشل
                         // صادق الآن لا حلقة صامتة.
                         if (resp.code == 416) tmp.delete()
-                        return@withContext State.Failed(
+                        return@downloadIoResult State.Failed(
                             "رفض الخادم تنزيل التحديث (${resp.code}) — حاول مجدداً"
                         )
                     }
                     if (!resp.isSuccessful) {
-                        return@withContext State.Failed(
+                        return@downloadIoResult State.Failed(
                             "رفض الخادم تنزيل التحديث (${resp.code}) — حاول مجدداً"
                         )
                     }
-                    val body = resp.body ?: return@withContext State.Failed(
+                    val body = resp.body ?: return@downloadIoResult State.Failed(
                         "ردّ فارغ من خادم التحديث — حاول مجدداً"
                     )
                     val append = decision == ResumeDecision.APPEND
@@ -379,7 +422,7 @@ object UpdateDownloader {
                             !range.startsWith("bytes $partBytes-")
                         ) {
                             tmp.delete()
-                            return@withContext State.Failed(
+                            return@downloadIoResult State.Failed(
                                 "استئناف تنزيل التحديث غير سليم — حاول مجدداً"
                             )
                         }
@@ -391,7 +434,7 @@ object UpdateDownloader {
                         else -> bodyBytes
                     }
                     if (total > MAX_APK_BYTES) {
-                        return@withContext State.Failed(
+                        return@downloadIoResult State.Failed(
                             "حجم ملف التحديث غير معقول — رُفض التنزيل"
                         )
                     }
@@ -418,13 +461,13 @@ object UpdateDownloader {
                     }
                     if (tooBig) {
                         tmp.delete()
-                        return@withContext State.Failed(
+                        return@downloadIoResult State.Failed(
                             "حجم ملف التحديث غير معقول — رُفض التنزيل"
                         )
                     }
                     if (total > 0 && done != total) {
                         tmp.delete()
-                        return@withContext State.Failed(
+                        return@downloadIoResult State.Failed(
                             "انقطع تنزيل التحديث قبل اكتماله — تحقق من الاتصال وحاول مجدداً"
                         )
                     }
@@ -436,26 +479,10 @@ object UpdateDownloader {
                     val verdict = verifyApk(context, target, update.version)
                     if (verdict != null) {
                         target.delete()
-                        return@withContext State.Failed(verdict)
+                        return@downloadIoResult State.Failed(verdict)
                     }
                     State.ReadyToInstall(target)
                 }
-            } catch (e: CancellationException) {
-                // البند 200: إلغاء العامل (إيقاف المستخدم
-                // أو إيقاف نظام مؤقت) كان يُبتلَع هنا فيُحسَب
-                // فشل اتصال ويُعلَن ويُنهى العامل فشلاً.
-                // الإلغاء يُعاد رميه كما هو فيصل download()
-                // فيعيد الحالة للخمول، ويصل العامل فيقرر
-                // Result.retry عند إيقاف النظام المؤقت.
-                throw e
-            } catch (_: Exception) {
-                // الجولة 32 (حزمة E): الاستثناء الشامل
-                // يشمل امتلاء التخزين وخطأ الخادم لا
-                // انقطاع اتصال المستخدم وحده.
-                State.Failed(
-                    "تعذّر تنزيل التحديث الآن — قد يكون الاتصال " +
-                        "أو الخادم أو مساحة التخزين، حاول مجدداً"
-                )
             }
         }
         // ختم الإصدار على نتيجة التنزيل كلها (جولة 25).
@@ -517,6 +544,10 @@ object UpdateDownloader {
                 return "توقيع حزمة التحديث لا يطابق توقيع التطبيق المثبت — رُفض التثبيت حفاظاً على جهازك"
             }
             null
+        } catch (e: CancellationException) {
+            // البند 1986: إلغاء أثناء التحقق (يُستدعى داخل
+            // كتلة IO) لا يتحول رسالة رفض/فشل.
+            throw e
         } catch (_: Exception) {
             "تعذّر التحقق من سلامة حزمة التحديث — رُفض التثبيت حفاظاً على جهازك"
         }
