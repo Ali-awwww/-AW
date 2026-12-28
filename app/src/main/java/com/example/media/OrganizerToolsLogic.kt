@@ -271,6 +271,22 @@ fun organizerErrorInfo(error: Throwable): OrganizerErrorInfo {
     val message = error.message.orEmpty()
     val lower = message.lowercase(Locale.ROOT)
     return when {
+        // App Check قبل كل شيء: رسالته قد تحمل 403 أيضاً،
+        // وسببه المحدد أهم من تصنيف صلاحية عام.
+        isAppCheckInvalidTokenError(error) ->
+            OrganizerErrorInfo(
+                code = "app_check_invalid_token",
+                arabicMessage = APP_CHECK_INVALID_TOKEN_ARABIC_MESSAGE,
+                retryable = false,
+                hint = "أكمل تسجيل Play Integrity ببصمة توقيع الإصدار في Firebase Console ثم أعد المحاولة."
+            )
+        isAppCheckError(error) ->
+            OrganizerErrorInfo(
+                code = "app_check",
+                arabicMessage = APP_CHECK_ARABIC_MESSAGE,
+                retryable = false,
+                hint = "أعد المحاولة؛ إن تكرر فأكمل إعداد Play Integrity في Firebase Console أولاً."
+            )
         type == "QuotaExceededException" ||
             "429" in message || "quota" in lower ||
             "resource exhausted" in lower || "resource_exhausted" in lower ||
@@ -288,13 +304,6 @@ fun organizerErrorInfo(error: Throwable): OrganizerErrorInfo {
                 arabicMessage = "انتهت مهلة الاتصال بـ Gemini قبل اكتمال الرد.",
                 retryable = true,
                 hint = "تحقق من الشبكة ثم استأنف؛ الدفعات المنجزة محفوظة."
-            )
-        "app check" in lower ->
-            OrganizerErrorInfo(
-                code = "app_check",
-                arabicMessage = "رفض Firebase الطلب بسبب تحقق App Check.",
-                retryable = false,
-                hint = "أعد فتح التطبيق وحاول مجدداً؛ إن تكرر فالمشكلة في إعداد Firebase لا في مكتبتك."
             )
         "401" in message || "403" in message ||
             "permission" in lower || "unauthorized" in lower ||

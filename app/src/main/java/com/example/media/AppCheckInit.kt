@@ -4,9 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.FirebaseAppCheck
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val TAG = "AppCheckInit"
 
@@ -50,8 +54,8 @@ internal const val FIREBASE_INIT_FAILED_MESSAGE =
  * environments can supply FIREBASE_APPCHECK_DEBUG_TOKEN.
  *
  * 3071: تركيب المزوّد نفسه مفصول مصدرياً — `src/debug` يركّب مزوّد
- * التصحيح و`src/release` يركّب reCAPTCHA، فلا يترجم release أصلاً
- * بمزوّد تصحيحي ولا يعتمد على فحص BuildConfig.DEBUG وقت التشغيل.
+ * التصحيح و`src/release` يركّب Play Integrity، فلا يترجم release
+ * أصلاً بمزوّد تصحيحي ولا يعتمد على فحص BuildConfig.DEBUG.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -64,5 +68,28 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
         FirebaseInitStatus.markFailed(FIREBASE_INIT_FAILED_MESSAGE)
+    }
+}
+
+/**
+ * تجديد قسري لتوكن App Check (getAppCheckToken(true) يتجاوز
+ * الكاش ويطلب توكناً جديداً من المزوّد المركّب). يُستدعى مرة
+ * واحدة عند رفض طلب Firebase AI Logic بتوكن غير صالح قبل
+ * إعادة المحاولة — انظر [runWithAppCheckTokenRefreshOnce].
+ * الفشل يمر استثناءً ولا يُبتلع، ولا يُسجَّل التوكن نفسه أبداً.
+ */
+internal suspend fun forceRefreshAppCheckToken() {
+    suspendCancellableCoroutine<Unit> { continuation ->
+        FirebaseAppCheck.getInstance().getAppCheckToken(true)
+            .addOnSuccessListener {
+                Log.d(TAG, "App Check token force-refreshed.")
+                if (continuation.isActive) continuation.resume(Unit)
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "App Check token force-refresh failed", error)
+                if (continuation.isActive) {
+                    continuation.resumeWithException(error)
+                }
+            }
     }
 }

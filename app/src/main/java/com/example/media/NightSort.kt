@@ -385,8 +385,8 @@ class NightSortWorker(
                 doubtCount = 0,
                 geminiRequests = 0,
                 finishedAtMs = System.currentTimeMillis(),
-                error = e.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: "خطأ غير معروف"
+                // تقرير الصباح عربي مصنّف أيضاً، لا إنجليزية خام.
+                error = organizerErrorInfo(e).arabicMessage
             )
             if (nightStore.saveReport(report)) {
                 notifyMorningReport(context, report)
