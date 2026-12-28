@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,7 +67,12 @@ fun LyricsSheet(
         skipPartiallyExpanded = true
     )
     val positionMs by PlaybackManager.currentPositionMs.collectAsState()
-    val listState = rememberLazyListState()
+    // مهمة 1247: حالة تمرير جديدة مع كل كلمات جديدة —
+    // تبدّل المقطع والورقة مفتوحة يبدأ من الأعلى حتماً
+    // لا بموضع تمرير السابق (أثر scrollToItem وحده
+    // كان يتسابق مع إعادة القياس فيبقى الموضع أحياناً).
+    // المتزامنة بعدها يصحّحها أثر المتابعة للسطر الجاري.
+    val listState = remember(lyrics) { LazyListState() }
     var followCurrent by remember(lyrics) { mutableStateOf(true) }
     var programmaticScroll by remember { mutableStateOf(false) }
 
@@ -91,22 +96,6 @@ fun LyricsSheet(
             programmaticScroll = true
             try {
                 listState.animateScrollToItem(target)
-            } finally {
-                programmaticScroll = false
-            }
-        }
-    }
-
-    // مهمة 1247: تبدّل المقطع والورقة مفتوحة يبدأ من
-    // الأعلى لا بموضع تمرير السابق — غير المتزامنة وما
-    // قبل أول سطر موقوت لا يصحّحهما أثر المتابعة أعلاه.
-    LaunchedEffect(lyrics) {
-        if (lyrics != null &&
-            (!lyrics.isSynced || activeIndex < 0)
-        ) {
-            programmaticScroll = true
-            try {
-                listState.scrollToItem(0)
             } finally {
                 programmaticScroll = false
             }

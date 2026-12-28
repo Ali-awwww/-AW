@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.awplayer.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 81
-    versionName = "1.0.81"
+    versionCode = 82
+    versionName = "1.0.82"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -87,6 +87,17 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+
+// اختبارات الوحدة تتعامل مع أسماء ملفات عربية حقيقية
+// (درس.mp3 في سلة المنظّم): بلا UTF-8 صريح يفسدها
+// ترميز JVM الافتراضي في بيئات بلا locale (POSIX)
+// فيفشل الاختبار لسبب بيئة لا لسبب منطق. أندرويد
+// نفسه UTF-8 دائماً.
+tasks.withType<Test>().configureEach {
+  jvmArgs("-Dfile.encoding=UTF-8")
+  environment("LANG", "C.UTF-8")
+  environment("LC_ALL", "C.UTF-8")
+}
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

@@ -40,8 +40,11 @@ class Batch6AnrTest {
             BackgroundTasks.NOTIFICATION_ID,
             shadow.lastForegroundNotificationId
         )
+        // بدء بسجل فارغ (دفعة 5): الترقية وفاءً بالعقد
+        // ثم إزالة الإشعار وإيقاف النفس — لا إشعار
+        // دائم بلا مهمة.
         controller.startCommand(0, 1)
-        assertNotNull(shadow.lastForegroundNotification)
+        assertTrue(shadow.isStoppedBySelf)
         controller.destroy()
     }
 

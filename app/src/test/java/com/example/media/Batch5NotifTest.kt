@@ -44,7 +44,7 @@ class Batch5NotifTest {
         ) as NotificationManager
 
     private fun postedProgressNotifications() =
-        Shadows.shadowOf(manager).allNotifications.filter {
+        manager.activeNotifications.filter {
             it.id == BackgroundTasks.NOTIFICATION_ID && it.tag == null
         }
 
@@ -145,15 +145,19 @@ class Batch5NotifTest {
 
     @Test
     fun `cancel before body starts still removes entry and notification`() {
-        // موزّع لا ينفّذ أبداً: الجسم لا يبدأ قط،
-        // فـfinally الجسم لا يُنفَّذ عند الإلغاء —
-        // الإنهاء يجب أن يأتي من invokeOnCompletion.
+        // موزّع مشغول يضع العمل في طابور ولا ينفّذه
+        // بعد: الجسم لا يبدأ، فـfinally الجسم لا
+        // يُنفَّذ عند الإلغاء — الإنهاء يجب أن يأتي
+        // من invokeOnCompletion حين يصل دوره في
+        // الطابور. (موزّع يسقط العمل نهائياً لا يوجد
+        // في الإنتاج، وعملُه لا يكتمل أبداً أصلاً.)
+        val queued = mutableListOf<Runnable>()
         val neverRuns = object : CoroutineDispatcher() {
             override fun dispatch(
                 context: CoroutineContext,
                 block: Runnable
             ) {
-                // لا تنفيذ أبداً
+                queued += block
             }
         }
         val job = BackgroundTasks.launch(
@@ -169,6 +173,9 @@ class Batch5NotifTest {
         )
         postProgressNotification()
         job.cancel()
+        // دور الطابور وصل أخيراً: العمل الملغي يُستأنف
+        // باستثناء الإلغاء دون أن يبدأ الجسم.
+        queued.forEach { it.run() }
         join(job)
         assertTrue(
             BackgroundTasks.tasks.value.none {
@@ -194,7 +201,7 @@ class Batch5NotifTest {
     }
 
     private fun terminalNotifications(downloadId: String) =
-        Shadows.shadowOf(manager).allNotifications.filter {
+        manager.activeNotifications.filter {
             it.tag == downloadTerminalNotificationTag(downloadId) &&
                 it.id == DOWNLOAD_TERMINAL_NOTIFICATION_ID
         }

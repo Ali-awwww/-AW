@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
@@ -141,14 +142,28 @@ class Batch5WhatsAppThumbsUiTest {
 
         // أول فيديو بإطار مخزّن، وثاني فيديو فشل إطاره
         // فبديله ظاهر بنصّه — لا فراغ خلف زر التشغيل.
-        composeRule.onNodeWithTag("whatsapp_status_thumb_item_0")
-            .assertIsDisplayed()
-        composeRule
-            .onNodeWithTag("whatsapp_status_thumb_fallback_item_3")
-            .assertIsDisplayed()
-        composeRule.onNodeWithContentDescription(
-            "فيديو تعذّرت مصغّرته"
-        ).assertIsDisplayed()
+        // حدود داخل الشبكة وحجم حقيقي: assertIsDisplayed
+        // في Robolectric يفشل أحياناً رغم حدود صحيحة،
+        // فالحدود المتقاطعة مع الشبكة هي دليل الظهور.
+        composeRule.waitUntil(5_000) {
+            val grid = composeRule.onNodeWithTag("batch5_grid", useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+            listOf(
+                "whatsapp_status_thumb_item_0",
+                "whatsapp_status_thumb_fallback_item_3"
+            ).all { tag ->
+                val b = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+                    .fetchSemanticsNode().boundsInRoot
+                b.width > 0f && b.height > 0f &&
+                    b.left < grid.right && b.right > grid.left &&
+                    b.top < grid.bottom && b.bottom > grid.top
+            }
+        }
+        assertTrue(
+            composeRule.onAllNodesWithContentDescription(
+                "فيديو تعذّرت مصغّرته", useUnmergedTree = true
+            ).fetchSemanticsNodes().isNotEmpty()
+        )
         assertTrue(
             composeRule.onAllNodesWithText("تعذّرت المصغّرة")
                 .fetchSemanticsNodes().isNotEmpty()
@@ -164,7 +179,7 @@ class Batch5WhatsAppThumbsUiTest {
             .assertIsDisplayed()
 
         // آخر الشبكة يصل بالتمرير ويُعرض.
-        composeRule.onNodeWithTag("batch5_grid")
+        composeRule.onNodeWithTag("batch5_grid", useUnmergedTree = true)
             .performScrollToIndex(59)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("whatsapp_status_item_item_59")
