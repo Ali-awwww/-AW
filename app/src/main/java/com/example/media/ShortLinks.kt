@@ -260,10 +260,18 @@ fun signedUrlKnownExpired(expiresAtMs: Long, nowMs: Long): Boolean =
  */
 fun extractFirstHttpUrl(text: String): String? {
     val match = Regex("""https?://[^\s"'<>]+""").find(text) ?: return null
-    // البند 1093: ترقيم عربي لاحق (؟ ، ؛ ») ليس من الرابط،
-    // والقوس المتوازن جزء شرعي منه (video_(1)) فلا يُجرَّد
-    // إلا الزائد عن موازنه.
-    var url = match.value
+    return trimUrlTrailingPunctuation(match.value)
+}
+
+/**
+ * قصّ الترقيم اللاحق من رابط مستخرَج من نص (البند 1093):
+ * ترقيم عربي لاحق (؟ ، ؛ ») ليس من الرابط، والقوس
+ * المتوازن جزء شرعي منه (video_(1)) فلا يُجرَّد إلا
+ * الزائد عن موازنه. تستعمله كل الروابط في النص
+ * (LinkDetect) لا الأول وحده.
+ */
+internal fun trimUrlTrailingPunctuation(rawUrl: String): String {
+    var url = rawUrl
     while (url.isNotEmpty()) {
         val last = url.last()
         val strip = when (last) {

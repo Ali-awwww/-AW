@@ -143,6 +143,7 @@ fun SettingsScreen(
         VoiceprintSection(viewModel = viewModel)
 
         SettingsGroupTitle("التشغيل والتحميل في الخلفية")
+        LinkDetectSettingsSection(viewModel = viewModel)
         PlaybackSettingsSection()
         Column(
             modifier = Modifier
@@ -928,6 +929,75 @@ private fun VoiceprintSection(viewModel: MediaPlayerViewModel) {
                         Text("حذف بصمات الصوت")
                     }
                 }
+        }
+    }
+}
+
+/**
+ * دفعة 5 (طلب علي: يعرف التطبيق روابط الفيديو/الصوت
+ * بمجرد الدخول له) — إعداد فحص الحافظة التلقائي عند
+ * دخول التطبيق/عودته للواجهة. إيقافه يمنع قراءة
+ * الحافظة أصلاً؛ المشاركة الصريحة إلى التطبيق تبقى
+ * ببطاقتها لأنها فعل مقصود لا فحص تلقائي.
+ */
+@Composable
+private fun LinkDetectSettingsSection(viewModel: MediaPlayerViewModel) {
+    val enabled by viewModel.linkAutoDetectEnabled.collectAsState()
+
+    Column(modifier = Modifier.testTag("link_detect_settings_section")) {
+        Text(
+            text = "التعرّف على الروابط",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .organizerGlass(
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlphaTop = 0.24f,
+                    borderAlphaBottom = 0.07f,
+                    fillAlphaTop = 0.12f,
+                    elevation = 4.dp
+                )
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = enabled,
+                        role = Role.Switch,
+                        onValueChange = { value ->
+                            viewModel.setLinkAutoDetectEnabled(value)
+                        }
+                    )
+                    .testTag("link_auto_detect_row"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "فحص الحافظة عند فتح التطبيق",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "إن نسخت رابط فيديو أو صوت ثم فتحت " +
+                            "التطبيق ظهرت بطاقة تحميل/تجاهل. " +
+                            "لا يُقرأ شيء في الخلفية ولا يُرسَل " +
+                            "شيء قبل ضغط تحميل.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = null,
+                    modifier = Modifier.testTag("link_auto_detect_switch")
+                )
+            }
         }
     }
 }

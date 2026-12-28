@@ -1,7 +1,6 @@
 package com.example.media
 
 import android.app.Application
-import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -958,6 +957,16 @@ private const val KEY_AUDIO_SORT_ASCENDING =
 private const val KEY_CAP_TRIM_COUNT = "download_cap_trimmed_count"
 
 /**
+ * دفعة 5 (كشف الروابط عند الدخول): ملف تفضيلات الكشف
+ * ومفاتيحه — إعداد الفحص التلقائي (مفعَّل افتراضياً
+ * بطلب علي) وبصمات المعروض/المتجاهَل مرمّزة سطراً
+ * واحداً ([encodeSeenFingerprints]).
+ */
+private const val PREFS_LINK_DETECT = "aw_link_detect_prefs"
+private const val KEY_LINK_AUTO_DETECT = "link_auto_detect_enabled"
+private const val KEY_LINK_SEEN_FINGERPRINTS = "link_seen_fingerprints"
+
+/**
  * v1.0.18 (527) — مفتاح قائمة الاستبعاد في SharedPreferences
  * نفسها: مجموعة نصية من مفاتيح `folder:` / `track:` (انظر
  * LibraryExclusions.kt).
@@ -1029,6 +1038,14 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     val playback = PlaybackManager
     private val prefs = application.getSharedPreferences("vibe_player_checkpoints", Context.MODE_PRIVATE)
     private val downloadPrefs = application.getSharedPreferences(DownloadWorker.PREFS_DOWNLOADS, Context.MODE_PRIVATE)
+    // دفعة 5 (كشف الروابط عند الدخول): ملف تفضيلات خاص
+    // به وحده — إعداد الفحص التلقائي وبصمات الروابط
+    // المعروضة/المتجاهَلة (بصمات SHA-256 لا الروابط
+    // نفسها). غير مدرج في قوائم النسخ الاحتياطي عمداً:
+    // ذاكرة التجاهل لا تسافر مع النسخ.
+    private val linkDetectPrefs = application.getSharedPreferences(
+        PREFS_LINK_DETECT, Context.MODE_PRIVATE
+    )
     private val storage = LibraryPersistence(application)
     private val workManager: WorkManager? by lazy {
         runCatching { WorkManager.getInstance(application) }.getOrNull()
@@ -1766,6 +1783,25 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _linkInspection = MutableStateFlow<LinkInspectionResult?>(null)
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
 
+    // دفعة 5 (كشف الروابط عند الدخول): بطاقة الرابط
+    // المكتشَف المعروضة الآن (null = صمت)، وإعداد الفحص
+    // التلقائي للحافظة. الذاكرة بصمات فقط، تُقرأ عند
+    // الإنشاء وتُكتب عند كل عرض/تجاهل/تحميل.
+    private val _detectedLinkCard = MutableStateFlow<DetectedLink?>(null)
+    val detectedLinkCard: StateFlow<DetectedLink?> =
+        _detectedLinkCard.asStateFlow()
+
+    private val _linkAutoDetectEnabled = MutableStateFlow(
+        linkDetectPrefs.getBoolean(KEY_LINK_AUTO_DETECT, true)
+    )
+    val linkAutoDetectEnabled: StateFlow<Boolean> =
+        _linkAutoDetectEnabled.asStateFlow()
+
+    private var seenLinkFingerprints: List<String> =
+        decodeSeenFingerprints(
+            linkDetectPrefs.getString(KEY_LINK_SEEN_FINGERPRINTS, null)
+        )
+
     // الجولة 13 (حزمة B): طلب إعادة التحميل بصيغة أخرى
     // الجاري (حوار اختيار الصيغة يقرأه مع linkInspection).
     private val _redownloadRequest =
@@ -1901,27 +1937,96 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * v1.0.24 (خطة §8 خطوة 7) — فحص الحافظة عند دخول
-     * مركز التحميل: إن احتوت نصاً فيه رابط منصة مدعومة
-     * (فيسبوك/إنستغرام/تيك توك) أو رابط مباشر، يُلصَق
-     * في حقل الرابط ويُفحَص تلقائياً — كما يراقب SnapTube
-     * الحافظة. بلا رابط صالح لا يحدث شيء (لا لصق نص
-     * عشوائي). يُستدعى من الشاشة عند الظهور، لا دورياً.
+     * دفعة 5 (طلب علي: «يعرف روابط الفيديوهات او الاصوات
+     * بمجرد الدخول له») — نص حافظة قُرئ في الواجهة فقط
+     * (MainActivity عند الاستئناف/تركيز النافذة؛ لا قراءة
+     * خلفية أبداً). إن فيه رابط مدعوم لم يُعرَض/يُتجاهَل
+     * من قبل ظهرت بطاقته — بلا لصق صامت وبلا أي شبكة:
+     * السلوك القديم (لصق + فحص شبكي عند دخول مركز
+     * التحميل) أُلغي. غير المدعوم/بلا رابط: صمت تام.
      */
-    fun checkClipboardForShareableLink() {
-        val app = getApplication<Application>()
-        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            ?: return
-        val text = try {
-            clipboard.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
-        } catch (_: Exception) {
-            null
-        } ?: return
-        val url = extractFirstHttpUrl(text) ?: return
-        if (_downloadUrl.value.trim() == url.trim()) return
-        val platform = detectExternalPlatform(url)
-        if (platform != null && !hasRegisteredExtractor(platform)) return
-        setDownloadUrl(url)
+    /** يعيد false فقط إن بطاقة معروضة أصلاً فلم يُفحَص النص بعد. */
+    fun offerClipboardTextForLinkDetect(text: String?): Boolean {
+        if (_detectedLinkCard.value != null) return false
+        val detected = decideDetectedLinkCard(
+            text = text,
+            source = DetectedLinkSource.CLIPBOARD,
+            autoDetectEnabled = _linkAutoDetectEnabled.value,
+            seenFingerprints = seenLinkFingerprints.toSet(),
+            currentDownloadUrl = _downloadUrl.value
+        ) ?: return true
+        showDetectedLinkCard(detected)
+        return true
+    }
+
+    /**
+     * دفعة 5 — مشاركة واردة (`ACTION_SEND`): فعل صريح من
+     * المستخدم فيُعرَض رابطها المدعوم ببطاقة تحميل/تجاهل
+     * ولو أُوقف الفحص التلقائي أو سبق تجاهل الرابط من
+     * الحافظة — لا لصق وفحص صامت كما كان. العنوان من
+     * موضوع المشاركة المحلي فقط، بلا شبكة قبل «تحميل».
+     */
+    fun offerSharedTextForLinkDetect(text: String?, subject: String?) {
+        val detected = decideDetectedLinkCard(
+            text = text,
+            source = DetectedLinkSource.SHARE,
+            autoDetectEnabled = _linkAutoDetectEnabled.value,
+            seenFingerprints = seenLinkFingerprints.toSet(),
+            currentDownloadUrl = _downloadUrl.value,
+            sharedTitle = subject
+        ) ?: return
+        showDetectedLinkCard(detected)
+    }
+
+    /** عرض البطاقة وتسجيل بصمتها معروضةً فوراً فلا تعود كل دخول. */
+    private fun showDetectedLinkCard(detected: DetectedLink) {
+        rememberLinkFingerprint(detected.fingerprint)
+        _detectedLinkCard.value = detected
+    }
+
+    private fun rememberLinkFingerprint(fingerprint: String) {
+        seenLinkFingerprints =
+            rememberSeenFingerprint(seenLinkFingerprints, fingerprint)
+        linkDetectPrefs.edit()
+            .putString(
+                KEY_LINK_SEEN_FINGERPRINTS,
+                encodeSeenFingerprints(seenLinkFingerprints)
+            )
+            .apply()
+    }
+
+    /**
+     * زر «تحميل» في البطاقة: موافقة المستخدم الصريحة —
+     * الآن فقط ينتقل الرابط لحقل التحميل ويُفحَص شبكياً
+     * بتدفق مركز التحميل القائم (اختيار فيديو/صوت
+     * والجودة ثم بدء التحميل هناك). لا تحميل صامت.
+     */
+    fun acceptDetectedLinkCard() {
+        val detected = _detectedLinkCard.value ?: return
+        _detectedLinkCard.value = null
+        rememberLinkFingerprint(detected.fingerprint)
+        setTab(AppTab.DOWNLOADER)
+        setDownloadUrl(detected.url)
+    }
+
+    /** زر «تجاهل»: تُغلَق البطاقة وتبقى بصمتها فلا تعود من الحافظة. */
+    fun dismissDetectedLinkCard() {
+        val detected = _detectedLinkCard.value ?: return
+        _detectedLinkCard.value = null
+        rememberLinkFingerprint(detected.fingerprint)
+    }
+
+    /** إعداد إيقاف/تفعيل فحص الحافظة التلقائي عند الدخول. */
+    fun setLinkAutoDetectEnabled(enabled: Boolean) {
+        _linkAutoDetectEnabled.value = enabled
+        linkDetectPrefs.edit()
+            .putBoolean(KEY_LINK_AUTO_DETECT, enabled)
+            .apply()
+        if (!enabled &&
+            _detectedLinkCard.value?.source == DetectedLinkSource.CLIPBOARD
+        ) {
+            _detectedLinkCard.value = null
+        }
     }
     private fun isActiveNetworkMetered(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

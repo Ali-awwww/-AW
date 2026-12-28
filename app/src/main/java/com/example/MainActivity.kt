@@ -264,6 +264,52 @@ class MainActivity : ComponentActivity() {
         handleNavigationIntent(intent)
     }
 
+    // دفعة 5 (كشف الروابط عند الدخول): آخر نص حافظة
+    // عُرض على الكشف في هذه الجلسة — نفس النص لا يُعاد
+    // فحصه عند كل تغيّر تركيز (حوار إذن مثلاً).
+    private var lastClipboardTextOffered: String? = null
+
+    override fun onResume() {
+        super.onResume()
+        checkClipboardForDetectedLink()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // أندرويد 10+ لا يسلّم الحافظة إلا لتطبيق في
+        // الواجهة ومركَّز النافذة — التركيز هو اللحظة
+        // المضمونة، والاستئناف وحده قد يسبقها على بعض
+        // الأجهزة فيعيد null.
+        if (hasFocus) checkClipboardForDetectedLink()
+    }
+
+    /**
+     * قراءة الحافظة في الواجهة فقط عند دخول التطبيق/
+     * عودته إليها — لا قراءة خلفية ولا دورية أبداً،
+     * ولا يغادر محتواها الجهاز قبل ضغط «تحميل» في
+     * البطاقة (الكشف محلي خالص، انظر LinkDetect).
+     */
+    private fun checkClipboardForDetectedLink() {
+        if (isFinishing) return
+        // الإعداد موقوف: الحافظة لا تُقرأ أصلاً.
+        if (!viewModel.linkAutoDetectEnabled.value) return
+        val clipboard = getSystemService(
+            Context.CLIPBOARD_SERVICE
+        ) as? android.content.ClipboardManager ?: return
+        val text = try {
+            clipboard.primaryClip?.getItemAt(0)
+                ?.coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (text == lastClipboardTextOffered) return
+        // بطاقة معروضة أصلاً: لا يُحسَب النص مفحوصاً،
+        // فيُعاد عرضه بعد إغلاقها عند عودة التركيز.
+        if (viewModel.offerClipboardTextForLinkDetect(text)) {
+            lastClipboardTextOffered = text
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
@@ -403,24 +449,25 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(EXTRA_SHORTCUT_TAB)
         )?.let { tab -> viewModel.setTab(tab) }
         intent.removeExtra(EXTRA_SHORTCUT_TAB)
-        // v1.0.24 (خطة §8 خطوة 7) — مشاركة رابط إلى التطبيق
-        // (`ACTION_SEND` من فيسبوك/إنستغرام/تيك توك/المتصفح،
-        // كما في SnapTube): يُستخرَج أول رابط http(s) من
-        // النص المشارَك، ويُفتَح تبويب التنزيلات ويُلصَق
-        // الرابط ويُفحَص تلقائياً. نص بلا رابط يُتجاهَل
-        // بصمت. `singleTop` + `onNewIntent` يغطيان
-        // المشاركة والتطبيق مفتوح أيضاً.
+        // دفعة 5 (طلب علي: يعرف التطبيق روابط الفيديو/
+        // الصوت بمجرد الدخول له) — مشاركة رابط إلى
+        // التطبيق (`ACTION_SEND` من فيسبوك/إنستغرام/
+        // تيك توك/المتصفح): الرابط المدعوم يظهر ببطاقة
+        // تحميل/تجاهل، بلا لصق وفحص شبكي صامت كما كان
+        // (v1.0.24). العنوان من موضوع المشاركة المحلي
+        // فقط. غير المدعوم/بلا رابط: صمت تام.
+        // `singleTop` + `onNewIntent` يغطيان المشاركة
+        // والتطبيق مفتوح أيضاً.
         if (intent.action == Intent.ACTION_SEND &&
             intent.type?.startsWith("text/") == true
         ) {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-            val sharedUrl = sharedText?.let { com.example.media.extractFirstHttpUrl(it) }
-            if (sharedUrl != null) {
-                viewModel.setTab(AppTab.DOWNLOADER)
-                viewModel.setDownloadUrl(sharedUrl)
-            }
+            viewModel.offerSharedTextForLinkDetect(
+                text = intent.getStringExtra(Intent.EXTRA_TEXT),
+                subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            )
             intent.action = null
             intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(Intent.EXTRA_SUBJECT)
         }
         if (intent.getBooleanExtra(DownloadWorker.EXTRA_OPEN_DOWNLOADS, false)) {
             // v1.0.12 (180): إشعار اكتمال التحميل كان يعد
@@ -478,6 +525,8 @@ fun MainAppContent(
         }
     }
     val selectedVideo by viewModel.selectedVideo.collectAsState()
+    // دفعة 5: بطاقة رابط فيديو/صوت مكتشَف عند الدخول.
+    val detectedLinkCard by viewModel.detectedLinkCard.collectAsState()
     val isAudioPlayerExpanded by viewModel.isAudioPlayerExpanded.collectAsState()
     val activeDownloads by viewModel.activeDownloads.collectAsState()
     val currentItem by PlaybackManager.currentMediaItem.collectAsState()
@@ -1213,6 +1262,97 @@ fun MainAppContent(
                                         isBatteryProtected = isBatteryProtected,
                                         onOpenBackgroundShield = { showBackgroundShieldDialog = true }
                                     )
+                                }
+                            }
+
+                            // دفعة 5: بطاقة هادئة واحدة لرابط
+                            // مكتشَف عند الدخول — منصة/نوع
+                            // وعنوان محلي إن وُجد، وتحميل/
+                            // تجاهل. لا شيء يُرسَل قبل
+                            // «تحميل» (LinkDetect).
+                            detectedLinkCard?.let { detected ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(16.dp),
+                                    tonalElevation = 2.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 920.dp)
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .testTag("detected_link_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = 14.dp,
+                                                end = 6.dp,
+                                                top = 6.dp,
+                                                bottom = 6.dp
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudDownload,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = when {
+                                                    detected.platform != null ->
+                                                        "رابط من ${detected.platform}"
+                                                    detected.mediaType != null ->
+                                                        "رابط " +
+                                                            com.example.media.mediaTypeArabicLabel(
+                                                                detected.mediaType
+                                                            ) + " مباشر"
+                                                    else -> "رابط وسائط"
+                                                },
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = detected.title ?: detected.url,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.acceptDetectedLinkCard()
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("detected_link_download")
+                                        ) {
+                                            Text(
+                                                "تحميل",
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.dismissDetectedLinkCard()
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("detected_link_ignore")
+                                        ) {
+                                            Text(
+                                                "تجاهل",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
