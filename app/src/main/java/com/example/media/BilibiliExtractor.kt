@@ -308,6 +308,35 @@ fun parseBilibiliPlayUrl(
     )
 }
 
+/**
+ * أحجام خيارات Bilibili بفحص [probe] (درز نقي): خيار
+ * الصوت حجمه وحده؛ الفيديو مع صوت مصاحب مجموعهما
+ * وفشل أي فحص يبقيه مجهولاً؛ وبلا صوت مصاحب (فيديو
+ * صامت أو صوت بترميز غير mp4a) حجم الفيديو وحده —
+ * كان يُنسخ مجهولاً رغم نجاح فحصه (مهمة 1193).
+ */
+internal fun sizeBilibiliOptions(
+    options: List<ResolvedMediaOption>,
+    probe: (String) -> Long
+): List<ResolvedMediaOption> {
+    val cache = mutableMapOf<String, Long>()
+    fun probed(url: String): Long = cache.getOrPut(url) { probe(url) }
+    val audioOption = options.firstOrNull {
+        it.quality == FacebookVideoQuality.AUDIO_ONLY
+    }
+    val audioSize = audioOption?.let { probed(it.url) } ?: -1L
+    return options.map { option ->
+        val own = probed(option.url)
+        val total = when {
+            option.quality == FacebookVideoQuality.AUDIO_ONLY -> own
+            audioOption == null -> own
+            own > 0 && audioSize > 0 -> own + audioSize
+            else -> -1L
+        }
+        option.copy(sizeBytes = total)
+    }
+}
+
 /** استخراج فيديو Bilibili العام: صفحة ثم playurl DASH. */
 fun extractBilibiliVideo(url: String): PlatformMediaOutcome {
     val ref = extractBilibiliRef(url)
@@ -367,21 +396,9 @@ fun extractBilibiliVideo(url: String): PlatformMediaOutcome {
                     // حجم فعلي بفحص Range (بمرجع Bilibili عبر
                     // mediaRefererForUrl): الفيديو + صوته
                     // المصاحب، وفشل أيٍّ يبقيه مجهولاً بصدق.
-                    val audioSize = outcome.options
-                        .firstOrNull {
-                            it.quality ==
-                                FacebookVideoQuality.AUDIO_ONLY
-                        }?.let { probeRemoteFileSize(it.url) } ?: -1L
-                    val sized = outcome.options.map { option ->
-                        val own = probeRemoteFileSize(option.url)
-                        val total = when {
-                            option.quality ==
-                                FacebookVideoQuality.AUDIO_ONLY -> own
-                            own > 0 && audioSize > 0 -> own + audioSize
-                            else -> -1L
-                        }
-                        option.copy(sizeBytes = total)
-                    }
+                    val sized = sizeBilibiliOptions(
+                        outcome.options
+                    ) { probeRemoteFileSize(it) }
                     outcome.copy(options = sized)
                 }
             }

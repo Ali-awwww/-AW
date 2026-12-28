@@ -1229,8 +1229,11 @@ internal fun stripMediaExtension(text: String): String {
  */
 private fun artistNameFromFileName(item: MediaItemData): String? {
     val path = extractMediaPath(item.mediaUri)
+    // مهمة 1386: بلا امتداد يبقى الاسم كاملاً — قيمة
+    // غياب الفاصل في substringBeforeLast فارغة فتضيع
+    // النسبة؛ يُجرَّد امتداد وسائط معروف فقط.
     val rawFileName = path?.substringAfterLast('/')
-        ?.substringBeforeLast('.', "")
+        ?.let { stripMediaExtension(it) }
     val candidates = listOfNotNull(
         rawFileName,
         rawFileName?.replace('_', ' '),

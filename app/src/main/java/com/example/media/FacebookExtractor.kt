@@ -363,14 +363,29 @@ fun unescapeFacebookJsonString(raw: String): String {
     return s
 }
 
+/**
+ * كيان رقمي إلى نقطة ترميزه كاملة (مهمة 1544):
+ * ‏toChar يقصّ ما فوق BMP (‏😀 تصير U+F600) وtoInt
+ * يفيض على الكبير فيرمي؛ ما خارج 0..0x10FFFF أو
+ * الفائض يبقى نصاً كما هو.
+ */
+private fun htmlNumericEntity(match: MatchResult, radix: Int): String {
+    val codePoint = match.groupValues[1].toLongOrNull(radix)
+    return if (codePoint != null && codePoint in 0..0x10FFFFL) {
+        String(Character.toChars(codePoint.toInt()))
+    } else {
+        match.value
+    }
+}
+
 /** فكّ كيانات HTML (`&amp;` والكيانات الرقمية العشرية/الست عشرية). */
 fun unescapeHtmlEntities(raw: String): String {
     var s = raw
     s = Regex("&#x([0-9a-fA-F]+);").replace(s) { match ->
-        match.groupValues[1].toInt(16).toChar().toString()
+        htmlNumericEntity(match, 16)
     }
     s = Regex("&#([0-9]+);").replace(s) { match ->
-        match.groupValues[1].toInt().toChar().toString()
+        htmlNumericEntity(match, 10)
     }
     s = s.replace("&amp;", "&")
         .replace("&quot;", "\"")
