@@ -154,7 +154,8 @@ object UpdateDownloader {
     /**
      * إدراج تنزيل التحديث عملاً خلفياً معجَّلاً: ينجو من
      * مغادرة الشاشة والخروج من التطبيق وإطفاء الشاشة،
-     * وبإشعار تقدم. تنزيل جارٍ لا يُكرَّر (KEEP).
+     * وبإشعار تقدم. تنزيل جارٍ لا يُكرَّر (حارس الحالة هنا، وREPLACE
+     * في العامل للبدء الفوري بعد إيقاف — البند 1611).
      */
     fun enqueueDownload(context: Context, update: UpdateChecker.UpdateInfo) {
         if (_state.value is State.Downloading) return
