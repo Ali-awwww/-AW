@@ -28,9 +28,18 @@ fun isRumbleVideoUrl(url: String): Boolean {
     if (extractRumbleEmbedId(url) != null) return true
     val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
     val first = segments.firstOrNull() ?: return false
-    return segments.size == 1 && first.startsWith("v") &&
-        first.removeSuffix(".html").substringBefore('-')
-            .let { it.length in 5..13 && it.all { c -> c.isLetterOrDigit() } }
+    if (segments.size != 1 || !first.startsWith("v")) return false
+    val id = first.removeSuffix(".html").substringBefore('-')
+    if (id.length !in 5..13 || !id.all { it.isLetterOrDigit() }) {
+        return false
+    }
+    // مهمة 2000: مسارات كلمية محجوزة (/videos و/video)
+    // كانت تمرّ كمعرّف فيديو. صيغة المشاهدة الموثقة
+    // /v<id>-… أو .html، والمعرّف المجرّد الحقيقي يحمل
+    // رقماً (v1laoqz) — كلمة حروف فقط بلا شرطة/لاحقة
+    // ليست فيديو واحداً.
+    return first.contains('-') || first.endsWith(".html") ||
+        id.any { it.isDigit() }
 }
 
 private fun rumbleQualityForHeight(height: Int): FacebookVideoQuality =

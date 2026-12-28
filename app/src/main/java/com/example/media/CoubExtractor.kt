@@ -78,7 +78,10 @@ private fun coubFileVersion(node: Any?): Pair<String, Long>? {
             node.optString("url") to node.optLong("size", -1L)
         else -> return null
     }
-    if (!url.startsWith("https://")) return null
+    // مهمة 1658: بادئة https وحدها تمرّر روابط بلا مضيف
+    // (https:// وhttps:///x.mp4)؛ التحليل بمحلِّل OkHttp
+    // نفسه يشترط مضيفاً صالحاً غير فارغ.
+    if (parseHttpsUrl(url) == null) return null
     return url to (size.takeIf { it > 0 } ?: -1L)
 }
 
@@ -86,7 +89,7 @@ private fun coubFileVersion(node: Any?): Pair<String, Long>? {
 private fun coubThumbnailUrl(root: JSONObject): String? {
     val template = root.optJSONObject("image_versions")
         ?.optString("template")
-        ?.takeIf { it.startsWith("https://") }
+        ?.takeIf { parseHttpsUrl(it) != null }
         ?: return null
     val resolved = template.replace("%{version}", "big")
     // قالب بمتغير آخر غير معروف لا يُقدَّم رابطاً مكسوراً.

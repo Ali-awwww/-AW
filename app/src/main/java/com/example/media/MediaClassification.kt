@@ -488,7 +488,10 @@ private fun parseHttpUrl(url: String): HttpUrl? =
  * مضيف صالح عند OkHttp.
  */
 fun extractUrlHost(url: String): String? =
-    parseHttpUrl(url)?.host?.ifBlank { null }
+    // مهمة 1977: النقطة الأخيرة في المضيف (youtube.com.)
+    // هي المضيف نفسه عند DNS وOkHttp، لكنها تكسر مطابقة
+    // النطاق حرفياً فلا يُكشف كمنصة ولا يُرقّى http منه.
+    parseHttpUrl(url)?.host?.removeSuffix(".")?.ifBlank { null }
 
 /**
  * الجولة 34 (حزمة B) — سلطة الرابط كاملة كما تُكتب في
@@ -505,7 +508,7 @@ fun extractUrlHost(url: String): String? =
  */
 fun extractUrlAuthority(url: String): String? {
     val parsed = parseHttpUrl(url) ?: return null
-    val host = parsed.host.ifBlank { return null }
+    val host = parsed.host.removeSuffix(".").ifBlank { return null }
     val hostPart = if (':' in host) "[$host]" else host
     return if (parsed.port == HttpUrl.defaultPort(parsed.scheme)) {
         hostPart
@@ -525,6 +528,13 @@ fun extractUrlAuthority(url: String): String? {
  * تمويه مضيف كلاسيكي. يعيد الرابط المحلَّل أو null.
  */
 internal fun parseHttpsUrl(url: String): HttpUrl? {
+    // مهام 1658/2247: OkHttp يطوي الشرطات الزائدة،
+    // فـhttps:///x.mp4 عنده مضيفه x.mp4 — سلطة خام
+    // فارغة بعد https:// رابط بلا مضيف ويُرفض صراحة.
+    val authority = url.trim()
+        .substringAfter("://", "")
+        .takeWhile { it != '/' && it != '?' && it != '#' && it != '\\' }
+    if (authority.isEmpty()) return null
     val parsed = parseHttpUrl(url) ?: return null
     if (parsed.scheme != "https" ||
         parsed.username.isNotEmpty() ||
@@ -533,7 +543,16 @@ internal fun parseHttpsUrl(url: String): HttpUrl? {
     ) {
         return null
     }
-    return parsed
+    // مهمة 1977: نقطة أخيرة في المضيف (rutube.ru.) هي
+    // المضيف نفسه؛ تُطبَّع في الرابط المعاد حتى لا تكسر
+    // مطابقة النطاق عند المستدعين (Rutube/Spreaker/سلطة).
+    return if (parsed.host.endsWith(".")) {
+        parsed.newBuilder()
+            .host(parsed.host.removeSuffix("."))
+            .build()
+    } else {
+        parsed
+    }
 }
 
 /**
@@ -551,13 +570,14 @@ internal fun isHttpsUrlOnAuthority(
     val parsed = parseHttpsUrl(url) ?: return false
     val expected = parseHttpUrl("https://$authority/")
         ?: return false
-    return parsed.host == expected.host &&
+    return parsed.host == expected.host.removeSuffix(".") &&
         parsed.port == expected.port
 }
 
 /** هل المضيف هو النطاق نفسه أو نطاق فرعي منه؟ (`x.com` أو `sub.x.com`). */
 fun isHostOrSubdomain(host: String?, domain: String): Boolean {
-    val lowerHost = host?.lowercase() ?: return false
+    // مهمة 1977: نقطة أخيرة لا تصنع مضيفاً آخر.
+    val lowerHost = host?.lowercase()?.removeSuffix(".") ?: return false
     return lowerHost == domain || lowerHost.endsWith(".$domain")
 }
 
