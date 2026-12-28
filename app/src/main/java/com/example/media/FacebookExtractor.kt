@@ -1549,16 +1549,54 @@ fun probeFacebookOptionSize(
 fun probeFacebookOptionSizes(
     options: List<ResolvedMediaOption>,
     deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
-): List<ResolvedMediaOption> = options.map { option ->
-    // انتهت الميزانية أثناء الفحوص: حجم معروف سابقاً
-    // يبقى، وغيره -1 بصدق — البطاقة تظهر ولا تعلّق.
-    if (System.currentTimeMillis() >= deadlineMs) {
-        option
-    } else {
-        val probed = probeFacebookOptionSize(option.url, deadlineMs)
-        option.copy(
-            sizeBytes = if (probed > 0) probed else option.sizeBytes
-        )
+): List<ResolvedMediaOption> = probeFacebookOptionSizes(
+    options, deadlineMs, ::probeFacebookOptionSize
+)
+
+/**
+ * مهمة 615: خيار DASH ينزّل مسار صوت منفصلاً ويُدمج
+ * بعده، فحجمه المعروض مجموع الفيديو والصوت لا
+ * الفيديو وحده. الصوت المشترك بين الخيارات يُفحص
+ * مرة واحدة. فشل فحص أيٍّ منهما يجعل الحجم غير
+ * معروف (-1) بدل رقم جزئي يُعرض دقيقاً. [probe]
+ * درز اختبار؛ الإنتاج يمرّر فحص HEAD الحقيقي.
+ */
+internal fun probeFacebookOptionSizes(
+    options: List<ResolvedMediaOption>,
+    deadlineMs: Long,
+    probe: (url: String, deadlineMs: Long) -> Long
+): List<ResolvedMediaOption> {
+    val audioSizes = mutableMapOf<String, Long>()
+    return options.map { option ->
+        // انتهت الميزانية أثناء الفحوص: حجم معروف سابقاً
+        // يبقى، وغيره -1 بصدق — البطاقة تظهر ولا تعلّق.
+        if (System.currentTimeMillis() >= deadlineMs) {
+            option
+        } else {
+            val probed = probe(option.url, deadlineMs)
+            if (!option.needsAudioMux) {
+                option.copy(
+                    sizeBytes = if (probed > 0) probed
+                    else option.sizeBytes
+                )
+            } else {
+                val audioUrl = option.audioUrl
+                val audioSize = if (audioUrl.isNullOrBlank()) {
+                    -1L
+                } else {
+                    audioSizes.getOrPut(audioUrl) {
+                        probe(audioUrl, deadlineMs)
+                    }
+                }
+                option.copy(
+                    sizeBytes = if (probed > 0 && audioSize > 0) {
+                        probed + audioSize
+                    } else {
+                        -1L
+                    }
+                )
+            }
+        }
     }
 }
 
