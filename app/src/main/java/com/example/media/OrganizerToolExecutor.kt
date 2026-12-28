@@ -28,7 +28,14 @@ internal data class ToolExecutionHooks(
         { _, _ -> BulkMoveOutcome(emptyList(), emptyList(), emptyList()) },
     val getFolders: () -> List<AiPersonFolder>,
     // 3362: موافقة المستخدم الصريحة المحفوظة على رفع العينات.
-    val getIncludeAudioSamples: () -> Boolean = { false }
+    val getIncludeAudioSamples: () -> Boolean = { false },
+    // أدوات ملفات فيزيائية: محرك التخزين وحذف جماعي وصلاحية شاملة.
+    val fileEngine: DeviceFileEngine? = null,
+    val onDeletePersonFolders: (folderIds: List<String>) ->
+    BulkPersonFolderDeletePlan = {
+        BulkPersonFolderDeletePlan(emptyList(), emptyList(), emptyList())
+    },
+    val hasAllFilesAccess: () -> Boolean = { false }
 )
 
 /**
@@ -126,6 +133,25 @@ private suspend fun dispatchOrganizerToolInner(
         put("error", reason)
     }
 
+    /** خطأ عربي مصنف بخطوة تالية يصل النموذج لينقله حرفياً. */
+    fun classifiedErrorJson(
+        code: String,
+        message: String,
+        hint: String
+    ): JsonObject = buildJsonObject {
+        put("status", "error")
+        put("error", message)
+        put("errorCode", code)
+        put("hint", hint)
+        put("note", "Tell the user this exact Arabic reason and next step; do not claim success.")
+    }
+
+    fun pathErrorJson(rejected: DevicePathResult.Rejected): JsonObject =
+        classifiedErrorJson(
+            rejected.errorCode, rejected.arabicMessage,
+            "صحّح المسار داخل جذور مسموحة مثل Music/Sheiks/اسم الشيخ ثم أعد الطلب."
+        )
+
     return when (call.name) {
         "get_library_overview" -> {
             hooks.onStatusUpdate("جارٍ قراءة ملخص المكتبة…")
@@ -180,6 +206,7 @@ private suspend fun dispatchOrganizerToolInner(
 
         "search_media" -> {
             val query = args.argString("query").orEmpty().trim()
+            val artistFilter = args.argString("artist").orEmpty().trim()
             val filterType = args.argString("mediaType")?.uppercase(Locale.ROOT) ?: "ALL"
             val minDurationSec = args.argInt("minDurationSec")?.toLong()
             val maxDurationSec = args.argInt("maxDurationSec")?.toLong()
@@ -217,7 +244,8 @@ private suspend fun dispatchOrganizerToolInner(
                 maxDurationSec = maxDurationSec,
                 limit = limit,
                 offset = offset,
-                sort = sort
+                sort = sort,
+                artist = artistFilter
             )
             if (page.items.isNotEmpty()) {
                 hooks.onEmitMessage(
@@ -830,6 +858,355 @@ private suspend fun dispatchOrganizerToolInner(
             )
         }
 
+        // ----------------------------------------------------------
+        // أدوات ملفات فيزيائية: تحقق مسار أولاً، ثم بطاقة تأكيد
+        // واحدة واضحة بالعدد قبل أي لمس للتخزين.
+        // ----------------------------------------------------------
+
+        "create_device_folder" -> {
+            val validated = validateDeviceRelativePath(
+                args.argString("path").orEmpty()
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return pathErrorJson(validated)
+            }
+            val path = (validated as DevicePathResult.Ok).relativePath
+            val inspection = hooks.fileEngine?.let { engine ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    engine.inspectFolder(path)
+                }
+            }
+            if (inspection?.exists == true && inspection.isDirectory) {
+                return buildJsonObject {
+                    put("status", "ok")
+                    put("path", path)
+                    put("alreadyExists", true)
+                    put("note", "Folder already exists on storage; nothing created.")
+                }
+            }
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "إنشاء مجلد حقيقي على الهاتف",
+                    description = "إنشاء «$path» مجلداً فعلياً يظهر في مدير ملفات الهاتف." +
+                        if (!hooks.hasAllFilesAccess()) {
+                            " تنبيه: وصول «جميع الملفات» غير مفعّل فقد يُرفض الإنشاء؛ فعّله من قسم حالات واتساب."
+                        } else {
+                            ""
+                        },
+                    badgeLabel = "ملفات",
+                    mutation = OrganizerMutation.CreateDeviceFolder(path)
+                )
+            )
+        }
+
+        "delete_device_folder" -> {
+            val validated = validateDeviceRelativePath(
+                args.argString("path").orEmpty(), requireSubfolder = true
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return pathErrorJson(validated)
+            }
+            val path = (validated as DevicePathResult.Ok).relativePath
+            val permanent = args.argBool("permanent") == true
+            val engine = hooks.fileEngine
+                ?: return classifiedErrorJson(
+                    "engine_unavailable", "محرك ملفات التخزين غير متاح الآن.",
+                    "أعد فتح المنظّم وحاول مجدداً."
+                )
+            val inspection = kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.IO
+            ) { engine.inspectFolder(path) }
+            if (!inspection.exists || !inspection.isDirectory) {
+                val (msg, hint) = deviceFileError("not_found")
+                return classifiedErrorJson("not_found", "المجلد «$path» $msg", hint)
+            }
+            val sizeMb = inspection.totalBytes / (1024.0 * 1024.0)
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = if (permanent) {
+                        "حذف مجلد حقيقي نهائياً"
+                    } else {
+                        "حذف مجلد حقيقي إلى سلة التطبيق"
+                    },
+                    description = buildString {
+                        append(
+                            "المجلد «$path» يحوي ${inspection.fileCount} ملفاً " +
+                                "(${String.format(Locale.ROOT, "%.1f", sizeMb)} ميغابايت). "
+                        )
+                        if (permanent) {
+                            append(
+                                "سيُحذف نهائياً بمحتوياته كلها ولا يمكن التراجع. " +
+                                    "تأكد أن العدد هو ما تقصده قبل التأكيد."
+                            )
+                        } else {
+                            append(
+                                "سيُنقل بمحتوياته إلى سلة التطبيق: يختفي من مدير " +
+                                    "الملفات والمكتبة، ويمكن التراجع عنه، ويُحذف " +
+                                    "نهائياً بعد $FILE_TRASH_RETENTION_DAYS أيام."
+                            )
+                        }
+                    },
+                    badgeLabel = "حذف ملفات",
+                    isDestructive = true,
+                    mutation = OrganizerMutation.DeleteDeviceFolder(
+                        relativePath = path,
+                        fileCount = inspection.fileCount,
+                        totalBytes = inspection.totalBytes,
+                        permanent = permanent
+                    )
+                )
+            )
+        }
+
+        "move_file_to_folder", "move_file_to_directory", "copy_file" -> {
+            val copy = call.name == "copy_file"
+            val itemId = args.argString("itemId").orEmpty()
+            val item = (allAudios + allVideos).firstOrNull { it.id == itemId }
+                ?: return classifiedErrorJson(
+                    "not_found", "العنصر $itemId غير موجود في المكتبة.",
+                    "ابحث أولاً بـ search_media ومرّر معرّفاً حقيقياً."
+                )
+            val validated = validateDeviceRelativePath(
+                args.argString("destinationPath").orEmpty()
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return pathErrorJson(validated)
+            }
+            val dest = (validated as DevicePathResult.Ok).relativePath
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = if (copy) "نسخ ملف فعلياً" else "نقل ملف فعلياً",
+                    description = buildString {
+                        append(
+                            "${if (copy) "نسخ" else "نقل"} «${item.title}» " +
+                                "(${if (item.mediaType == MediaType.VIDEO) "فيديو" else "صوت"}) " +
+                                "من مساره الأصلي إلى المجلد الحقيقي «$dest» على التخزين، " +
+                                "وتحديث MediaStore. "
+                        )
+                        append(
+                            "إن وُجد ملف بالاسم نفسه في الوجهة أخذ المنقول لاحقة " +
+                                "رقمية دون كتابة فوق الموجود، ويمكن التراجع بعد التنفيذ."
+                        )
+                        if (!hooks.hasAllFilesAccess()) {
+                            append(
+                                " وصول «جميع الملفات» غير مفعّل: ينجح فقط لملفات " +
+                                    "أنشأها التطبيق عبر MediaStore، وإلا ظهر سبب واضح."
+                            )
+                        }
+                    },
+                    badgeLabel = if (copy) "نسخ ملف" else "نقل ملف",
+                    mutation = OrganizerMutation.MoveOrCopyFileToFolder(
+                        itemId = item.id,
+                        itemTitle = item.title,
+                        mediaType = item.mediaType,
+                        destRelativePath = dest,
+                        copy = copy
+                    )
+                )
+            )
+        }
+
+        "rename_device_folder" -> {
+            val validated = validateDeviceRelativePath(
+                args.argString("path").orEmpty(), requireSubfolder = true
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return pathErrorJson(validated)
+            }
+            val path = (validated as DevicePathResult.Ok).relativePath
+            val nameValidated = validateDeviceName(
+                args.argString("newName").orEmpty()
+            )
+            if (nameValidated is DevicePathResult.Rejected) {
+                return pathErrorJson(nameValidated)
+            }
+            val newName = (nameValidated as DevicePathResult.Ok).relativePath
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "إعادة تسمية مجلد حقيقي",
+                    description = "إعادة تسمية «$path» على التخزين إلى «$newName» " +
+                        "وتحديث MediaStore لمحتوياته. إن كان الاسم مشغولاً أخذ " +
+                        "لاحقة رقمية دون كتابة فوق موجود، ويمكن التراجع.",
+                    badgeLabel = "ملفات",
+                    mutation = OrganizerMutation.RenameDeviceFolder(path, newName)
+                )
+            )
+        }
+
+        "rename_file" -> {
+            val itemId = args.argString("itemId").orEmpty()
+            val item = (allAudios + allVideos).firstOrNull { it.id == itemId }
+                ?: return classifiedErrorJson(
+                    "not_found", "العنصر $itemId غير موجود في المكتبة.",
+                    "ابحث أولاً بـ search_media ومرّر معرّفاً حقيقياً."
+                )
+            val nameValidated = validateDeviceName(
+                args.argString("newName").orEmpty()
+            )
+            if (nameValidated is DevicePathResult.Rejected) {
+                return pathErrorJson(nameValidated)
+            }
+            val newName = (nameValidated as DevicePathResult.Ok).relativePath
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "إعادة تسمية ملف فعلياً",
+                    description = "إعادة تسمية ملف «${item.title}» على التخزين إلى " +
+                        "«$newName» (يُحفظ الامتداد إن لم تكتبه) وتحديث MediaStore. " +
+                        "إن كان الاسم مشغولاً أخذ لاحقة رقمية، ويمكن التراجع.",
+                    badgeLabel = "ملفات",
+                    mutation = OrganizerMutation.RenameDeviceFile(
+                        itemId = item.id,
+                        itemTitle = item.title,
+                        mediaType = item.mediaType,
+                        newName = newName
+                    )
+                )
+            )
+        }
+
+        "delete_person_folders" -> {
+            val folderIds = args.argStringList("folderIds")
+            if (folderIds.isEmpty()) {
+                return classifiedErrorJson(
+                    "empty_folder_ids", "قائمة folderIds فارغة.",
+                    "مرّر معرّفات مجلدات حقيقية من get_library_overview."
+                )
+            }
+            if (folderIds.size > BULK_DELETE_MAX_FOLDERS) {
+                return classifiedErrorJson(
+                    "too_many_folders",
+                    "عدد المجلدات ${folderIds.size} يتجاوز الحد $BULK_DELETE_MAX_FOLDERS.",
+                    "قسّم الحذف إلى دفعات أصغر."
+                )
+            }
+            val plan = planBulkPersonFolderDelete(folders, folderIds)
+            if (plan.deleteCount == 0) {
+                return classifiedErrorJson(
+                    "not_found",
+                    "لا مجلد من المعرّفات الممررة موجود (${plan.notFoundCount} غير موجود).",
+                    "حدّث القائمة بـ get_library_overview ومرّر معرّفات حقيقية."
+                )
+            }
+            val namesPreview = plan.outcomes
+                .filter { it.status == BulkFolderDeleteStatus.WILL_DELETE }
+                .take(5)
+                .joinToString("، ") { "«${it.folderName}» (${it.itemCount})" } +
+                if (plan.deleteCount > 5) " (+${plan.deleteCount - 5})" else ""
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "حذف ${plan.deleteCount} مجلد شخص دفعة واحدة",
+                    description = buildString {
+                        append(
+                            "حذف ${plan.deleteCount} مجلداً بمجموع ${plan.totalItems} مقطعاً: " +
+                                "$namesPreview. "
+                        )
+                        append(
+                            "الحذف لمجلدات التطبيق فقط ولا يمس الملفات الأصلية، " +
+                                "ويمكن التراجع عن الدفعة."
+                        )
+                        if (plan.notFoundCount > 0) {
+                            append(" ${plan.notFoundCount} معرّف غير موجود سيُتخطى.")
+                        }
+                        if (plan.duplicateCount > 0) {
+                            append(" ${plan.duplicateCount} مكرر في الطلب دُمج.")
+                        }
+                    },
+                    badgeLabel = "حذف جماعي",
+                    isDestructive = true,
+                    mutation = OrganizerMutation.DeletePersonFolders(
+                        folderIds = plan.outcomes
+                            .filter {
+                                it.status == BulkFolderDeleteStatus.WILL_DELETE
+                            }
+                            .map { it.folderId },
+                        folderNames = plan.outcomes
+                            .filter {
+                                it.status == BulkFolderDeleteStatus.WILL_DELETE
+                            }
+                            .map { it.folderName.orEmpty() },
+                        totalItems = plan.totalItems
+                    )
+                )
+            )
+        }
+
+        "clean_non_scholar_folders" -> {
+            hooks.onStatusUpdate("جارٍ فحص مجلدات لا تمثل علماء…")
+            val candidates = findNonScholarFolders(folders)
+            if (candidates.isEmpty()) {
+                hooks.onEmitMessage(
+                    OrganizerChatMessage.ToolResultCard(
+                        title = "لا مجلدات غير علماء",
+                        subtitle = "كل مجلدات الأشخاص تبدو أسماء علماء/شيوخ أو يدوية."
+                    )
+                )
+                return buildJsonObject {
+                    put("status", "ok")
+                    put("candidateCount", 0)
+                    put("note", "No non-scholar folder candidates; nothing deleted.")
+                }
+            }
+            val preview = candidates.take(5).joinToString("، ") {
+                "«${it.folderName}» (${it.itemCount})"
+            } + if (candidates.size > 5) " (+${candidates.size - 5})" else ""
+            val totalItems = candidates.sumOf { it.itemCount }
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "تنظيف ${candidates.size} مجلداً لا يمثل علماء",
+                    description = buildString {
+                        append(
+                            "رُصد ${candidates.size} مجلداً يبدو قنوات/منصات/أسماء " +
+                                "عشوائية بمجموع $totalItems مقطعاً: $preview. "
+                        )
+                        append(
+                            "أسباب الترشيح: " +
+                                candidates.take(3).joinToString("؛ ") {
+                                    "«${it.folderName}» ${it.reasonArabic}"
+                                } +
+                                ". الحذف لمجلدات التطبيق فقط دون الملفات الأصلية، " +
+                                "والمجلدات اليدوية مستثناة، ويمكن التراجع. " +
+                                "راجع القائمة: ما بدا اسم عالم عندك ألغِ العملية."
+                        )
+                    },
+                    badgeLabel = "تنظيف",
+                    isDestructive = true,
+                    mutation = OrganizerMutation.DeletePersonFolders(
+                        folderIds = candidates.map { it.folderId },
+                        folderNames = candidates.map { it.folderName },
+                        totalItems = totalItems,
+                        reasonLabel = "غير علماء"
+                    )
+                )
+            )
+        }
+
+        "undo_last_file_operation" -> {
+            val engine = hooks.fileEngine
+                ?: return classifiedErrorJson(
+                    "engine_unavailable", "محرك ملفات التخزين غير متاح الآن.",
+                    "أعد فتح المنظّم وحاول مجدداً."
+                )
+            val last = kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.IO
+            ) { engine.lastUndoable() }
+                ?: return classifiedErrorJson(
+                    "nothing_to_undo",
+                    "لا عملية ملفات قابلة للتراجع في السجل.",
+                    "الحذف النهائي وحده لا يُستعاد؛ بقية العمليات تُسجَّل للتراجع."
+                )
+            awaitingConfirmation(
+                PendingToolAction(
+                    title = "التراجع عن آخر عملية ملفات",
+                    description = "التراجع عن: ${last.descriptionArabic}. " +
+                        "تُعاد الملفات/المجلدات إلى مواضعها الأصلية ويُحدَّث MediaStore.",
+                    badgeLabel = "تراجع",
+                    mutation = OrganizerMutation.UndoLastFileOperation(
+                        last.descriptionArabic
+                    )
+                )
+            )
+        }
+
         else -> errorJson("Unknown tool: ${call.name}")
     }
 }
@@ -848,7 +1225,12 @@ internal fun commitOrganizerMutation(
     onMoveAudioToFolder: (itemId: String, targetFolderId: String) -> Unit,
     getFolders: () -> List<AiPersonFolder> = { emptyList() },
     onMoveAudiosToFolder: (itemIds: List<String>, targetFolderId: String) -> BulkMoveOutcome =
-        { _, _ -> BulkMoveOutcome(emptyList(), emptyList(), emptyList()) }
+        { _, _ -> BulkMoveOutcome(emptyList(), emptyList(), emptyList()) },
+    fileEngine: DeviceFileEngine? = null,
+    onDeletePersonFolders: (folderIds: List<String>) ->
+    BulkPersonFolderDeletePlan = {
+        BulkPersonFolderDeletePlan(emptyList(), emptyList(), emptyList())
+    }
 ): Result<String> {
     fun findMedia(mediaType: MediaType, id: String): MediaItemData? =
         if (mediaType == MediaType.AUDIO) {
@@ -1061,6 +1443,148 @@ internal fun commitOrganizerMutation(
                 }
                 Result.success(msg)
             }
+        }
+
+        // ---- أدوات ملفات فيزيائية: إعادة تحقق المسار لحظة
+        // التنفيذ، ونتيجة صريحة لكل عملية بلا نجاح صامت.
+
+        is OrganizerMutation.CreateDeviceFolder -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم يُنشأ المجلد.")
+            val validated = validateDeviceRelativePath(mutation.relativePath)
+            if (validated is DevicePathResult.Rejected) {
+                return fail(validated.arabicMessage)
+            }
+            val outcome = engine.createFolder(
+                (validated as DevicePathResult.Ok).relativePath
+            )
+            if (outcome.ok) {
+                Result.success("تم: ${outcome.detailArabic}.")
+            } else {
+                fail("${outcome.detailArabic} ${outcome.hintArabic.orEmpty()}".trim())
+            }
+        }
+        is OrganizerMutation.DeleteDeviceFolder -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم يُحذف المجلد.")
+            val validated = validateDeviceRelativePath(
+                mutation.relativePath, requireSubfolder = true
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return fail(validated.arabicMessage)
+            }
+            val path = (validated as DevicePathResult.Ok).relativePath
+            // العدد لحظة التنفيذ لا لحظة البطاقة: تغيّر كبير
+            // يعني محتويات جديدة لم يرها المستخدم في التأكيد.
+            val now = engine.inspectFolder(path)
+            if (!now.exists) {
+                return fail("لم يعد مجلد «$path» موجوداً على التخزين، فلم يُحذف شيء.")
+            }
+            if (now.fileCount > mutation.fileCount) {
+                return fail(
+                    "ازدادت محتويات «$path» من ${mutation.fileCount} إلى " +
+                        "${now.fileCount} ملفاً منذ بطاقة التأكيد، فأُوقف الحذف؛ " +
+                        "اطلب الحذف مجدداً لترى العدد الجديد."
+                )
+            }
+            val outcome = engine.deleteFolder(path, mutation.permanent)
+            if (outcome.ok) {
+                Result.success("تم: ${outcome.detailArabic}.")
+            } else {
+                fail("${outcome.detailArabic} ${outcome.hintArabic.orEmpty()}".trim())
+            }
+        }
+        is OrganizerMutation.MoveOrCopyFileToFolder -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم يُنفَّذ ${if (mutation.copy) "النسخ" else "النقل"}.")
+            val item = findMedia(mutation.mediaType, mutation.itemId)
+                ?: return fail("لم يعد «${mutation.itemTitle}» موجوداً في المكتبة.")
+            val validated = validateDeviceRelativePath(mutation.destRelativePath)
+            if (validated is DevicePathResult.Rejected) {
+                return fail(validated.arabicMessage)
+            }
+            val outcome = engine.moveOrCopyFile(
+                item,
+                (validated as DevicePathResult.Ok).relativePath,
+                mutation.copy
+            )
+            if (outcome.ok) {
+                Result.success("تم: ${outcome.detailArabic}.")
+            } else {
+                fail("${outcome.detailArabic} ${outcome.hintArabic.orEmpty()}".trim())
+            }
+        }
+        is OrganizerMutation.RenameDeviceFolder -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم تُعد تسمية المجلد.")
+            val validated = validateDeviceRelativePath(
+                mutation.relativePath, requireSubfolder = true
+            )
+            if (validated is DevicePathResult.Rejected) {
+                return fail(validated.arabicMessage)
+            }
+            val nameValidated = validateDeviceName(mutation.newName)
+            if (nameValidated is DevicePathResult.Rejected) {
+                return fail(nameValidated.arabicMessage)
+            }
+            val outcome = engine.renameFolder(
+                (validated as DevicePathResult.Ok).relativePath,
+                (nameValidated as DevicePathResult.Ok).relativePath
+            )
+            if (outcome.ok) {
+                Result.success("تم: ${outcome.detailArabic}.")
+            } else {
+                fail("${outcome.detailArabic} ${outcome.hintArabic.orEmpty()}".trim())
+            }
+        }
+        is OrganizerMutation.RenameDeviceFile -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم تُعد تسمية الملف.")
+            val item = findMedia(mutation.mediaType, mutation.itemId)
+                ?: return fail("لم يعد «${mutation.itemTitle}» موجوداً في المكتبة.")
+            val nameValidated = validateDeviceName(mutation.newName)
+            if (nameValidated is DevicePathResult.Rejected) {
+                return fail(nameValidated.arabicMessage)
+            }
+            val outcome = engine.renameFile(
+                item,
+                (nameValidated as DevicePathResult.Ok).relativePath
+            )
+            if (outcome.ok) {
+                Result.success("تم: ${outcome.detailArabic}.")
+            } else {
+                fail("${outcome.detailArabic} ${outcome.hintArabic.orEmpty()}".trim())
+            }
+        }
+        is OrganizerMutation.DeletePersonFolders -> {
+            if (mutation.folderIds.isEmpty()) {
+                return fail("لا مجلدات مطلوبة للحذف الجماعي.")
+            }
+            val plan = onDeletePersonFolders(mutation.folderIds)
+            val detail = buildString {
+                append("حُذف ${plan.deleteCount} مجلداً (${plan.totalItems} مقطعاً)")
+                if (plan.notFoundCount > 0) {
+                    append("، و${plan.notFoundCount} لم يعد موجوداً")
+                }
+                if (plan.duplicateCount > 0) {
+                    append("، و${plan.duplicateCount} مكرر دُمج")
+                }
+                append(". الملفات الأصلية لم تُمس، ويمكن التراجع عن الدفعة.")
+            }
+            when {
+                plan.deleteCount == 0 ->
+                    fail("لم يُحذف أي مجلد: $detail")
+                plan.notFoundCount > 0 ->
+                    fail("حذف جزئي: $detail")
+                else -> Result.success("تم الحذف الجماعي: $detail")
+            }
+        }
+        is OrganizerMutation.UndoLastFileOperation -> {
+            val engine = fileEngine
+                ?: return fail("محرك ملفات التخزين غير متاح، فلم يُنفَّذ التراجع.")
+            val result = engine.undoLast()
+            val summary = result.arabicSummary("التراجع عن آخر عملية ملفات")
+            if (result.allOk) Result.success(summary) else fail(summary)
         }
     }
 }

@@ -44,6 +44,19 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     private val geminiSorter = GeminiMediaSorter()
     private val mediaAgent = GeminiMediaAgent()
 
+    // أدوات ملفات فيزيائية: محرك تخزين بسجل عمليات وسلة استعادة.
+    private val fileEngine: DeviceFileEngine by lazy {
+        DeviceFileEngine.create(application).also { engine ->
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { engine.purgeExpiredTrash() }
+                _canUndoFileOperation.value = engine.lastUndoable() != null
+            }
+        }
+    }
+    private val _canUndoFileOperation = MutableStateFlow(false)
+    val canUndoFileOperation: StateFlow<Boolean> =
+        _canUndoFileOperation.asStateFlow()
+
     private val _selectedSection = MutableStateFlow(SmartSortSection.AUDIO_PEOPLE)
     val selectedSection: StateFlow<SmartSortSection> = _selectedSection.asStateFlow()
 
@@ -330,7 +343,14 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
                         moveAudiosToFolder(itemIds, targetId, mediaViewModel)
                     },
                     getFolders = { _folders.value },
-                    getIncludeAudioSamples = { _includeAudioSamples.value }
+                    getIncludeAudioSamples = { _includeAudioSamples.value },
+                    fileEngine = fileEngine,
+                    onDeletePersonFolders = { folderIds ->
+                        deletePersonFolders(folderIds)
+                    },
+                    hasAllFilesAccess = {
+                        DeviceFileEngine.hasAllFilesAccess(getApplication())
+                    }
                 )
 
                 val result = mediaAgent.sendTurn(
@@ -416,19 +436,48 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             .firstOrNull { it.action.id == actionId && it.action.status == PendingActionStatus.PENDING }
             ?: return
 
-        val outcome = commitOrganizerMutation(
-            mutation = card.action.mutation,
-            mediaViewModel = mediaViewModel,
-            onRenamePersonFolder = ::renameFolder,
-            onDeletePersonFolder = ::deleteFolder,
-            onDeleteEmptyFolders = ::deleteEmptyFolders,
-            onMoveAudioToFolder = ::moveAudioToFolder,
-            getFolders = { _folders.value },
-            onMoveAudiosToFolder = { itemIds, targetId ->
-                moveAudiosToFolder(itemIds, targetId, mediaViewModel)
+        // عمليات التخزين الفيزيائية على IO حتى لا تجمد الواجهة
+        // (نسخ فيديو كبير)؛ بقية الطفرات خفيفة وفورية كما كانت.
+        if (card.action.mutation.isDeviceFileOperation) {
+            viewModelScope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    commitPendingMutation(card.action.mutation, mediaViewModel)
+                }
+                _canUndoFileOperation.value =
+                    fileEngine.lastUndoable() != null
+                applyPendingOutcome(actionId, card, outcome)
             }
+            return
+        }
+        applyPendingOutcome(
+            actionId, card,
+            commitPendingMutation(card.action.mutation, mediaViewModel)
         )
+    }
 
+    private fun commitPendingMutation(
+        mutation: OrganizerMutation,
+        mediaViewModel: MediaPlayerViewModel
+    ): Result<String> = commitOrganizerMutation(
+        mutation = mutation,
+        mediaViewModel = mediaViewModel,
+        onRenamePersonFolder = ::renameFolder,
+        onDeletePersonFolder = ::deleteFolder,
+        onDeleteEmptyFolders = ::deleteEmptyFolders,
+        onMoveAudioToFolder = ::moveAudioToFolder,
+        getFolders = { _folders.value },
+        onMoveAudiosToFolder = { itemIds, targetId ->
+            moveAudiosToFolder(itemIds, targetId, mediaViewModel)
+        },
+        fileEngine = fileEngine,
+        onDeletePersonFolders = { folderIds -> deletePersonFolders(folderIds) }
+    )
+
+    private fun applyPendingOutcome(
+        actionId: String,
+        card: OrganizerChatMessage.ConfirmationCard,
+        outcome: Result<String>
+    ) {
         val updatedAction = outcome.fold(
             onSuccess = { msg ->
                 card.action.copy(
@@ -444,6 +493,43 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             }
         )
         replaceConfirmationAction(actionId, updatedAction)
+    }
+
+    /**
+     * حذف جماعي لمجلدات أشخاص مؤكد من المستخدم: نتيجة لكل
+     * معرّف ولقطة محفوظة للتراجع عن الدفعة كاملة. لا يمس
+     * الملفات الأصلية أبداً.
+     */
+    fun deletePersonFolders(folderIds: List<String>): BulkPersonFolderDeletePlan {
+        val plan = planBulkPersonFolderDelete(_folders.value, folderIds)
+        if (plan.deleteCount > 0) {
+            jobStore.saveBulkMoveUndo(
+                plan.foldersBefore,
+                "حذف ${plan.deleteCount} مجلد شخص"
+            )
+            _canUndoBulkMove.value = true
+            updateAndPersistFolders(plan.foldersAfter)
+        }
+        return plan
+    }
+
+    /** تراجع يدوي عن آخر عملية ملفات فيزيائية من زر الواجهة. */
+    fun undoLastFileOperation() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { fileEngine.undoLast() }
+            _canUndoFileOperation.value = fileEngine.lastUndoable() != null
+            appendMessage(
+                OrganizerChatMessage.ToolResultCard(
+                    title = if (result.allOk) {
+                        "تم التراجع عن آخر عملية ملفات"
+                    } else {
+                        "تعذّر التراجع عن عملية الملفات"
+                    },
+                    subtitle = result.arabicSummary("التراجع"),
+                    isSuccess = result.allOk
+                )
+            )
+        }
     }
 
     fun cancelPendingAction(actionId: String) {

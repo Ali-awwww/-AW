@@ -46,16 +46,36 @@ fun searchMediaPage(
     maxDurationSec: Long? = null,
     limit: Int = SEARCH_MEDIA_DEFAULT_LIMIT,
     offset: Int = 0,
-    sort: MediaSearchSort = MediaSearchSort.RECENT
+    sort: MediaSearchSort = MediaSearchSort.RECENT,
+    artist: String = ""
 ): MediaSearchPage {
     val safeLimit = limit.coerceIn(1, SEARCH_MEDIA_MAX_LIMIT)
     val safeOffset = offset.coerceAtLeast(0)
     val q = query.trim().lowercase(Locale.ROOT)
     val qNormalized = normalizePersonName(query)
+    // فلترة فنان/شيخ مستقلة عن كلمة البحث: تطابق موحّداً
+    // (ألقاب وهمزات) على الفنان والقناة والألبوم وحدهما،
+    // فتجمع «أطول من 15 دقيقة لسمير مصطفى» في طلب واحد.
+    val artistRaw = artist.trim().lowercase(Locale.ROOT)
+    val artistNormalized = normalizePersonName(artist)
+    fun matchesArtist(item: MediaItemData): Boolean {
+        if (artistRaw.isBlank()) return true
+        val fields = listOf(
+            item.manualArtist ?: item.artist,
+            item.sourceChannel,
+            item.album
+        )
+        return fields.any { field ->
+            field.lowercase(Locale.ROOT).contains(artistRaw) ||
+                (artistNormalized.isNotBlank() &&
+                    normalizePersonName(field).contains(artistNormalized))
+        }
+    }
     fun matches(item: MediaItemData): Boolean {
         val durationSec = item.durationMs / 1000L
         if (minDurationSec != null && durationSec < minDurationSec) return false
         if (maxDurationSec != null && durationSec > maxDurationSec) return false
+        if (!matchesArtist(item)) return false
         if (q.isBlank()) return true
         val fields = listOf(
             item.manualTitle ?: item.title,
