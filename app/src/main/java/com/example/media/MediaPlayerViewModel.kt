@@ -907,7 +907,10 @@ data class PendingMeteredDownload(
     // الجولة 17: هوية الوسيط المختار من وسائط متعددة —
     // تُمرَّر عند التأكيد فلا يبدأ تنزيل مؤكَّد بلا هوية
     // فيستأنف الأول بدل المختار.
-    val mediaLabel: String = ""
+    val mediaLabel: String = "",
+    // دفعة 5: نسخة إضافية مقصودة (إعادة تحميل بصيغة
+    // أخرى) تمرّ عند التأكيد فلا يدمجها منع التكرار.
+    val allowDuplicateCopy: Boolean = false
 )
 
 /**
@@ -2161,7 +2164,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         hlsTargetHeight: Int = 0,
         // الجولة 17: هوية الوسيط المختار من وسائط متعددة
         // (تسميته؛ "" لوسيط وحيد) — تُحفَظ في العنصر.
-        mediaLabel: String = ""
+        mediaLabel: String = "",
+        // دفعة 5: نسخة إضافية مقصودة (إعادة التحميل
+        // بصيغة أخرى) لا يدمجها منع التكرار.
+        allowDuplicateCopy: Boolean = false
     ) {
         val cleanUrl = url.trim()
         val inspection = _linkInspection.value?.takeIf { it.url == cleanUrl }
@@ -2186,11 +2192,12 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 thumbnailUrl = thumbnailUrl,
                 needsAudioSplit = needsAudioSplit,
                 hlsTargetHeight = hlsTargetHeight,
-                mediaLabel = mediaLabel
+                mediaLabel = mediaLabel,
+                allowDuplicateCopy = allowDuplicateCopy
             )
             return
         }
-        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl, needsAudioSplit = needsAudioSplit, hlsTargetHeight = hlsTargetHeight, mediaLabel = mediaLabel)
+        startDownload(cleanUrl, mediaType, customFileName, knownTotalBytes = totalBytes, originUrl = originUrl, audioUrl = audioUrl, needsAudioMux = needsAudioMux, expiresAtMs = expiresAtMs, sourceChannel = sourceChannel, thumbnailUrl = thumbnailUrl, needsAudioSplit = needsAudioSplit, hlsTargetHeight = hlsTargetHeight, mediaLabel = mediaLabel, allowDuplicateCopy = allowDuplicateCopy)
     }
 
     /** تأكيد المستخدم على التحذير: يُسجَّل الرابط كمحذَّر له ثم يبدأ التنزيل. */
@@ -2198,7 +2205,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         val pending = _pendingMeteredDownload.value ?: return
         _pendingMeteredDownload.value = null
         meteredWarnedUrls.add(pending.url)
-        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl, needsAudioSplit = pending.needsAudioSplit, hlsTargetHeight = pending.hlsTargetHeight, mediaLabel = pending.mediaLabel)
+        startDownload(pending.url, pending.mediaType, pending.customFileName, knownTotalBytes = pending.totalBytes, originUrl = pending.originUrl, audioUrl = pending.audioUrl, needsAudioMux = pending.needsAudioMux, expiresAtMs = pending.expiresAtMs, sourceChannel = pending.sourceChannel, thumbnailUrl = pending.thumbnailUrl, needsAudioSplit = pending.needsAudioSplit, hlsTargetHeight = pending.hlsTargetHeight, mediaLabel = pending.mediaLabel, allowDuplicateCopy = pending.allowDuplicateCopy)
     }
 
     /** إلغاء المستخدم للتحذير: يُلغى التنزيل المعلَّق فقط، ولا يُسجَّل تحذير. */
@@ -2327,7 +2334,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             thumbnailUrl = inspection?.thumbnailUrl.orEmpty(),
             needsAudioSplit = option.needsAudioSplit,
             hlsTargetHeight = hlsTargetHeightForQuality(option.quality),
-            mediaLabel = option.mediaLabel
+            mediaLabel = option.mediaLabel,
+            // دفعة 5: نسخة إضافية مقصودة بنص الحوار —
+            // منع التكرار لا يمسّها ولو طابقت صيغة قائمة.
+            allowDuplicateCopy = true
         )
         setTab(AppTab.DOWNLOADER)
     }
@@ -2386,8 +2396,36 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * و`onCleared` مع مهمات العامل.
      */
     private val resumeExtractJobs = mutableMapOf<String, Job>()
-    /** حارس لمنع إعادة الاستخراج التلقائية المتكررة عند رد HTTP 403/410. */
-    private val autoReextractAttemptedIds = mutableSetOf<String>()
+    /**
+     * دفعة 5 — عدّاد محاولات إعادة استخراج 403/410
+     * التلقائية لكل تنزيل في التفضيلات (لا ذاكرة العملية:
+     * موتها كان يصفّر الحارس فيتكرر الاستخراج وإشعار
+     * الفشل بلا حدّ). الحدّ
+     * [MAX_AUTO_403_REEXTRACT_ATTEMPTS] لكل بدء/استئناف
+     * صريح؛ الاستئناف اليدوي يصفّره قصداً.
+     */
+    private fun auto403AttemptsUsed(id: String): Int =
+        downloadPrefs.getInt(auto403AttemptsPrefKey(id), 0)
+
+    private fun auto403AttemptsPrefKey(id: String): String =
+        "auto403_attempts_$id"
+
+    /**
+     * هل لأصل هذا التنزيل مسار إعادة استخراج فعلي
+     * (فيسبوك برابط محلول أو منصة مسجَّلة)؟ مرآة فروع
+     * `resumeDownloadChecked` — بلا مسار لا وعد باسترداد
+     * تلقائي ولا كتم لإشعار الفشل.
+     */
+    private fun canReextractOrigin(item: DownloadItem): Boolean {
+        if (item.originUrl.isBlank()) return false
+        val platform = detectExternalPlatform(item.originUrl)
+            ?: return false
+        return if (platform == "Facebook") {
+            isResolvedMediaUrl(item.url)
+        } else {
+            hasRegisteredExtractor(platform)
+        }
+    }
 
     init {
         try {
@@ -9746,7 +9784,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         // الجولة 14 (تدقيق P1): هدف ارتفاع درجة HLS.
         hlsTargetHeight: Int = 0,
         // الجولة 17: هوية الوسيط المختار من وسائط متعددة.
-        mediaLabel: String = ""
+        mediaLabel: String = "",
+        // دفعة 5: نسخة إضافية مقصودة لا تُدمج.
+        allowDuplicateCopy: Boolean = false
     ) {
         val cleanUrl = url.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return
@@ -9815,6 +9855,62 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             typedSuggested
         }
         val finalName = if (kindSuggested.contains(".")) kindSuggested else "$kindSuggested.$defaultExt"
+
+        // دفعة 5 — منع/دمج التحميل المكرر: طلب عادي
+        // لنفس المحتوى (أصل مطبَّع/رابط وسائط/عنوان+حجم)
+        // وبنفس الصيغة لا يُنشئ نسخة ثانية. النشط يُدمج
+        // فيه، والفاشل/الموقوف يُستأنف بجزئيه (كان يُحذف
+        // ويبدأ من الصفر)، والمكتمل يُبلَّغ أنه موجود.
+        // صيغة أخرى مثبتة والنسخة الإضافية المقصودة
+        // (إعادة تحميل بصيغة أخرى) تمرّان. انظر
+        // decideDuplicateDownload.
+        val (duplicateDecision, duplicateItem) =
+            decideDuplicateDownload(
+                request = DownloadIdentityDescriptor(
+                    originUrl = originUrl,
+                    url = cleanUrl,
+                    mediaType = mediaType,
+                    mediaLabel = mediaLabel,
+                    totalBytes = knownTotalBytes.takeIf { it > 0 }
+                        ?: inspection?.contentLengthBytes ?: -1L,
+                    fileName = finalName,
+                    hlsTargetHeight = hlsTargetHeight
+                ),
+                existing = _activeDownloads.value,
+                existingHlsTargetHeight = { item ->
+                    downloadPrefs.getInt(
+                        hlsTargetHeightPrefKey(item.id), 0
+                    )
+                },
+                allowDuplicateCopy = allowDuplicateCopy
+            )
+        if (duplicateDecision != DuplicateDownloadDecision.ALLOW &&
+            duplicateItem != null
+        ) {
+            _downloadUrl.value = ""
+            _linkInspection.value = null
+            when (duplicateDecision) {
+                DuplicateDownloadDecision.MERGE_ACTIVE ->
+                    _downloadDeleteNotice.value =
+                        "هذا التحميل جارٍ مسبقاً بنفس الصيغة — " +
+                            "لم يُنشأ تحميل مكرر."
+                DuplicateDownloadDecision.MERGE_RESUME_INACTIVE -> {
+                    _downloadDeleteNotice.value =
+                        "يوجد تحميل سابق لنفس المحتوى والصيغة — " +
+                            "يُستأنف من حيث توقف بدل تحميل مكرر."
+                    resumeDownload(duplicateItem.id)
+                }
+                DuplicateDownloadDecision.MERGE_COMPLETED ->
+                    _downloadDeleteNotice.value =
+                        "هذا المحتوى محمَّل مسبقاً بنفس الصيغة — " +
+                            "لم يُحمَّل مكرراً. لنسخة بصيغة أخرى " +
+                            "استخدم «إعادة التحميل بصيغة أخرى» " +
+                            "من قائمة العنصر."
+                DuplicateDownloadDecision.ALLOW -> Unit
+            }
+            return
+        }
+
         val id = UUID.randomUUID().toString()
 
         val newItem = DownloadItem(
@@ -9841,13 +9937,6 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 inspection?.thumbnailUrl.orEmpty()
             },
             mediaLabel = mediaLabel
-        )
-
-        // حذف التحميلات المكررة الفاشلة أو المتوقفة لنفس الرابط والنوع تلقائياً منعاً لتكدّس البطاقات.
-        cleanupDuplicateInactiveDownloads(
-            originUrl = originUrl,
-            url = cleanUrl,
-            mediaType = mediaType
         )
 
         _activeDownloads.value = listOf(newItem) + _activeDownloads.value
@@ -9970,7 +10059,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     fun resumeDownload(id: String) {
         val item = _activeDownloads.value.find { it.id == id } ?: return
         if (item.status != DownloadStatus.PAUSED && item.status != DownloadStatus.FAILED) return
-        autoReextractAttemptedIds.remove(id)
+        // دفعة 5: استئناف صريح من المستخدم يصفّر عدّاد
+        // محاولات 403 التلقائية — حدّ جديد لكل محاولة يدوية.
+        downloadPrefs.edit().remove(auto403AttemptsPrefKey(id)).apply()
         val wm = workManager
         if (wm == null) {
             resumeDownloadChecked(item)
@@ -10497,41 +10588,42 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         registerFacebookAudioSplit(item.id, audioSplitTargetName(item.fileName))
     }
 
-    private fun downloadIdentityKey(originUrl: String, url: String): String =
-        originUrl.trim().takeIf { it.isNotBlank() } ?: url.trim()
-
-    private fun deduplicateInactiveDownloads(items: List<DownloadItem>): List<DownloadItem> {
-        val seenKeys = mutableSetOf<Pair<String, MediaType>>()
+    /**
+     * دفعة 5 — إزالة مكرر فاشل/موقوف عند تحميل القائمة
+     * بقرار الدمج نفسه (أصل مطبَّع وصيغة): نسخة بصيغة
+     * أخرى مقصودة لا تُسقَط، والمكرر الحقيقي وحده ينهار
+     * في الأقدم المحفوظ قبله.
+     */
+    private fun deduplicateInactiveDownloads(
+        items: List<DownloadItem>
+    ): List<DownloadItem> {
         val kept = mutableListOf<DownloadItem>()
         for (item in items) {
-            val key = downloadIdentityKey(item.originUrl, item.url) to item.mediaType
-            val isInactive = item.status == DownloadStatus.FAILED || item.status == DownloadStatus.PAUSED
-            if (isInactive && key in seenKeys) continue
-            seenKeys.add(key)
-            kept.add(item)
+            val isInactive =
+                item.status == DownloadStatus.FAILED ||
+                    item.status == DownloadStatus.PAUSED
+            val descriptor = DownloadIdentityDescriptor(
+                originUrl = item.originUrl,
+                url = item.url,
+                mediaType = item.mediaType,
+                mediaLabel = item.mediaLabel,
+                totalBytes = item.totalBytes,
+                fileName = item.fileName,
+                hlsTargetHeight = downloadPrefs.getInt(
+                    hlsTargetHeightPrefKey(item.id), 0
+                )
+            )
+            val isDuplicate = isInactive && kept.any { earlier ->
+                duplicateDecisionFor(
+                    descriptor, earlier,
+                    downloadPrefs.getInt(
+                        hlsTargetHeightPrefKey(earlier.id), 0
+                    )
+                ) != null
+            }
+            if (!isDuplicate) kept.add(item)
         }
         return kept
-    }
-
-    private fun cleanupDuplicateInactiveDownloads(
-        originUrl: String,
-        url: String,
-        mediaType: MediaType
-    ) {
-        val targetOrigin = originUrl.trim()
-        val targetUrl = url.trim()
-        val removed = _activeDownloads.value.filter { item ->
-            (item.status == DownloadStatus.FAILED || item.status == DownloadStatus.PAUSED) &&
-                item.mediaType == mediaType &&
-                (
-                    (targetOrigin.isNotBlank() && item.originUrl.trim() == targetOrigin) ||
-                        item.url.trim() == targetUrl
-                )
-        }
-        if (removed.isEmpty()) return
-        val removedIds = removed.map { it.id }.toSet()
-        cleanupRemovedDownloadArtifacts(removedIds)
-        _activeDownloads.value = _activeDownloads.value.filterNot { it.id in removedIds }
     }
 
     private fun cleanupRemovedDownloadArtifacts(ids: Set<String>) {
@@ -10544,6 +10636,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 .remove(hlsTargetHeightPrefKey(id))
                 .remove("fb_mux_$id")
                 .remove("fb_split_$id")
+                .remove(auto403AttemptsPrefKey(id))
             DownloadPartGuard.markDeleted(id)
             workManager?.cancelUniqueWork("dl_$id")
             activeWorkJobs.remove(id)?.cancel()
@@ -10579,6 +10672,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             .remove(hlsTargetHeightPrefKey(id))
             .remove("fb_mux_$id")
             .remove("fb_split_$id")
+            .remove(auto403AttemptsPrefKey(id))
             .apply()
         // الجولة 12 (حزمة B): شاهد حذف أولاً — عامل جارٍ
         // لا يحفظ ملفاً نهائياً لتنزيل محذوف، وحذف الجزئي
@@ -10769,7 +10863,17 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     // العامل يكتم إشعاره والواجهة تعلنه بعدها.
                     DownloadWorker.KEY_DEFER_COMPLETION_NOTIFICATION to
                         (downloadPrefs.contains("fb_mux_$downloadId") ||
-                            downloadPrefs.contains("fb_split_$downloadId"))
+                            downloadPrefs.contains("fb_split_$downloadId")),
+                    // دفعة 5: الأصل Referer تجديد 403، وكتم
+                    // إشعار الفشل ما دامت إعادة استخراج
+                    // تلقائية قادمة ضمن حدّها.
+                    DownloadWorker.KEY_ORIGIN_URL to item.originUrl,
+                    DownloadWorker.KEY_403_RECOVERY_WILL_RETRY to
+                        (canReextractOrigin(item) &&
+                            auto403AttemptsUsed(downloadId) <
+                            MAX_AUTO_403_REEXTRACT_ATTEMPTS),
+                    DownloadWorker.KEY_403_ATTEMPTS_USED to
+                        auto403AttemptsUsed(downloadId)
                 )
             )
             .addTag(downloadId)
@@ -10889,6 +10993,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     }
                     WorkInfo.State.SUCCEEDED -> {
+                        // دفعة 5: نجاح يصفّر عدّاد 403.
+                        downloadPrefs.edit()
+                            .remove(auto403AttemptsPrefKey(downloadId))
+                            .apply()
                         val savedUri = workInfo.outputData.getString(DownloadWorker.KEY_SAVED_URI)
                         val finalBytes = workInfo.outputData.getLong(DownloadWorker.KEY_BYTES_READ, currentItem.bytesDownloaded)
                         // الجولة 14 (تدقيق P1): الدمج/الفصل
@@ -10947,11 +11055,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             }
                             persistDownloads()
                         } else if (
-                            (err?.contains("HTTP 403") == true || err?.contains("HTTP 410") == true) &&
-                            currentItem.originUrl.isNotBlank() &&
-                            autoReextractAttemptedIds.add(downloadId)
+                            decideDownload403Recovery(
+                                err,
+                                canReextractOrigin(currentItem),
+                                auto403AttemptsUsed(downloadId)
+                            ) == Download403Recovery.REEXTRACT_ORIGIN
                         ) {
-                            // انتهى الرابط الموقّع أو رُفض مؤقتاً: أعد الاستخراج تلقائياً مرة واحدة واستأنف من الجزئي.
+                            // دفعة 5: انتهى الرابط الموقّع أو
+                            // رُفض 403/410 حتى بعد تجديد
+                            // ترويسات العامل — إعادة استخراج
+                            // الأصل تلقائياً بحدّ
+                            // MAX_AUTO_403_REEXTRACT_ATTEMPTS
+                            // (عدّاد محفوظ) واستئناف من
+                            // الجزئي المحفوظ.
+                            downloadPrefs.edit().putInt(
+                                auto403AttemptsPrefKey(downloadId),
+                                auto403AttemptsUsed(downloadId) + 1
+                            ).apply()
+                            cancelDownloadTerminalNotification(
+                                getApplication<Application>(),
+                                downloadId
+                            )
                             val refreshed = currentItem.copy(
                                 expiresAtMs = 0L,
                                 status = DownloadStatus.QUEUED,
@@ -10963,11 +11087,37 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             resumeDownloadChecked(refreshed)
                         } else {
                             updateDownloadItem(downloadId) {
+                                val httpCode =
+                                    httpStatusCodeFromDownloadError(
+                                        err
+                                    )
                                 it.copy(
                                     status = DownloadStatus.FAILED,
                                     speedBytesPerSec = 0L,
-                                    errorMessage = mapExpiredResumeError(err, it.url, it.originUrl)
-                                        ?: err ?: "تعذر إكمال التحميل"
+                                    errorMessage = if (
+                                        httpCode == 403 ||
+                                        httpCode == 410
+                                    ) {
+                                        // فشل صادق محدد بما
+                                        // جُرّب؛ زر إعادة
+                                        // المحاولة في البطاقة
+                                        // والإشعار قائم.
+                                        download403HonestMessage(
+                                            httpCode,
+                                            hasOrigin =
+                                                it.originUrl
+                                                    .isNotBlank(),
+                                            attemptsUsed =
+                                                auto403AttemptsUsed(
+                                                    downloadId
+                                                )
+                                        )
+                                    } else {
+                                        mapExpiredResumeError(
+                                            err, it.url, it.originUrl
+                                        ) ?: err
+                                            ?: "تعذر إكمال التحميل"
+                                    }
                                 )
                             }
                             persistDownloads()

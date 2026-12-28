@@ -94,7 +94,16 @@ enum class ResumeRangeVerdict {
     COMPLETE_ALREADY,
 
     /** ردّ لا يُوثق به للاستئناف — يُرمى الجزئي ويُطلب الملف من الصفر بلا Range. */
-    RESTART_FRESH
+    RESTART_FRESH,
+
+    /**
+     * دفعة 5 — ردّ خطأ HTTP (403/410 وغيرهما) مع جزئي
+     * قائم: الخطأ يُرمى والجزئي يبقى للاستئناف بعد
+     * تجديد الترويسات/إعادة استخراج الأصل. كان يقع في
+     * RESTART_FRESH فيُحذف الجزئي كله ثم يفشل الطلب
+     * الجديد بـ403 نفسه — خسارة تقدم بلا أي مكسب.
+     */
+    KEEP_PARTIAL_ERROR
 }
 
 /**
@@ -141,6 +150,8 @@ fun resumeRangeVerdict(
                 ResumeRangeVerdict.RESTART_FRESH
             }
         }
+        // دفعة 5: خطأ HTTP لا يمسّ الجزئي أبداً.
+        !in 200..299 -> ResumeRangeVerdict.KEEP_PARTIAL_ERROR
         else -> ResumeRangeVerdict.RESTART_FRESH
     }
 }
