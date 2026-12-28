@@ -134,6 +134,8 @@ class OrganizerJobStore(context: Context) {
                     .put("planConfidence", plan.confidence.toDouble())
                     .put("planReason", plan.reason)
                     .put("fingerprint", plan.fingerprint)
+                    .put("learnedRuleId", plan.learnedRuleId)
+                    .put("rejectedTargetName", plan.rejectedTargetName)
                     .put("status", cluster.status.name)
                     .put("decidedName", cluster.decidedName)
                     .put("confidence", cluster.confidence.toDouble())
@@ -198,7 +200,9 @@ class OrganizerJobStore(context: Context) {
                     }.getOrNull(),
                     confidence = c.optDouble("planConfidence", 0.0).toFloat(),
                     reason = c.optString("planReason"),
-                    fingerprint = c.optString("fingerprint")
+                    fingerprint = c.optString("fingerprint"),
+                    learnedRuleId = c.optString("learnedRuleId"),
+                    rejectedTargetName = c.optString("rejectedTargetName")
                 )
                 add(
                     OrganizerClusterState(

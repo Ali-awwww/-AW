@@ -102,6 +102,30 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     val sortDecisionLog: StateFlow<List<OrganizerDecision>> =
         _sortDecisionLog.asStateFlow()
 
+    // ذاكرة قرارات المنظّم: قواعد تعلّم من تصحيحات علي
+    // وسجلها — محلية بالكامل، تُطبق على المشابه بلا سؤال.
+    private val learnedStore = OrganizerLearnedRuleStore(application)
+    private val _learnedRules =
+        MutableStateFlow(learnedStore.loadRules())
+    val learnedRules: StateFlow<List<OrganizerLearnedRule>> =
+        _learnedRules.asStateFlow()
+    private val _learnedLog =
+        MutableStateFlow(learnedStore.loadLog())
+    val learnedLog: StateFlow<List<LearnedDecisionLogEntry>> =
+        _learnedLog.asStateFlow()
+
+    // فرز ليلي: مغلق افتراضياً، تفعيل صريح فقط؛ وتقرير
+    // صباحي واحد ببطاقة داخل التطبيق.
+    private val nightSortStore = NightSortStore(application)
+    private val _nightSortEnabled =
+        MutableStateFlow(nightSortStore.isEnabled())
+    val nightSortEnabled: StateFlow<Boolean> =
+        _nightSortEnabled.asStateFlow()
+    private val _morningReport =
+        MutableStateFlow(nightSortStore.loadReport())
+    val morningReport: StateFlow<NightSortReport?> =
+        _morningReport.asStateFlow()
+
     init {
         // مهمة لم تكتمل قبل إغلاق التطبيق: تُعرض للاستئناف
         // دون إعادة المنجز، ولقطتها تتيح التراجع عن الدفعة.
@@ -154,6 +178,89 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     fun setIncludeAudioSamples(enabled: Boolean) {
         _includeAudioSamples.value = enabled
         consentPrefs.edit().putBoolean(KEY_INCLUDE_AUDIO_SAMPLES, enabled).apply()
+    }
+
+    /**
+     * تفعيل/إيقاف الفرز الليلي — الإيقاف يلغي العمل
+     * المجدول فوراً ([NightSortScheduler.setEnabled]).
+     */
+    fun setNightSortEnabled(enabled: Boolean) {
+        _nightSortEnabled.value = enabled
+        NightSortScheduler.setEnabled(getApplication(), enabled)
+    }
+
+    /** إخفاء بطاقة التقرير الصباحي بعد قراءتها. */
+    fun dismissMorningReport() {
+        nightSortStore.clearReport()
+        _morningReport.value = null
+    }
+
+    /** تحديث حالة الليلي/التقرير عند فتح شاشة المنظّم. */
+    fun refreshNightSortState() {
+        _nightSortEnabled.value = nightSortStore.isEnabled()
+        _morningReport.value = nightSortStore.loadReport()
+        _learnedRules.value = learnedStore.loadRules()
+        _learnedLog.value = learnedStore.loadLog()
+    }
+
+    /** حذف قاعدة تعلّم بطلب صريح — لا تُطبق بعدها. */
+    fun deleteLearnedRule(ruleId: String) {
+        _learnedRules.value =
+            learnedStore.deleteRule(ruleId, System.currentTimeMillis())
+        _learnedLog.value = learnedStore.loadLog()
+    }
+
+    /** تأكيد إسناد مقطع لشخص: قاعدة تعلّم للمشابه. */
+    fun confirmAssignment(item: MediaItemData, personName: String) {
+        captureCorrection(
+            kind = LearnedRuleKind.CONFIRM,
+            targetName = personName,
+            item = item,
+            reason = "أكّدتَ أن «${item.title}» لـ«$personName»"
+        )
+    }
+
+    /** رفض إسناد مقطع لشخص: لا يُسنَد المشابه إليه ثانية. */
+    fun rejectAssignment(item: MediaItemData, personName: String) {
+        captureCorrection(
+            kind = LearnedRuleKind.REJECT,
+            targetName = personName,
+            item = item,
+            reason = "رفضتَ أن «${item.title}» لـ«$personName»"
+        )
+    }
+
+    /**
+     * يلتقط تصحيحاً يدوياً قاعدةً محلية بإشارات المقطع
+     * وبصمته المحلية إن وُجدت — بلا أي رفع. تصحيح بلا
+     * إشارة قابلة للتعميم لا يصنع قاعدة.
+     */
+    private fun captureCorrection(
+        kind: LearnedRuleKind,
+        targetName: String,
+        item: MediaItemData,
+        reason: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val voiceprint = runCatching {
+                LibraryPersistence(getApplication())
+                    .loadVoiceprint(personTrackKey(item))
+                    ?.takeIf { it.modelVersion == VOICEPRINT_MODEL_VERSION }
+                    ?.toTrackVoiceprint()
+            }.getOrNull()
+            val rule = learnedRuleFromCorrection(
+                kind = kind,
+                targetName = targetName,
+                signals = learnedSignalsOf(item, voiceprint),
+                reason = reason,
+                nowMs = System.currentTimeMillis()
+            ) ?: return@launch
+            val updated = learnedStore.recordCorrection(rule)
+            withContext(Dispatchers.Main) {
+                _learnedRules.value = updated
+                _learnedLog.value = learnedStore.loadLog()
+            }
+        }
     }
 
     fun resetAudioState() {
@@ -325,7 +432,14 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
                     onRenamePersonFolder = { id, newName -> renameFolder(id, newName) },
                     onDeletePersonFolder = { id -> deleteFolder(id) },
                     onDeleteEmptyFolders = ::deleteEmptyFolders,
-                    onMoveAudioToFolder = { itemId, targetId -> moveAudioToFolder(itemId, targetId) },
+                    onMoveAudioToFolder = { itemId, targetId ->
+                        moveAudioToFolder(
+                            itemId, targetId,
+                            (mediaViewModel.allAudios.value +
+                                mediaViewModel.allVideos.value)
+                                .firstOrNull { it.id == itemId }
+                        )
+                    },
                     onMoveAudiosToFolder = { itemIds, targetId ->
                         moveAudiosToFolder(itemIds, targetId, mediaViewModel)
                     },
@@ -422,7 +536,14 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             onRenamePersonFolder = ::renameFolder,
             onDeletePersonFolder = ::deleteFolder,
             onDeleteEmptyFolders = ::deleteEmptyFolders,
-            onMoveAudioToFolder = ::moveAudioToFolder,
+            onMoveAudioToFolder = { itemId, targetId ->
+                moveAudioToFolder(
+                    itemId, targetId,
+                    (mediaViewModel.allAudios.value +
+                        mediaViewModel.allVideos.value)
+                        .firstOrNull { it.id == itemId }
+                )
+            },
             getFolders = { _folders.value },
             onMoveAudiosToFolder = { itemIds, targetId ->
                 moveAudiosToFolder(itemIds, targetId, mediaViewModel)
@@ -556,7 +677,8 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
                         knownFolderNames = foldersBefore.map { it.name },
                         existingAssignments = existingAssignments,
                         manualAssignments = manualAssignments,
-                        cache = cache
+                        cache = cache,
+                        learnedRules = learnedStore.loadRules()
                     )
                 }
                 newOrganizerJob(
@@ -645,6 +767,28 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             }
             applyJobDecisions(finished, validIds)
             _sortDecisionLog.value = finished.decisions.takeLast(50)
+            // عداد قواعد التعلّم المطبقة في هذا الفرز + سجلها.
+            val learnedApplied = finished.clusters
+                .filter {
+                    it.status == OrganizerClusterStatus.DONE &&
+                        it.plan.learnedRuleId.isNotBlank()
+                }
+                .flatMap { cluster ->
+                    List(cluster.plan.itemIds.size) {
+                        cluster.plan.learnedRuleId
+                    }
+                }
+            if (learnedApplied.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    learnedStore.recordApplications(
+                        appliedRuleIds = learnedApplied,
+                        itemCount = learnedApplied.size,
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
+                _learnedRules.value = learnedStore.loadRules()
+                _learnedLog.value = learnedStore.loadLog()
+            }
 
             val workingFolders = _folders.value
             val unassignedCount = workingFolders
@@ -660,6 +804,7 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             val localCount = finished.decisions.count {
                 it.source == OrganizerDecisionSource.LOCAL_NAME ||
                     it.source == OrganizerDecisionSource.LOCAL_KNOWN_FOLDER ||
+                    it.source == OrganizerDecisionSource.LEARNED_RULE ||
                     it.source == OrganizerDecisionSource.CACHE
             }
             val msg = when {
@@ -827,10 +972,31 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
     fun renameFolder(folderId: String, newName: String) {
         val clean = normalizeAiFolderName(newName)
         if (clean == AI_UNASSIGNED_FOLDER_NAME && newName.isBlank()) return
+        val oldName = _folders.value.firstOrNull { it.id == folderId }?.name
         val updated = _folders.value.map { folder ->
             if (folder.id == folderId) folder.copy(name = clean) else folder
         }
         updateAndPersistFolders(updated)
+        // إعادة التسمية تصحيح دمج: المشابه باسم المجلد
+        // القديم يُسنَد للجديد في الفرز التالي بلا سؤال.
+        if (!oldName.isNullOrBlank() && oldName != clean &&
+            clean != AI_UNASSIGNED_FOLDER_NAME
+        ) {
+            val rule = learnedRuleFromCorrection(
+                kind = LearnedRuleKind.ASSIGN,
+                targetName = clean,
+                signals = LearnedItemSignals(
+                    nameKey = canonicalPersonKey(oldName),
+                    channelKey = ""
+                ),
+                reason = "أعدتَ تسمية مجلد «$oldName» إلى «$clean»",
+                nowMs = System.currentTimeMillis()
+            )
+            if (rule != null) {
+                _learnedRules.value = learnedStore.recordCorrection(rule)
+                _learnedLog.value = learnedStore.loadLog()
+            }
+        }
     }
 
     fun deleteFolder(folderId: String) {
@@ -860,7 +1026,15 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
         return newFolder
     }
 
-    fun moveAudioToFolder(itemId: String, targetFolderId: String) {
+    fun moveAudioToFolder(
+        itemId: String,
+        targetFolderId: String,
+        item: MediaItemData? = null
+    ) {
+        val fromName = _folders.value
+            .firstOrNull { itemId in it.itemIds }?.name
+        val targetName = _folders.value
+            .firstOrNull { it.id == targetFolderId }?.name
         val updated = _folders.value.map { folder ->
             val without = folder.itemIds.filterNot { it == itemId }
             if (folder.id == targetFolderId) {
@@ -870,6 +1044,22 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }.filter { it.itemIds.isNotEmpty() || it.matchSource == AiAudioMatchSource.MANUAL || it.id == targetFolderId }
         updateAndPersistFolders(updated)
+        // نقل يدوي لشخص آخر = تصحيح يُتعلَّم للمشابه.
+        if (item != null && !targetName.isNullOrBlank() &&
+            targetName != AI_UNASSIGNED_FOLDER_NAME &&
+            fromName != targetName
+        ) {
+            captureCorrection(
+                kind = LearnedRuleKind.ASSIGN,
+                targetName = targetName,
+                item = item,
+                reason = if (fromName.isNullOrBlank()) {
+                    "نقلتَ «${item.title}» يدوياً إلى «$targetName»"
+                } else {
+                    "نقلتَ «${item.title}» من «$fromName» إلى «$targetName»"
+                }
+            )
+        }
     }
 
     private val _canUndoBulkMove = MutableStateFlow(
@@ -903,6 +1093,31 @@ class SmartSortViewModel(application: Application) : AndroidViewModel(applicatio
             )
             _canUndoBulkMove.value = true
             updateAndPersistFolders(outcome.foldersAfter)
+            // نقل جماعي مؤكد = تصحيح: قاعدة لكل إشارة اسم/
+            // قناة مميزة بين المنقول (بسقف) لا قاعدة لكل مقطع.
+            if (targetName.isNotBlank() &&
+                targetName != AI_UNASSIGNED_FOLDER_NAME
+            ) {
+                val itemsById = (mediaViewModel.allAudios.value +
+                    mediaViewModel.allVideos.value).associateBy { it.id }
+                val seenSignals = mutableSetOf<String>()
+                for (itemId in itemIds) {
+                    val item = itemsById[itemId] ?: continue
+                    val signals = learnedSignalsOf(item)
+                    val signalKey = "${signals.nameKey}|${signals.channelKey}"
+                    if (signalKey == "|" || !seenSignals.add(signalKey)) {
+                        continue
+                    }
+                    if (seenSignals.size > 8) break
+                    captureCorrection(
+                        kind = LearnedRuleKind.ASSIGN,
+                        targetName = targetName,
+                        item = item,
+                        reason = "نقلتَ جماعياً ${outcome.movedCount} " +
+                            "مقطعاً إلى «$targetName»"
+                    )
+                }
+            }
         }
         return outcome
     }

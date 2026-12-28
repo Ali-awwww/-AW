@@ -141,6 +141,7 @@ fun canonicalPersonDisplayName(name: String, knownNames: List<String>): String {
 enum class OrganizerDecisionSource(val arabicLabel: String) {
     LOCAL_NAME("اسم محلي متسق"),
     LOCAL_KNOWN_FOLDER("مجلد معروف"),
+    LEARNED_RULE("قاعدة تعلّمها من تصحيحك"),
     CACHE("كاش قرار سابق"),
     GEMINI_REPRESENTATIVE("ممثل عنقود عبر Gemini"),
     UNASSIGNED_DOUBT("مشكوك — غير مصنّف"),
@@ -183,7 +184,11 @@ data class OrganizerClusterPlan(
     val localSource: OrganizerDecisionSource? = null,
     val confidence: Float = 0f,
     val reason: String = "",
-    val fingerprint: String = ""
+    val fingerprint: String = "",
+    /** قاعدة التعلّم الحاسمة لهذا العنقود إن وُجدت (سجل/عداد). */
+    val learnedRuleId: String = "",
+    /** شخص رفض علي إسناد المشابه إليه — جواب Gemini به يُرفض. */
+    val rejectedTargetName: String = ""
 )
 
 data class OrganizerPlan(
@@ -298,7 +303,8 @@ fun planOrganizerClusters(
     knownFolderNames: List<String> = emptyList(),
     existingAssignments: Map<String, String> = emptyMap(),
     manualAssignments: Map<String, String> = emptyMap(),
-    cache: Map<String, CachedOrganizerDecision> = emptyMap()
+    cache: Map<String, CachedOrganizerDecision> = emptyMap(),
+    learnedRules: List<OrganizerLearnedRule> = emptyList()
 ): OrganizerPlan {
     val knownByKey = knownFolderNames
         .filter { it != AI_UNASSIGNED_FOLDER_NAME }
@@ -325,7 +331,9 @@ fun planOrganizerClusters(
         localName: String = "",
         localSource: OrganizerDecisionSource? = null,
         confidence: Float = 0f,
-        reason: String = ""
+        reason: String = "",
+        learnedRuleId: String = "",
+        rejectedTargetName: String = ""
     ) {
         if (members.isEmpty()) return
         val rep = representativeOf(members)
@@ -342,7 +350,9 @@ fun planOrganizerClusters(
             localSource = localSource,
             confidence = confidence,
             reason = reason,
-            fingerprint = fingerprintFor(rep, candidateKey)
+            fingerprint = fingerprintFor(rep, candidateKey),
+            learnedRuleId = learnedRuleId,
+            rejectedTargetName = rejectedTargetName
         )
     }
 
@@ -401,8 +411,88 @@ fun planOrganizerClusters(
         }
     }
 
+    // ---- قواعد تعلّم من تصحيحات علي: قبل أي تجميع/طلب ----
+    // إسناد حاسم يُحسم محلياً بلا سؤال؛ رفض/تعارض يذهب
+    // للتحقق بممثل ولا يقبل الشخص المرفوض. مجلد يدوي
+    // مستبعَد أصلاً من signals فلا تمسّه قاعدة.
+    var remainingSignals = signals
+    if (learnedRules.isNotEmpty()) {
+        val assignGroups = linkedMapOf<String, MutableList<ItemSignals>>()
+        val assignVerdicts = mutableMapOf<String, LearnedRuleVerdict.Assign>()
+        val verifyGroups = linkedMapOf<String, MutableList<ItemSignals>>()
+        val verifyMeta = mutableMapOf<String, Pair<String, String>>()
+        val untouched = mutableListOf<ItemSignals>()
+        for (signal in signals) {
+            val verdict = evaluateLearnedRules(
+                learnedRules,
+                LearnedItemSignals(
+                    nameKey = signal.nameKey,
+                    channelKey = learnedChannelKey(
+                        signal.item.sourceChannel
+                    ),
+                    embedding = signal.embedding
+                )
+            )
+            when (verdict) {
+                is LearnedRuleVerdict.Assign -> {
+                    val key = "${verdict.rule.id}|${verdict.rule.targetKey}"
+                    assignGroups.getOrPut(key) { mutableListOf() } += signal
+                    assignVerdicts[key] = verdict
+                }
+                is LearnedRuleVerdict.Reject -> {
+                    val key = "reject|${verdict.rule.id}"
+                    verifyGroups.getOrPut(key) { mutableListOf() } += signal
+                    verifyMeta[key] = verdict.rejectedName to
+                        "رفضتَ إسناد المشابه إلى «${verdict.rejectedName}» " +
+                        "سابقاً — تحقق بالممثل: ${verdict.rule.reason}"
+                }
+                is LearnedRuleVerdict.Conflict -> {
+                    val key = "conflict|" +
+                        verdict.rules.map { it.id }.sorted().joinToString(",")
+                    verifyGroups.getOrPut(key) { mutableListOf() } += signal
+                    verifyMeta[key] = "" to
+                        "قواعد تعلّم متعارضة على المشابه — لا حسم تلقائي، تحقق بالممثل"
+                }
+                LearnedRuleVerdict.None -> untouched += signal
+            }
+        }
+        for ((key, members) in assignGroups) {
+            val verdict = assignVerdicts.getValue(key)
+            val display = canonicalPersonDisplayName(
+                verdict.targetName, knownFolderNames
+            )
+            addCluster(
+                members = members,
+                candidateName = display,
+                candidateKey = canonicalPersonKey(display),
+                source = ArtistNameSource.MANUAL,
+                needsGemini = false,
+                wantSample = false,
+                localName = display,
+                localSource = OrganizerDecisionSource.LEARNED_RULE,
+                confidence = 0.98f,
+                reason = "قاعدة من تصحيحك: ${verdict.rule.reason}",
+                learnedRuleId = verdict.rule.id
+            )
+        }
+        for ((key, members) in verifyGroups) {
+            val (rejectedName, reason) = verifyMeta.getValue(key)
+            addCluster(
+                members = members,
+                candidateName = "",
+                candidateKey = "",
+                source = ArtistNameSource.UNKNOWN,
+                needsGemini = true,
+                wantSample = true,
+                reason = reason,
+                rejectedTargetName = rejectedName
+            )
+        }
+        remainingSignals = untouched
+    }
+
     // ---- مجموعات الاسم/القناة ----
-    val grouped = signals.groupBy { signal ->
+    val grouped = remainingSignals.groupBy { signal ->
         when {
             signal.nameKey.isNotBlank() -> "n:${signal.nameKey}"
             signal.channelKey.isNotBlank() -> "c:${signal.channelKey}"
@@ -665,6 +755,18 @@ fun decisionsFromGeminiEntry(
     if (display == AI_UNASSIGNED_FOLDER_NAME) {
         return doubt(
             entry.reason.ifBlank { "النموذج غير متأكد من المتحدث" },
+            entry.confidence
+        )
+    }
+    // رفض علي الصريح يعلو على جواب النموذج: لا إسناد
+    // للمشابه إلى الشخص المرفوض مهما قال Gemini.
+    if (cluster.rejectedTargetName.isNotBlank() &&
+        canonicalPersonKey(display) ==
+        canonicalPersonKey(cluster.rejectedTargetName)
+    ) {
+        return doubt(
+            "رفضتَ إسناد المشابه إلى «${cluster.rejectedTargetName}» " +
+                "سابقاً — بقي غير مصنّف رغم جواب النموذج",
             entry.confidence
         )
     }
