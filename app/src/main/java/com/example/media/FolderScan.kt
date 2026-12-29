@@ -73,6 +73,74 @@ fun isSystemTrashOrPendingFileName(name: String): Boolean {
         lower.startsWith(".pending-")
 }
 
+/** قيمة `DocumentsContract.Document.MIME_TYPE_DIR`. */
+const val FOLDER_DOC_MIME_DIR: String =
+    "vnd.android.document/directory"
+
+/**
+ * البند 2166 — أعمدة مسح SAF الثلاثة إلزامية: غياب
+ * عمود الاسم أو النوع كان يصير «Media» و«» فيبدو
+ * المسح كاملاً فارغاً (مجلدات لا تُنزَل وملفات لا
+ * تُصنَّف) وتفرّغ المزامنة قائمة المجلد. الغياب فشل
+ * قراءة معلن كغياب عمود المعرّف تماماً، فيصير المسح
+ * جزئياً ولا تُستبدَل القائمة بالناقص.
+ */
+fun requireFolderDocColumns(
+    idCol: Int,
+    nameCol: Int,
+    mimeCol: Int
+) {
+    if (idCol < 0 || nameCol < 0 || mimeCol < 0) {
+        throw IllegalStateException(
+            "folder query missing document columns " +
+                "id=$idCol name=$nameCol mime=$mimeCol"
+        )
+    }
+}
+
+/**
+ * البند 2166 — صف واحد من مؤشر SAF: بلا معرّف، أو
+ * بلا نوع وبلا اسم قابل للتصنيف (قد يكون مجلداً لا
+ * يُنزَل)، أو مجلد بلا اسم (يستحيل فحص إخفائه) =
+ * فشل قراءة جزئي معلن لا تخطٍّ صامت. بلا نوع لكن
+ * باسم وسائط قابل للتصنيف يُجمَع بالامتداد، وبلا
+ * اسم لكن بنوع وسائط يُجمَع بالاسم البديل القائم.
+ */
+fun folderDocEntry(
+    docId: String?,
+    name: String?,
+    mimeType: String?
+): FolderDocEntry {
+    if (docId.isNullOrBlank()) {
+        throw IllegalStateException(
+            "folder query row without document id"
+        )
+    }
+    val mime = mimeType.orEmpty()
+    val displayName = name.orEmpty()
+    if (mime.isBlank() &&
+        classifyFolderMedia(displayName, "") == null
+    ) {
+        throw IllegalStateException(
+            "folder query row without mime type or " +
+                "classifiable name"
+        )
+    }
+    if (mime == FOLDER_DOC_MIME_DIR &&
+        displayName.isBlank()
+    ) {
+        throw IllegalStateException(
+            "folder query directory without name"
+        )
+    }
+    return FolderDocEntry(
+        docId = docId,
+        name = displayName.ifBlank { "Media" },
+        mimeType = mime,
+        isDirectory = mime == FOLDER_DOC_MIME_DIR
+    )
+}
+
 /** صف واحد من نتائج مسح SAF — بيانات فقط، دون أي نوع من Android. */
 data class FolderDocEntry(
     val docId: String,

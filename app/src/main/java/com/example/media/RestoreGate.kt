@@ -1,6 +1,11 @@
 package com.example.media
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * الجولة 26 (حزمة D) — بوابة الاستعادة ضد المسح/الاستيراد
@@ -174,5 +179,44 @@ internal class RestoreGate {
         } ?: return false
         signal.await()
         return true
+    }
+}
+
+/**
+ * البند 2048 — جدولة الحفظ المؤجل لبعد الاستعادة.
+ * الحارس القديم كان يرى مهمة التأجيل نفسها نشطة أثناء
+ * بلوك الحفظ، فإذا بدأت استعادة ثانية قبل البلوك رفضت
+ * البوابة الحفظ واستدعت التأجيل من جديد فابتلعه الحارس
+ * وضاع الحفظ نهائياً. هنا تُصفَّر خانة المهمة قبل تنفيذ
+ * الحفظ نفسه، فإعادة الجدولة من داخل الحفظ (استعادة
+ * ثانية جارية) تنشئ مهمة جديدة تنتظر انتهاءها فعلاً.
+ */
+internal class DeferredPersistScheduler(
+    private val gate: RestoreGate,
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher =
+        Dispatchers.IO,
+    private val persist: suspend () -> Unit
+) {
+    private var job: Job? = null
+
+    fun schedule() {
+        synchronized(this) {
+            if (job?.isActive == true) return
+            val selfRef =
+                java.util.concurrent.atomic.AtomicReference<Job?>()
+            val self = scope.launch(dispatcher) {
+                gate.awaitRestoreEnd()
+                // تصفير الخانة قبل الحفظ: أي تأجيل يطلبه
+                // الحفظ نفسه (بوابة مغلقة باستعادة ثانية)
+                // يُجدوَل من جديد ولا يُبتلَع.
+                synchronized(this@DeferredPersistScheduler) {
+                    if (job === selfRef.get()) job = null
+                }
+                persist()
+            }
+            selfRef.set(self)
+            job = self
+        }
     }
 }

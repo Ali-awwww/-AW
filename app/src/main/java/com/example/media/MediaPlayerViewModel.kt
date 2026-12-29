@@ -2661,12 +2661,10 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     // المستعادة كما هي — فعل المستخدم أثناء ثواني
     // الاستعادة قد يضيع مع تبديل الذاكرة، لكنه لا
     // يدهس مكتبة مستعادة كاملة صامتاً.
-    private var deferredPersistJob: Job? = null
-
-    private fun deferPersistAfterRestore() {
-        if (deferredPersistJob?.isActive == true) return
-        deferredPersistJob = viewModelScope.launch(Dispatchers.IO) {
-            restoreGate.awaitRestoreEnd()
+    // البند 2048: المجدول يصفّر خانته قبل بلوك الحفظ،
+    // فاستعادة ثانية تبدأ قبله لا تبتلع إعادة الجدولة.
+    private val deferredPersistScheduler =
+        DeferredPersistScheduler(restoreGate, viewModelScope) {
             withContext(Dispatchers.Main) {
                 persistVideos()
                 persistAudios()
@@ -2677,6 +2675,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 persistHistory(_playbackHistory.value)
             }
         }
+
+    private fun deferPersistAfterRestore() {
+        deferredPersistScheduler.schedule()
     }
 
     private fun persistVideos() {
@@ -6811,29 +6812,19 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                     val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    if (idCol < 0) {
-                        throw IllegalStateException(
-                            "folder query missing document id"
-                        )
-                    }
+                    // البند 2166: غياب عمود الاسم/النوع
+                    // كغياب المعرّف — فشل قراءة معلن
+                    // (مسح جزئي) لا مسح كامل فارغ يفرّغ
+                    // قائمة المجلد عند المزامنة.
+                    requireFolderDocColumns(
+                        idCol, nameCol, mimeCol
+                    )
                     while (cursor.moveToNext()) {
-                        val childDocId = cursor.getString(idCol) ?: continue
-                        val name = if (nameCol >= 0) {
-                            cursor.getString(nameCol)
-                        } else {
-                            null
-                        } ?: "Media"
-                        val mime = if (mimeCol >= 0) {
-                            cursor.getString(mimeCol)
-                        } else {
-                            null
-                        } ?: ""
                         entries.add(
-                            FolderDocEntry(
-                                docId = childDocId,
-                                name = name,
-                                mimeType = mime,
-                                isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                            folderDocEntry(
+                                docId = cursor.getString(idCol),
+                                name = cursor.getString(nameCol),
+                                mimeType = cursor.getString(mimeCol)
                             )
                         )
                     }
@@ -7473,17 +7464,43 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * عندها يحدّد التطبيق مجلدي .Statuses لواتساب
      * وواتساب أعمال بنفسه ويقرأهما مباشرة.
      */
+    @Suppress("DEPRECATION")
     fun isWhatsAppAutoAccessEnabled(): Boolean {
         val app = getApplication<Application>()
-        return if (Build.VERSION.SDK_INT >= 30) {
-            runCatching { Environment.isExternalStorageManager() }
-                .getOrDefault(false)
-        } else {
+        val sdk = Build.VERSION.SDK_INT
+        // البند 2295: على API 29 إذن التخزين القديم لا
+        // يكفي وحده (تخزين مقيّد مع targetSdk 35) —
+        // التفعيل يُدّعى فقط إن قُرئ أحد مجلدي
+        // .Statuses فعلاً، وإلا ظهر بديل SAF.
+        val anyStatusDirReadable = if (sdk == 29) {
             @Suppress("DEPRECATION")
-            app.checkSelfPermission(
-                android.Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val root = Environment.getExternalStorageDirectory()
+            WHATSAPP_STATUS_SOURCES.any { source ->
+                runCatching {
+                    val dir = File(root, source.relativePath)
+                    dir.isDirectory && dir.listFiles() != null
+                }.getOrDefault(false)
+            }
+        } else {
+            false
         }
+        return whatsAppAutoAccessEnabled(
+            sdkInt = sdk,
+            externalStorageManager = if (sdk >= 30) {
+                runCatching {
+                    Environment.isExternalStorageManager()
+                }.getOrDefault(false)
+            } else {
+                false
+            },
+            legacyPermissionGranted =
+                app.checkSelfPermission(
+                    android.Manifest.permission
+                        .READ_EXTERNAL_STORAGE
+                ) == android.content.pm.PackageManager
+                    .PERMISSION_GRANTED,
+            anyStatusDirReadable = anyStatusDirReadable
+        )
     }
 
     fun clearWhatsAppStatusNotice() {
@@ -9049,7 +9066,15 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
             // إعادة التوجيه إلى ملف مباشر تفوز: يُفحَص الرابط
             // المحلول كرابط مباشر (inspectDirectUrl يملأ البطاقة
             // ويصفّر _isInspectingLink بنفسه).
-            inspectDirectUrl(finalUrl, cacheKey = url)
+            inspectDirectUrl(
+                finalUrl,
+                // البند 2074: أصل الرابط هو رابط المنصة
+                // الملصوق — بدونه لا تطابق نتيجة الفحص
+                // طلب إعادة التحميل فيعلق حوارها على
+                // فشل/إعادة بلا خيارات أبداً.
+                originUrl = url,
+                cacheKey = url
+            )
         } catch (e: CancellationException) {
             // الجولة 13 (تدقيق P1): إلغاء فحص قديم لا يُبتلَع
             // فيكتب نتيجة رفض/فشل فوق فحص أحدث ويطفئ مؤشره.

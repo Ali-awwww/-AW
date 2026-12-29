@@ -58,6 +58,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.media.MediaPlayerViewModel
@@ -80,6 +82,25 @@ fun queueInitialScrollIndex(queueSize: Int, currentIndex: Int): Int =
         (currentIndex.coerceIn(0, queueSize - 1) - 2)
             .coerceAtLeast(0)
     }
+
+/**
+ * البند 2156 — وصف حالة صف الطابور لقارئ الشاشة:
+ * الموضع «X من Y» لكل صف، والجاري وحده يحمل
+ * «الجاري الآن» وحالة تشغيله/توقفه. كان الجاري
+ * لوناً وحداً فقط فلا يعرف مستخدم TalkBack أين هو.
+ */
+fun queueRowStateDescription(
+    index: Int,
+    queueSize: Int,
+    isCurrent: Boolean,
+    isPlaying: Boolean
+): String = buildString {
+    append("المقطع ${index + 1} من $queueSize")
+    if (isCurrent) {
+        append("، الجاري الآن، ")
+        append(if (isPlaying) "يُشغَّل" else "متوقف")
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -350,9 +371,23 @@ fun QueueSheetDialog(
                                     if (isCurrent) {
                                         Modifier.testTag("queue_current_item")
                                     } else {
-                                        Modifier
+                                        Modifier.testTag(
+                                            "queue_item_$index"
+                                        )
                                     }
                                 )
+                                // البند 2156: موضع الصف
+                                // وحالة الجاري لقارئ الشاشة،
+                                // لا لون وحدّ فقط.
+                                .semantics {
+                                    stateDescription =
+                                        queueRowStateDescription(
+                                            index,
+                                            queue.size,
+                                            isCurrent,
+                                            isPlaying
+                                        )
+                                }
                                 .clickable { PlaybackManager.playQueueItemAt(index) }
                         ) {
                             Row(
@@ -437,7 +472,7 @@ fun QueueSheetDialog(
                                             Icons.AutoMirrored
                                                 .Filled.PlaylistPlay,
                                             contentDescription =
-                                                "تشغيله تالياً",
+                                                "تشغيل «${item.title}» تالياً",
                                             tint = MaterialTheme
                                                 .colorScheme.primary,
                                             modifier =
@@ -452,7 +487,7 @@ fun QueueSheetDialog(
                                             .size(48.dp)
                                             .testTag("queue_move_up_$index")
                                     ) {
-                                        Icon(Icons.Default.ArrowUpward, contentDescription = "نقل لأعلى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.ArrowUpward, contentDescription = "نقل «${item.title}» لأعلى", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 if (index < queue.lastIndex) {
@@ -462,7 +497,7 @@ fun QueueSheetDialog(
                                             .size(48.dp)
                                             .testTag("queue_move_down_$index")
                                     ) {
-                                        Icon(Icons.Default.ArrowDownward, contentDescription = "نقل لأسفل", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.ArrowDownward, contentDescription = "نقل «${item.title}» لأسفل", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 if (queue.size > 1 && !isCurrent) {
@@ -472,7 +507,7 @@ fun QueueSheetDialog(
                                             .size(48.dp)
                                             .testTag("queue_remove_$index")
                                     ) {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = "إزالة من الطابور", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "إزالة «${item.title}» من الطابور", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
