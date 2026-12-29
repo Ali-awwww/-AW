@@ -39,9 +39,10 @@ jobs:
           # لا أول مختلف بترتيب API (تشغيل يدوي لوسم قديم
           # كان يختار أحدث منه فيولّد دلتا رجوعية)، ولا
           # مسودة ولا prerelease.
-          PREV_TAG=$(gh api "repos/${{ github.repository }}/releases?per_page=100" | python3 scripts/delta-prev-tag.py "$TAG")
-          if [ -z "$PREV_TAG" ]; then echo "لا إصدار سابق مستقر أقدم من $TAG"; exit 0; fi
-          FROM="${PREV_TAG##*v}"
+          # ملفات فرق حتى 10 إصدارات سابقة مستقرة فيها APK،
+          # لمن تأخر تحديثه؛ الأحدث أولاً.
+          PREV_TAGS=$(gh api "repos/${{ github.repository }}/releases?per_page=100" | python3 scripts/delta-prev-tag.py "$TAG" 10)
+          if [ -z "$PREV_TAGS" ]; then echo "لا إصدار سابق مستقر أقدم من $TAG"; exit 0; fi
           # 2349: نشر الإصدار قد يسبق إرفاق APK (بناء
           # الوسم ما زال يعمل) فكان التنزيل يفشل ولا حدث
           # يعيد التشغيل. انتظر ظهور الملف بحدّ 30 دقيقة
@@ -56,13 +57,17 @@ jobs:
           done
           if [ -z "$APK_READY" ]; then echo "::error::لم يظهر $APK_NAME في إصدار $TAG خلال 30 دقيقة"; exit 1; fi
           gh release download "$TAG" --pattern "$APK_NAME" --output new.apk --clobber
-          # 2368: غياب APK السابق فشل صريح لا أخضر صامت
-          # بلا دلتا وبلا تنبيه.
-          if ! gh release download "$PREV_TAG" --pattern "$APK_NAME" --output old.apk --clobber; then
-            echo "::error::لا $APK_NAME في الإصدار السابق $PREV_TAG — تعذّر توليد الفرق"
-            exit 1
-          fi
-          # بوابة gzip وإعادة البناء من الرقعة داخل
-          # make-delta.py (assert reconstruct) كما هي.
-          python3 scripts/make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
-          gh release upload "$TAG" "update-from-$FROM.delta" --clobber
+          for PREV_TAG in $PREV_TAGS; do
+            FROM="${PREV_TAG##*v}"
+            # 2368: غياب APK السابق فشل صريح لا أخضر صامت
+            # بلا دلتا وبلا تنبيه.
+            if ! gh release download "$PREV_TAG" --pattern "$APK_NAME" --output old.apk --clobber; then
+              echo "::error::لا $APK_NAME في الإصدار السابق $PREV_TAG — تعذّر توليد الفرق"
+              exit 1
+            fi
+            # بوابة gzip وإعادة البناء من الرقعة داخل
+            # make-delta.py (assert reconstruct) كما هي.
+            python3 scripts/make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
+            gh release upload "$TAG" "update-from-$FROM.delta" --clobber
+            echo "دلتا من $FROM إلى $TO رُفعت"
+          done

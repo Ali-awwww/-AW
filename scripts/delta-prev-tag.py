@@ -45,10 +45,38 @@ def select_prev_tag(releases, target_tag):
     return best
 
 
+def select_prev_tags(releases, target_tag, limit=10, apk_name="app-release.apk"):
+    """Up to ``limit`` highest stable tags older than target
+    that carry the APK asset (delta files for lagging users)."""
+    target = version_of(target_tag)
+    if target is None or limit <= 0:
+        return []
+    candidates = []
+    for release in releases or []:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        tag = release.get("tag_name") or ""
+        version = version_of(tag)
+        if version is None or version >= target:
+            continue
+        assets = release.get("assets")
+        if assets is not None and not any(
+            (asset or {}).get("name") == apk_name for asset in assets
+        ):
+            continue
+        candidates.append((version, tag))
+    candidates.sort(reverse=True)
+    return [tag for _, tag in candidates[:limit]]
+
+
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: delta-prev-tag.py <target-tag>")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: delta-prev-tag.py <target-tag> [count]")
     releases = json.load(sys.stdin)
+    if len(sys.argv) == 3:
+        for tag in select_prev_tags(releases, sys.argv[1], int(sys.argv[2])):
+            print(tag)
+        return
     prev = select_prev_tag(releases, sys.argv[1])
     if prev:
         print(prev)
