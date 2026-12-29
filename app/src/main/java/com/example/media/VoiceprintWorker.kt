@@ -319,6 +319,27 @@ internal fun scanItemExceptionFate(
     }
 
 /**
+ * مصير نهاية مسح عُزل فيه استثناء مقطع (البند 1562،
+ * درز نقي): في المسح الكامل العزل يكفي — لا يُحفَظ
+ * للمقطع شيء فتعيده خطة المسح التالي، وبقية المكتبة
+ * أُنجزت فالنجاح صادق (null). أما التزايدي فمقطعه
+ * الوحيد هو المعزول نفسه: نجاح صامت كان يتركه بلا
+ * بصمة حتى مسح كامل يدوي، فمصيره مصير التزايدي
+ * المتعذّر — إعادة بتراجع حتى السقف ثم مسح كامل
+ * احتياطي معلن.
+ */
+internal fun isolatedItemFailureFate(
+    isIncremental: Boolean,
+    isolatedItemFailures: Int,
+    runAttemptCount: Int
+): IncrementalScanFate? =
+    if (!isIncremental || isolatedItemFailures <= 0) {
+        null
+    } else {
+        incrementalScanFate(runAttemptCount)
+    }
+
+/**
  * أي عمل في سلسلة المسح الفريد تعرضه الواجهة
  * (الجولة 27): السلسلة قد تحمل عملاً منتهياً
  * وتكملة مسلسلة خلفه (احتياطي تزايدي/بعث تقدم)،
@@ -468,6 +489,7 @@ class VoiceprintWorker(
             engine = createdEngine
             val extractor = VoiceprintExtractor(decoder, createdEngine)
             var consecutiveItemFailures = 0
+            var isolatedItemFailures = 0
             for (item in plan.pending) {
                 if (isStopped) break
                 // الجولة 30: بصمة الملف قبل الاستخراج لا
@@ -504,6 +526,7 @@ class VoiceprintWorker(
                     ) {
                         throw e
                     }
+                    isolatedItemFailures++
                     doneThisRun++
                     failedThisRun++
                     if (onlyTrackKey == null &&
@@ -576,6 +599,34 @@ class VoiceprintWorker(
                 } else {
                     Result.retry()
                 }
+            }
+            // البند 1562: تزايدي عُزل استثناء مقطعه
+            // الوحيد لا يرجع نجاحاً صامتاً بلا بصمة —
+            // إعادة بتراجع حتى السقف ثم مسح كامل
+            // احتياطي معلن كالتزايدي المستنفد.
+            // إيقاف مستخدم صريح لا يُبعث من هنا؛ إيقاف
+            // نظام بعد عزل المقطع يستحق الإعادة كغيره.
+            when (isolatedItemFailureFate(
+                isIncremental = onlyTrackKey != null &&
+                    !(isStopped &&
+                        !shouldRetryVoiceprintScan(stopReason)),
+                isolatedItemFailures = isolatedItemFailures,
+                runAttemptCount = runAttemptCount
+            )) {
+                IncrementalScanFate.RETRY -> return Result.retry()
+                IncrementalScanFate.FULL_SCAN_FALLBACK -> {
+                    enqueueScanFallback(applicationContext)
+                    return Result.failure(
+                        workDataOf(
+                            KEY_ERROR to ERROR_RETRIES_EXHAUSTED,
+                            KEY_DONE to done(),
+                            KEY_TOTAL to plan.total,
+                            KEY_EMBEDDED to embedded(),
+                            KEY_FAILED to failed()
+                        )
+                    )
+                }
+                null -> Unit
             }
             return Result.success(progressData())
         } catch (e: Exception) {

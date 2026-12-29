@@ -212,6 +212,22 @@ data class PendingBackgroundTask(
 }
 
 /**
+ * هوية إشعار فشل مهمة خلفية (البند 1674): معرّف
+ * ثابت واحد ووسم بترميز المهمة كاملاً — هوية
+ * الإشعار عند النظام زوج (وسم، معرّف) فلا تصادم
+ * إطلاقاً. كان المعرّف يُبنى من 8 بتات من الهاش
+ * (256 خانة) فمهمتان في الخانة نفسها يدهس إشعار
+ * فشل إحداهما الأخرى فيختفي إعلان توقفها. النمط
+ * نفسه في إشعارات نتيجة التحميل (دفعة 5).
+ */
+internal const val BACKGROUND_TASK_FAILURE_NOTIFICATION_ID =
+    BackgroundTasks.NOTIFICATION_ID + 100
+
+internal fun backgroundTaskFailureNotificationTag(
+    encodedTask: String
+): String = "background_task_failure_$encodedTask"
+
+/**
  * قرار عدّاد محاولات مهمة معلقة (الجولة 25، درز نقي):
  * بدء جديد بطلب المستخدم يبدأ من 1 دائماً (طلبه
  * الصريح يغلب فشلاً سابقاً)، واستئناف عند إقلاع
@@ -742,6 +758,24 @@ object BackgroundTasks {
         jobs[id]?.cancel()
     }
 
+    /**
+     * تنفيذ [stop] ذرياً إن كان سجل المهام فارغاً
+     * (البند 1673): إطلاق مهمة يسجّلها ويبدأ خدمتها
+     * تحت قفل [jobs] نفسه، فلا مهمة تُطلق من خيط
+     * خلفي بين فحص الفراغ وإيقاف الخدمة فتوقفها
+     * الخدمةُ برقم بدئها أو تزيل إشعارها وهي جارية.
+     * يعيد true إن نُفّذ الإيقاف.
+     */
+    internal fun stopServiceIfTasksIdle(stop: () -> Unit): Boolean =
+        synchronized(jobs) {
+            if (_tasks.value.isNotEmpty()) {
+                false
+            } else {
+                stop()
+                true
+            }
+        }
+
     private fun updateTasks(
         transform: (List<BackgroundTaskInfo>) -> List<BackgroundTaskInfo>
     ) {
@@ -1042,8 +1076,7 @@ object BackgroundTasks {
                 .setContentIntent(
                     PendingIntent.getActivity(
                         context,
-                        NOTIFICATION_ID + 100 +
-                            (task.encode().hashCode() and 0xFF),
+                        BACKGROUND_TASK_FAILURE_NOTIFICATION_ID,
                         openIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or
                             PendingIntent.FLAG_IMMUTABLE
@@ -1052,8 +1085,8 @@ object BackgroundTasks {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build()
             manager.notify(
-                NOTIFICATION_ID + 100 +
-                    (task.encode().hashCode() and 0xFF),
+                backgroundTaskFailureNotificationTag(task.encode()),
+                BACKGROUND_TASK_FAILURE_NOTIFICATION_ID,
                 notification
             )
         } catch (_: Exception) {
@@ -1227,10 +1260,17 @@ class BackgroundTaskService : Service() {
         // مهمة. startForeground استُدعي أعلاه وفاءً
         // بعقد البدء الأمامي، ثم الإزالة والإيقاف فوراً.
         if (BackgroundTasks.tasks.value.isEmpty()) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            BackgroundTasks.cancelProgressNotification(this)
-            stopSelf(startId)
-            return START_NOT_STICKY
+            // البند 1673: الفراغ والإيقاف ذريان — مهمة
+            // أُطلقت من خيط خلفي بعد الفحص الأول تُبقي
+            // الخدمة، فيكمل هذا البدء لمراقبتها.
+            val stopped =
+                BackgroundTasks.stopServiceIfTasksIdle {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    BackgroundTasks
+                        .cancelProgressNotification(this)
+                    stopSelf(startId)
+                }
+            if (stopped) return START_NOT_STICKY
         }
         if (observeJob?.isActive != true) {
             observeJob = serviceScope.launch {
@@ -1238,27 +1278,41 @@ class BackgroundTaskService : Service() {
                     // القيمة الحالية لا الانبعاث وحده:
                     // انبعاث قديم غير فارغ لا يعيد نشر
                     // إشعار مهمة انتهت وأُلغي إشعارها.
-                    val tasks = BackgroundTasks.tasks.value
-                    if (tasks.isEmpty()) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        BackgroundTasks
-                            .cancelProgressNotification(
-                                this@BackgroundTaskService
+                    // البند 1673: رقم البدء يُلتقط قبل
+                    // الفحص، والفراغ والإيقاف ذريان تحت
+                    // قفل الإطلاق — مهمة أُطلقت بين
+                    // الانبعاث والتنفيذ تُبقي الخدمة
+                    // وإشعارها، ولا يُقرأ latestStartId
+                    // لحظة الإيقاف فيُوقف بدءٌ جديد.
+                    val capturedStartId = latestStartId
+                    val stopped =
+                        BackgroundTasks.stopServiceIfTasksIdle {
+                            stopForeground(
+                                STOP_FOREGROUND_REMOVE
                             )
-                        stopSelf(latestStartId)
-                    } else {
-                        val manager = getSystemService(
-                            Context.NOTIFICATION_SERVICE
-                        ) as NotificationManager
-                        try {
-                            manager.notify(
-                                BackgroundTasks.NOTIFICATION_ID,
-                                buildNotification(tasks)
-                            )
-                        } catch (_: Throwable) {
-                            // إذن إشعارات مرفوض أو فشل بناء
-                            // إشعار — العمل يكمل صامتاً ولا
-                            // يسقط جامع الخدمة العملية.
+                            BackgroundTasks
+                                .cancelProgressNotification(
+                                    this@BackgroundTaskService
+                                )
+                            stopSelf(capturedStartId)
+                        }
+                    if (!stopped) {
+                        val tasks = BackgroundTasks.tasks.value
+                        if (tasks.isNotEmpty()) {
+                            val manager = getSystemService(
+                                Context.NOTIFICATION_SERVICE
+                            ) as NotificationManager
+                            try {
+                                manager.notify(
+                                    BackgroundTasks.NOTIFICATION_ID,
+                                    buildNotification(tasks)
+                                )
+                            } catch (_: Throwable) {
+                                // إذن إشعارات مرفوض أو فشل
+                                // بناء إشعار — العمل يكمل
+                                // صامتاً ولا يسقط جامع
+                                // الخدمة العملية.
+                            }
                         }
                     }
                 }

@@ -269,6 +269,20 @@ class UpdateDownloadWorker(
         const val COMPLETE_NOTIFICATION_ID = 1221
         const val UNIQUE_WORK = "update_download"
 
+        /**
+         * سياسة إدراج التنزيل الفريد (البند 1611):
+         * REPLACE لا KEEP — إيقاف المستخدم يلغي العمل
+         * إلغاءً غير متزامن ويعيد الحالة خمولاً فوراً،
+         * فبدء فوري بعده كان يُسقَط بـKEEP لأجل العمل
+         * الملغى الذي لم يبلغ CANCELLED بعد، وتبقى
+         * الحالة Downloading بلا عامل وحارسها يمنع أي
+         * محاولة حتى موت العملية. التكرار أثناء تنزيل
+         * جارٍ يحرسه enqueueDownload بحالة Downloading،
+         * وبدء بعد موت عملية يستأنف الجزئي .part.
+         */
+        val ENQUEUE_POLICY: ExistingWorkPolicy =
+            ExistingWorkPolicy.REPLACE
+
         const val KEY_VERSION = "version"
         const val KEY_TAG = "tag"
         const val KEY_APK_URL = "apk_url"
@@ -298,7 +312,7 @@ class UpdateDownloadWorker(
             )
         }
 
-        /** إدراج معجَّل فريد — تنزيل جارٍ لا يُكرَّر. */
+        /** إدراج معجَّل فريد بسياسة [ENQUEUE_POLICY]. */
         fun enqueue(
             context: Context,
             update: UpdateChecker.UpdateInfo
@@ -317,7 +331,7 @@ class UpdateDownloadWorker(
                 )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_WORK, ExistingWorkPolicy.KEEP, request
+                UNIQUE_WORK, ENQUEUE_POLICY, request
             )
         }
     }

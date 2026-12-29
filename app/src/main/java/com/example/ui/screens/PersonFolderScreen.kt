@@ -80,6 +80,7 @@ import com.example.media.SpeakerAlbumView
 import com.example.media.SpeakerAlbumsResult
 import com.example.media.VoiceprintScanUiState
 import com.example.media.formatCountWithDurationSuffix
+import com.example.media.normalizePersonName
 import com.example.media.stripMediaExtension
 import com.example.ui.components.MediaArtworkThumb
 import com.example.ui.components.SectionContainer
@@ -397,6 +398,7 @@ fun PersonFolderScreen(
             explanation = "ستنتقل كل مقاطع هذا المجلد إلى الشخص المختار، " +
                 "ويُحفَظ القرار فيبقى بعد إعادة تشغيل التطبيق.",
             persons = namedPersons.filter { it != group.name },
+            sourceName = group.name,
             onPick = { target ->
                 onMergeGroup(group, target)
                 mergeGroup = null
@@ -411,6 +413,7 @@ fun PersonFolderScreen(
             explanation = "«${stripMediaExtension(track.title)}» سيظهر تحت " +
                 "الشخص المختار، ويُحفَظ القرار فيبقى بعد إعادة تشغيل التطبيق.",
             persons = namedPersons.filter { it != moveFromName },
+            sourceName = moveFromName,
             onPick = { target ->
                 onMoveTrackToPerson(track, target)
                 moveTrack = null
@@ -1111,6 +1114,42 @@ private fun LazyPickerDialog(
 }
 
 /**
+ * حكم اسم «شخص جديد» في منتقي الدمج/النقل (البند
+ * 1564، درز نقي): القائمة تستثني المصدر لكن الإنشاء
+ * كان يقبل اسمه نفسه فيمرّ دمج/نقل ذاتي يُثبّت
+ * المقاطع مكانها برسالة نجاح كاذبة. المطابقة بعد
+ * [normalizePersonName] كما في بقية التجميع، واسم
+ * موجود في القائمة يُنبَّه لاختياره منها لا إنشاء
+ * مكرر له.
+ */
+internal enum class NewPersonNameVerdict {
+    OK,
+    BLANK,
+    SAME_AS_SOURCE,
+    EXISTING
+}
+
+internal fun newPersonNameVerdict(
+    name: String,
+    sourceName: String?,
+    persons: List<String>
+): NewPersonNameVerdict {
+    val trimmed = name.trim()
+    if (trimmed.isBlank()) return NewPersonNameVerdict.BLANK
+    val normalized = normalizePersonName(trimmed)
+    if (normalized.isBlank()) return NewPersonNameVerdict.BLANK
+    if (sourceName != null &&
+        normalized == normalizePersonName(sourceName)
+    ) {
+        return NewPersonNameVerdict.SAME_AS_SOURCE
+    }
+    if (persons.any { normalizePersonName(it) == normalized }) {
+        return NewPersonNameVerdict.EXISTING
+    }
+    return NewPersonNameVerdict.OK
+}
+
+/**
  * حوار اختيار شخص هدف للدمج/النقل: شرح القرار وقائمة
  * أشخاص بأهداف لمس 56dp، عربي RTL كسائر الواجهة.
  * الجولة 20 (حزمة A): القائمة كسولة بسقف ارتفاع —
@@ -1125,7 +1164,8 @@ internal fun PersonPickerDialog(
     explanation: String,
     persons: List<String>,
     onPick: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    sourceName: String? = null
 ) {
     // إنشاء شخص جديد من المنتقي نفسه (كان النقل/الدمج
     // لأشخاص موجودين فقط). الحالة في نطاق الحوار لا
@@ -1137,7 +1177,8 @@ internal fun PersonPickerDialog(
             persons = persons,
             newPersonName = newPersonName,
             onNewPersonNameChange = { newPersonName = it },
-            onPick = onPick
+            onPick = onPick,
+            sourceName = sourceName
         )
     }
 }
@@ -1148,8 +1189,12 @@ internal fun LazyListScope.personPickerItems(
     persons: List<String>,
     newPersonName: String,
     onNewPersonNameChange: (String) -> Unit,
-    onPick: (String) -> Unit
+    onPick: (String) -> Unit,
+    sourceName: String? = null
 ) {
+                val newNameVerdict = newPersonNameVerdict(
+                    newPersonName, sourceName, persons
+                )
                 item(key = "person_picker_explanation") {
                     Text(
                         text = explanation,
@@ -1167,32 +1212,58 @@ internal fun LazyListScope.personPickerItems(
                     }
                 }
                 item(key = "person_picker_create_row") {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = newPersonName,
-                        onValueChange = onNewPersonNameChange,
-                        label = { Text("شخص جديد") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("person_picker_new_name")
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            val name = newPersonName.trim()
-                            if (name.isNotBlank()) onPick(name)
-                        },
-                        enabled = newPersonName.isNotBlank(),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("person_picker_create")
-                    ) {
-                        Text("إنشاء")
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newPersonName,
+                                onValueChange = onNewPersonNameChange,
+                                label = { Text("شخص جديد") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("person_picker_new_name")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val name = newPersonName.trim()
+                                    if (newNameVerdict ==
+                                        NewPersonNameVerdict.OK
+                                    ) {
+                                        onPick(name)
+                                    }
+                                },
+                                enabled = newNameVerdict ==
+                                    NewPersonNameVerdict.OK,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("person_picker_create")
+                            ) {
+                                Text("إنشاء")
+                            }
+                        }
+                        when (newNameVerdict) {
+                            NewPersonNameVerdict.SAME_AS_SOURCE -> Text(
+                                text = "هذا هو الشخص الحالي نفسه — " +
+                                    "اكتب اسم شخص آخر أو اختر من القائمة.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .testTag("person_picker_same_as_source")
+                            )
+                            NewPersonNameVerdict.EXISTING -> Text(
+                                text = "يوجد شخص بهذا الاسم في القائمة — " +
+                                    "اختره منها بدل إنشائه من جديد.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .testTag("person_picker_existing_name")
+                            )
+                            else -> Unit
+                        }
                     }
-                }
                 }
                 itemsIndexed(
                     persons,

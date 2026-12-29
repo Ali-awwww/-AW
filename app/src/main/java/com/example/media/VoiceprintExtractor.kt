@@ -346,8 +346,14 @@ fun TrackVoiceprint.toEntity(
     modelVersion: String,
     nowMs: Long
 ): VoiceprintEntity {
+    // البند 1561: البُعد شرط تخزين كما هو شرط قراءة
+    // (toTrackVoiceprint) واستخراج (embed) — بصمة
+    // منتهية غير صفرية بطول خاطئ كانت تُخزَّن ناجحة
+    // بجودتها ثم تُقرأ «تالفة» وتُعاد مسحاً.
     val usable = embedding?.takeIf { vector ->
-        vector.all { it.isFinite() } && vector.any { it != 0f }
+        vector.size == VOICEPRINT_DIM &&
+            vector.all { it.isFinite() } &&
+            vector.any { it != 0f }
     }
     return VoiceprintEntity(
         trackKey = trackKey,

@@ -85,9 +85,17 @@ class Batch2DownloadTest {
         val source = File(
             "src/main/java/com/example/util/UpdateDownloader.kt"
         ).readText()
+        // البند 1986: التصنيف صار درز downloadIoResult
+        // وكتلة IO تمرّ به فعلاً.
+        assertTrue(
+            source.contains(
+                "val result = withContext(Dispatchers.IO) {\n" +
+                    "            downloadIoResult {"
+            )
+        )
         val cancelCatch = source.indexOf(
             "} catch (e: CancellationException) {",
-            source.indexOf("val result = withContext")
+            source.indexOf("internal suspend fun downloadIoResult")
         )
         val genericCatch = source.indexOf(
             "} catch (_: Exception) {", cancelCatch
