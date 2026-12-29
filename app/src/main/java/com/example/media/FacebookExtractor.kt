@@ -1054,6 +1054,46 @@ fun selectDefaultQualityOption(options: List<ResolvedMediaOption>): ResolvedMedi
     return video.firstOrNull { it.quality == FacebookVideoQuality.SD } ?: video.first()
 }
 
+/**
+ * الجودة الأصلية (قرار علي 2026-12-28): عند مشاركة رابط
+ * للتنزيل تفتح شاشة اختيار الجودة والأصلية محددة،
+ * والمستخدم يستطيع تغييرها. الأصلية هي أعلى درجة
+ * متاحة لعمل واحد: «الملف الأصلي» (UNKNOWN) أولاً، ثم
+ * أعلى ارتفاع مقاس/درجة، والحجم الأكبر عند التعادل.
+ * الصوت وحده لا يُختار، ولا قفز لعمل آخر عند تعدد
+ * الأعمال المميزة بتسمية.
+ */
+fun selectOriginalQualityOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? {
+    val firstLabel = options.firstOrNull {
+        it.quality != FacebookVideoQuality.AUDIO_ONLY &&
+            !it.label.isNullOrBlank()
+    }?.label
+    val scoped = if (firstLabel != null &&
+        options.any { it.label != null && it.label != firstLabel }
+    ) {
+        options.filter { it.label == firstLabel }
+    } else {
+        options
+    }
+    val video = scoped.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }
+    if (video.isEmpty()) return null
+    fun rank(option: ResolvedMediaOption): Int = when (option.quality) {
+        FacebookVideoQuality.UNKNOWN -> Int.MAX_VALUE
+        FacebookVideoQuality.P1080 -> 1080
+        FacebookVideoQuality.HD, FacebookVideoQuality.P720 -> 720
+        FacebookVideoQuality.P480 -> 480
+        FacebookVideoQuality.SD, FacebookVideoQuality.P360 -> 360
+        FacebookVideoQuality.AUDIO_ONLY -> 0
+    }
+    return video.maxWithOrNull(
+        compareBy(
+            { rank(it) },
+            { maxOf(it.height, it.width) },
+            { it.sizeBytes }
+        )
+    )
+}
+
 /** مصدر الصوت: خيار SD إن وُجد، وإلا خيار الفيديو الافتراضي؛ null بلا فيديو. */
 fun audioSourceOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? {
     val video = options.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }

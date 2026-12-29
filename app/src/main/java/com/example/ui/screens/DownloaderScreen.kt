@@ -112,7 +112,7 @@ import com.example.media.isHttpUrlText
 import com.example.media.isInventedFallbackName
 import com.example.media.mediaTypeArabicLabel
 import com.example.media.selectBrowserPackages
-import com.example.media.selectDefaultQualityOption
+import com.example.media.selectOriginalQualityOption
 import com.example.media.shareMediaItem
 import com.example.media.shouldShowWaitingForNetwork
 import com.example.ui.components.SectionContainer
@@ -444,12 +444,12 @@ fun DownloaderScreen(
                 linkInspection?.let { info ->
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(14.dp))
-                        // v1.0.22 (الشريحة B، N5): الجودة المختارة —
-                        // تُعاد إلى الافتراضي (SD) عند كل فحص جديد
-                        // (مفتاح info.url)؛ null بلا خيارات محلولة.
+                        // الجودة المختارة تُعاد عند كل فحص جديد
+                        // (مفتاح info.url) إلى الأصلية (قرار علي
+                        // 2026-12-28)؛ والمستخدم يغيّرها من القائمة.
                         var selectedQualityOption by remember(info.url) {
                             mutableStateOf(
-                                selectDefaultQualityOption(info.resolvedOptions)
+                                selectOriginalQualityOption(info.resolvedOptions)
                                     ?: info.resolvedOptions.firstOrNull()
                             )
                         }
