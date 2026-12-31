@@ -1850,6 +1850,13 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     private val _isInspectingLink = MutableStateFlow(false)
     val isInspectingLink: StateFlow<Boolean> = _isInspectingLink.asStateFlow()
 
+    // v1.0.86 (طلب علي: «اعرض الخطوات لا احب ان انتظر
+    // شيئ لا اعرف ماهو») — خطوة فحص الرابط الجارية
+    // فعلاً الآن، تُحدَّث عند كل مرحلة تنفيذ حقيقية
+    // وتُعرض في بطاقة الفحص بدل عبارة انتظار عامة.
+    private val _inspectionStep = MutableStateFlow<String?>(null)
+    val inspectionStep: StateFlow<String?> = _inspectionStep.asStateFlow()
+
     private val _linkInspection = MutableStateFlow<LinkInspectionResult?>(null)
     val linkInspection: StateFlow<LinkInspectionResult?> = _linkInspection.asStateFlow()
 
@@ -8977,6 +8984,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     private suspend fun inspectPlatformUrl(url: String) {
         _isInspectingLink.value = true
+        _inspectionStep.value = "التعرف على المنصة…"
         try {
             // الجولة 9: رابط قانوني لمنصة مسجَّلة يُستخرَج
             // مباشرة — حلّ التوجيه رحلة شبكة زائدة على
@@ -8991,6 +8999,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 return
             }
+            _inspectionStep.value = "تتبع الرابط إلى وجهته…"
             val resolved = withContext(Dispatchers.IO) { resolveLinkRedirects(url) }
             // الجولة 8: حتى لو حوّل الرابط إلى http لمنصة معروفة يُرقَّى.
             val finalUrl = upgradeKnownPlatformToHttps(resolved.finalUrl)
@@ -9157,17 +9166,18 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                 val outcome = withContext(Dispatchers.IO) {
                     extractFacebookVideo(
                         gate.url, inAppBrowserCookies, deadlineMs
-                    )
+                    ) { step -> _inspectionStep.value = step }
                 }
                 when (outcome) {
                     is FacebookPageOutcome.Resolved -> {
-                        val sizedOptions = withContext(Dispatchers.IO) {
-                            probeFacebookOptionSizes(
-                                outcome.options, deadlineMs
-                            )
-                        }
+                        // v1.0.86: البطاقة تظهر فور اكتمال
+                        // الجودات — فحص الأحجام (HEAD لكل
+                        // خيار) كان يحجبها ثوانيَ على شبكة
+                        // ضعيفة. الأحجام تُجلب بالتوازي بعد
+                        // العرض وتُملأ في البطاقة نفسها.
+                        _inspectionStep.value = "ظهرت الجودات — جلب أحجامها…"
+                        val sizedOptions = outcome.options
                         val defaultOption = selectDefaultQualityOption(sizedOptions)
-                            ?: selectDefaultQualityOption(outcome.options)
                         if (defaultOption == null) {
                             // بلا خيار فيديو أصلاً (لا يحدث بعد
                             // Resolved — دفاع عمقي): N-2 صادقة.
@@ -9200,6 +9210,36 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
                             platformName = "Facebook",
                             cacheKey = pastedUrl
                         )
+                        viewModelScope.launch {
+                            val probed = withContext(Dispatchers.IO) {
+                                probeFacebookOptionSizes(
+                                    outcome.options,
+                                    System.currentTimeMillis() +
+                                        FACEBOOK_INSPECT_BUDGET_MS
+                                )
+                            }
+                            val current = _linkInspection.value
+                            if (current != null &&
+                                current.resolvedOptions.map { it.url } ==
+                                outcome.options.map { it.url }
+                            ) {
+                                val updated = current.copy(
+                                    resolvedOptions = probed,
+                                    contentLengthBytes = probed
+                                        .firstOrNull { it.url == current.url }
+                                        ?.sizeBytes
+                                        ?: current.contentLengthBytes
+                                )
+                                _linkInspection.value = updated
+                                inspectionCache.putAll(
+                                    listOf(
+                                        current.url, gate.url, pastedUrl
+                                    ),
+                                    updated,
+                                    System.currentTimeMillis()
+                                )
+                            }
+                        }
                     }
                     is FacebookPageOutcome.Failed -> {
                         // الجولة 16 (حزمة C): عدّاد فشل
@@ -9406,6 +9446,7 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         canonicalUrl: String,
         platform: String
     ) {
+        _inspectionStep.value = "الاتصال بـ$platform وقراءة بيانات الفيديو…"
         if (!isCanonicalVideoUrl(platform, canonicalUrl)) {
             _linkInspection.value = LinkInspectionResult(
                 url = pastedUrl,
@@ -9611,6 +9652,9 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
         cacheKey: String = ""
     ) {
         _isInspectingLink.value = true
+        if (resolvedOptions.isEmpty()) {
+            _inspectionStep.value = "فحص الملف وحجمه…"
+        }
         // الجولة 9: خيارات محلولة من الاستخراج تكفي لبناء
         // البطاقة — HEAD أخير على رابط الخيار رحلة شبكة
         // زائدة (الحجم والنوع معروفان من الاستخراج).

@@ -53,6 +53,18 @@ const val FACEBOOK_PAGE_FETCH_TIMEOUT_MS: Long = 10_000L
 const val FACEBOOK_INSPECT_BUDGET_MS: Long = 45_000L
 
 /**
+ * v1.0.86 (بلاغ علي: فحص ريل فيسبوك يتأخر) — مهلة فحص
+ * حجم خيار واحد: الحجم معلومة عرض لا شرط تنزيل، فلا
+ * يستحق 10 ثوانٍ. الفحوص متوازية وبعميل مشترك (إعادة
+ * استخدام اتصال fbcdn)، والبطاقة تظهر قبلها أصلاً
+ * والأحجام تُملأ بعدها.
+ */
+const val FACEBOOK_SIZE_PROBE_TIMEOUT_MS: Long = 5_000L
+
+/** عميل أساس مشترك: تجمع اتصالات واحد لكل طلبات الفحص بدل مصافحة TLS جديدة لكل طلب. */
+private val facebookBaseClient: OkHttpClient = OkHttpClient.Builder().build()
+
+/**
  * مهلة طلب واحد داخل ميزانية الفحص: الأصغر من سقف
  * الطلب الواحد والمتبقي حتى الموعد النهائي؛ صفر أو
  * أقل = انتهت الميزانية فلا طلب أصلاً (callTimeout(0)
@@ -972,6 +984,37 @@ fun readCappedBytes(stream: java.io.InputStream, capBytes: Int): ByteArray {
 }
 
 /**
+ * v1.0.86 — قراءة صفحة فيسبوك بإيقاف مبكر: الصفحة قد
+ * تبلغ سقف 2 م.ب ومفاتيح الجودات تكتمل قبل نهايتها
+ * بكثير، فقراءة الباقي على شبكة ضعيفة انتظار بلا فائدة.
+ * تُقرأ دفعات، وبعد كل 256 ك.ب يُفحص هل اكتملت خيارات
+ * الفيديو المطلوب فتتوقف القراءة. بلا خيارات تُقرأ حتى
+ * السقف/النهاية كما كانت (تصنيف الجدار/الخطأ يحتاجها).
+ */
+internal fun readFacebookPageEarlyStop(
+    stream: java.io.InputStream,
+    capBytes: Int,
+    videoId: String?
+): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(65_536)
+    var remaining = capBytes
+    var nextCheckAt = 262_144
+    while (remaining > 0) {
+        val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+        if (read < 0) break
+        out.write(buffer, 0, read)
+        remaining -= read
+        if (out.size() >= nextCheckAt) {
+            nextCheckAt += 262_144
+            val text = String(out.toByteArray(), Charsets.UTF_8)
+            if (extractFacebookVideoOptions(text, videoId).isNotEmpty()) break
+        }
+    }
+    return out.toByteArray()
+}
+
+/**
  * عنوان صفحة من `og:title` أو `<title>` — مشترك بين
  * مستخرجات المواقع (فيسبوك/إنستغرام). null عند الغياب.
  */
@@ -1406,14 +1449,16 @@ private sealed interface FacebookPageFetch {
 private fun fetchFacebookPageText(
     url: String,
     cookies: String? = null,
-    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS,
+    videoId: String? = null,
+    onStep: (String) -> Unit = {}
 ): FacebookPageFetch {
     var current = upgradeKnownPlatformToHttps(preferDesktopFacebookHost(url))
     return try {
         // عميل لكل قفزة بمهلة المتبقي من الميزانية —
         // عميل واحد بمهلة ثابتة كان يمنح كل قفزة 10
         // ثوانٍ جديدة فوق الميزانية الإجمالية.
-        fun hopClient(timeoutMs: Long) = OkHttpClient.Builder()
+        fun hopClient(timeoutMs: Long) = facebookBaseClient.newBuilder()
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -1438,6 +1483,7 @@ private fun fetchFacebookPageText(
                 deadlineMs, System.currentTimeMillis()
             )
             if (hopTimeoutMs <= 0L) return FacebookPageFetch.NetworkError
+            onStep("الاتصال بفيسبوك…")
             val response = hopClient(hopTimeoutMs)
                 .newCall(requestBuilder.get().build()).execute()
             try {
@@ -1452,8 +1498,11 @@ private fun fetchFacebookPageText(
                 if (!response.isSuccessful) return FacebookPageFetch.Blocked
                 val stream = response.body?.byteStream()
                     ?: return FacebookPageFetch.Blocked
+                onStep("قراءة بيانات الفيديو…")
                 val capped = stream.use {
-                    readCappedBytes(it, FACEBOOK_PAGE_BODY_CAP_BYTES)
+                    readFacebookPageEarlyStop(
+                        it, FACEBOOK_PAGE_BODY_CAP_BYTES, videoId
+                    )
                 }
                 return FacebookPageFetch.Html(String(capped, Charsets.UTF_8))
             } finally {
@@ -1477,7 +1526,9 @@ private fun fetchFacebookPageText(
 private fun fetchFacebookEmbedPage(
     canonicalUrl: String,
     cookies: String? = null,
-    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS,
+    videoId: String? = null,
+    onStep: (String) -> Unit = {}
 ): FacebookPageFetch {
     val encoded = try {
         java.net.URLEncoder.encode(canonicalUrl, "UTF-8")
@@ -1485,7 +1536,7 @@ private fun fetchFacebookEmbedPage(
         return FacebookPageFetch.Blocked
     }
     val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false"
-    return fetchFacebookPageText(embedUrl, cookies, deadlineMs)
+    return fetchFacebookPageText(embedUrl, cookies, deadlineMs, videoId, onStep)
 }
 
 /**
@@ -1503,15 +1554,36 @@ private fun fetchFacebookEmbedPage(
 fun extractFacebookVideo(
     canonicalUrl: String,
     cookies: String? = null,
-    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
+    deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS,
+    onStep: (String) -> Unit = {}
 ): FacebookPageOutcome {
     val normalized = normalizeFacebookUrl(canonicalUrl)
     val alternate = alternateFacebookCanonicalForm(normalized)
+    val mainId = facebookVideoId(normalized)
+    val altId = alternate?.let { facebookVideoId(it) }
+    // خطوات حقيقية (طلب علي): كل استراتيجية تعلن نفسها
+    // قبل تنفيذها، فلا انتظار أعمى.
     val fetches = listOfNotNull(
-        { fetchFacebookPageText(normalized, cookies, deadlineMs) },
-        { fetchFacebookEmbedPage(normalized, cookies, deadlineMs) },
-        alternate?.let { alt -> { fetchFacebookPageText(alt, cookies, deadlineMs) } },
-        alternate?.let { alt -> { fetchFacebookEmbedPage(alt, cookies, deadlineMs) } }
+        {
+            onStep("الاتصال بفيسبوك وقراءة صفحة الفيديو…")
+            fetchFacebookPageText(normalized, cookies, deadlineMs, mainId, onStep)
+        },
+        {
+            onStep("تجربة صفحة التضمين…")
+            fetchFacebookEmbedPage(normalized, cookies, deadlineMs, mainId, onStep)
+        },
+        alternate?.let { alt ->
+            {
+                onStep("تجربة صيغة الرابط البديلة…")
+                fetchFacebookPageText(alt, cookies, deadlineMs, altId, onStep)
+            }
+        },
+        alternate?.let { alt ->
+            {
+                onStep("تجربة تضمين الصيغة البديلة…")
+                fetchFacebookEmbedPage(alt, cookies, deadlineMs, altId, onStep)
+            }
+        }
     )
     var lastFailure: FacebookFailureKind? = null
     // أولوية الرسالة النهائية: الجدار أصدق من الحجب، والحجب
@@ -1579,11 +1651,12 @@ fun probeFacebookOptionSize(
     deadlineMs: Long = System.currentTimeMillis() + FACEBOOK_INSPECT_BUDGET_MS
 ): Long {
     val timeoutMs = facebookBudgetTimeoutMs(
-        deadlineMs, System.currentTimeMillis()
+        deadlineMs, System.currentTimeMillis(),
+        FACEBOOK_SIZE_PROBE_TIMEOUT_MS
     )
     if (timeoutMs <= 0L) return -1L
     return try {
-        val client = OkHttpClient.Builder()
+        val client = facebookBaseClient.newBuilder()
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
@@ -1626,36 +1699,55 @@ internal fun probeFacebookOptionSizes(
     deadlineMs: Long,
     probe: (url: String, deadlineMs: Long) -> Long
 ): List<ResolvedMediaOption> {
-    val audioSizes = mutableMapOf<String, Long>()
-    return options.map { option ->
-        // انتهت الميزانية أثناء الفحوص: حجم معروف سابقاً
-        // يبقى، وغيره -1 بصدق — البطاقة تظهر ولا تعلّق.
-        if (System.currentTimeMillis() >= deadlineMs) {
-            option
-        } else {
-            val probed = probe(option.url, deadlineMs)
-            if (!option.needsAudioMux) {
-                option.copy(
-                    sizeBytes = if (probed > 0) probed
-                    else option.sizeBytes
-                )
-            } else {
-                val audioUrl = option.audioUrl
-                val audioSize = if (audioUrl.isNullOrBlank()) {
-                    -1L
-                } else {
-                    audioSizes.getOrPut(audioUrl) {
-                        probe(audioUrl, deadlineMs)
-                    }
-                }
-                option.copy(
-                    sizeBytes = if (probed > 0 && audioSize > 0) {
-                        probed + audioSize
-                    } else {
-                        -1L
-                    }
-                )
+    // v1.0.86: الفحوص متوازية لا متسلسلة — سلّم DASH
+    // أربعة خيارات وصوتها كانت خمس رحلات HEAD متتابعة
+    // قبل ظهور البطاقة. الروابط الفريدة تُفحص مرة واحدة
+    // (الصوت المشترك ضمناً) وبالتوازي، والترتيب محفوظ.
+    val urls = LinkedHashSet<String>()
+    for (option in options) {
+        urls.add(option.url)
+        option.audioUrl?.takeIf { it.isNotBlank() }?.let { urls.add(it) }
+    }
+    val sizes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    if (urls.isNotEmpty() && System.currentTimeMillis() < deadlineMs) {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(
+            minOf(6, urls.size)
+        )
+        try {
+            val futures = urls.map { url ->
+                pool.submit<Long> {
+                    if (System.currentTimeMillis() >= deadlineMs) -1L
+                    else probe(url, deadlineMs)
+                } to url
             }
+            for ((future, url) in futures) {
+                sizes[url] = try {
+                    future.get()
+                } catch (_: Exception) {
+                    -1L
+                }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+    return options.map { option ->
+        val probed = sizes[option.url] ?: -1L
+        if (!option.needsAudioMux) {
+            option.copy(
+                sizeBytes = if (probed > 0) probed else option.sizeBytes
+            )
+        } else {
+            val audioSize = option.audioUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.let { sizes[it] } ?: -1L
+            option.copy(
+                sizeBytes = if (probed > 0 && audioSize > 0) {
+                    probed + audioSize
+                } else {
+                    -1L
+                }
+            )
         }
     }
 }

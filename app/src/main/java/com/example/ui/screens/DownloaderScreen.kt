@@ -134,6 +134,7 @@ fun DownloaderScreen(
     val downloadUrl by viewModel.downloadUrl.collectAsState()
     val activeDownloads by viewModel.activeDownloads.collectAsState()
     val isInspecting by viewModel.isInspectingLink.collectAsState()
+    val inspectionStep by viewModel.inspectionStep.collectAsState()
     val linkInspection by viewModel.linkInspection.collectAsState()
     val downloadDeleteNotice by viewModel.downloadDeleteNotice.collectAsState()
     // v1.0.21 (الشريحة 4): حالة الشبكة الحية لملاحظة الانتظار.
@@ -426,10 +427,18 @@ fun DownloaderScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.titleSmall
                             )
+                            // خطوة الفحص الجارية فعلاً (طلب
+                            // علي) لا عبارة انتظار عامة.
                             Text(
-                                text = "لحظات وتظهر الجودات المتاحة",
+                                text = inspectionStep
+                                    ?: "لحظات وتظهر الجودات المتاحة",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }

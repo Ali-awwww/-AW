@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.awplayer.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 85
-    versionName = "1.0.85"
+    versionCode = 86
+    versionName = "1.0.86"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
