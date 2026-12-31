@@ -1,6 +1,9 @@
 package com.example.media
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContextWrapper
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -79,6 +82,58 @@ internal fun shareMediaDecision(
  *   لا كمرفق. وفارغ: رفض واضح برسالة، بلا Chooser.
  */
 fun shareMediaItem(context: Context, item: MediaItemData) {
+    // علي 2026-12-31: زر المشاركة الحالي كان يخرجه من
+    // التطبيق. السبب على المصدر: startActivity للمختار
+    // بلا أي حماية — أي ActivityNotFound/Security من
+    // المختار أو منح القراءة يصعد ويقتل الشاشة، ومنح
+    // القراءة كان على نية الإرسال وحدها لا على نية
+    // المختار التي تصل المستقبِل فعلياً. الآن: منح +
+    // ClipData على المختار نفسه، وNEW_TASK إن لم يكن
+    // السياق نشاطاً، وكل فشل رسالة عربية داخل التطبيق
+    // بدل الخروج، وسقوط المرفق يجرّب نصاً قبل الرفض.
+    fun launch(send: Intent, grantUri: Uri? = null): Boolean {
+        return try {
+            val chooser = Intent.createChooser(send, "مشاركة «${item.title}»")
+            if (grantUri != null) {
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                chooser.clipData = ClipData.newUri(
+                    context.contentResolver, item.title, grantUri
+                )
+            }
+            var ctx: Context? = context
+            var isActivity = false
+            while (ctx != null) {
+                if (ctx is Activity) { isActivity = true; break }
+                ctx = (ctx as? ContextWrapper)?.baseContext
+            }
+            if (!isActivity) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        } catch (e: SecurityException) {
+            false
+        } catch (e: RuntimeException) {
+            false
+        }
+    }
+    fun fail() {
+        Toast.makeText(
+            context,
+            "تعذّرت مشاركة «${item.title}» — لا تطبيق يستقبلها أو رُفض منح القراءة، وبقيت داخل التطبيق",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+    fun shareText(text: String): Boolean {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+        }
+        return launch(send)
+    }
     when (val decision = shareMediaDecision(item.mediaUri, item.title)) {
         is ShareMediaDecision.Rejected -> {
             Toast.makeText(
@@ -88,14 +143,7 @@ fun shareMediaItem(context: Context, item: MediaItemData) {
             ).show()
         }
         is ShareMediaDecision.Text -> {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, decision.text)
-                putExtra(Intent.EXTRA_SUBJECT, item.title)
-            }
-            context.startActivity(
-                Intent.createChooser(send, "مشاركة «${item.title}»")
-            )
+            if (!shareText(decision.text)) fail()
         }
         is ShareMediaDecision.Attachment -> {
             val uri = Uri.parse(decision.uri)
@@ -109,14 +157,17 @@ fun shareMediaItem(context: Context, item: MediaItemData) {
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newUri(
-                    context.contentResolver, item.title, uri
-                )
+                putExtra(Intent.EXTRA_SUBJECT, item.title)
+                clipData = try {
+                    ClipData.newUri(context.contentResolver, item.title, uri)
+                } catch (e: RuntimeException) {
+                    null
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(
-                Intent.createChooser(send, "مشاركة «${item.title}»")
-            )
+            if (!launch(send, uri) && !shareText("${item.title}\n${decision.uri}")) {
+                fail()
+            }
         }
     }
 }

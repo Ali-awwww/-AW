@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -133,6 +134,7 @@ import androidx.media3.ui.PlayerView
 import com.example.media.longPressTempSpeed
 import com.example.media.PLAYBACK_SPEED_OPTIONS
 import com.example.media.MediaItemData
+import com.example.media.shareMediaItem
 import com.example.media.MediaPlayerViewModel
 import com.example.media.PlaybackManager
 import com.example.media.RepeatState
@@ -926,6 +928,17 @@ fun VideoPlayerScreen(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(16.dp)
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("مشاركة") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Share, contentDescription = null)
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    shareMediaItem(context, displayedVideo)
+                                },
+                                modifier = Modifier.testTag("video_share_button")
+                            )
                             DropdownMenuItem(
                                 text = { Text("سرعة التشغيل (${speedLabel ?: "1x"})") },
                                 leadingIcon = {

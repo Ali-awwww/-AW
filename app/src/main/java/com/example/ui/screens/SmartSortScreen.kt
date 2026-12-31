@@ -155,7 +155,15 @@ fun SmartSortScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var showFoldersSheet by remember { mutableStateOf(false) }
     var showFixAllSheet by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    // علي 2026-12-31: المحادثة تفتح على آخر رسالة
+    // مباشرة لا من أولها. الحالة تبدأ عند آخر عنصر إن
+    // كانت الرسائل محملة، وأول وصول غير فارغ يقفز
+    // فوراً (scrollToItem لا animate) لآخر رسالة.
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = messages.lastIndex.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = Int.MAX_VALUE
+    )
+    var openedAtLastMessage by remember { mutableStateOf(false) }
     val lastTextLength = (messages.lastOrNull() as? OrganizerChatMessage.AssistantText)?.text?.length ?: 0
 
     val voiceInputLauncher = rememberLauncherForActivityResult(
@@ -187,7 +195,12 @@ fun SmartSortScreen(
 
     LaunchedEffect(messages.size, isSending, lastTextLength) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+            if (!openedAtLastMessage) {
+                listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                openedAtLastMessage = true
+            } else {
+                listState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
+            }
         }
     }
 
