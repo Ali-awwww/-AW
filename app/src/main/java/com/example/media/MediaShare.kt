@@ -96,9 +96,11 @@ fun shareMediaItem(context: Context, item: MediaItemData) {
             val chooser = Intent.createChooser(send, "مشاركة «${item.title}»")
             if (grantUri != null) {
                 chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                chooser.clipData = ClipData.newUri(
-                    context.contentResolver, item.title, grantUri
-                )
+                // newRawUri لا يستعلم المزوّد: كراش
+                // 95e83849 على 1.0.83 كان SecurityException
+                // من ClipData.newUri على content://media/
+                // external/downloads لعدم صلاحية الاستعلام.
+                chooser.clipData = ClipData.newRawUri(item.title, grantUri)
             }
             var ctx: Context? = context
             var isActivity = false
@@ -158,11 +160,7 @@ fun shareMediaItem(context: Context, item: MediaItemData) {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, item.title)
-                clipData = try {
-                    ClipData.newUri(context.contentResolver, item.title, uri)
-                } catch (e: RuntimeException) {
-                    null
-                }
+                clipData = ClipData.newRawUri(item.title, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             if (!launch(send, uri) && !shareText("${item.title}\n${decision.uri}")) {
