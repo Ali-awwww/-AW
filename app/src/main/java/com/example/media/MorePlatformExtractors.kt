@@ -274,40 +274,13 @@ fun isThreadsShareUrl(url: String): Boolean {
 
 fun extractThreadsVideo(url: String): PlatformMediaOutcome {
     // رابط المشاركة threads.com/share/<token> (علي
-    // 2027-01-01) ليس كود منشور: يُحلّ توجيهه إلى
-    // المنشور نفسه أولاً بدل رفضه «ليس فيديو واحداً».
-    var postCode = extractThreadsPostCode(url)
-    var pageUrl = url
-    if (postCode == null && isThreadsShareUrl(url)) {
-        val resolved = fetchPlatformPage(url)
-        if (resolved is PlatformFetch.Body) {
-            val finalCode = extractThreadsPostCode(resolved.finalUrl)
-                ?: extractOgMeta(resolved.text, "url")
-                    ?.let { extractThreadsPostCode(it) }
-            if (finalCode != null) {
-                postCode = finalCode
-                pageUrl = resolved.finalUrl.ifBlank { url }
-            } else if (resolved.code !in 200..299) {
-                return PlatformMediaOutcome.Failed(
-                    PlatformFailureKind.PLATFORM_BLOCKED
-                )
-            }
-        } else {
-            return PlatformMediaOutcome.Failed(
-                PlatformFailureKind.NETWORK_FAILURE
-            )
-        }
-    }
-    val code = postCode
-        ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
-    // الجولة 23 (حزمة B) — كسر مثبت حياً: صفحة وكيل
-    // الزاحف (Googlebot) صارت تحمل كود المنشور بلا
-    // `video_versions` إطلاقاً، بينما صفحة وكيل المتصفح
-    // العادي تحملها — عكس ما كان مثبتاً قبلاً حين ردّت
-    // Meta للمتصفح هيكل JS فارغاً. فالمحاولتان معاً:
-    // الزاحف أولاً ثم المتصفح، وأول خيارات مثبَّتة
-    // بالكود تفوز؛ والتصنيف الصادق من الصفحتين.
-    val attempts = listOf(
+    // 2027-01-01) يُحلّ ويُستخرج في الجلب نفسه: وكيل
+    // الزاحف أولاً (مثبت حياً: صفحة المنشور به تحمل
+    // video_versions وكود المنشور، وصفحة المتصفح هيكل
+    // فارغ)، ثم المتصفح. الكود من الرابط أو وجهة
+    // التوجيه النهائية أو og:url/canonical في الصفحة.
+    var code = extractThreadsPostCode(url)
+    val agents = listOf(
         mapOf(
             "User-Agent" to
                 "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
@@ -317,7 +290,12 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
     var sawNetworkError = false
     var sawBlockedCode = false
     var sawPostCode = false
-    for (headers in attempts) {
+    val urlsToTry = mutableListOf(url)
+    var attemptIndex = 0
+    while (attemptIndex < urlsToTry.size * agents.size) {
+        val pageUrl = urlsToTry[attemptIndex / agents.size]
+        val headers = agents[attemptIndex % agents.size]
+        attemptIndex++
         when (val fetch = fetchPlatformPage(pageUrl, headers)) {
             is PlatformFetch.NetworkError -> sawNetworkError = true
             is PlatformFetch.Body -> {
@@ -325,11 +303,27 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
                     sawBlockedCode = true
                     continue
                 }
-                if (fetch.text.contains("\"code\":\"$code\"")) {
+                if (code == null) {
+                    code = extractThreadsPostCode(fetch.finalUrl)
+                        ?: extractOgMeta(fetch.text, "url")
+                            ?.let { extractThreadsPostCode(it) }
+                        ?: Regex(
+                            """rel="canonical"[^>]*href="([^"]+)""""
+                        ).find(fetch.text)?.groupValues?.getOrNull(1)
+                            ?.let { extractThreadsPostCode(it) }
+                    val finalUrl = fetch.finalUrl
+                    if (code != null && finalUrl.isNotBlank() &&
+                        finalUrl !in urlsToTry
+                    ) {
+                        urlsToTry.add(finalUrl)
+                    }
+                }
+                val postCode = code ?: continue
+                if (fetch.text.contains("\"code\":\"$postCode\"")) {
                     sawPostCode = true
                 }
                 val options =
-                    extractThreadsVideoOptions(fetch.text, code)
+                    extractThreadsVideoOptions(fetch.text, postCode)
                 if (options.isNotEmpty()) {
                     val (title, author) =
                         threadsTitleAuthor(fetch.text)
@@ -342,6 +336,20 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
                 }
             }
         }
+    }
+    if (code == null && isThreadsShareUrl(url)) {
+        return PlatformMediaOutcome.Failed(
+            if (sawNetworkError && !sawBlockedCode) {
+                PlatformFailureKind.NETWORK_FAILURE
+            } else {
+                PlatformFailureKind.PLATFORM_BLOCKED
+            }
+        )
+    }
+    if (code == null) {
+        return PlatformMediaOutcome.Failed(
+            PlatformFailureKind.NOT_SINGLE_VIDEO
+        )
     }
     return PlatformMediaOutcome.Failed(
         when {

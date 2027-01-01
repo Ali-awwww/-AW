@@ -82,4 +82,22 @@ class YouTubeAudioDefaultTest {
         assertFalse(isGoogleVideoUrl("https://evilgooglevideo.com/x"))
         assertFalse(isGoogleVideoUrl("https://googlevideo.com.evil.com/x"))
     }
+
+    @Test
+    fun `newest sort uses phone file date not first scan stamp`() {
+        val oldRow = MediaStoreRow(
+            mediaId = 1, displayName = "old.mp3", title = "old",
+            artist = null, album = null, durationMs = 1000,
+            sizeBytes = 10, dateAddedSecs = 1_600_000_000L,
+            dataPath = null, mimeType = "audio/mpeg",
+            mediaType = MediaType.AUDIO
+        )
+        val item = oldRow.toMediaItem()
+        assertEquals(1_600_000_000_000L, item.addedAtMs)
+        val merged = mergeScannedTracks(
+            existing = emptyList(), scanned = listOf(item),
+            addedAtMs = 1_800_000_000_000L
+        )
+        assertEquals(1_600_000_000_000L, merged.newItems.single().addedAtMs)
+    }
 }

@@ -159,11 +159,10 @@ fun SmartSortScreen(
     // مباشرة لا من أولها. الحالة تبدأ عند آخر عنصر إن
     // كانت الرسائل محملة، وأول وصول غير فارغ يقفز
     // فوراً (scrollToItem لا animate) لآخر رسالة.
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = messages.lastIndex.coerceAtLeast(0),
-        initialFirstVisibleItemScrollOffset = Int.MAX_VALUE
-    )
-    var openedAtLastMessage by remember { mutableStateOf(false) }
+    // قائمة معكوسة (آخر رسالة أول عنصر في الأسفل):
+    // تفتح على آخر رسالة ببنائها ولو حُمّلت الرسائل
+    // متأخرة، بلا قفز ولا تمرير من الأول (علي 2027-01-01).
+    val listState = rememberLazyListState()
     val lastTextLength = (messages.lastOrNull() as? OrganizerChatMessage.AssistantText)?.text?.length ?: 0
 
     val voiceInputLauncher = rememberLauncherForActivityResult(
@@ -195,12 +194,7 @@ fun SmartSortScreen(
 
     LaunchedEffect(messages.size, isSending, lastTextLength) {
         if (messages.isNotEmpty()) {
-            if (!openedAtLastMessage) {
-                listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
-                openedAtLastMessage = true
-            } else {
-                listState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
-            }
+            listState.animateScrollToItem(0)
         }
     }
 
@@ -325,291 +319,316 @@ fun SmartSortScreen(
                 }
             }
 
-            // 3362: موافقة صريحة محفوظة (افتراضياً مغلقة) قبل أي رفع عينات صوتية.
+            // أدوات المنظّم مطوية افتراضياً (علي 2027-01-01:
+            // الشاشة مزدحمة والمحادثة مضغوطة) — المحادثة
+            // هي الأساس وتأخذ معظم الشاشة، والمفاتيح وذاكرة
+            // القرارات و«أصلح كل شيء» خلف هذا الصف الواحد.
+            var showOrganizerTools by rememberSaveable { mutableStateOf(false) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "رفع عينات صوتية قصيرة للفرز الذكي",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (includeAudioSamples) {
-                            "مفعّل بموافقتك: قد تُرفع عينات قصيرة عند الفرز."
-                        } else {
-                            "مغلق: الفرز بالبيانات الوصفية فقط، ولا تُرفع أي عينات."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = includeAudioSamples,
-                    onCheckedChange = { smartSortViewModel.setIncludeAudioSamples(it) },
-                    modifier = Modifier.testTag("organizer_include_audio_samples_switch")
+                Text(
+                    text = "أدوات المنظّم",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
+                TextButton(
+                    onClick = { showOrganizerTools = !showOrganizerTools },
+                    modifier = Modifier.testTag("organizer_tools_toggle")
+                ) { Text(if (showOrganizerTools) "إخفاء" else "عرض") }
             }
-
-            // فرز ليلي تلقائي: مغلق افتراضياً، تفعيل صريح
-            // فقط، عند الشحن والواي فاي وحدهما.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "فرز ليلي تلقائي",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (nightSortEnabled) {
-                            "مفعّل: يفرز ليلاً عند الشحن والواي فاي فقط، " +
-                                "وتقرير صباحي قصير واحد هنا."
-                        } else {
-                            "مغلق: فعّله بنفسك إن أردت فرزاً ليلياً عند " +
-                                "الشحن والواي فاي فقط."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = nightSortEnabled,
-                    onCheckedChange = {
-                        smartSortViewModel.setNightSortEnabled(it)
-                    },
-                    modifier = Modifier.testTag("organizer_night_sort_switch")
-                )
-            }
-
-            // بطاقة التقرير الصباحي الواحدة.
-            morningReport?.let { report ->
+            if (showOrganizerTools) {
+                // 3362: موافقة صريحة محفوظة (افتراضياً مغلقة) قبل أي رفع عينات صوتية.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .organizerGlass(
-                            shape = RoundedCornerShape(16.dp),
-                            borderTint = moodPalette.borderTint,
-                            borderAlphaTop = 0.4f,
-                            borderAlphaBottom = 0.12f,
-                            fillAlphaTop = 0.14f,
-                            elevation = 6.dp
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("organizer_morning_report_card"),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "تقرير الفرز الليلي",
+                            text = "رفع عينات صوتية قصيرة للفرز الذكي",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = report.arabicSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(
-                        onClick = { smartSortViewModel.dismissMorningReport() },
-                        modifier = Modifier.testTag(
-                            "organizer_morning_report_dismiss"
-                        )
-                    ) { Text("حسناً") }
-                }
-            }
-
-            // ذاكرة قرارات المنظّم: قواعد تعلّمها من تصحيحاتك
-            // (سبب كل قاعدة وحذفها) وآخر القرارات لتأكيدها/رفضها.
-            var showLearned by remember { mutableStateOf(false) }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ذاكرة قرارات المنظّم",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (learnedRules.isEmpty()) {
-                                "لا قواعد بعد: انقل مقطعاً أو أكّد/ارفض " +
-                                    "إسناداً فيتعلّم المشابه محلياً بلا سؤال."
+                            text = if (includeAudioSamples) {
+                                "مفعّل بموافقتك: قد تُرفع عينات قصيرة عند الفرز."
                             } else {
-                                "${learnedRules.size} قاعدة من تصحيحاتك " +
-                                    "تُطبق على المشابه محلياً بلا سؤال."
+                                "مغلق: الفرز بالبيانات الوصفية فقط، ولا تُرفع أي عينات."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    TextButton(
-                        onClick = { showLearned = !showLearned },
-                        modifier = Modifier.testTag("organizer_learned_toggle")
-                    ) { Text(if (showLearned) "إخفاء" else "عرض") }
+                    Switch(
+                        checked = includeAudioSamples,
+                        onCheckedChange = { smartSortViewModel.setIncludeAudioSamples(it) },
+                        modifier = Modifier.testTag("organizer_include_audio_samples_switch")
+                    )
                 }
-                if (showLearned) {
-                    Column(
+
+                // فرز ليلي تلقائي: مغلق افتراضياً، تفعيل صريح
+                // فقط، عند الشحن والواي فاي وحدهما.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "فرز ليلي تلقائي",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (nightSortEnabled) {
+                                "مفعّل: يفرز ليلاً عند الشحن والواي فاي فقط، " +
+                                    "وتقرير صباحي قصير واحد هنا."
+                            } else {
+                                "مغلق: فعّله بنفسك إن أردت فرزاً ليلياً عند " +
+                                    "الشحن والواي فاي فقط."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = nightSortEnabled,
+                        onCheckedChange = {
+                            smartSortViewModel.setNightSortEnabled(it)
+                        },
+                        modifier = Modifier.testTag("organizer_night_sort_switch")
+                    )
+                }
+
+                // بطاقة التقرير الصباحي الواحدة.
+                morningReport?.let { report ->
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState())
-                            .testTag("organizer_learned_rules_list"),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .organizerGlass(
+                                shape = RoundedCornerShape(16.dp),
+                                borderTint = moodPalette.borderTint,
+                                borderAlphaTop = 0.4f,
+                                borderAlphaBottom = 0.12f,
+                                fillAlphaTop = 0.14f,
+                                elevation = 6.dp
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("organizer_morning_report_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // آخر قرارات الفرز: تأكيد/رفض يصنع قاعدة.
-                        val recentDecisions = sortDecisionLog
-                            .distinctBy { it.itemId }
-                            .takeLast(5)
-                            .reversed()
-                        for (decision in recentDecisions) {
-                            val item = audiosById[decision.itemId]
-                                ?: videosById[decision.itemId]
-                            if (item == null ||
-                                decision.personName ==
-                                com.example.media.AI_UNASSIGNED_FOLDER_NAME
-                            ) {
-                                continue
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "تقرير الفرز الليلي",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = report.arabicSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { smartSortViewModel.dismissMorningReport() },
+                            modifier = Modifier.testTag(
+                                "organizer_morning_report_dismiss"
+                            )
+                        ) { Text("حسناً") }
+                    }
+                }
+
+                // ذاكرة قرارات المنظّم: قواعد تعلّمها من تصحيحاتك
+                // (سبب كل قاعدة وحذفها) وآخر القرارات لتأكيدها/رفضها.
+                var showLearned by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ذاكرة قرارات المنظّم",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (learnedRules.isEmpty()) {
+                                    "لا قواعد بعد: انقل مقطعاً أو أكّد/ارفض " +
+                                        "إسناداً فيتعلّم المشابه محلياً بلا سؤال."
+                                } else {
+                                    "${learnedRules.size} قاعدة من تصحيحاتك " +
+                                        "تُطبق على المشابه محلياً بلا سؤال."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { showLearned = !showLearned },
+                            modifier = Modifier.testTag("organizer_learned_toggle")
+                        ) { Text(if (showLearned) "إخفاء" else "عرض") }
+                    }
+                    if (showLearned) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                                .testTag("organizer_learned_rules_list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // آخر قرارات الفرز: تأكيد/رفض يصنع قاعدة.
+                            val recentDecisions = sortDecisionLog
+                                .distinctBy { it.itemId }
+                                .takeLast(5)
+                                .reversed()
+                            for (decision in recentDecisions) {
+                                val item = audiosById[decision.itemId]
+                                    ?: videosById[decision.itemId]
+                                if (item == null ||
+                                    decision.personName ==
+                                    com.example.media.AI_UNASSIGNED_FOLDER_NAME
+                                ) {
+                                    continue
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "«${item.title}» ← " +
+                                            "${decision.personName} " +
+                                            "(${decision.source.arabicLabel})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            smartSortViewModel.confirmAssignment(
+                                                item, decision.personName
+                                            )
+                                        },
+                                        modifier = Modifier.testTag(
+                                            "organizer_decision_confirm"
+                                        )
+                                    ) { Text("تأكيد") }
+                                    TextButton(
+                                        onClick = {
+                                            smartSortViewModel.rejectAssignment(
+                                                item, decision.personName
+                                            )
+                                        },
+                                        modifier = Modifier.testTag(
+                                            "organizer_decision_reject"
+                                        )
+                                    ) { Text("رفض") }
+                                }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(6.dp)
-                            ) {
+                            for (rule in learnedRules) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${rule.kind.arabicLabel}: " +
+                                                rule.arabicSummary,
+                                            style = MaterialTheme.typography
+                                                .labelMedium,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurface
+                                        )
+                                        Text(
+                                            text = rule.reason +
+                                                if (rule.appliedCount > 0) {
+                                                    " • طُبّقت ${rule.appliedCount} مرة"
+                                                } else {
+                                                    ""
+                                                },
+                                            style = MaterialTheme.typography
+                                                .labelSmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            smartSortViewModel
+                                                .deleteLearnedRule(rule.id)
+                                        },
+                                        modifier = Modifier.testTag(
+                                            "organizer_learned_rule_delete"
+                                        )
+                                    ) { Text("حذف") }
+                                }
+                            }
+                            for (entry in learnedLog.take(10)) {
                                 Text(
-                                    text = "«${item.title}» ← " +
-                                        "${decision.personName} " +
-                                        "(${decision.source.arabicLabel})",
+                                    text = entry.text,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme
                                         .onSurfaceVariant,
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                TextButton(
-                                    onClick = {
-                                        smartSortViewModel.confirmAssignment(
-                                            item, decision.personName
-                                        )
-                                    },
-                                    modifier = Modifier.testTag(
-                                        "organizer_decision_confirm"
-                                    )
-                                ) { Text("تأكيد") }
-                                TextButton(
-                                    onClick = {
-                                        smartSortViewModel.rejectAssignment(
-                                            item, decision.personName
-                                        )
-                                    },
-                                    modifier = Modifier.testTag(
-                                        "organizer_decision_reject"
-                                    )
-                                ) { Text("رفض") }
                             }
-                        }
-                        for (rule in learnedRules) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(6.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${rule.kind.arabicLabel}: " +
-                                            rule.arabicSummary,
-                                        style = MaterialTheme.typography
-                                            .labelMedium,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurface
-                                    )
-                                    Text(
-                                        text = rule.reason +
-                                            if (rule.appliedCount > 0) {
-                                                " • طُبّقت ${rule.appliedCount} مرة"
-                                            } else {
-                                                ""
-                                            },
-                                        style = MaterialTheme.typography
-                                            .labelSmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        smartSortViewModel
-                                            .deleteLearnedRule(rule.id)
-                                    },
-                                    modifier = Modifier.testTag(
-                                        "organizer_learned_rule_delete"
-                                    )
-                                ) { Text("حذف") }
-                            }
-                        }
-                        for (entry in learnedLog.take(10)) {
-                            Text(
-                                text = entry.text,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
-            }
 
-            // دفعة 6: «أصلح كل شيء» — تقرير قبل التنفيذ وتراجع بعده.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = { showFixAllSheet = true },
-                    modifier = Modifier.testTag("organizer_fixall_button")
-                ) { Text("أصلح كل شيء") }
-                Text(
-                    text = "مجلدات فارغة/غير أشخاص، مكررات بالبصمة، " +
-                        "نسخة احتياطية وتراجع",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // دفعة 6: «أصلح كل شيء» — تقرير قبل التنفيذ وتراجع بعده.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { showFixAllSheet = true },
+                        modifier = Modifier.testTag("organizer_fixall_button")
+                    ) { Text("أصلح كل شيء") }
+                    Text(
+                        text = "مجلدات فارغة/غير أشخاص، مكررات بالبصمة، " +
+                            "نسخة احتياطية وتراجع",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
             }
 
             // فرز واسع النطاق: تقدم منجز/متبقٍ ووقت تقديري وتحكم كامل.
@@ -752,13 +771,14 @@ fun SmartSortScreen(
                 } else {
                     LazyColumn(
                         state = listState,
+                        reverseLayout = true,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("organizer_chat_list"),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(messages, key = { it.id }) { message ->
+                        items(messages.asReversed(), key = { it.id }) { message ->
                             AnimatedChatEntry {
                                 when (message) {
                                     is OrganizerChatMessage.UserText -> GlassUserBubble(

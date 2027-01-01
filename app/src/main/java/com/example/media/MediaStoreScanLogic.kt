@@ -171,7 +171,7 @@ fun MediaStoreRow.toMediaItem(): MediaItemData {
         title = resolvedTitle,
         artistOrDesc = desc,
         artist = if (mediaType == MediaType.VIDEO) "" else artist?.trim().orEmpty(),
-        addedAtMs = 0L,
+        addedAtMs = if (dateAddedSecs > 0L) dateAddedSecs * 1000L else 0L,
         album = if (mediaType == MediaType.VIDEO) "" else album?.trim().orEmpty(),
         trackNumber = trackNumber,
         discNumber = discNumber,
@@ -487,7 +487,7 @@ fun mergeScannedTracks(
             alreadyPresent++
             continue
         }
-        newItems.add(if (addedAtMs > 0L) item.copy(addedAtMs = addedAtMs) else item)
+        newItems.add(if (item.addedAtMs > 0L) item else if (addedAtMs > 0L) item.copy(addedAtMs = addedAtMs) else item)
         knownKeys.addAll(keys)
     }
     return MediaStoreMergeResult(newItems = newItems, alreadyPresentCount = alreadyPresent)
@@ -642,10 +642,10 @@ fun resolveImportedItems(
                 item.copy(
                     id = match.id,
                     isFavorite = match.isFavorite,
-                    addedAtMs = if (match.addedAtMs != 0L) {
-                        match.addedAtMs
-                    } else {
+                    addedAtMs = if (item.addedAtMs > 0L) {
                         item.addedAtMs
+                    } else {
+                        match.addedAtMs
                     },
                     artworkUri = item.artworkUri
                         .ifBlank { match.artworkUri }

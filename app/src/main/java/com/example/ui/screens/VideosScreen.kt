@@ -59,6 +59,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1000,6 +1002,7 @@ fun VideoCardItem(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var showEditTags by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -1012,6 +1015,30 @@ fun VideoCardItem(
         }
     }
 
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("حذف الملف؟") },
+            text = { Text("سيُحذف «${video.title}» من الهاتف نهائياً ويزول من المكتبة.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    viewModel.deleteLibraryItem(video) { deleted ->
+                        Toast.makeText(
+                            context,
+                            if (deleted) "تم حذف الملف" else "تعذّر حذف الملف من الهاتف",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }) { Text("حذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         onClick = {
@@ -1308,6 +1335,17 @@ fun VideoCardItem(
                                 modifier = Modifier.testTag("video_bulk_start_${video.id}")
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("حذف الملف", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                showDeleteConfirm = true
+                            },
+                            modifier = Modifier.testTag("video_delete_${video.id}")
+                        )
                         DropdownMenuItem(
                             text = { Text("استبعاد من المكتبة", style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = {

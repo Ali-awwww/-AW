@@ -546,9 +546,13 @@ internal fun backfillScannedFields(
         val discNumber = if (old.discNumber == 0) fresh.discNumber else old.discNumber
         // مجلد الشخص: مسار مجلد الملف من المسح نفسه.
         val folderPath = old.folderPath.ifBlank { fresh.folderPath.trim() }
+        // وقت الملف على الهاتف (DATE_ADDED) يصحّح ختم
+        // أول فحص القديم — ترتيب الأحدث من الهاتف لا
+        // من تثبيت التطبيق (علي 2027-01-01).
+        val addedAtMs = if (fresh.addedAtMs > 0L) fresh.addedAtMs else old.addedAtMs
         if (album == old.album && artist == old.artist &&
             trackNumber == old.trackNumber && discNumber == old.discNumber &&
-            folderPath == old.folderPath
+            folderPath == old.folderPath && addedAtMs == old.addedAtMs
         ) {
             old
         } else {
@@ -557,7 +561,8 @@ internal fun backfillScannedFields(
                 artist = artist,
                 trackNumber = trackNumber,
                 discNumber = discNumber,
-                folderPath = folderPath
+                folderPath = folderPath,
+                addedAtMs = addedAtMs
             )
         }
     }
@@ -4017,6 +4022,44 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun removeItemsFromLibraryByIds(ids: Set<String>) {
         if (ids.isNotEmpty()) removeItemsFromLibraryLists(ids)
+    }
+
+    /**
+     * حذف ملف عنصر مكتبة فعلياً (علي 2027-01-01: زر حذف
+     * في قائمة العنصر) بعد تأكيد الواجهة: يُحذف من
+     * MediaStore/المزوّد، ويزول من المكتبة وقوائم
+     * التشغيل فوراً. الفشل يُبلَّغ بصدق ولا يزول العنصر.
+     */
+    fun deleteLibraryItem(item: MediaItemData, onResult: (Boolean) -> Unit) {
+        BackgroundTasks.launchDetached {
+            val deleted = try {
+                val uri = Uri.parse(item.mediaUri)
+                when (uri.scheme) {
+                    "content" -> getApplication<Application>()
+                        .contentResolver.delete(uri, null, null) > 0
+                    "file" -> uri.path?.let { java.io.File(it).delete() } == true
+                    else -> false
+                }
+            } catch (e: Exception) {
+                Log.w("MediaPlayerViewModel", "تعذّر حذف ملف المكتبة", e)
+                false
+            }
+            withContext(Dispatchers.Main) {
+                if (deleted) {
+                    removeItemsFromLibraryLists(setOf(item.id))
+                    val playlists = _playlists.value.map { playlist ->
+                        playlist.copy(
+                            items = playlist.items.filterNot { it.id == item.id }
+                        )
+                    }
+                    if (playlists != _playlists.value) {
+                        _playlists.value = playlists
+                        persistPlaylists()
+                    }
+                }
+                onResult(deleted)
+            }
+        }
     }
 
     /** استبعاد مقطع واحد: يغادر المكتبة فوراً (قوائم التشغيل

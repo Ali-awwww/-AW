@@ -60,6 +60,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1038,6 +1040,15 @@ fun MusicScreen(
                                         Toast.makeText(context, "تعذّر تحديد مجلد هذا المقطع", Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                onDeleteFile = {
+                                    viewModel.deleteLibraryItem(audio) { deleted ->
+                                        Toast.makeText(
+                                            context,
+                                            if (deleted) "تم حذف الملف" else "تعذّر حذف الملف من الهاتف",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
                                 onEditTags = { pendingEditAudio = audio },
                                 onResetTags = { pendingResetAudio = audio },
                                 onStartBulkSelect = {
@@ -1079,6 +1090,7 @@ fun AudioTrackRowItem(
     onRemoveManualArtwork: () -> Unit,
     onExcludeTrack: () -> Unit,
     onExcludeFolder: () -> Unit,
+    onDeleteFile: (() -> Unit)? = null,
     onMoveToPerson: (() -> Unit)? = null,
     onRedownload: (() -> Unit)? = null,
     onEditTags: (() -> Unit)? = null,
@@ -1090,6 +1102,25 @@ fun AudioTrackRowItem(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    if (showDeleteConfirm && onDeleteFile != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("حذف الملف؟") },
+            text = { Text("سيُحذف «${audio.title}» من الهاتف نهائياً ويزول من المكتبة.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    onDeleteFile()
+                }) { Text("حذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
 
     Surface(
         onClick = {
@@ -1374,6 +1405,19 @@ fun AudioTrackRowItem(
                                 onStartBulkSelect()
                             },
                             modifier = Modifier.testTag("audio_bulk_start_${audio.id}")
+                        )
+                    }
+                    if (onDeleteFile != null) {
+                        DropdownMenuItem(
+                            text = { Text("حذف الملف", style = MaterialTheme.typography.bodyMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                showDeleteConfirm = true
+                            },
+                            modifier = Modifier.testTag("audio_delete_${audio.id}")
                         )
                     }
                     DropdownMenuItem(
