@@ -276,6 +276,26 @@ fun isDownloadStalled(
 ): Boolean = nowMs - lastCheckMs >= windowMs && bytesSinceCheck < minBytes
 
 /**
+ * يوتيوب (googlevideo) يرفض الطلب الكامل والنطاقات
+ * الكبيرة بـ HTTP 403 — مثبت حياً 2027-01-01 على رابط
+ * علي EbDbbZZoxYE: طلب كامل 403، نطاق أكبر من 1MiB
+ * ‏403، ونطاقات 1MiB متسلسلة نزّلت الصوت كاملاً
+ * (4,398,329 بايت). فمسار googlevideo نطاقات متسلسلة
+ * بهذا الحجم لا طلب واحد ولا توازٍ.
+ */
+internal const val GOOGLE_VIDEO_CHUNK_BYTES: Long = 1_048_576L
+
+internal fun isGoogleVideoUrl(url: String): Boolean {
+    val host = extractUrlHost(url) ?: return false
+    return host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+}
+
+/** نهاية نطاق القطعة التالية (شاملة) أو null عند اكتمال الملف. */
+internal fun googleVideoChunkEnd(offset: Long, totalBytes: Long): Long? =
+    if (offset >= totalBytes) null
+    else minOf(totalBytes - 1, offset + GOOGLE_VIDEO_CHUNK_BYTES - 1)
+
+/**
  * البند 203 (v1.0.13) — درز نقي: تنظيف اسم ملف التنزيل.
  * الأحرف غير المسموح بها تُستبدَل بـ `_` كما كان؛ أما الاسم
  * الفارغ بعد التنظيف فامتداده من نوع الوسائط: صوت →
@@ -795,6 +815,17 @@ class DownloadWorker(
             )
         }
         val expectedTotalBytes = inputData.getLong(KEY_EXPECTED_TOTAL_BYTES, -1L)
+        // يوتيوب: نطاقات 1MiB متسلسلة (الطلب الكامل
+        // والنطاق الكبير 403 — انظر GOOGLE_VIDEO_CHUNK_BYTES).
+        if (isGoogleVideoUrl(url)) {
+            return downloadGoogleVideoChunked(
+                downloadId = downloadId, url = url,
+                fileName = fileName, mediaType = mediaType,
+                notificationId = notificationId, partFile = partFile,
+                expectedTotalBytes = expectedTotalBytes,
+                refreshedHeaders = refreshedHeaders
+            )
+        }
         val segStateFile = File(partialDir, "$downloadId.segstate")
         // الجولة 2: ملف كبير يدعم Range → اتصالات متوازية
         // مع استئناف لكل جزء؛ أي تعذر يعود للمسار الأحادي.
@@ -1013,6 +1044,115 @@ class DownloadWorker(
             }
             if (outcome != null) return outcome
         }
+    }
+
+    /**
+     * تنزيل googlevideo بنطاقات 1MiB متسلسلة مع استئناف
+     * من الجزئي القائم وتقدم حي. 403/410 يصعدان
+     * HttpStatusException لمسار تجديد الترويسات/إعادة
+     * الاستخراج القائم، والجزئي يبقى فيستأنف من حيث وقف.
+     */
+    private fun downloadGoogleVideoChunked(
+        downloadId: String,
+        url: String,
+        fileName: String,
+        mediaType: String,
+        notificationId: Int,
+        partFile: File,
+        expectedTotalBytes: Long,
+        refreshedHeaders: Boolean
+    ): DownloadOutcome {
+        val client = sharedDownloadClient
+        fun rangeRequest(start: Long, end: Long): Request =
+            applyDownloadHeaders(
+                Request.Builder().url(url), url, mediaType, refreshedHeaders
+            ).header("Range", "bytes=$start-$end").build()
+
+        var totalBytes = expectedTotalBytes
+        var contentType: String? = null
+        if (totalBytes <= 0L) {
+            client.newCall(rangeRequest(0L, 0L)).execute().use { resp ->
+                if (resp.code == 403 || resp.code == 410) {
+                    throw HttpStatusException(resp.code)
+                }
+                val range = parseContentRange(resp.header("Content-Range"))
+                if (resp.code != 206 || range == null || range.total <= 0L) {
+                    throw IllegalStateException("تعذر معرفة حجم ملف يوتيوب — أعد المحاولة")
+                }
+                totalBytes = range.total
+                contentType = resp.header("Content-Type")
+                    ?.substringBefore(";")?.trim()
+            }
+        }
+        if (partFile.exists() && partFile.length() > totalBytes) {
+            partFile.delete()
+        }
+        var offset = if (partFile.exists()) partFile.length() else 0L
+        val resolvedMime = resolveMimeType(contentType, fileName, mediaType)
+        publishProgress(
+            notificationId, ((offset * 100L) / totalBytes).toInt().coerceIn(0, 100),
+            false, offset, totalBytes, 0L, fileName
+        )
+        var lastUpdateMs = System.currentTimeMillis()
+        var lastBytes = offset
+        while (true) {
+            val end = googleVideoChunkEnd(offset, totalBytes) ?: break
+            if (isStopped) return DownloadOutcome("", offset, resolvedMime)
+            var retries = 0
+            while (true) {
+                try {
+                    client.newCall(rangeRequest(offset, end)).execute().use { resp ->
+                        if (resp.code == 403 || resp.code == 410) {
+                            throw HttpStatusException(resp.code)
+                        }
+                        val range = parseContentRange(resp.header("Content-Range"))
+                        if (resp.code != 206 || range == null ||
+                            range.start != offset || range.endInclusive != end
+                        ) {
+                            throw IllegalStateException(
+                                "ردّ خادم يوتيوب بنطاق غير متوقع — أعد المحاولة"
+                            )
+                        }
+                        val body = resp.body
+                            ?: throw IllegalStateException("لا توجد بيانات في الاستجابة")
+                        val bytes = body.bytes()
+                        if (bytes.size.toLong() != end - offset + 1) {
+                            throw java.io.IOException("توقف التحميل — يمكنك استئنافه")
+                        }
+                        FileOutputStream(partFile, offset > 0L).use { it.write(bytes) }
+                    }
+                    break
+                } catch (e: java.io.IOException) {
+                    if (isStopped || retries >= INLINE_MAX_RETRIES) throw e
+                    retries++
+                    try {
+                        Thread.sleep(1_200L * retries)
+                    } catch (_: InterruptedException) {
+                        throw e
+                    }
+                }
+            }
+            offset = end + 1
+            val now = System.currentTimeMillis()
+            if (now - lastUpdateMs >= 400L || offset >= totalBytes) {
+                val speed = if (now > lastUpdateMs) {
+                    (offset - lastBytes) * 1000L / (now - lastUpdateMs)
+                } else 0L
+                publishProgress(
+                    notificationId,
+                    ((offset * 100L) / totalBytes).toInt().coerceIn(0, 100),
+                    false, offset, totalBytes, speed, fileName
+                )
+                lastUpdateMs = now
+                lastBytes = offset
+            }
+        }
+        if (partFile.length() != totalBytes) {
+            throw IllegalStateException("توقف التحميل — يمكنك استئنافه")
+        }
+        val savedUri = saveUnlessDeleted(downloadId, partFile, fileName, resolvedMime)
+        DownloadPartGuard.deletePartialFiles(partFile.parentFile!!, downloadId)
+        return DownloadOutcome(savedUri, totalBytes, resolvedMime)
     }
 
     /**

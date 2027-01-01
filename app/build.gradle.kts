@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.awplayer.kxmpzq"
     minSdk = 24
     targetSdk = 35
-    versionCode = 86
-    versionName = "1.0.86"
+    versionCode = 87
+    versionName = "1.0.87"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -145,13 +145,9 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.ai)
-  // App Check: الأساس لكل النسخ (تجديد التوكن قسرياً من main)،
-  // وPlay Integrity لrelease وحده، والتصحيحي لdebug وحده (3071).
-  // reCAPTCHA أُزيل: كان إرث AI Studio ورفض Firebase AI Logic
-  // توكناته بـ«token is invalid» على الجهاز الحقيقي.
-  implementation(libs.firebase.appcheck)
-  releaseImplementation(libs.firebase.appcheck.playintegrity)
-  debugImplementation(libs.firebase.appcheck.debug)
+  // App Check ملغى بأمر علي 2027-01-01: لا مزوّد ولا
+  // توكن في العميل، والمنظّم يعمل دون App Check. إن بقي
+  // فرضه مفعّلاً في Firebase Console فإيقافه خطوة كونسول.
 
   // Uncomment ALL THREE of the following dependencies together to use Google
   // Sign-In via Credential Manager:

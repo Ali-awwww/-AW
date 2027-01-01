@@ -266,8 +266,39 @@ fun extractThreadsVideoOptions(html: String, postCode: String): List<ResolvedMed
     return order.mapNotNull { byQuality[it] }
 }
 
+/** هل الرابط رابط مشاركة/قصير ثريدز يحتاج حلّ توجيهه؟ */
+fun isThreadsShareUrl(url: String): Boolean {
+    val segments = extractUrlPath(url).split('/').filter { it.isNotEmpty() }
+    return segments.size >= 2 && segments[0] in setOf("share", "t")
+}
+
 fun extractThreadsVideo(url: String): PlatformMediaOutcome {
-    val postCode = extractThreadsPostCode(url)
+    // رابط المشاركة threads.com/share/<token> (علي
+    // 2027-01-01) ليس كود منشور: يُحلّ توجيهه إلى
+    // المنشور نفسه أولاً بدل رفضه «ليس فيديو واحداً».
+    var postCode = extractThreadsPostCode(url)
+    var pageUrl = url
+    if (postCode == null && isThreadsShareUrl(url)) {
+        val resolved = fetchPlatformPage(url)
+        if (resolved is PlatformFetch.Body) {
+            val finalCode = extractThreadsPostCode(resolved.finalUrl)
+                ?: extractOgMeta(resolved.text, "url")
+                    ?.let { extractThreadsPostCode(it) }
+            if (finalCode != null) {
+                postCode = finalCode
+                pageUrl = resolved.finalUrl.ifBlank { url }
+            } else if (resolved.code !in 200..299) {
+                return PlatformMediaOutcome.Failed(
+                    PlatformFailureKind.PLATFORM_BLOCKED
+                )
+            }
+        } else {
+            return PlatformMediaOutcome.Failed(
+                PlatformFailureKind.NETWORK_FAILURE
+            )
+        }
+    }
+    val code = postCode
         ?: return PlatformMediaOutcome.Failed(PlatformFailureKind.NOT_SINGLE_VIDEO)
     // الجولة 23 (حزمة B) — كسر مثبت حياً: صفحة وكيل
     // الزاحف (Googlebot) صارت تحمل كود المنشور بلا
@@ -287,18 +318,18 @@ fun extractThreadsVideo(url: String): PlatformMediaOutcome {
     var sawBlockedCode = false
     var sawPostCode = false
     for (headers in attempts) {
-        when (val fetch = fetchPlatformPage(url, headers)) {
+        when (val fetch = fetchPlatformPage(pageUrl, headers)) {
             is PlatformFetch.NetworkError -> sawNetworkError = true
             is PlatformFetch.Body -> {
                 if (fetch.code !in 200..299) {
                     sawBlockedCode = true
                     continue
                 }
-                if (fetch.text.contains("\"code\":\"$postCode\"")) {
+                if (fetch.text.contains("\"code\":\"$code\"")) {
                     sawPostCode = true
                 }
                 val options =
-                    extractThreadsVideoOptions(fetch.text, postCode)
+                    extractThreadsVideoOptions(fetch.text, code)
                 if (options.isNotEmpty()) {
                     val (title, author) =
                         threadsTitleAuthor(fetch.text)

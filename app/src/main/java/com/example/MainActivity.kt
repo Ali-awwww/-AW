@@ -471,16 +471,25 @@ class MainActivity : ComponentActivity() {
         // فقط. غير المدعوم/بلا رابط: صمت تام.
         // `singleTop` + `onNewIntent` يغطيان المشاركة
         // والتطبيق مفتوح أيضاً.
-        if (intent.action == Intent.ACTION_SEND &&
-            intent.type?.startsWith("text/") == true
+        if (intent.action == Intent.ACTION_SEND ||
+            intent.action == Intent.ACTION_PROCESS_TEXT
         ) {
+            // بعض التطبيقات (Threads) تضع الرابط في
+            // الموضوع أو ClipData لا EXTRA_TEXT، أو بنوع
+            // غير text/plain — تُقرأ كل المواضع فلا صمت.
+            val clipText = intent.clipData?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
             viewModel.offerSharedTextForLinkDetect(
-                text = intent.getStringExtra(Intent.EXTRA_TEXT),
+                text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                    ?: intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT)
+                    ?: clipText,
                 subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
             )
             intent.action = null
             intent.removeExtra(Intent.EXTRA_TEXT)
             intent.removeExtra(Intent.EXTRA_SUBJECT)
+            intent.removeExtra(Intent.EXTRA_PROCESS_TEXT)
         }
         // دفعة 5: زر «إعادة المحاولة» في إشعار فشل
         // تحميل — تبويب التنزيلات وإعادة بمسار

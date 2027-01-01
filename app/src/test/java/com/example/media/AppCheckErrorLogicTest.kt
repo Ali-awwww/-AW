@@ -137,9 +137,9 @@ class AppCheckErrorLogicTest {
         )
         assertEquals("app_check_invalid_token", info.code)
         assertFalse(info.retryable)
-        assertTrue(info.arabicMessage.contains("Play Integrity"))
+        assertTrue(info.arabicMessage.contains("ملغى من التطبيق"))
         assertTrue(info.arabicMessage.contains("Firebase Console"))
-        assertTrue(info.arabicMessage.contains("تجديده قسرياً"))
+        assertTrue(info.arabicMessage.contains("إيقاف فرض"))
         assertFalse(info.arabicMessage.contains("token is invalid"))
     }
 }

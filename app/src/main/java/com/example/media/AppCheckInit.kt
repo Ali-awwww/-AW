@@ -4,13 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.google.firebase.FirebaseApp
-import com.google.firebase.appcheck.FirebaseAppCheck
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 private const val TAG = "AppCheckInit"
 
@@ -49,13 +45,9 @@ internal const val FIREBASE_INIT_FAILED_MESSAGE =
         "فإعدادات Firebase في هذا الإصدار تحتاج إصلاحاً من المطوّر."
 
 /**
- * Configures Firebase App Check before any UI or Firebase AI Logic operation.
- * Must be called from MainActivity.onCreate() with the launch intent so debug
- * environments can supply FIREBASE_APPCHECK_DEBUG_TOKEN.
- *
- * 3071: تركيب المزوّد نفسه مفصول مصدرياً — `src/debug` يركّب مزوّد
- * التصحيح و`src/release` يركّب Play Integrity، فلا يترجم release
- * أصلاً بمزوّد تصحيحي ولا يعتمد على فحص BuildConfig.DEBUG.
+ * تهيئة Firebase فقط — App Check ملغى بأمر علي
+ * 2027-01-01 فلا مزوّد يُركَّب ولا توكن يُطلب، والمنظّم
+ * يعمل دون App Check من جهة العميل.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -63,33 +55,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             FirebaseApp.initializeApp(context)
                 ?: throw IllegalStateException("FirebaseApp.initializeApp returned null")
         }
-        installVariantAppCheckProvider(context, intent)
         FirebaseInitStatus.markReady()
     } catch (e: Exception) {
-        Log.e(TAG, "Failed to initialize Firebase App Check", e)
+        Log.e(TAG, "Failed to initialize Firebase", e)
         FirebaseInitStatus.markFailed(FIREBASE_INIT_FAILED_MESSAGE)
-    }
-}
-
-/**
- * تجديد قسري لتوكن App Check (getAppCheckToken(true) يتجاوز
- * الكاش ويطلب توكناً جديداً من المزوّد المركّب). يُستدعى مرة
- * واحدة عند رفض طلب Firebase AI Logic بتوكن غير صالح قبل
- * إعادة المحاولة — انظر [runWithAppCheckTokenRefreshOnce].
- * الفشل يمر استثناءً ولا يُبتلع، ولا يُسجَّل التوكن نفسه أبداً.
- */
-internal suspend fun forceRefreshAppCheckToken() {
-    suspendCancellableCoroutine<Unit> { continuation ->
-        FirebaseAppCheck.getInstance().getAppCheckToken(true)
-            .addOnSuccessListener {
-                Log.d(TAG, "App Check token force-refreshed.")
-                if (continuation.isActive) continuation.resume(Unit)
-            }
-            .addOnFailureListener { error ->
-                Log.w(TAG, "App Check token force-refresh failed", error)
-                if (continuation.isActive) {
-                    continuation.resumeWithException(error)
-                }
-            }
     }
 }

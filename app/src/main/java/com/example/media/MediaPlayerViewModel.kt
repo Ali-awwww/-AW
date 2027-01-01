@@ -2044,15 +2044,27 @@ class MediaPlayerViewModel(application: Application) : AndroidViewModel(applicat
      * موضوع المشاركة المحلي فقط، بلا شبكة قبل «تحميل».
      */
     fun offerSharedTextForLinkDetect(text: String?, subject: String?) {
+        // مشاركة صريحة إلى المشغل (علي 2027-01-01: شارك
+        // Threads واختار المشغل فلم يحدث شيء): تفتح شاشة
+        // التحميل ويبدأ فحص الرابط وعرض الجودات مباشرة،
+        // لا بطاقة صامتة ولا صمت. رابط غير مدعوم يُفحص
+        // أيضاً فيظهر سبب الرفض الصادق في الشاشة نفسها.
+        val combined = listOfNotNull(text, subject).joinToString("\n")
         val detected = decideDetectedLinkCard(
-            text = text,
+            text = combined,
             source = DetectedLinkSource.SHARE,
             autoDetectEnabled = _linkAutoDetectEnabled.value,
             seenFingerprints = seenLinkFingerprints.toSet(),
-            currentDownloadUrl = _downloadUrl.value,
+            currentDownloadUrl = "",
             sharedTitle = subject
-        ) ?: return
-        showDetectedLinkCard(detected)
+        )
+        val url = detected?.url
+            ?: extractAllHttpUrls(combined).firstOrNull()
+            ?: return
+        detected?.let { rememberLinkFingerprint(it.fingerprint) }
+        _detectedLinkCard.value = null
+        setTab(AppTab.DOWNLOADER)
+        setDownloadUrl(url)
     }
 
     /** عرض البطاقة وتسجيل بصمتها معروضةً فوراً فلا تعود كل دخول. */

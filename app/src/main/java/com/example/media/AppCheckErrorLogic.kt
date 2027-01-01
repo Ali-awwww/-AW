@@ -18,18 +18,15 @@ import kotlinx.coroutines.CancellationException
  */
 
 internal const val APP_CHECK_INVALID_TOKEN_ARABIC_MESSAGE =
-    "رفض Firebase توكن التحقق من التطبيق (App Check) بوصفه غير صالح، " +
-        "حتى بعد تجديده قسرياً وإعادة المحاولة مرة واحدة، فلم يُنفَّذ طلبك. " +
-        "السبب الأرجح أن تسجيل Play Integrity لهذا الإصدار (بصمة شهادة " +
-        "توقيع التطبيق) غير مكتمل في Firebase Console، أو أن الجهاز لم " +
-        "يجتز فحص سلامة Play. أكمل إعداد الكونسول ثم أعد المحاولة؛ " +
+    "App Check ملغى من التطبيق، لكن Firebase ما زال يفرضه من الخادم " +
+        "فرفض الطلب. خطوة واحدة في Firebase Console: إيقاف فرض " +
+        "App Check على Firebase AI Logic، ثم أعد المحاولة. " +
         "المشكلة ليست في مكتبتك ولا في طلبك."
 
 internal const val APP_CHECK_ARABIC_MESSAGE =
-    "رفض Firebase الطلب بسبب تحقق App Check، فلم يُنفَّذ طلبك. " +
-        "السبب الأرجح إعداد Play Integrity لهذا الإصدار في Firebase " +
-        "Console أو فحص سلامة Play على الجهاز، لا مكتبتك ولا طلبك. " +
-        "أعد المحاولة؛ إن تكرر فأكمل إعداد الكونسول أولاً."
+    "App Check ملغى من التطبيق، لكن Firebase ما زال يفرضه من الخادم " +
+        "فرفض الطلب. أوقف فرض App Check على Firebase AI Logic " +
+        "في Firebase Console ثم أعد المحاولة."
 
 private fun Throwable.messageChainLowercase(): List<String> {
     val messages = mutableListOf<String>()

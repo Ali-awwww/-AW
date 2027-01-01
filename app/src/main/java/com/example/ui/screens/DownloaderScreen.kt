@@ -112,7 +112,7 @@ import com.example.media.isHttpUrlText
 import com.example.media.isInventedFallbackName
 import com.example.media.mediaTypeArabicLabel
 import com.example.media.selectBrowserPackages
-import com.example.media.selectOriginalQualityOption
+import com.example.media.selectDefaultDownloadOption
 import com.example.media.shareMediaItem
 import com.example.media.shouldShowWaitingForNetwork
 import com.example.ui.components.SectionContainer
@@ -454,12 +454,12 @@ fun DownloaderScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(14.dp))
                         // الجودة المختارة تُعاد عند كل فحص جديد
-                        // (مفتاح info.url) إلى الأصلية (قرار علي
-                        // 2026-12-28)؛ والمستخدم يغيّرها من القائمة.
+                        // (مفتاح info.url) إلى «صوت فقط» إن وُجد
+                        // (قرار علي 2027-01-01)، وإلا الأصلية؛
+                        // والمستخدم يغيّرها من القائمة نفسها.
                         var selectedQualityOption by remember(info.url) {
                             mutableStateOf(
-                                selectOriginalQualityOption(info.resolvedOptions)
-                                    ?: info.resolvedOptions.firstOrNull()
+                                selectDefaultDownloadOption(info.resolvedOptions)
                             )
                         }
                 if (info.isSupportedPlatformPage) {

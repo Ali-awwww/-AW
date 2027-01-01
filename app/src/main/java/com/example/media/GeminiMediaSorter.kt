@@ -190,9 +190,7 @@ class GeminiMediaSorter {
     ): T =
         // كما في وكيل المنظّم: تجديد قسري لتوكن App Check
         // وإعادة مرة واحدة عند «token is invalid» فقط.
-        runWithAppCheckTokenRefreshOnce(::forceRefreshAppCheckToken) {
-            runWithFallbackOnce(primary, fallback, block)
-        }
+        runWithFallbackOnce(primary, fallback, block)
 
     private suspend fun <T> runWithFallbackOnce(
         primary: GenerativeModel,

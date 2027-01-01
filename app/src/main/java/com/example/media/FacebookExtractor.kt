@@ -1137,6 +1137,18 @@ fun selectOriginalQualityOption(options: List<ResolvedMediaOption>): ResolvedMed
     )
 }
 
+/**
+ * الافتراضي المحدد عند ظهور خيارات الجودة/النوع
+ * (قرار علي 2027-01-01): «تحميله كصوت» هو الخيار
+ * الافتراضي إن وُجد خيار صوت فقط، والمستخدم يستطيع
+ * تغييره من القائمة نفسها؛ وبلا خيار صوت تبقى الجودة
+ * الأصلية افتراضية كما كانت.
+ */
+fun selectDefaultDownloadOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? =
+    options.firstOrNull { it.quality == FacebookVideoQuality.AUDIO_ONLY }
+        ?: selectOriginalQualityOption(options)
+        ?: options.firstOrNull()
+
 /** مصدر الصوت: خيار SD إن وُجد، وإلا خيار الفيديو الافتراضي؛ null بلا فيديو. */
 fun audioSourceOption(options: List<ResolvedMediaOption>): ResolvedMediaOption? {
     val video = options.filter { it.quality != FacebookVideoQuality.AUDIO_ONLY }

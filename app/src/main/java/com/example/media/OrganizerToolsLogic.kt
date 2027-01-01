@@ -278,14 +278,14 @@ fun organizerErrorInfo(error: Throwable): OrganizerErrorInfo {
                 code = "app_check_invalid_token",
                 arabicMessage = APP_CHECK_INVALID_TOKEN_ARABIC_MESSAGE,
                 retryable = false,
-                hint = "أكمل تسجيل Play Integrity ببصمة توقيع الإصدار في Firebase Console ثم أعد المحاولة."
+                hint = "أوقف فرض App Check على Firebase AI Logic في Firebase Console ثم أعد المحاولة."
             )
         isAppCheckError(error) ->
             OrganizerErrorInfo(
                 code = "app_check",
                 arabicMessage = APP_CHECK_ARABIC_MESSAGE,
                 retryable = false,
-                hint = "أعد المحاولة؛ إن تكرر فأكمل إعداد Play Integrity في Firebase Console أولاً."
+                hint = "أوقف فرض App Check على Firebase AI Logic في Firebase Console ثم أعد المحاولة."
             )
         type == "QuotaExceededException" ||
             "429" in message || "quota" in lower ||

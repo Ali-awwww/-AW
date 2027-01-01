@@ -932,7 +932,8 @@ fun isCanonicalVideoUrl(platform: String?, url: String): Boolean {
         "Pinterest" -> segments.firstOrNull() == "pin" && segments.size >= 2 ||
             isHostOrSubdomain(extractUrlHost(url), "pin.it")
         "Snapchat" -> isSnapchatVideoUrl(url)
-        "Threads" -> segments.size >= 3 && segments[1] == "post"
+        "Threads" -> (segments.size >= 3 && segments[1] == "post") ||
+            (segments.size >= 2 && segments[0] in setOf("share", "t"))
         "Archive.org" -> extractArchiveOrgIdentifier(url) != null
         "Streamable" -> extractStreamableId(url) != null
         "Rumble" -> isRumbleVideoUrl(url)

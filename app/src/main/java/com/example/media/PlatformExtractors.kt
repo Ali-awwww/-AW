@@ -321,7 +321,7 @@ internal fun platformHttpClient(): OkHttpClient =
 
 /** نتيجة جلب خام: جسم نصي مع حالة HTTP، أو فشل شبكة. */
 internal sealed class PlatformFetch {
-    data class Body(val code: Int, val text: String) : PlatformFetch()
+    data class Body(val code: Int, val text: String, val finalUrl: String = "") : PlatformFetch()
     object NetworkError : PlatformFetch()
 }
 
@@ -346,7 +346,7 @@ internal fun fetchPlatformPage(
                 val stream = response.body?.byteStream()
                 val text = if (stream == null) "" else
                     String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
-                PlatformFetch.Body(response.code, text)
+                PlatformFetch.Body(response.code, text, response.request.url.toString())
             } finally {
                 response.close()
             }
@@ -501,7 +501,7 @@ internal fun postPlatformJson(
                 val stream = response.body?.byteStream()
                 val text = if (stream == null) "" else
                     String(stream.use { readCappedBytes(it, PLATFORM_BODY_CAP_BYTES) }, Charsets.UTF_8)
-                PlatformFetch.Body(response.code, text)
+                PlatformFetch.Body(response.code, text, response.request.url.toString())
             } finally {
                 response.close()
             }

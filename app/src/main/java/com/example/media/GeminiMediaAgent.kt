@@ -420,9 +420,7 @@ class GeminiMediaAgent {
         // توكن App Check غير صالح: تجديد قسري وإعادة مرة واحدة
         // قبل أي رسالة خطأ — كتلة النموذج وحدها تُعاد، تنفيذ
         // الأدوات خارجها فلا يتكرر أثر جانبي.
-        runWithAppCheckTokenRefreshOnce(::forceRefreshAppCheckToken) {
-            sendWithFailoverOnce(useFallback, block)
-        }
+        sendWithFailoverOnce(useFallback, block)
 
     private suspend fun <T> sendWithFailoverOnce(
         useFallback: Boolean,
