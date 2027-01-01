@@ -173,7 +173,7 @@ class LibrarySortArtistNewestTest {
         val item = row.toMediaItem()
         assertEquals("فنّان", item.artist)
         assertEquals("فنّان — ألبوم", item.artistOrDesc)
-        assertEquals(0L, item.addedAtMs)
+        assertEquals(1000L, item.addedAtMs) // وقت الملف على الهاتف DATE_ADDED
     }
 
     @Test
